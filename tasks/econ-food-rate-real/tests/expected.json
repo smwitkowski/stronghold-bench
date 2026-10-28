@@ -1,0 +1,8 @@
+{
+ "scenario": "econ-food-rate-real",
+ "scenario_sha256": "bf94c264781fce8dafb6c02e3a7d7266603e7f89eda8a167812bce59b6da2139",
+ "log_key": "19f730a3ebc8fa9adffca1d19cb0e703",
+ "baseline": 0.0,
+ "oracle": 1.0,
+ "metric": "peak_food"
+}

@@ -208,6 +208,23 @@ def cmd_sdk(a):
     sys.exit(0 if n == 8 else 1)
 
 
+def cmd_oracle(a):
+    """Play the real task's oracle against a fresh bridge and print each month (for calibration)."""
+    fresh_bridge()
+    t0 = time.time()
+    r = subprocess.run([sys.executable, str(ROOT / "tasks/econ-food-rate-real/solution/solve.py")],
+                       env={"PYTHONPATH": str(ROOT / "sdk"), "CRUSADER_URL": "http://127.0.0.1:8000"},
+                       capture_output=True, text=True)
+    print(f"oracle exit {r.returncode} in {time.time() - t0:.0f}s {r.stderr[-400:]}")
+    for e in side_log():
+        if e["kind"] != "event":
+            continue
+        if e["type"] == "month_end":
+            print(e["month"], "food", e["food_produced"], e["produced"], "pop", e["population"], "popularity", e["popularity"])
+        else:
+            print(e["type"], {k: v for k, v in e.items() if k not in ("prev", "mac", "kind")})
+
+
 p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 sub = p.add_subparsers(dest="cmd", required=True)
 sub.add_parser("start")
@@ -220,7 +237,7 @@ m.add_argument("--building", action="store_true")
 k = sub.add_parser("sdk")
 k.add_argument("--log", action="store_true")
 k.add_argument("--reject", action="store_true")
-for name in ("docs", "isolation"):
+for name in ("docs", "isolation", "oracle"):
     sub.add_parser(name)
 a = p.parse_args()
-{"start": cmd_start, "speed": cmd_speed, "sites": cmd_sites, "map": cmd_map, "sdk": cmd_sdk}.get(a.cmd, lambda a: fail(f"{a.cmd}: not built yet"))(a)
+{"start": cmd_start, "speed": cmd_speed, "sites": cmd_sites, "map": cmd_map, "sdk": cmd_sdk, "oracle": cmd_oracle}.get(a.cmd, lambda a: fail(f"{a.cmd}: not built yet"))(a)

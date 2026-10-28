@@ -297,6 +297,18 @@ def ascii_map(pid, terrain=None):
 
 # ---- commands and time
 
+def counters_address(pid):
+    return int(re.findall(r"delivery counters at 0x([0-9A-F]+)", _ucp_log(pid))[-1], 16)
+
+
+def delivered(pid, player=1):
+    """Food delivered to the player's granaries since the game started (bench-bridge deposit hook)."""
+    with open(f"/proc/{pid}/mem", "rb") as mem:
+        mem.seek(counters_address(pid) + 4 * 32 * player)
+        row = struct.unpack("<32i", mem.read(128))
+    return {f: row[GOODS[f]] for f in FOODS}
+
+
 def queue_command(command_type, *params, pid=None, timeout=5):
     """Hand a command to the game's own command queue (bench-bridge picks it up on the next frame).
     It runs when game time next moves, like a click in the UI."""
@@ -349,7 +361,7 @@ def read_state(pid=None):
 COSTS = 0x00F98520 + 0x18C7D4  # BuildingsState.buildingCosts: (wood, stone, iron, pitch, gold) per BuildingType
 BT_OF = {name: bt for bt, name in BT_NAMES.items()}
 RATION_NAMES = ["none", "half", "normal", "extra", "double"]
-STEP = 10  # ticks per sampling step while advancing (food deliveries are summed per step)
+STEP = 20  # ticks per step while advancing; month ends are detected at this resolution
 
 
 class Game:
@@ -366,7 +378,7 @@ class Game:
             advance(scenario["settle_ticks"], self.pid)
         self.start_tick = i32(self.pid, TICK)  # the budget counts from here
         self.gold = self._stock()["gold"]
-        self._last_food = {f: self._stock()[f] for f in FOODS}
+        self._last_food = delivered(self.pid)
         self._month = i32(self.pid, MONTH)
         self._months_done, self._produced, self._tax = 0, {f: 0 for f in FOODS}, 0
         self._pending = []  # builds queued but not yet seen on the map
@@ -448,9 +460,10 @@ class Game:
 
     def _sample(self):
         st = read_state(self.pid)
+        now = delivered(self.pid)
         for f in FOODS:
-            self._produced[f] += max(0, st["stock"][f] - self._last_food[f])
-            self._last_food[f] = st["stock"][f]
+            self._produced[f] += now[f] - self._last_food[f]
+        self._last_food = now
         if st["month"] != self._month:
             self._month = st["month"]
             self._months_done += 1
