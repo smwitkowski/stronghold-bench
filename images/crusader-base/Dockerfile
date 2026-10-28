@@ -5,7 +5,9 @@
 FROM debian:bookworm-slim
 RUN dpkg --add-architecture i386 && apt-get update && apt-get install -y --no-install-recommends \
       wine wine32:i386 libgl1:i386 libgl1-mesa-dri:i386 libglx-mesa0:i386 xvfb x11vnc xdotool imagemagick procps ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
+      python3 python3-pip \
+    && rm -rf /var/lib/apt/lists/* \
+    && pip3 install --no-cache-dir --break-system-packages mcp==2.3.0
 ENV WINEPREFIX=/wine WINEARCH=win32 WINEDEBUG=-all DISPLAY=:99
 RUN Xvfb :99 -screen 0 1024x768x16 & sleep 1 && wineboot -i && wineserver -w \
     && wine reg add "HKCU\\Software\\Wine\\Drivers" /v Audio /d "" /f && wineserver -w \
@@ -16,6 +18,8 @@ COPY --from=ucp3 / /opt/crusader/
 RUN cd /opt/crusader && mv binkw32.dll binkw32_real.dll && cp binkw32_ucp.dll binkw32.dll
 COPY --from=bridge ucp3/ucp-config.yml /opt/crusader/
 COPY --from=bridge ucp3/bench-bridge-0.1.0 /opt/crusader/ucp/modules/bench-bridge-0.1.0/
+COPY --from=bridge . /opt/bench/bridge/
+ENV DATA_DIR=/var/lib/bench
 COPY run.sh /run.sh
 WORKDIR /opt/crusader
 EXPOSE 5900
