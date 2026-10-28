@@ -5,3 +5,7 @@ jobs/
 games/
 ucp3/
 *.exe
+.ultragoal/memory/
+.ultragoal/goals/active/*/.turns
+.ultragoal/goals/active/*/.rubric-hash
+.ultragoal/memory/.sessions
