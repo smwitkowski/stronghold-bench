@@ -61,7 +61,11 @@ BT_NAMES = {1: "hovel", 3: "woodcutter", 7: "hunters_post", 10: "stockpile", 17:
             32: "apple_orchard", 33: "dairy_farm", 34: "mill", 36: "chapel", 37: "church"}
 
 # Commands (OpenSHC Commands/GameCommandType.hpp)
-PLACE_BUILDING, CHANGE_TAXES, CHANGE_RATIONS = 28, 34, 35
+PLACE_BUILDING, CHANGE_TAXES, CHANGE_RATIONS, SAVE = 28, 34, 35, 39
+# In single player the save writer (0x495800 -> 0x4950B0) takes the file name from slot 2 of the save
+# dialog's text box at 0x01652740 (it selects slot 2 at 0x495102, then reads box + 0x150 + 0xFA * slot).
+SAVE_NAME = 0x01652740 + 0x150 + 0xFA * 2
+SAVES_DIR = "/root/Stronghold Crusader/Saves"  # Wine's Documents is /root in the container
 # Command building type (OpenSHC MappersEnum) and footprint side from the exe's size table (0x004FA550).
 # (x, y) is the footprint's top-left tile.
 BUILDINGS = {
@@ -166,6 +170,65 @@ def start_match(speed=1000, timeout=180):
         if nxt is not None and i32(pid, MENU) != nxt:
             raise RealGameError(f"expected menu {nxt} after {screen}, got {i32(pid, MENU)}")
     wait_for(lambda: i32(pid, TICK) > 0 and i32(pid, PAUSED) == 1, timeout, "match to start and pause on its first tick")
+    write_i32(pid, SPEED, speed)
+    return pid
+
+
+# Load dialog (main menu key icon -> Game Options -> Load). The modal id says which dialog is up; the list
+# shows ResourceManager file names in the order of LOAD_ORDER (row -> file index), and a click on a row
+# sets LOAD_SEL_INDEX (+ the scroll offset LOAD_SEL_OFFSET).
+MODAL = 0x01126604
+MODAL_NONE, MODAL_OPTIONS, MODAL_LOAD = 0, 44, 9
+RESOURCES = 0x011BF130  # ResourceManager: +0 file count, +0xBC8 names char[500][1001]
+LOAD_ORDER, LOAD_SEL_INDEX, LOAD_SEL_OFFSET = 0x01126E28, 0x01126624, 0x01126628
+LOAD_ROWS, LOAD_ROW0_Y, LOAD_ROW_H = 15, 244, 20  # visible rows and their screen layout at 1024x768
+MENU_IN_GAME = 14
+
+
+def save_names(pid):
+    """File names in the load dialog, top row first."""
+    with open(f"/proc/{pid}/mem", "rb") as mem:
+        def name(i):
+            mem.seek(RESOURCES + 0xBC8 + 1001 * i)
+            return mem.read(1001).split(b"\0")[0].decode("latin-1")
+        return [name(i32(pid, LOAD_ORDER + 4 * row)) for row in range(i32(pid, RESOURCES))]
+
+
+def _click_until(pid, xy, done, what, tries=10):
+    for _ in range(tries):
+        if done():
+            return
+        click(*xy)
+        try:
+            wait_for(done, 3, what)
+        except RealGameError:
+            continue
+    if not done():
+        raise RealGameError(f"gave up waiting for {what}")
+
+
+def load_save(name, speed=1000, timeout=180):
+    """From a freshly started game, load the save called `name` through the game's own menus, checking
+    every step against game state, and stop paused on the first tick after loading."""
+    wait_for(lambda: mailbox_address(game_pid()) and i32(game_pid(), MENU) == MENU_ENTER_NAME, timeout, "title screen")
+    pid = game_pid()
+    _click_until(pid, (509, 357), lambda: i32(pid, MENU) == MENU_MAIN, "main menu")
+    _click_until(pid, (640, 632), lambda: i32(pid, MODAL) == MODAL_OPTIONS, "Game Options dialog")
+    _click_until(pid, (509, 305), lambda: i32(pid, MODAL) == MODAL_LOAD and i32(pid, RESOURCES) > 0, "Load dialog")
+    names = save_names(pid)
+    if names.count(name) != 1:
+        raise RealGameError(f"save {name!r} is not in the load list exactly once: {names}")
+    row = names.index(name)
+    while row - i32(pid, LOAD_SEL_OFFSET) >= LOAD_ROWS:  # scroll down one row at a time
+        off = i32(pid, LOAD_SEL_OFFSET)
+        _click_until(pid, (812, 545), lambda: i32(pid, LOAD_SEL_OFFSET) > off, "load list to scroll")
+    y = LOAD_ROW0_Y + LOAD_ROW_H * (row - i32(pid, LOAD_SEL_OFFSET))
+    _click_until(pid, (560, y), lambda: i32(pid, LOAD_SEL_INDEX) + i32(pid, LOAD_SEL_OFFSET) == row, f"row {row} selected")
+    if save_names(pid)[i32(pid, LOAD_SEL_INDEX) + i32(pid, LOAD_SEL_OFFSET)] != name:
+        raise RealGameError(f"selected row is not {name!r}")
+    _click_until(pid, (306, 503), lambda: i32(pid, MODAL) != MODAL_LOAD, "Load to start")
+    wait_for(lambda: i32(pid, MENU) == MENU_IN_GAME and i32(pid, TICK) > 0 and i32(pid, PAUSED) == 1, timeout,
+             "loaded match to pause on its first tick")
     write_i32(pid, SPEED, speed)
     return pid
 
@@ -323,6 +386,18 @@ def queue_command(command_type, *params, pid=None, timeout=5):
 def build(name, x, y, pid=None):
     kind, size = BUILDINGS[name]
     queue_command(PLACE_BUILDING, x, y, kind, size, 15, 0, pid=pid)
+
+
+def save_game(name, pid=None):
+    """Save the match as <SAVES_DIR>/<name>.sav with the game's own SAVE command, as its save dialog does
+    (bench-bridge fills in the tick and unit hash). Like every command it runs when time next moves."""
+    pid = pid or game_pid()
+    raw = name.encode("ascii") + b"\0"
+    assert len(raw) <= 0xFA and "/" not in name
+    with open(f"/proc/{pid}/mem", "r+b") as mem:
+        mem.seek(SAVE_NAME)
+        mem.write(raw)
+    queue_command(SAVE, 0, 0, 0, pid=pid)
 
 
 def set_tax(level, pid=None):

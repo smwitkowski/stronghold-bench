@@ -3,7 +3,7 @@ __pycache__/
 jobs/
 # game files and UCP3 never go in the repo
 games/
-ucp3/
+/ucp3/
 *.exe
 .ultragoal/memory/
 .ultragoal/goals/active/*/.turns

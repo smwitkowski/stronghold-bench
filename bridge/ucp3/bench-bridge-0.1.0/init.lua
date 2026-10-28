@@ -1,0 +1,143 @@
+-- bench-bridge: lets the bridge stop the game on an exact tick.
+--
+-- Crusader 1.41 (exe sha256 3bb0a8c1...) runs one game tick per call of the function at 0x0045CE16.
+-- Before each tick it skips the tick if the pause flag is set; at 0x0045CE58 it increments the tick
+-- counter (`add dword [0x01FE7DA8], 1`, 7 bytes). We replace that instruction with a jump to a stub
+-- that does the increment and then sets the pause flag once tick >= target. The bridge writes
+-- `target` (address logged at startup) and clears the pause flag to run N ticks.
+-- Addresses from OpenSHC (GameCore at 0x01FE7D10: mapTimeInTicks +0x98, gamePausedLogical +0x2344).
+
+local TICK = 0x01FE7DA8
+local PAUSED = 0x01FEA054
+local HOOK = 0x0045CE58  -- add dword [TICK], 1
+local RESUME = HOOK + 7
+local FRAME_HOOK = 0x0045CE7C  -- mov ecx, 0x01A93208; runs every frame, also while paused
+local FRAME_RESUME = FRAME_HOOK + 5
+local PARAMS = 0x01997FB8  -- GameSynchronyState command parameters 0..5
+local SYNC_STATE = 0x0191D768  -- DAT_GameSynchronyState
+local QUEUE_COMMAND = 0x00489100  -- GameSynchronyState::queueCommand(GameCommandType)
+
+local function le32(v)
+  v = v % 0x100000000
+  return {v % 256, (v // 256) % 256, (v // 65536) % 256, v // 16777216}
+end
+
+local function bytes(...)
+  local out = {}
+  for _, part in ipairs({...}) do
+    if type(part) == "table" then
+      for _, b in ipairs(part) do out[#out + 1] = b end
+    else
+      out[#out + 1] = part
+    end
+  end
+  return out
+end
+
+return {
+  enable = function(self, config)
+    local target = core.allocate(4)
+    core.writeInteger(target, 0)  -- 0: the match pauses on its first tick until the bridge advances it
+    local stub = core.allocateCode(40)
+    local code = bytes(
+      0x83, 0x05, le32(TICK), 0x01,             -- add dword [TICK], 1   (the instruction we replaced)
+      0x50,                                     -- push eax
+      0xA1, le32(TICK),                         -- mov eax, [TICK]
+      0x3B, 0x05, le32(target),                 -- cmp eax, [target]
+      0x7C, 0x0A,                               -- jl  +10 (skip the next instruction)
+      0xC7, 0x05, le32(PAUSED), le32(1),        -- mov dword [PAUSED], 1
+      0x58)                                     -- pop eax
+    local jmp_back = #code + 5
+    code = bytes(code, 0xE9, le32(RESUME - (stub + jmp_back)))  -- jmp RESUME
+    core.writeCode(stub, code)
+    core.writeCode(HOOK, bytes(0xE9, le32(stub - (HOOK + 5)), 0x90, 0x90))  -- jmp stub; nop; nop
+    log(INFO, string.format("[bench-bridge]: tick hook installed; advance target at 0x%X", target))
+
+    -- Command mailbox: {commandType, p0..p5}. Every frame (paused or not) the code at FRAME_HOOK runs;
+    -- if commandType is set we copy p0..p5 into the game's command parameter slots and call the game's
+    -- own GameSynchronyState::queueCommand(commandType), exactly as its UI does, then clear the mailbox.
+    -- The bridge writes p0..p5 first and commandType last.
+    local mailbox = core.allocate(28)
+    for i = 0, 6 do core.writeInteger(mailbox + 4 * i, 0) end
+    local fstub = core.allocateCode(192)
+    local fcode = bytes(
+      0x60,                                     -- pushad
+      0xA1, le32(mailbox),                      -- mov eax, [mailbox]
+      0x85, 0xC0,                               -- test eax, eax
+      0x0F, 0x84, 0, 0, 0, 0)                   -- jz done (patched below)
+    local jz_end = #fcode
+    for i = 0, 5 do
+      fcode = bytes(fcode,
+        0x8B, 0x0D, le32(mailbox + 4 + 4 * i),  -- mov ecx, [mailbox + 4 + 4i]
+        0x89, 0x0D, le32(PARAMS + 4 * i))       -- mov [PARAMS + 4i], ecx
+    end
+    local function call(target)                 -- call rel32 at the current end of fcode
+      return bytes(0xE8, le32(target - (fstub + #fcode + 5)))
+    end
+    -- GCT_SAVE (39): like the game's save dialog (0x4947C3), p0 = current tick and p1 = the unit hash
+    -- GameSynchronyState::computeSomeHashOnUnitArray (0x0047EEB0); the bridge writes the file name into
+    -- GameSynchronyState.shortMapName and p2 itself.
+    fcode = bytes(fcode,
+      0x83, 0xF8, 0x27,                         -- cmp eax, 39
+      0x75, 29,                                 -- jne +29 (past the hash call)
+      0x8B, 0x0D, le32(TICK),                   -- mov ecx, [TICK]
+      0x89, 0x0D, le32(PARAMS),                 -- mov [PARAMS], ecx
+      0x50,                                     -- push eax
+      0xB9, le32(SYNC_STATE))                   -- mov ecx, GameSynchronyState
+    fcode = bytes(fcode, call(0x0047EEB0))      -- call computeSomeHashOnUnitArray
+    fcode = bytes(fcode,
+      0xA3, le32(PARAMS + 4),                   -- mov [PARAMS + 4], eax
+      0x58,                                     -- pop eax
+      0x50,                                     -- push eax (commandType)
+      0xB9, le32(SYNC_STATE))                   -- mov ecx, GameSynchronyState
+    fcode = bytes(fcode, call(QUEUE_COMMAND))   -- call queueCommand (thiscall, pops its arg)
+    fcode = bytes(fcode, 0xC7, 0x05, le32(mailbox), le32(0))  -- mov dword [mailbox], 0
+    local rel = le32(#fcode - jz_end)
+    for i = 1, 4 do fcode[jz_end - 4 + i] = rel[i] end
+    fcode = bytes(fcode,
+      0x61,                                     -- done: popad
+      0xB9, le32(0x01A93208))                   -- mov ecx, 0x01A93208 (the instruction we replaced)
+    fcode = bytes(fcode, 0xE9, le32(FRAME_RESUME - (fstub + #fcode + 5)))
+    core.writeCode(fstub, fcode)
+    core.writeCode(FRAME_HOOK, bytes(0xE9, le32(fstub - (FRAME_HOOK + 5))))
+    log(INFO, string.format("[bench-bridge]: command mailbox at 0x%X", mailbox))
+
+    -- Delivery counters: int[9 players][32 resources]. BuildingsState::addResourceToStockpile
+    -- (0x0041BB30: this, buildingID, uid, resourceType, amount, max, apply) is where every good lands in
+    -- a store. On entry we add positive, applied amounts that go into a granary (BuildingType 19) to
+    -- counters[owner][resourceType] — food delivered, which eating never touches.
+    local counters = core.allocate(9 * 32 * 4)
+    for i = 0, 9 * 32 - 1 do core.writeInteger(counters + 4 * i, 0) end
+    local DEPOSIT = 0x0041BB30
+    local dstub = core.allocateCode(96)
+    local dcode = bytes(
+      0x60,                                     --  0 pushad: ret at esp+0x20, then buildingID, uid, type, amount, max, apply
+      0x8B, 0x44, 0x24, 0x30,                   --  1 mov eax, [esp+0x30]   amount
+      0x85, 0xC0,                               --  5 test eax, eax
+      0x7E, 65,                                 --  7 jle done
+      0x83, 0x7C, 0x24, 0x38, 0x00,             --  9 cmp dword [esp+0x38], 0   apply flag
+      0x74, 58,                                 -- 14 je done
+      0x8B, 0x54, 0x24, 0x24,                   -- 16 mov edx, [esp+0x24]   buildingID
+      0x69, 0xD2, 0x2C, 0x03, 0x00, 0x00,       -- 20 imul edx, edx, 0x32C
+      0x0F, 0xBF, 0x9A, le32(0x00F98606),       -- 26 movsx ebx, word [edx+type]
+      0x83, 0xFB, 0x13,                         -- 33 cmp ebx, 19 (granary)
+      0x75, 36,                                 -- 36 jne done
+      0x0F, 0xBF, 0x9A, le32(0x00F9860A),       -- 38 movsx ebx, word [edx+owner]
+      0x8B, 0x4C, 0x24, 0x2C,                   -- 45 mov ecx, [esp+0x2C]   resourceType
+      0x83, 0xF9, 0x20,                         -- 49 cmp ecx, 32
+      0x73, 20,                                 -- 52 jae done
+      0xC1, 0xE3, 0x05,                         -- 54 shl ebx, 5
+      0x01, 0xCB,                               -- 57 add ebx, ecx
+      0x81, 0xFB, 0x20, 0x01, 0x00, 0x00,       -- 59 cmp ebx, 9*32
+      0x73, 7,                                  -- 65 jae done
+      0x01, 0x04, 0x9D, le32(counters),         -- 67 add [ebx*4+counters], eax
+      0x61,                                     -- 74 done: popad
+      0x53, 0x55, 0x56, 0x57,                   -- 75 push ebx/ebp/esi/edi  (the replaced instructions)
+      0x8B, 0x7C, 0x24, 0x14)                   -- 79 mov edi, [esp+0x14]
+    dcode = bytes(dcode, 0xE9, le32((DEPOSIT + 8) - (dstub + #dcode + 5)))  -- 83 jmp back
+    core.writeCode(dstub, dcode)
+    core.writeCode(DEPOSIT, bytes(0xE9, le32(dstub - (DEPOSIT + 5)), 0x90, 0x90, 0x90))
+    log(INFO, string.format("[bench-bridge]: delivery counters at 0x%X", counters))
+  end,
+  disable = function(self, config) end,
+}

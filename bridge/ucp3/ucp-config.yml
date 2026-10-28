@@ -1,0 +1,15 @@
+meta:
+  version: 1.0.0
+active: true
+config-sparse:
+  modules: {}
+  plugins: {}
+  load-order:
+    - extension: bench-bridge
+      version: 0.1.0
+config-full:
+  modules: {}
+  plugins: {}
+  load-order:
+    - extension: bench-bridge
+      version: 0.1.0

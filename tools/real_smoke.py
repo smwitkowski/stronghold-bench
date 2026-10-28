@@ -8,6 +8,7 @@
   python3 tools/real_smoke.py sdk [--log|--reject]  the unchanged SDK against the bridge on the real game
   python3 tools/real_smoke.py docs               agent docs list exactly the buildings build() accepts
   python3 tools/real_smoke.py isolation          the agent container cannot see the game or its log
+  python3 tools/real_smoke.py author NAME        build a working economy on Castle Builder and SAVE it as NAME
 
 Each prints one decisive line (PASS/FAIL-style) and exits non-zero on failure.
 """
@@ -208,6 +209,46 @@ def cmd_sdk(a):
     sys.exit(0 if n == 8 else 1)
 
 
+def cmd_author(a):
+    """Author the working-economy start state: a fresh Castle Builder match, a small staffed town grown
+    through the game's own commands, some gold, then the game's SAVE command. Copies the .sav out."""
+    pid = fresh_match()
+    t = g.Terrain(pid)
+    for name in ("keep", "granary"):
+        site = t.find_sites(name, 1)[0]
+        g.build(name, site["x"], site["y"], pid)
+        g.advance(40, pid)
+        t = g.Terrain(pid)
+    plan = (["woodcutter"] * 3 + ["hunters_post", "apple_orchard", "hovel", "woodcutter", "apple_orchard",
+            "hovel", "apple_orchard", "woodcutter", "hovel", "hunters_post", "hovel"])
+    costs = {"woodcutter": 3, "hovel": 6, "apple_orchard": 5, "hunters_post": 5}
+    while plan:
+        wood = g.read_state(pid)["stock"]["wood"]
+        if wood >= costs[plan[0]]:
+            site = g.Terrain(pid).find_sites(plan[0], 1)[0]
+            g.build(plan[0], site["x"], site["y"], pid)
+            g.advance(20, pid)
+            if placed(pid, site["x"], site["y"]):
+                plan.pop(0)
+            continue
+        g.advance(200, pid)
+    g.advance(a.months * g.TICKS_PER_MONTH, pid)
+    g.write_i32(pid, g.STOCK + 4 * g.GOODS["gold"], a.gold)
+    g.advance(20, pid)
+    st = g.read_state(pid)
+    kinds = [b["type"] for b in g.buildings(pid, g.Terrain(pid)) if b["owner"] == 1]
+    print("state", {k: st[k] for k in ("tick", "population", "housing", "popularity")}, st["stock"], sorted(kinds))
+    g.save_game(a.name, pid)
+    g.advance(2, pid)
+    out = ROOT / "bridge" / "saves" / f"{a.name}.sav"
+    out.parent.mkdir(exist_ok=True)
+    subprocess.run(["docker", "cp", f"{CONTAINER}:{g.SAVES_DIR}/{a.name}.sav", str(out)], check=True)
+    import hashlib
+    digest = hashlib.sha256(out.read_bytes()).hexdigest()
+    (out.parent / f"{a.name}.sav.sha256").write_text(f"{digest}  bridge/saves/{a.name}.sav\n")
+    print(f"AUTHORED {out} {digest}")
+
+
 def cmd_oracle(a):
     """Play the real task's oracle against a fresh bridge and print each month (for calibration)."""
     fresh_bridge()
@@ -239,5 +280,9 @@ k.add_argument("--log", action="store_true")
 k.add_argument("--reject", action="store_true")
 for name in ("docs", "isolation", "oracle"):
     sub.add_parser(name)
+au = sub.add_parser("author")
+au.add_argument("name")
+au.add_argument("--months", type=int, default=10, help="months to let the town run before saving")
+au.add_argument("--gold", type=int, default=500)
 a = p.parse_args()
-{"start": cmd_start, "speed": cmd_speed, "sites": cmd_sites, "map": cmd_map, "sdk": cmd_sdk, "oracle": cmd_oracle}.get(a.cmd, lambda a: fail(f"{a.cmd}: not built yet"))(a)
+{"start": cmd_start, "speed": cmd_speed, "sites": cmd_sites, "map": cmd_map, "sdk": cmd_sdk, "oracle": cmd_oracle, "author": cmd_author}.get(a.cmd, lambda a: fail(f"{a.cmd}: not built yet"))(a)

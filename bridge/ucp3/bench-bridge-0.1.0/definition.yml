@@ -1,0 +1,6 @@
+name: bench-bridge
+display-name: "Crusader-Bench bridge"
+author: crusader-bench
+version: 0.1.0
+meta:
+  version: 1.0.0
