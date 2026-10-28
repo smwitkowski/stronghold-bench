@@ -74,8 +74,14 @@ def queue_command(command_type, *params, pid=None, timeout=5):
 
 # Game command types (OpenSHC Commands/GameCommandType.hpp)
 PLACE_BUILDING, CHANGE_TAXES, CHANGE_RATIONS = 28, 34, 35
-# Building types seen so far: what the UI queues for each (type id, footprint size)
-BUILDINGS = {"keep": (60, 7), "granary": (80, 4), "hovel": (54, 4)}
+# Command building type (OpenSHC MappersEnum) and footprint side, read from the exe's own size table
+# at 0x004FA550. Confirmed by placing via command: keep, granary, hovel, wheat_farm.
+BUILDINGS = {
+    "woodcutter": (51, 3), "stockpile": (52, 5), "hovel": (54, 4), "quarry": (56, 6), "keep": (60, 7),
+    "wheat_farm": (70, 9), "hops_farm": (71, 9), "apple_orchard": (72, 11), "dairy_farm": (73, 10),
+    "mill": (74, 3), "bakery": (75, 4), "brewery": (76, 4), "market": (77, 5), "hunters_post": (78, 3),
+    "granary": (80, 4), "inn": (92, 5), "chapel": (95, 6), "church": (96, 9), "well": (330, 3),
+}
 
 
 def build(name, x, y, pid=None):
