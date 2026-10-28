@@ -1,0 +1,12 @@
+{
+ "scenario": "crisis-recovery",
+ "scenario_sha256": "2b3c9a18eef70771afc9893aeb665a44c8252a0eecbc832b35e4cd97fc59dc59",
+ "log_key": "b6b3b18e7b080c198527770f47a97a13",
+ "baseline": 0.0,
+ "oracle": 11.0,
+ "metric": "crisis_stable",
+ "params": {
+  "hold": 3,
+  "months": 18
+ }
+}

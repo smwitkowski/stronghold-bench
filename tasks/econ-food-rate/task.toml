@@ -1,0 +1,36 @@
+schema_version = "1.4"
+artifacts = [{ source = "/var/lib/bench", service = "game" }]
+
+[task]
+name = "crusader-bench/econ-food-rate"
+version = "0.1.0"
+description = "Maximize peak monthly food production in 24 months."
+keywords = ["stronghold", "rts", "micro"]
+
+[metadata]
+difficulty = "medium"
+category = "rts-economy"
+
+[verifier]
+timeout_sec = 120.0
+environment_mode = "separate"
+
+[agent]
+timeout_sec = 1800.0
+
+[environment]
+network_mode = "public"
+build_timeout_sec = 600.0
+cpus = 2
+memory_mb = 2048
+
+[[environment.mcp_servers]]
+name = "crusader"
+transport = "streamable-http"
+url = "http://game:8000/mcp"
+
+[environment.healthcheck]
+command = "curl -sf http://game:8000/health"
+interval_sec = 2.0
+timeout_sec = 10.0
+retries = 30

@@ -1,0 +1,69 @@
+"""crusader-sdk: play Stronghold Crusader through bench-bridge. See /bench/docs."""
+import json
+import os
+import urllib.error
+import urllib.request
+
+__all__ = ["Game", "CrusaderError"]
+
+
+class CrusaderError(Exception):
+    """The game rejected a command; the message says why."""
+
+
+class Game:
+    def __init__(self, url):
+        self.url = url.rstrip("/")
+
+    @classmethod
+    def connect(cls, url=None):
+        return cls(url or os.environ.get("CRUSADER_URL", "http://game:8000"))
+
+    def _call(self, cmd, **args):
+        req = urllib.request.Request(f"{self.url}/api/{cmd}", data=json.dumps(args).encode(),
+                                     headers={"Content-Type": "application/json"}, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=600) as r:
+                return json.load(r)["result"]
+        except urllib.error.HTTPError as e:
+            raise CrusaderError(json.load(e).get("error", str(e))) from None
+
+    def state(self):
+        return self._call("state")
+
+    def map(self):
+        return self._call("ascii_map")
+
+    def find_sites(self, building, limit=5, near=None):
+        near = near or (None, None)
+        return self._call("find_sites", building=building, limit=limit, near_x=near[0], near_y=near[1])
+
+    def events(self, since=0):
+        return self._call("events", since=since)
+
+    def build(self, building, x, y):
+        return self._call("build", building=building, x=x, y=y)
+
+    def demolish(self, building_id):
+        return self._call("demolish", building_id=building_id)
+
+    def set_tax(self, level):
+        return self._call("set_tax", level=level)
+
+    def set_rations(self, level):
+        return self._call("set_rations", level=level)
+
+    def trade(self, good, qty):
+        return self._call("trade", good=good, qty=qty)
+
+    def recruit(self, unit, count=1):
+        return self._call("recruit", unit=unit, count=count)
+
+    def move(self, unit_ids, x, y):
+        return self._call("move", unit_ids=list(unit_ids), x=x, y=y)
+
+    def attack(self, unit_ids, target_id):
+        return self._call("attack", unit_ids=list(unit_ids), target_id=target_id)
+
+    def advance(self, ticks):
+        return self._call("advance", ticks=ticks)

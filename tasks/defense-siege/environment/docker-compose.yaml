@@ -1,0 +1,7 @@
+# The game runs in its own container; the agent reaches it only through port 8000.
+services:
+  game:
+    image: crusader-bench/game:latest
+    environment:
+      SCENARIO: defense-siege
+      BENCH_LOG_KEY: "a54a6154312b4e7f6683ea37f33a966c"

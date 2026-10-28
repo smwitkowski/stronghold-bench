@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+jobs/
+# game files and UCP3 never go in the repo
+games/
+ucp3/
+*.exe

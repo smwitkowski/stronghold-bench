@@ -1,0 +1,7 @@
+# The game runs in its own container; the agent reaches it only through port 8000.
+services:
+  game:
+    image: crusader-bench/game:latest
+    environment:
+      SCENARIO: econ-tax-floor
+      BENCH_LOG_KEY: "bc6a506639dd8b30450bbc6d4946952e"

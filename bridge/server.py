@@ -1,0 +1,182 @@
+"""bench-bridge: the only way into the game. Serves the SDK's REST API (/api/<cmd>),
+an MCP server (/mcp) with the same commands, and /health on one port.
+
+Every mutating command and every game event goes into an HMAC-chained log in
+DATA_DIR, which the verifier reads after the agent container is stopped.
+"""
+import functools
+import hashlib
+import hmac
+import json
+import os
+import random
+import threading
+from pathlib import Path
+
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+
+from sim import Game, GameError
+
+SCENARIO = os.environ["SCENARIO"]
+SCENARIO_DIR = Path(os.environ.get("SCENARIO_DIR", Path(__file__).parent / "scenarios"))
+DATA_DIR = Path(os.environ.get("DATA_DIR", "/var/lib/bench"))
+KEY = os.environ["BENCH_LOG_KEY"].encode()
+
+
+class Log:
+    def __init__(self, path):
+        self.f, self.prev, self.seq = open(path, "a"), "", 0
+
+    def write(self, kind, **data):
+        entry = {"seq": self.seq, "prev": self.prev, "kind": kind, **data}
+        entry["mac"] = self.prev = hmac.new(KEY, json.dumps(entry, sort_keys=True).encode(), hashlib.sha256).hexdigest()
+        self.f.write(json.dumps(entry, sort_keys=True) + "\n")
+        self.f.flush()
+        self.seq += 1
+
+
+raw = (SCENARIO_DIR / f"{SCENARIO}.json").read_bytes()
+seed = int(os.environ.get("SEED") or random.SystemRandom().randrange(2**31))
+game = Game(json.loads(raw), seed)
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+log = Log(DATA_DIR / "log.jsonl")
+log.write("start", scenario=SCENARIO, scenario_sha256=hashlib.sha256(raw).hexdigest(), seed=seed,
+          tick_budget=game.budget, gold=game.gold)
+lock = threading.Lock()
+mcp = MCPServer("crusader", instructions="Stronghold Crusader. Game time moves only when you call advance(ticks).")
+API = {}
+
+
+def command(mutates=True):
+    def deco(fn):
+        @functools.wraps(fn)
+        def wrapped(**kw):
+            with lock:
+                try:
+                    out = fn(**kw)
+                except GameError as e:
+                    if mutates:
+                        log.write("command", tick=game.tick, cmd=fn.__name__, args=kw, ok=False, error=str(e))
+                    raise ToolError(str(e)) from None  # MCP shows ToolError text to the model
+                if mutates:
+                    log.write("command", tick=game.tick, cmd=fn.__name__, args=kw, ok=True)
+                    for ev in game.events:
+                        log.write("event", **ev)
+                    game.events.clear()
+                    (DATA_DIR / "state.json").write_text(json.dumps(game.state()))
+                return out
+        API[fn.__name__] = wrapped
+        mcp.tool()(wrapped)
+        return wrapped
+    return deco
+
+
+@command(mutates=False)
+def state() -> dict:
+    """Full game state: gold, popularity, population, stock, buildings, units, tick."""
+    return game.state()
+
+
+@command(mutates=False)
+def ascii_map() -> str:
+    """Tile map, one character per tile, row 0 at the top. Legend in /bench/docs."""
+    return game.ascii_map()
+
+
+@command(mutates=False)
+def find_sites(building: str, limit: int = 5, near_x: int | None = None, near_y: int | None = None) -> list:
+    """Legal top-left positions for a building, closest to (near_x, near_y) or the keep."""
+    near = (near_x, near_y) if near_x is not None and near_y is not None else None
+    return game.find_sites(building, limit, near)
+
+
+@command(mutates=False)
+def events(since: int = 0) -> list:
+    """Game events (month_end, starvation, siege_arrived, ...) with seq >= since."""
+    out = []
+    with open(DATA_DIR / "log.jsonl") as f:
+        for line in f:
+            e = json.loads(line)
+            if e["kind"] == "event" and e["seq"] >= since:
+                out.append({k: v for k, v in e.items() if k not in ("prev", "mac", "kind")})
+    return out
+
+
+@command()
+def build(building: str, x: int, y: int) -> dict:
+    """Place a building with its top-left corner at (x, y)."""
+    return game.build(building, x, y)
+
+
+@command()
+def demolish(building_id: int) -> dict:
+    """Remove a building. No refund."""
+    return game.demolish(building_id)
+
+
+@command()
+def set_tax(level: int) -> dict:
+    """Tax level -3 (big bribe) .. 8 (cruel)."""
+    return game.set_tax(level)
+
+
+@command()
+def set_rations(level: str) -> dict:
+    """none, half, normal, extra, or double."""
+    return game.set_rations(level)
+
+
+@command()
+def trade(good: str, qty: int) -> dict:
+    """Buy (qty > 0) or sell (qty < 0) at the market. Needs a market building."""
+    return game.trade(good, qty)
+
+
+@command()
+def recruit(unit: str, count: int) -> list:
+    """Hire units for gold; they appear next to the keep. Returns their ids."""
+    return game.recruit(unit, count)
+
+
+@command()
+def move(unit_ids: list[int], x: int, y: int) -> dict:
+    """Send your units to tile (x, y)."""
+    return game.move(unit_ids, x, y)
+
+
+@command()
+def attack(unit_ids: list[int], target_id: int) -> dict:
+    """Order your units to attack an enemy unit."""
+    return game.attack(unit_ids, target_id)
+
+
+@command()
+def advance(ticks: int) -> dict:
+    """Run the game for this many ticks (1..3000). The only way time moves."""
+    return game.advance(ticks)
+
+
+@mcp.custom_route("/health", methods=["GET"])
+async def health(request: Request):
+    return JSONResponse({"ok": True, "scenario": SCENARIO})
+
+
+@mcp.custom_route("/api/{cmd}", methods=["POST"])
+async def api(request: Request):
+    fn = API.get(request.path_params["cmd"])
+    if fn is None:
+        return JSONResponse({"error": f"unknown command; one of {sorted(API)}"}, status_code=404)
+    try:
+        body = await request.json() if await request.body() else {}
+        return JSONResponse({"result": fn(**body)})
+    except ToolError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+    except TypeError as e:  # bad or missing arguments
+        return JSONResponse({"error": str(e)}, status_code=400)
+
+
+if __name__ == "__main__":
+    mcp.run("streamable-http", host="0.0.0.0", port=int(os.environ.get("PORT", 8000)), stateless_http=True)
