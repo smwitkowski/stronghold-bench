@@ -21,6 +21,8 @@
   python3 tools/real_smoke.py integrity          start-record pins match the files; VNC is off
   python3 tools/real_smoke.py determinism        5 runs of identical commands give identical months
   python3 tools/real_smoke.py calibrate POLICY N [--task T] [--jobs J]  N full runs of oracle|naive|nop (J at once) -> calibration.json
+  python3 tools/real_smoke.py drawrate           bench-bridge draws every Nth running frame (N = 1 and 10)
+  python3 tools/real_smoke.py shot [--out P]     screenshots of a paused match show the live game
   python3 tools/real_smoke.py run POLICY [--task T] [--out F]  one full run: ticks/s, raw score, month-record fingerprint
 
 Each prints one decisive line (PASS/FAIL-style) and exits non-zero on failure.
@@ -672,6 +674,45 @@ def cmd_calibrate(a):
     print(f"CALIBRATED {slot} {cal[slot]}")
 
 
+def drawn_frames():
+    pid = g.game_pid()
+    return g.i32(pid, int(__import__("re").findall(r"drawn frames at 0x([0-9A-F]+)", g._ucp_log(pid))[-1], 16))
+
+
+def cmd_drawrate(a):
+    """bench-bridge draws every Nth running in-match frame: ~1000 draws per 1000 ticks at N = 1, ~100 at N = 10."""
+    got = {}
+    for n in (1, 10):
+        os.environ["BENCH_DRAW_EVERY"] = str(n)
+        sdk = fresh_bridge()
+        before = drawn_frames()
+        sdk.advance(1000)
+        got[n] = drawn_frames() - before
+    ok = 980 <= got[1] <= 1020 and 95 <= got[10] <= 105
+    print(f"DRAWRATE {'PASS' if ok else 'FAIL'} drawn per 1000 ticks: N=1 {got[1]}, N=10 {got[10]}")
+    sys.exit(0 if ok else 1)
+
+
+def cmd_shot(a):
+    """Screenshots of a paused match (default draw cadence) show the live game: two shots a month apart differ
+    and neither is a flat colour. The second is kept at --out for viewing."""
+    sdk = fresh_bridge()
+    shots = []
+    for i in range(2):
+        sdk.advance(800)
+        subprocess.run(["docker", "exec", SIDE, "import", "-window", "root", f"/tmp/shot{i}.png"], check=True)
+        colours = int(in_side("identify", "-format", "%k", f"/tmp/shot{i}.png"))
+        shots.append((in_side("md5sum", f"/tmp/shot{i}.png").split()[0], colours))
+    subprocess.run(["docker", "cp", f"{SIDE}:/tmp/shot1.png", a.out], check=True)
+    ok = shots[0][0] != shots[1][0] and min(c for _, c in shots) > 100
+    print(f"SHOT {'PASS' if ok else 'FAIL'} differ {shots[0][0] != shots[1][0]} colours {[c for _, c in shots]} -> {a.out}")
+    sys.exit(0 if ok else 1)
+
+
+def in_side(*cmd):
+    return subprocess.run(["docker", "exec", SIDE, *cmd], capture_output=True, text=True, check=True).stdout
+
+
 def cmd_isolation(a):
     """The real task's agent image, run next to a live game, sees neither the log dir nor the game process."""
     fresh_bridge()
@@ -749,6 +790,9 @@ cb.add_argument("n", type=int, nargs="?", default=5)
 cb.add_argument("--seed", type=int)
 cb.add_argument("--task", default="econ-food-rate-real")
 cb.add_argument("--jobs", type=int, default=1, help="runs at once")
+sub.add_parser("drawrate")
+sh = sub.add_parser("shot")
+sh.add_argument("--out", default="/root/fast-ticks/shot.png")
 rn = sub.add_parser("run")
 rn.add_argument("policy", choices=["oracle", "naive", "nop"])
 rn.add_argument("--task", default="econ-food-rate-real")
@@ -763,5 +807,5 @@ au.add_argument("--gold", type=int, default=500)
 a = p.parse_args()
 {"start": cmd_start, "speed": cmd_speed, "sites": cmd_sites, "map": cmd_map, "sdk": cmd_sdk, "oracle": cmd_oracle, "author": cmd_author,
  "load": cmd_load, "coldstart": cmd_coldstart, "months": cmd_months, "complete": cmd_complete, "integrity": cmd_integrity,
- "determinism": cmd_determinism, "calibrate": cmd_calibrate, "run": cmd_run, "isolation": cmd_isolation, "purchase": cmd_purchase,
+ "determinism": cmd_determinism, "calibrate": cmd_calibrate, "run": cmd_run, "drawrate": cmd_drawrate, "shot": cmd_shot, "isolation": cmd_isolation, "purchase": cmd_purchase,
  "tax": cmd_tax, "eaten": cmd_eaten, "demolish": cmd_demolish, "author-crisis": cmd_author_crisis}.get(a.cmd, lambda a: fail(f"{a.cmd}: not built yet"))(a)

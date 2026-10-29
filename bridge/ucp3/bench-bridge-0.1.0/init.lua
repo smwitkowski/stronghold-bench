@@ -100,6 +100,39 @@ return {
     core.writeCode(cap, ccode)
     core.writeCode(TICKS_DUE_STORE, bytes(0xE9, le32(cap - (TICKS_DUE_STORE + 5))))
 
+    -- Draw only every Nth running in-match frame. The main loop draws the town and UI after the frame's tick
+    -- (0x57C3EE..0x57C6D7, entered when [0xF983FC] == 0, ebx = 0) in software, which costs most of a frame;
+    -- the bridge reads game memory, not pixels. Running in-match frames skip that block except every Nth
+    -- (draw_every, default 100; the bridge sets it from BENCH_DRAW_EVERY; 1 draws every frame as before).
+    -- Paused frames and menus always draw, so screenshots of a paused match show its current tick.
+    local DRAW = 0x0057C3EE  -- cmp [0x00F983FC], ebx (6 bytes)
+    local draw_every = core.allocate(4)
+    core.writeInteger(draw_every, 100)
+    local countdown = core.allocate(4)
+    core.writeInteger(countdown, 0)
+    local drawn = core.allocate(4)  -- running in-match frames drawn (smoke checks)
+    core.writeInteger(drawn, 0)
+    local wstub = core.allocateCode(64)
+    local wcode = bytes(
+      0x83, 0x3D, le32(PAUSED), 0x00,           -- cmp dword [PAUSED], 0
+      0x75, 35,                                 -- jne draw
+      0x83, 0x3D, le32(0x01FE7D1C), 0x0E,       -- cmp dword [menu view], 14 (in a match)
+      0x75, 26,                                 -- jne draw
+      0xFF, 0x0D, le32(countdown),              -- dec dword [countdown]
+      0x7F, 29,                                 -- jg skip
+      0x50,                                     -- push eax
+      0xA1, le32(draw_every),                   -- mov eax, [draw_every]
+      0xA3, le32(countdown),                    -- mov [countdown], eax
+      0x58,                                     -- pop eax
+      0xFF, 0x05, le32(drawn),                  -- inc dword [drawn]
+      0x39, 0x1D, le32(0x00F983FC))             -- draw: cmp [0xF983FC], ebx (the instruction we replaced)
+    wcode = bytes(wcode, 0xE9, le32((DRAW + 6) - (wstub + #wcode + 5)))
+    wcode = bytes(wcode, 0xE9, le32(0x0057C6D7 - (wstub + #wcode + 5)))  -- skip: past the draw block
+    core.writeCode(wstub, wcode)
+    core.writeCode(DRAW, bytes(0xE9, le32(wstub - (DRAW + 5)), 0x90))
+    log(INFO, string.format("[bench-bridge]: drawn frames at 0x%X", drawn))
+    log(INFO, string.format("[bench-bridge]: draw every at 0x%X", draw_every))
+
     -- Command mailbox: {commandType, p0..p5}. Every frame (paused or not) the code at FRAME_HOOK runs;
     -- if commandType is set we copy p0..p5 into the game's command parameter slots and call the game's
     -- own GameSynchronyState::queueCommand(commandType), exactly as its UI does, then clear the mailbox.

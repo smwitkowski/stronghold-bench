@@ -238,6 +238,9 @@ def load_save(name, speed=1000, timeout=180, seed=None):
         raise RealGameError(f"selected row is not {name!r}")
     if seed:
         write_i32(pid, seed_slot_address(pid), seed)
+    if os.environ.get("BENCH_DRAW_EVERY"):  # draw every Nth running frame (bench-bridge; 1 = every frame)
+        write_i32(pid, int(re.findall(r"draw every at 0x([0-9A-F]+)", _ucp_log(pid))[-1], 16),
+                  max(1, int(os.environ["BENCH_DRAW_EVERY"])))
     _click_until(pid, (306, 503), lambda: i32(pid, MODAL) != MODAL_LOAD, "Load to start")
     wait_for(lambda: i32(pid, MENU) == MENU_IN_GAME and i32(pid, TICK) > 0 and i32(pid, PAUSED) == 1, timeout,
              "loaded match to pause before its first tick")
