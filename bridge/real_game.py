@@ -11,6 +11,8 @@ Addresses below were checked live against the screen on 2026-10-28; see .ultrago
   python3 real_game.py advance N     # run exactly N ticks
 """
 import array
+import heapq
+import itertools
 import json
 import os
 import re
@@ -316,33 +318,31 @@ class Terrain:
     def find_sites(self, building, limit=5, near=(235, 230)):
         size = BUILDINGS[building][1]
         need_grass = building in FARMS
-        # 2D prefix sums of "tile is unusable" so each anchor is checked in O(1)
-        bad = [[1] * (MAP_SIDE + 1) for _ in range(MAP_SIDE + 1)]
+        logic, logic2, bld, unit = self.logic, self.logic2, self.building, self.unit
+        # 2D prefix sums of "tile is unusable" so each anchor is checked in O(1); rows built with C-level list ops
+        pre = [[0] * (MAP_SIDE + 1)]
         for y in range(MAP_SIDE):
-            row = bad[y + 1]
-            for x in range(MAP_SIDE):
-                i = self.tile(x, y)
-                ok = i is not None and self.free(i) and (not need_grass or self.logic2[i] & FARMABLE)
-                row[x + 1] = 0 if ok else 1
-        pre = [[0] * (MAP_SIDE + 1) for _ in range(MAP_SIDE + 1)]
-        for y in range(1, MAP_SIDE + 1):
-            acc, prev, cur = 0, pre[y - 1], pre[y]
-            for x in range(1, MAP_SIDE + 1):
-                acc += bad[y][x]
-                cur[x] = prev[x] + acc
+            start, lo, hi = self.row_start[y], self.row_lo[y], self.row_hi[y]
+            bad = [1] * MAP_SIDE
+            for i in range(max(lo, start), min(hi, start + MAP_SIDE)):
+                lg = logic[i]
+                if (lg & L_LAND and not lg & L_BLOCKED and bld[i] == 0 and unit[i] == 0
+                        and (not need_grass or logic2[i] & FARMABLE)):
+                    bad[i - start] = 0
+            pre.append([a + b for a, b in zip(pre[-1], itertools.accumulate(bad, initial=0))])
         cx, cy = near
         spots = []
         for y in range(MAP_SIDE - size + 1):
-            for x in range(MAP_SIDE - size + 1):
-                if pre[y + size][x + size] - pre[y][x + size] - pre[y + size][x] + pre[y][x] == 0:
-                    spots.append(((x - cx) ** 2 + (y - cy) ** 2, x, y))
-        spots.sort()
+            top, bot = pre[y], pre[y + size]
+            dy2 = (y - cy) ** 2
+            spots += [((x - cx) ** 2 + dy2, x, y) for x, (a, b, c, d) in
+                      enumerate(zip(bot[size:], top[size:], bot, top)) if a - b - c + d == 0]
+        heapq.heapify(spots)  # same order as sorting them, popped only as far as needed
         out = []
-        for _, x, y in spots:  # flatness is rare to fail; check it only on candidates
+        while spots and len(out) < limit:  # flatness is rare to fail; check it only on candidates
+            _, x, y = heapq.heappop(spots)
             if self.site_error(building, x, y) is None:
                 out.append({"x": x, "y": y})
-                if len(out) == limit:
-                    break
         return out
 
 
