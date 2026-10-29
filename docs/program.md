@@ -287,6 +287,23 @@ G5 result (2026-10-29, .ultragoal/goals/archive/siege-defense-real.md):
   attack-building orders (36 with instruction 9) and enemy-tribe ownership checks; the bridge refuses orders for units
   that are not the agent's own, which covers the executor's missing owner check.
 
+### Film mode `film-mode` — user-approved 2026-10-29, after G5 and before G6 (quick, ~15 turns)
+Why: the status page should show real game video. Captured frames from scored runs are useless for video: since
+G3b the game draws only every ~1000th frame and not while paused, and the camera stays on the keep while fights
+happen elsewhere. A manager test with full drawing and `docker exec import` every 0.5 s gave only ~1 frame per 4-5 s.
+1. Opt-in only: a film run is a separate tool (e.g. `tools/film.py --task T --policy P --out F.mp4`) that sets
+   BENCH_DRAW_EVERY=1 and records. Scored runs, the bridge's default behaviour and every task file stay unchanged.
+2. Smooth recording inside the game container: record the X display at ~10 fps (ffmpeg x11grab, or another
+   in-container recorder; add it to images/crusader-base if needed and rebuild with scripts/build-real-image.sh).
+3. Camera on the action: find the game's view position in memory (OpenSHC, /root/sc.asm) and, in film runs only,
+   move it every few hundred ticks to where the action is (e.g. the centroid of enemy units, else own soldiers,
+   else the keep). Prove a camera move does not change game results: a filmed run's month records and score
+   must equal the same policy's unfilmed run (`real_smoke.py run` fingerprint).
+4. Deliver: filmed runs of the siege task for the expert, naive and do-nothing bots under logs/film/ (each
+   < 15 MB, H.264, faststart), plus a contact sheet you looked at that shows the attack arriving and the fight.
+5. Guard: `scripts/reproduce.sh` still matches every task's records. Commit on main, and never `git reset` or
+   rewrite main (another session commits there too). No paid spend, no droplet resize, never touch /root/saves/user.
+
 ### G6 `skirmish-ai-real` — play against a CPU lord, added by the user 2026-10-29 (deep, 60+ turns)
 Builds on G5's recruit, move, attack and unit observations.
 1. Defenses: walls, towers, gates (and stairs so troops can man walls), with legal placement read from
