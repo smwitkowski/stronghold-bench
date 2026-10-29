@@ -287,6 +287,23 @@ G5 result (2026-10-29, .ultragoal/goals/archive/siege-defense-real.md):
   attack-building orders (36 with instruction 9) and enemy-tribe ownership checks; the bridge refuses orders for units
   that are not the agent's own, which covers the executor's missing owner check.
 
+### G6 `skirmish-ai-real` — play against a CPU lord, added by the user 2026-10-29 (deep, 60+ turns)
+Builds on G5's recruit, move, attack and unit observations.
+1. Defenses: walls, towers, gates (and stairs so troops can man walls), with legal placement read from
+   the game like other buildings; the bridge refuses what the game would refuse.
+2. Military economy: iron mine, armory, weapon workshops (fletcher, poleturner, blacksmith), barracks,
+   mercenary post; recruit from barracks stock, as the game does.
+3. A real CPU lord: one AI opponent (e.g. the Rat) on a skirmish map. Prove live that the AI's play is
+   deterministic from the seed (5/5 identical runs with the same agent commands); if it is not, find
+   what the AI reads that varies, fix it in bench-bridge, or stop and report.
+4. Observations: enemy units and buildings the player can see, the enemy lord's state, and a game
+   event when a lord dies or the match ends.
+5. Start state: author a skirmish save (us vs one AI lord) with the game's SAVE command. The user's 7
+   skirmish saves may be used as the starting map only if G6 asks the manager first.
+6. Task `skirmish-ai-real`: choose the score (win and how fast, or survival time and enemy losses) from
+   game memory over a fixed horizon; run-out with no commands after the agent stops; calibrate oracle,
+   naive and nop as in G1; Harbor oracle 1.0, nop 0.0; red-team probe; isolation.
+
 ## Why these cuts
 
 - G1 holds the risky unknowns (authoring and loading saves, completeness, determinism); its findings
