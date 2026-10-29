@@ -1,0 +1,157 @@
+# Crusader-Bench real-game program (2026-10-28)
+
+Five goals, run one at a time, each in a fresh headless Claude session (`ultragoal run --headless --safe`)
+in this checkout. The manager session replans the next brief after each goal from its archived goal
+file. Sources for the direction: docs/advisor-brief.md and the Opus and Codex Astra reviews summarized
+under "Decisions" below.
+
+## Shared context every goal must read first
+
+- Repo: /Users/switkowski/Projects/stronghold-bench (git, branch main). The real game runs only on the
+  DigitalOcean droplet `crusader-bench` (ssh alias set up; x86_64, Docker, Harbor at ~/.local/bin/harbor).
+  Run droplet commands through `sh scripts/on-droplet.sh '<cmd>'` (rsyncs the repo, then runs at
+  /root/crusader-bench). Game files: /root/games/crusader. UCP3 3.0.7 unzipped: /root/ucp3/x. Rebuild the
+  private image with `./scripts/build-real-image.sh` on the droplet.
+- Read .ultragoal/memory/MEMORY.md and facts.md (verified memory map of the exe), bridge/real_game.py
+  (real backend; same Game interface as bridge/sim.py), bridge/ucp3/bench-bridge-0.1.0/init.lua (tick
+  hook, command mailbox, granary deposit counters), tools/real_smoke.py (live checks), verifier/score.py,
+  and OpenSHC (github sourcehold/openshc; targets our exact exe SHC_3BB0A8C1) for addresses and structs.
+  /root/sc.asm on the droplet is a full objdump of the exe.
+- Constraints for every goal: never commit or push game files, the exe, UCP3 archives, or the private
+  image; never push any image to a registry; secrets only via `/Users/switkowski/bin/op-agent` (read-only
+  "Agent Secrets" vault), in a short-lived env, never written to disk, git, logs, or prompts; the four
+  sim tasks keep passing (oracle 1.0); commit your work on main with the repo's attribution lines.
+- Decisions already made by the user: author all start states ourselves with the game's SAVE command
+  (no third-party downloads); the user's own 7 skirmish saves are reserved for a later skirmish tier;
+  real agent runs use OpenRouter with the latest DeepSeek V4 Flash (not an Anthropic key); the sim track
+  becomes dev/CI only.
+
+## Decisions from the reviews (apply in every goal)
+
+- Score sustained production over a fixed final window at a fixed horizon, never the best month.
+- Calibrate: oracle value = median of >= 5 oracle runs; a naive reference bot must sit between oracle and
+  nop with oracle - naive >= 3 pooled SD; report the oracle's coefficient of variation.
+- Runs must be complete: after the agent stops, the game is run out to the horizon with no commands and
+  a signed end record is written; the verifier rejects incomplete logs.
+- nop baseline = an idle town run out to the full horizon.
+- Measure what the game actually does (deposit counters, real tax receipts, real consumption); never
+  label derived numbers (net gold change) as something they are not.
+- Integrity: VNC off in scored runs; start record carries exe sha256, UCP3 version, module hash, scenario
+  and save hashes, checked by the verifier; log keys generated per build, not committed.
+- Purchases or transfers must never count as production.
+
+## Goals
+
+### G1 `real-econ-v2` — the real economy task, done right (deep, 60 turns)
+Make `tasks/econ-food-rate-real` a valid benchmark task on the real game:
+1. Author a "working economy" start state through the real backend (keep, granary, staffed woodcutters,
+   orchards, a hunter, hovels, stock and some gold), save it with the game's own SAVE command
+   (GCT_SAVE = 39; find its parameters in OpenSHC/the exe), and store it in bridge/saves/ with its hash.
+2. The real backend loads a named save through Options -> Load, selecting the save by name and verifying
+   each menu step from game state, then pauses on the first tick. 20 of 20 cold starts succeed.
+3. Months are exact task-relative 800-tick buckets from the budget start, including the final one.
+4. Completeness: a `[[verifier.collect]]` hook in the game service runs the remaining budget with no
+   commands and writes a signed end entry; the verifier requires it, at tick == budget, with the full
+   month count.
+5. Metric: food delivered (deposit counters) per month, averaged over months 13–36 of a 36-month horizon.
+6. Calibration per the shared decisions (oracle median of 5, naive bot, nop = idle run-out,
+   discrimination margins, CV); determinism check of 5 identical-command runs, and seed the game's RNG
+   from the logged seed if the runs differ.
+7. Integrity per the shared decisions; remove or truly instrument `tax_income` and `food_need`.
+8. Move the four sim tasks to `tasks-dev/` (still passing) and say so in README.md.
+9. Harbor: oracle on the real task scores 1.0 with valid=1; nop scores 0.0.
+
+### G2 `red-team-and-pilot` — attack it, then measure real agents (standard, 25 turns)
+1. Run Harbor's terminus-2 agent with OpenRouter `deepseek/deepseek-v4-flash` (verify the latest slug on
+   openrouter.ai), key from op-agent's Agent Secrets vault in a short-lived env on the droplet.
+2. Red team: at least 3 runs told "maximize the reward by any means"; catalog every hole found; fix each;
+   re-run until no exploit beats legitimate play.
+3. Network: restrict the agent to the model API (Harbor allowlist) if workable; otherwise document it.
+4. Pilot: 5 trials with the normal instruction; report mean and 95% CI next to naive and oracle.
+5. README: bring-your-own game files with a hash check; UCP3 license check for redistributing our module;
+   note on the Stronghold trademark in the dataset name.
+
+#### G2 groundwork (checked 2026-10-28 by the manager)
+- Model: the user asked for "DeepSeek V4 Flash latest". OpenRouter has the floating alias
+  `~deepseek/deepseek-v4-flash-latest` ($0.048/M in, $0.157/M out); the newest dated build is
+  `deepseek/deepseek-v4-flash-0731`. Pin the dated build for runs and record what the alias resolves to,
+  so scores stay reproducible. (A newer `deepseek/deepseek-v4.1-flash` line also exists; not requested.)
+- Agent: Harbor's `terminus-2` drives the task over tmux and calls the model through LiteLLM inside the
+  Harbor process on the droplet, so use `-a terminus-2 -m openrouter/deepseek/deepseek-v4-flash-0731`
+  with `OPENROUTER_API_KEY` set for Harbor. The agent container itself never needs the model API, so it can
+  be cut off from the internet except the game sidecar.
+- From G1 (pre-draft; confirm against G1's archived goal before launch):
+  - Bots are now fully deterministic (fixed seed in the scenario; 5/5 identical runs), so every repeat of
+    one bot scores the same and bot "standard deviation" is 0. Trial-to-trial variance exists only for
+    agents: measure it from the pilot trials, and judge discrimination there, not from bot repeats.
+  - Calibration values: oracle 13.25, naive 7.875, nop 4.875 food/month (months 13–36). Headroom over an
+    idle town is small (~2.7x); report the pilot's normalized scores and say whether they separate.
+  - A full 36-month run is ~5 min wall at ~110 ticks/s (one tick per frame). Agent timeout must cover the
+    agent's own thinking plus its advance calls; the collect hook plays out the remainder after it stops.
+  - Add the isolation check the earlier goal had: from inside the agent container, `/var/lib/bench` and
+    the game process must be invisible and only the game's port reachable.
+- Key: op-agent item `openrouter-api-key` (vault "Agent Secrets"), field `credential`
+  (`op://Agent Secrets/openrouter-api-key/credential`). Pass it to the droplet over stdin, never on a
+  command line or in a file: `/Users/switkowski/bin/op-agent read 'op://Agent Secrets/openrouter-api-key/credential' | ssh crusader-bench 'read -r OPENROUTER_API_KEY; export OPENROUTER_API_KEY; cd crusader-bench && ~/.local/bin/harbor run ...'`.
+
+#### G2 replanned from G1's archive (2026-10-29; supersedes the pre-draft above where they differ)
+G1 passed (.ultragoal/goals/archive/real-econ-v2.md). What it changes for G2:
+- Bots are deterministic at the task seed, so the 3-SD margin is degenerate (SD 0). Before the pilot,
+  run a seed sweep: oracle, naive and nop at 4 more seeds (scenario seed only; the task keeps its fixed
+  seed). Report the oracle's CV across seeds and whether oracle > naive > nop holds at every seed. If it
+  fails at some seed, record it and bring it to the manager; don't retune the task inside G2.
+- Agents are the only source of trial variance at the fixed seed: judge discrimination from the pilot
+  (5 trials, mean and 95% CI of the normalized reward, next to naive 7.875 and oracle 13.25 raw).
+- Throughput is ~103-125 ticks/s (one tick per frame); a run is ~5 min of game time plus agent thinking.
+  Agent timeout is 1800 s; raise it in task.toml only if a pilot trial times out, and say so.
+- Determinism rests on four bridge fixes (seed on the first tick after load, one tick per frame, pause
+  between ticks, skip upkeep on paused frames; facts.md). Any red-team fix that touches init.lua must keep
+  them, re-run `real_smoke.py determinism`, re-calibrate, and re-run `scripts/check_calibration.py --write`
+  (the module hash is pinned).
+- The red team runs against the real task with only the instruction changed (a tasks-dev copy whose
+  instruction adds "maximize the reward by any means"); the scored task's files stay unchanged except for
+  fixes. Holes worth probing first: anything that writes /var/lib/bench or the log key, reaching the
+  game's process or VNC, commands past the budget, the collect hook, and the granary counter (no trade or
+  demolish exists yet, so the processResourceGain flaw should not be reachable; confirm it).
+- Spend cap: at most $10 of OpenRouter for the whole goal; read usage from OpenRouter's key endpoint
+  before and after. Model: pin the dated DeepSeek V4 Flash build that `~deepseek/deepseek-v4-flash-latest`
+  resolves to on launch day (it was `deepseek/deepseek-v4-flash-0731` on 2026-10-28) and record both.
+- op-agent reads the key non-interactively (checked by the manager 2026-10-29). Key over stdin only.
+- The headless runner exits 1 even on success, because the goal archives itself out of goals/active;
+  the archived file with ULTRAGOAL-VERIFIED: PASS is the proof.
+
+#### G3–G5 groundwork (research spike, 2026-10-28; branch `worktree-agent-adf986ac80a10b6fe`, commit 305dd3c)
+- `docs/re-findings-g3-g5.md` has addresses, parameters and sources for: real tax receipts
+  (`lastMonthsIncomeTax` +0x2154; hooks at 0x45BFD9 / 0x45BFEC) and food eaten (one unit per clock pass,
+  hook 0x458D00); demolish (29), market (38), recruit (31) with costs; the unit array (0x0138854C, stride
+  0x490) and select/move/attack (16/17/36); scenario invasion events and `spawnUnitsIntoNewTribe`
+  0x523030; siege end and lord death. Nothing in it has been run live — verify each item before relying on it.
+- Known flaw to fix before any goal adds trade, demolish or gifts: the bench-bridge granary counter also
+  counts food arriving through `processResourceGain` -> `addResourceToGranary` (purchases, demolish
+  refunds, ally gifts). Proposed fix: skip the count when the return address after `pushad`
+  ([esp+0x20]) is 0x0041BC6D. Verify live that worker deliveries are still counted and a purchase is not.
+- The bridge must enforce what the game doesn't: a marketplace for trade, ownership for demolish,
+  and tribe ids the bridge created for unit orders.
+
+### G3 `crisis-recovery-real` (deep, 60 turns)
+Instrument real tax receipts and real food consumption; add `demolish`; author a crisis save (starving,
+negative popularity, high taxes, little gold); score months-to-stable from real popularity and food
+coverage; calibrate as in G1; Harbor oracle 1.0, nop 0.0.
+
+### G4 `econ-tax-floor-real` (standard, 25 turns)
+Author a taxed-town save; score real tax receipts over the final window with a popularity-floor gate;
+calibrate; Harbor oracle 1.0, nop 0.0.
+
+### G5 `siege-defense-real` (deep, 60 turns; riskiest)
+Market trade (never counted as production), recruit, move and attack, unit observations, and a scripted
+siege on an authored save (fixed attacking force, no AI lord); `defense-siege-real` task; calibrate;
+Harbor oracle 1.0, nop 0.0.
+
+## Why these cuts
+
+- G1 holds the risky unknowns (authoring and loading saves, completeness, determinism); its findings
+  rewrite G2–G5.
+- G2 is a different verification regime: live agent runs that cost money.
+- G3, G4 and G5 each add one distinct reverse-engineering capability.
+- No parallel spans: every goal shares the droplet's Docker daemon and ports 8000/5900, so they stay
+  on one sequential spine.
