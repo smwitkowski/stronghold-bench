@@ -10,3 +10,5 @@ games/
 .ultragoal/goals/active/*/.rubric-hash
 .ultragoal/memory/.sessions
 log.key
+.claude/settings.local.json
+.claude/worktrees/
