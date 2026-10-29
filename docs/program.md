@@ -133,6 +133,29 @@ G1 passed (.ultragoal/goals/archive/real-econ-v2.md). What it changes for G2:
 - The bridge must enforce what the game doesn't: a marketplace for trade, ownership for demolish,
   and tribe ids the bridge created for unit orders.
 
+#### G3 replanned from G2's archive (2026-10-29)
+G2 passed (.ultragoal/goals/archive/red-team-and-pilot.md, docs/g2-report.md). Manager decisions on
+its open questions:
+- Reward above the oracle: stop clipping at 1.0 in verifier/score.py (keep the floor at 0). The oracle
+  stays the 1.0 reference; a reward above 1 means the agent beat it. Say so in README and the task docs,
+  and add a score test. Do this first, for every real task including econ-food-rate-real. A stronger
+  oracle can come later; it isn't needed to rank agents.
+- The keep/granary crowding trap stays: placing buildings that block your own granary is a real
+  economic mistake, and the naive bot shows it is not a bridge artifact. Don't change find_sites.
+- All-or-nothing pilot scores: leave the trial count for the final report (>= 20 trials per agent);
+  G3-G5 only need the 5-trial-free checks below.
+Carry-overs every new task must keep: agent timeout 3600 s, keepalive on slow commands, the agent
+egress allowlist with explicit networking on the game service, the red-team probe
+(tools/ under G2) run once against the new task, and isolation.
+G3 specifics:
+- Fix the granary counter before adding demolish (refunds go through processResourceGain): skip the
+  count when the return address after pushad ([esp+0x20]) is 0x0041BC6D, and prove live that worker
+  deliveries still count and a refund does not.
+- G3 changes init.lua, which breaks the module pin and may move numbers: re-run
+  `real_smoke.py determinism`, re-calibrate econ-food-rate-real, re-run
+  `scripts/check_calibration.py --write`, and confirm its Harbor oracle 1.0 / nop 0.0 again.
+- Verify every docs/re-findings-g3-g5.md item live before relying on it.
+
 ### G3 `crisis-recovery-real` (deep, 60 turns)
 Instrument real tax receipts and real food consumption; add `demolish`; author a crisis save (starving,
 negative popularity, high taxes, little gold); score months-to-stable from real popularity and food
