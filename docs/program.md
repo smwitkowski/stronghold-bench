@@ -345,6 +345,12 @@ Every real task, including the skirmish, scores in the game's own units. G6 appl
   oracle > naive > nop; Harbor checks change from "oracle 1.0 / nop 0.0" to "each fixture gets its expected raw value".
 - No cross-task scalar: report each task separately (Harbor's default average mixes units and treats missing as 0).
 - The manager's final-pass rubric item changes accordingly (expected raw values per fixture).
+- Skirmish metric: first evaluate the game's own end-of-skirmish score (UI strings "Score", "Previous Best Score",
+  "Extreme Score"; computed by ComputeSkMasterScore 0x004D5780, which reads per-player stats at 0x01A27060 (gold
+  earned, which market sales also feed), 0x01A27360 (x100), 0x01A2733C, a per-player byte at 0x01A272E9, and
+  time counters at 0x01A27438..0x01A27444, then x200 / divisor). Verify the formula live, red-team what it rewards
+  (market gold, speed), and compute the same formula at the horizon when the match has not ended. Use it if it holds
+  up; otherwise design your own raw metric and say why.
 
 ### G6 `skirmish-ai-real` — play against a CPU lord, added by the user 2026-10-29 (deep, 60+ turns)
 Builds on G5's recruit, move, attack and unit observations.
