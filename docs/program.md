@@ -188,6 +188,23 @@ match the N = 1 runs too. The manager stopped the timelapse capture so it can't 
 else should run on the droplet during measurements. Avoid saving from a loaded match (G3 saw the game
 freeze after such a save); G3b needs no new saves.
 
+G3b result (2026-10-29, .ultragoal/goals/archive/fast-ticks.md):
+- ticks/s over a full 36-month econ-food-rate-real oracle run: before 102.0 / 103.5 (median 102.75), after
+  ~950-1000 solo (final build 959.3 / 993.7 / 951.5 / 1005.4 / 952.2), about 9.3x. Pure ticking (nop) runs at
+  ~1600-1900 ticks/s; the oracle's own bridge calls (find_sites, build, state) are now about half its time.
+- Run time per 36-month oracle run: before 309-314 s wall (280 s of game time), after 60-64 s wall, of which
+  ~30 s is game time and ~30 s is container start and save load. A crisis run (18 months) takes ~50 s.
+- Parallel count: 2 games share the 4-vCPU droplet at 94-95% of solo speed each; 3 at 80-82%, 4 at 63-66%
+  (total throughput 1.0x / 1.9x / 2.4x / 2.5x of one game). `calibrate --jobs 2`, `harbor run -n 2`.
+- How: bench-bridge draws only every 1000th running in-match frame (BENCH_DRAW_EVERY; 1 = every frame), a paused
+  match draws 3 frames and then sleeps 1 ms a frame instead of redrawing, the bridge polls the pause flag every
+  1 ms, and find_sites works on whole rows (same sites as before). Game results are byte-identical: all six
+  task x policy month records (incl. tax_receipts and food_eaten) match the pre-change runs, determinism 5/5,
+  both tasks re-calibrated to the same values, Harbor oracle 1.0 (2 concurrent trials) / nop 0.0 on each.
+- For G4: smoke and calibration tools no longer use fixed container names or host ports (BENCH_SIDE, ephemeral
+  port); `real_smoke.py run POLICY --task T --out F` is the one-run measure; `scripts/reproduce.sh DIR`
+  re-checks all six month records against the pre-change reference in /root/fast-ticks/base on the droplet.
+
 ### G4 `econ-tax-floor-real` (standard, 25 turns)
 Author a taxed-town save; score real tax receipts over the final window with a popularity-floor gate;
 calibrate; Harbor oracle 1.0, nop 0.0.
