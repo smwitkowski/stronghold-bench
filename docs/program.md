@@ -181,6 +181,13 @@ timelapses.
    Harbor oracle 1.0 / nop 0.0 on each. No droplet resize (user decision); no paid agent runs.
 6. Report the before/after ticks/s, run time and parallel count in docs/program.md for G4.
 
+Replanned from G3's archive (2026-10-29): there are now two real tasks. The guard covers both:
+econ-food-rate-real (oracle 13.25 / naive 7.875 / nop 4.875) and crisis-recovery-real (oracle 9.0 /
+naive 3.0 / nop 0.0) must reproduce exactly, and the month records' tax_receipts and food_eaten must
+match the N = 1 runs too. The manager stopped the timelapse capture so it can't skew ticks/s; nothing
+else should run on the droplet during measurements. Avoid saving from a loaded match (G3 saw the game
+freeze after such a save); G3b needs no new saves.
+
 ### G4 `econ-tax-floor-real` (standard, 25 turns)
 Author a taxed-town save; score real tax receipts over the final window with a popularity-floor gate;
 calibrate; Harbor oracle 1.0, nop 0.0.
