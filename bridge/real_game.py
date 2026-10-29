@@ -126,7 +126,7 @@ def mailbox_address(pid):
     return int(re.findall(r"command mailbox at 0x([0-9A-F]+)", _ucp_log(pid))[-1], 16)
 
 
-def wait_for(pred, timeout, what):
+def wait_for(pred, timeout, what, every=0.05):
     deadline = time.time() + timeout
     while time.time() < deadline:
         try:
@@ -134,7 +134,7 @@ def wait_for(pred, timeout, what):
                 return
         except (RealGameError, OSError, IndexError, ValueError):
             pass  # game still starting
-        time.sleep(0.05)
+        time.sleep(every)
     raise RealGameError(f"timed out waiting for {what}")
 
 
@@ -447,7 +447,7 @@ def advance(ticks, pid=None, timeout=600):
     start = i32(pid, TICK)
     write_i32(pid, target_address(pid), start + ticks)
     write_i32(pid, PAUSED, 0)
-    wait_for(lambda: i32(pid, PAUSED) == 1, timeout, f"tick {start + ticks}")
+    wait_for(lambda: i32(pid, PAUSED) == 1, timeout, f"tick {start + ticks}", every=0.001)  # ~1 ms of ticks
     return i32(pid, TICK)
 
 
