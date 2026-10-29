@@ -169,7 +169,7 @@ def start_match(speed=1000, timeout=180):
                 continue
         if nxt is not None and i32(pid, MENU) != nxt:
             raise RealGameError(f"expected menu {nxt} after {screen}, got {i32(pid, MENU)}")
-    wait_for(lambda: i32(pid, TICK) > 0 and i32(pid, PAUSED) == 1, timeout, "match to start and pause on its first tick")
+    wait_for(lambda: i32(pid, MENU) == MENU_IN_GAME and i32(pid, PAUSED) == 1, timeout, "match to start, paused")
     write_i32(pid, SPEED, speed)
     return pid
 
@@ -214,8 +214,9 @@ def seed_slot_address(pid):
 
 def load_save(name, speed=1000, timeout=180, seed=None):
     """From a freshly started game, load the save called `name` through the game's own menus, checking
-    every step against game state, and stop paused on the first tick after loading. With a seed (> 0),
-    bench-bridge re-seeds the game's RNG on that first tick, so identical commands give identical games."""
+    every step against game state, and stop paused before the first tick after loading (at the saved
+    tick). With a seed (> 0), bench-bridge re-seeds the game's RNG at the start of that first tick, so
+    identical commands give identical games."""
     wait_for(lambda: mailbox_address(game_pid()) and i32(game_pid(), MENU) == MENU_ENTER_NAME, timeout, "title screen")
     pid = game_pid()
     _click_until(pid, (509, 357), lambda: i32(pid, MENU) == MENU_MAIN, "main menu")
@@ -237,9 +238,7 @@ def load_save(name, speed=1000, timeout=180, seed=None):
         write_i32(pid, seed_slot_address(pid), seed)
     _click_until(pid, (306, 503), lambda: i32(pid, MODAL) != MODAL_LOAD, "Load to start")
     wait_for(lambda: i32(pid, MENU) == MENU_IN_GAME and i32(pid, TICK) > 0 and i32(pid, PAUSED) == 1, timeout,
-             "loaded match to pause on its first tick")
-    if seed and i32(pid, seed_slot_address(pid)) != 0:
-        raise RealGameError("the RNG seed was not applied on the first tick")
+             "loaded match to pause before its first tick")
     write_i32(pid, SPEED, speed)
     return pid
 
@@ -569,9 +568,14 @@ class Game:
     def _run(self, ticks):
         """Advance exactly `ticks`, stopping on every month boundary to close that month."""
         end = self.tick + ticks
+        first = self.tick == 0
         while self.tick < end:
             boundary = TICKS_PER_MONTH * (self._months_done + 1)
             advance(min(end, boundary) - self.tick, self.pid)
+            if first:
+                first = False
+                if i32(self.pid, seed_slot_address(self.pid)) != 0:
+                    raise RealGameError("the RNG seed was not applied on the first tick")
             if self.tick == boundary:
                 self._close_month()
 

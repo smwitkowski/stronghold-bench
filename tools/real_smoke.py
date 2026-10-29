@@ -77,7 +77,7 @@ def cmd_start(a):
     t0 = time.time()
     pid = fresh_match()
     s = g.read_state(pid)
-    if not (s["paused"] and 1 <= s["tick"] <= 10):
+    if not (s["paused"] and 0 <= s["tick"] <= 10):
         fail(f"START FAIL state {s}")
     print(f"START PASS tick {s['tick']} paused in {time.time() - t0:.0f}s")
 
@@ -327,7 +327,7 @@ def cmd_coldstart(a):
         try:
             pid = g.load_save(SAVE)
             st = g.read_state(pid)
-            good = st["paused"] and st["tick"] == 15183 and st["population"] == 34
+            good = st["paused"] and st["tick"] == 15182 and st["population"] == 34
         except g.RealGameError as e:
             good, st = False, str(e)
         ok += good
@@ -417,11 +417,10 @@ def cmd_determinism(a):
         print(f"run {i + 1}: total food {sum(m['food_produced'] for m in runs[-1])} "
               f"pop {runs[-1][-1]['population']} same as run 1: {runs[-1] == runs[0]}", flush=True)
     same = sum(r == runs[0] for r in runs)
-    if same != a.n:
-        for k, (x, y) in enumerate(zip(runs[0], runs[-1])):
-            if x != y:
-                print(f"first difference at month {k + 1}: {x} vs {y}")
-                break
+    for i, r in enumerate(runs):
+        k = next((k for k, (x, y) in enumerate(zip(runs[0], r)) if x != y), None)
+        if k is not None:
+            print(f"run {i + 1} first differs at month {k + 1}: {runs[0][k]} vs {r[k]}")
     print(f"DETERMINISM {'PASS' if same == a.n else 'FAIL'} {same}/{a.n}")
     sys.exit(0 if same == a.n else 1)
 

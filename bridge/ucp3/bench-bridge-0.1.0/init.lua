@@ -59,15 +59,29 @@ return {
     code = bytes(code,
       0x61,                                     -- popad
       0xC7, 0x05, le32(seed_slot), le32(0),     -- mov dword [seed_slot], 0
-      0xA1, le32(TICK),                         -- mov eax, [TICK]
-      0x3B, 0x05, le32(target),                 -- cmp eax, [target]
-      0x7C, 0x0A,                               -- jl  +10 (skip the next instruction)
-      0xC7, 0x05, le32(PAUSED), le32(1),        -- mov dword [PAUSED], 1
       0x58)                                     -- pop eax
     local jmp_back = #code + 5
     code = bytes(code, 0xE9, le32(RESUME - (stub + jmp_back)))  -- jmp RESUME
     core.writeCode(stub, code)
     core.writeCode(HOOK, bytes(0xE9, le32(stub - (HOOK + 5)), 0x90, 0x90))  -- jmp stub; nop; nop
+
+    -- Pause point. The pause must not be set inside a tick: the game skips the second half of a tick's
+    -- simulation (updateBuildings, updateTrees, units... from 0x45CF56) when it finds the pause flag set
+    -- at 0x45CF01, so a pause set at the tick increment cut every advance's last tick short. Instead, at
+    -- the start of the next tick decision (0x45CE24: cmp dword [PAUSED], 0) we pause once tick >= target.
+    local DECIDE = 0x0045CE24  -- cmp dword [0x01FEA054], 0 (7 bytes)
+    local pstub = core.allocateCode(48)
+    local pcode = bytes(
+      0x50,                                     -- push eax
+      0xA1, le32(TICK),                         -- mov eax, [TICK]
+      0x3B, 0x05, le32(target),                 -- cmp eax, [target]
+      0x7C, 0x0A,                               -- jl +10
+      0xC7, 0x05, le32(PAUSED), le32(1),        -- mov dword [PAUSED], 1
+      0x58,                                     -- pop eax
+      0x83, 0x3D, le32(PAUSED), 0x00)           -- cmp dword [PAUSED], 0 (the instruction we replaced)
+    pcode = bytes(pcode, 0xE9, le32((DECIDE + 7) - (pstub + #pcode + 5)))
+    core.writeCode(pstub, pcode)
+    core.writeCode(DECIDE, bytes(0xE9, le32(pstub - (DECIDE + 5)), 0x90, 0x90))
     log(INFO, string.format("[bench-bridge]: tick hook installed; advance target at 0x%X", target))
     log(INFO, string.format("[bench-bridge]: rng seed slot at 0x%X", seed_slot))
 
@@ -75,13 +89,12 @@ return {
     -- stores it at 0x01FE7DC0 and runs that many command+tick iterations back to back; per-frame work
     -- only runs between frames. At high game speed the batch size depends on wall-clock time, so the
     -- same commands gave different games (RNG draw counts split around tick 820). Capping the batch at
-    -- one tick makes every tick see the same per-frame work; single-stepped runs matched exactly.
+    -- one tick makes every tick see the same per-frame work; single-stepped runs matched exactly. It is
+    -- set to exactly one (never zero), so frames with no tick due cannot add per-frame work between ticks.
     local TICKS_DUE_STORE = 0x0057C33C  -- mov [0x01FE7DC0], eax (A3 imm32, 5 bytes)
     local cap = core.allocateCode(32)
     local ccode = bytes(
-      0x83, 0xF8, 0x01,                         -- cmp eax, 1
-      0x7E, 0x05,                               -- jle +5
-      0xB8, le32(1),                            -- mov eax, 1
+      0xB8, le32(1),                            -- mov eax, 1 (exactly one tick due, never zero)
       0xA3, le32(0x01FE7DC0))                   -- mov [ticksDue], eax (the instruction we replaced)
     ccode = bytes(ccode, 0xE9, le32((TICKS_DUE_STORE + 5) - (cap + #ccode + 5)))
     core.writeCode(cap, ccode)
@@ -93,7 +106,7 @@ return {
     -- The bridge writes p0..p5 first and commandType last.
     local mailbox = core.allocate(28)
     for i = 0, 6 do core.writeInteger(mailbox + 4 * i, 0) end
-    local fstub = core.allocateCode(192)
+    local fstub = core.allocateCode(224)
     local fcode = bytes(
       0x60,                                     -- pushad
       0xA1, le32(mailbox),                      -- mov eax, [mailbox]
@@ -130,6 +143,15 @@ return {
     for i = 1, 4 do fcode[jz_end - 4 + i] = rel[i] end
     fcode = bytes(fcode,
       0x61,                                     -- done: popad
+      -- Paused frames stop here: the map and pathfinding upkeep after FRAME_HOOK (separate-area map,
+      -- path linkage, tile layers) is incremental, so running it on paused frames made the game depend
+      -- on how long the bridge stayed paused. Return the way the game's own paused path does (0x45CDA8).
+      0x83, 0x3D, le32(PAUSED), 0x00,           -- cmp dword [PAUSED], 0
+      0x0F, 0x85, 0, 0, 0, 0)                   -- jne 0x45CDA8 (patched below)
+    local jne_end = #fcode
+    local rel2 = le32(0x0045CDA8 - (fstub + jne_end))
+    for i = 1, 4 do fcode[jne_end - 4 + i] = rel2[i] end
+    fcode = bytes(fcode,
       0xB9, le32(0x01A93208))                   -- mov ecx, 0x01A93208 (the instruction we replaced)
     fcode = bytes(fcode, 0xE9, le32(FRAME_RESUME - (fstub + #fcode + 5)))
     core.writeCode(fstub, fcode)
