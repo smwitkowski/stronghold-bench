@@ -105,7 +105,8 @@ return {
     -- the bridge reads game memory, not pixels. Running in-match frames skip that block except every Nth
     -- (draw_every, default 1000; the bridge sets it from BENCH_DRAW_EVERY; 1 draws every frame as before).
     -- A paused match draws its first 3 frames after each pause (so a screenshot shows the tick it stopped on)
-    -- and then stops redrawing the same picture while the bridge works; menus always draw.
+    -- and then stops redrawing the same picture while the bridge works, sleeping 1 ms a frame instead of
+    -- spinning (so a paused game leaves the CPU to its bridge and to other games); menus always draw.
     local DRAW = 0x0057C3EE  -- cmp [0x00F983FC], ebx (6 bytes)
     local MENU_VIEW = 0x01FE7D1C
     local draw_every = core.allocate(4)
@@ -139,9 +140,14 @@ return {
       0x83, 0x3D, le32(draw_every), 0x01,       -- 79 cmp dword [draw_every], 1
       0x7E, 0xDE,                               -- 86 jle draw (-34)
       0x83, 0x3D, le32(paused_left), 0x00,      -- 88 cmp dword [paused_left], 0
-      0x7E, 0xE0,                               -- 95 jle skip (-32)
+      0x7E, 8,                                  -- 95 jle idle
       0xFF, 0x0D, le32(paused_left),            -- 97 dec dword [paused_left]
-      0xEB, 0xCD)                               -- 103 jmp draw (-51)
+      0xEB, 0xCD,                               -- 103 jmp draw (-51)
+      0x50, 0x51, 0x52,                         -- 105 idle: push eax/ecx/edx
+      0x6A, 0x01,                               -- 108 push 1
+      0xFF, 0x15, le32(0x0059E14C),             -- 110 call [KERNEL32.Sleep] (stdcall)
+      0x5A, 0x59, 0x58,                         -- 116 pop edx/ecx/eax
+      0xEB, 0xC8)                               -- 119 jmp skip (-56)
     core.writeCode(wstub, wcode)
     core.writeCode(DRAW, bytes(0xE9, le32(wstub - (DRAW + 5)), 0x90))
     log(INFO, string.format("[bench-bridge]: drawn frames at 0x%X", drawn))
