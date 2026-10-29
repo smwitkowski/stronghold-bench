@@ -1,16 +1,19 @@
 {
  "scenario": "econ-food-rate-real",
- "scenario_sha256": "90cb7325b9e8db6c3b69835de8f89f9c1db9b94e13319951736622c08ff3b7f4",
+ "scenario_sha256": "744a8798df5cffd286241f4ebd9ead57cdf676a20cc58ece6b4c3617a6d1f0d5",
  "metric": "mean_food_13_36",
- "params": {"first": 13, "last": 36},
+ "params": {
+  "first": 13,
+  "last": 36
+ },
  "months": 36,
  "ticks_per_month": 800,
  "pins": {
   "exe_sha256": "3bb0a8c1e72331b3a30a5aa93ed94beca0081b476b04c1960e26d5b45387ac5a",
   "ucp3_version": "3.0.7-77c6accf14a55fb95434fe6ffd96516e005568b5",
-  "module_sha256": "2fb57983f38daaa666862edf0353a85d1104000433c1545410379835e17eed8f:9700b8db512156c1492337fcdcaf3059bab4483188901a18dcf107526861e1d9",
+  "module_sha256": "50874c3b4b6d858cfcf40d367289df3d3ac8fb36652a5198d0bb2a77b99d0f79:9700b8db512156c1492337fcdcaf3059bab4483188901a18dcf107526861e1d9",
   "save_sha256": "e3d6c7985c270d642c2b1e2c0e740e479e61bced421546240a0fd1490740754f"
  },
- "baseline": 0.0,
- "oracle": 1.0
+ "baseline": 4.875,
+ "oracle": 13.25
 }
