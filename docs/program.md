@@ -260,6 +260,33 @@ Market trade (never counted as production), recruit, move and attack, unit obser
 siege on an authored save (fixed attacking force, no AI lord); `defense-siege-real` task; calibrate;
 Harbor oracle 1.0, nop 0.0.
 
+G5 result (2026-10-29, .ultragoal/goals/archive/siege-defense-real.md):
+- New task `tasks/defense-siege-real`: a castle town with no army (save bench-siege-v1, authored in a fresh Castle Builder
+  match: keep, granary, 2 orchards, 2 hunters' posts, 3 woodcutters, 8 hovels, market, barracks, armory with 25 bows and
+  25 spears, 1500 gold, 23 peasants). The scenario writes one of the game's own invasion events into the loaded match:
+  6 archers, 10 spearmen and 12 macemen of player 2 (no keep, no AI lord) spawn at the east signpost in task month 3
+  (tick 2000) and march on the keep; their macemen go straight for the lord. 12 months; raw = months of the horizon
+  left when the last attacker dies (siege_defeated, read on a 50-tick grid), 0 if the run's lord ever dies or an
+  attacker is alive at the end. Calibration: oracle 5.75 (siege
+  defeated at tick 5000), naive 5.0625, nop 0.0 (lord dies at tick 4900), CV 0 at the task seed; Harbor oracle 1.0 / nop 0.0.
+- Military surface for G6 (all through the game's own commands, verified live): state()["units"] = every soldier and
+  lord {id, type, owner, x, y, hp} plus idle_peasants and lord_alive; recruit (31; the game has no barracks check, the
+  bridge adds it and reserves gold, weapons and peasants per pause); move / attack = GCT_ESCAPE (15) deselect, select
+  (16, tribe id from getAvailableTribeID in the mailbox stub), then 17 or 36 (instruction 4); trade (38) with a market,
+  gold and stock check (game sell lots 5/10/20/50); events siege_arrived, siege_defeated, lord_died; month_end gains
+  army, enemy_army, lord_alive. Purchases never count as production (granary filter; nothing else is counted).
+- Game facts: Castle Builder never ends the match when the lord dies; it respawns a new lord unit (new uid), so lord
+  death is tracked by the run's starting lordUID. Recruiting converts a walking peasant ~20-40 ticks after the gold and
+  weapon are taken. Barracks = mapper 87 (OpenSHC's enum is shifted) and needs a clear border; an armory holds 50 goods.
+  Host-side memory reads need BENCH_CONTAINER_ID when several games run (else game_pid picks the wrong match).
+- Guard: all 9 month records of the three earlier tasks byte-identical (reproduce.sh now covers the tax task);
+  determinism 5/5; siege determinism 5/5 (5 oracle runs, identical month records incl. army
+  counts and siege events); econ, crisis and tax re-pinned at their old values.
+- For G6: the oracle needs no unit orders (attack orders scattered the army and let macemen reach the lord); headroom over
+  the naive bot is small (it recruits continuously but does not free workers or trade). A skirmish CPU lord will need
+  attack-building orders (36 with instruction 9) and enemy-tribe ownership checks; the bridge refuses orders for units
+  that are not the agent's own, which covers the executor's missing owner check.
+
 ## Why these cuts
 
 - G1 holds the risky unknowns (authoring and loading saves, completeness, determinism); its findings
