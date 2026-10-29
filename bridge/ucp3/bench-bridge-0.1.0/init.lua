@@ -104,30 +104,44 @@ return {
     -- (0x57C3EE..0x57C6D7, entered when [0xF983FC] == 0, ebx = 0) in software, which costs most of a frame;
     -- the bridge reads game memory, not pixels. Running in-match frames skip that block except every Nth
     -- (draw_every, default 1000; the bridge sets it from BENCH_DRAW_EVERY; 1 draws every frame as before).
-    -- Paused frames and menus always draw, so screenshots of a paused match show its current tick.
+    -- A paused match draws its first 3 frames after each pause (so a screenshot shows the tick it stopped on)
+    -- and then stops redrawing the same picture while the bridge works; menus always draw.
     local DRAW = 0x0057C3EE  -- cmp [0x00F983FC], ebx (6 bytes)
+    local MENU_VIEW = 0x01FE7D1C
     local draw_every = core.allocate(4)
     core.writeInteger(draw_every, 1000)
     local countdown = core.allocate(4)
     core.writeInteger(countdown, 0)
+    local paused_left = core.allocate(4)
+    core.writeInteger(paused_left, 3)
     local drawn = core.allocate(4)  -- running in-match frames drawn (smoke checks)
     core.writeInteger(drawn, 0)
-    local wstub = core.allocateCode(64)
+    local wstub = core.allocateCode(128)
     local wcode = bytes(
-      0x83, 0x3D, le32(PAUSED), 0x00,           -- cmp dword [PAUSED], 0
-      0x75, 35,                                 -- jne draw
-      0x83, 0x3D, le32(0x01FE7D1C), 0x0E,       -- cmp dword [menu view], 14 (in a match)
-      0x75, 26,                                 -- jne draw
-      0xFF, 0x0D, le32(countdown),              -- dec dword [countdown]
-      0x7F, 29,                                 -- jg skip
-      0x50,                                     -- push eax
-      0xA1, le32(draw_every),                   -- mov eax, [draw_every]
-      0xA3, le32(countdown),                    -- mov [countdown], eax
-      0x58,                                     -- pop eax
-      0xFF, 0x05, le32(drawn),                  -- inc dword [drawn]
-      0x39, 0x1D, le32(0x00F983FC))             -- draw: cmp [0xF983FC], ebx (the instruction we replaced)
-    wcode = bytes(wcode, 0xE9, le32((DRAW + 6) - (wstub + #wcode + 5)))
-    wcode = bytes(wcode, 0xE9, le32(0x0057C6D7 - (wstub + #wcode + 5)))  -- skip: past the draw block
+      0x83, 0x3D, le32(PAUSED), 0x00,           --  0 cmp dword [PAUSED], 0
+      0x75, 61,                                 --  7 jne paused
+      0x83, 0x3D, le32(MENU_VIEW), 0x0E,        --  9 cmp dword [menu view], 14 (in a match)
+      0x75, 36,                                 -- 16 jne draw
+      0xC7, 0x05, le32(paused_left), le32(3),   -- 18 mov dword [paused_left], 3
+      0xFF, 0x0D, le32(countdown),              -- 28 dec dword [countdown]
+      0x7F, 29,                                 -- 34 jg skip
+      0x50,                                     -- 36 push eax
+      0xA1, le32(draw_every),                   -- 37 mov eax, [draw_every]
+      0xA3, le32(countdown),                    -- 42 mov [countdown], eax
+      0x58,                                     -- 47 pop eax
+      0xFF, 0x05, le32(drawn),                  -- 48 inc dword [drawn]
+      0x39, 0x1D, le32(0x00F983FC))             -- 54 draw: cmp [0xF983FC], ebx (the instruction we replaced)
+    wcode = bytes(wcode, 0xE9, le32((DRAW + 6) - (wstub + #wcode + 5)))  -- 60 jmp back
+    wcode = bytes(wcode, 0xE9, le32(0x0057C6D7 - (wstub + #wcode + 5)))  -- 65 skip: jmp past the draw block
+    wcode = bytes(wcode,
+      0x83, 0x3D, le32(MENU_VIEW), 0x0E,        -- 70 paused: cmp dword [menu view], 14
+      0x75, 0xE7,                               -- 77 jne draw (-25)
+      0x83, 0x3D, le32(draw_every), 0x01,       -- 79 cmp dword [draw_every], 1
+      0x7E, 0xDE,                               -- 86 jle draw (-34)
+      0x83, 0x3D, le32(paused_left), 0x00,      -- 88 cmp dword [paused_left], 0
+      0x7E, 0xE0,                               -- 95 jle skip (-32)
+      0xFF, 0x0D, le32(paused_left),            -- 97 dec dword [paused_left]
+      0xEB, 0xCD)                               -- 103 jmp draw (-51)
     core.writeCode(wstub, wcode)
     core.writeCode(DRAW, bytes(0xE9, le32(wstub - (DRAW + 5)), 0x90))
     log(INFO, string.format("[bench-bridge]: drawn frames at 0x%X", drawn))
