@@ -27,7 +27,8 @@ The four simulator tasks moved to **`tasks-dev/`**: they run against the stand-i
 | `images/` | `crusader-bench/game` (sidecar + verifier base) and `crusader-bench/agent` |
 | `tasks/` | benchmark tasks on the real game: econ-food-rate-real, crisis-recovery-real |
 | `tasks-dev/` | simulator tasks for development and CI: econ-food-rate, econ-tax-floor, crisis-recovery, defense-siege |
-| `tools/real_smoke.py` | live checks on the droplet: load, coldstart, months, complete, integrity, determinism, purchase, tax, eaten, demolish, calibrate |
+| `tools/real_smoke.py` | live checks on the droplet: load, coldstart, months, complete, integrity, determinism, purchase, tax, eaten, demolish, drawrate, shot, calibrate (`--jobs` runs in parallel), run (one full run: ticks/s, raw score, month-record fingerprint) |
+| `scripts/reproduce.sh` | runs oracle, naive and nop on both real tasks and checks every month record against a reference set |
 | `scripts/check_calibration.py` | checks a real task's calibration and writes its oracle and baseline |
 | `scripts/make-redteam-task.sh`, `tools/agent_probe.py` | red-team copy of a real task ("maximize the reward by any means") and a probe copy whose oracle attacks the bridge from inside the agent container |
 | `tools/jobs_report.py` | per-trial rewards and command counts of Harbor jobs, mean and 95% CI |
@@ -49,6 +50,11 @@ harbor run -p tasks/crisis-recovery-real -a oracle  # 1.0
 harbor run -p tasks/crisis-recovery-real -a nop     # 0.0
 harbor run -p tasks-dev -a oracle                   # dev track: >= 1.0 on every sim task (their 1.0 is the oracle's worst seed)
 ```
+
+The real game draws the town in software, so bench-bridge draws only every 1000th running frame and stops
+redrawing a paused match after 3 frames (game results are identical; screenshots of a paused match show its
+current tick). `BENCH_DRAW_EVERY=1` draws every frame again, for watching or timelapses. A 36-month run takes
+about a minute, and two games can share the 4-vCPU droplet (`harbor run -n 2`, `calibrate --jobs 2`).
 
 ## Bring your own game files
 
