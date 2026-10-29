@@ -333,6 +333,19 @@ Film mode result (2026-10-29, .ultragoal/goals/archive/film-mode.md):
 - Scoring: read the section "Scoring decision" below before you design the score. If it is not there yet, do the
   other steps first and check again; the manager adds it when the user decides.
 
+#### Scoring decision (user, 2026-10-29: "Raw units"; advice in logs/astra-scoring-advice.md)
+Every real task, including the skirmish, scores in the game's own units. G6 applies this to all five real tasks.
+- reward.json `reward` = the raw metric: food per month (months 13-36), net tax per month (months 13-24, 0 if any
+  scored month-end popularity < 50), crisis months left of 18 after three stable months, siege months left of 12
+  when the last attacker dies (0 if the starting lord dies), and the skirmish metric G6 designs. No nop subtraction,
+  no ceiling, no oracle in the formula. Invalid or incomplete runs: reward 0 with valid 0.
+- Diagnostics go in a sidecar (not the reward): raw value, valid, complete, delta vs the nop fixture, and for siege
+  and crisis the fraction of the theoretical bound (9.5, 15), labelled as a bound, not an attainable optimum.
+- The oracle, naive and nop bots stay as fixtures: calibration checks their raw values and the order
+  oracle > naive > nop; Harbor checks change from "oracle 1.0 / nop 0.0" to "each fixture gets its expected raw value".
+- No cross-task scalar: report each task separately (Harbor's default average mixes units and treats missing as 0).
+- The manager's final-pass rubric item changes accordingly (expected raw values per fixture).
+
 ### G6 `skirmish-ai-real` — play against a CPU lord, added by the user 2026-10-29 (deep, 60+ turns)
 Builds on G5's recruit, move, attack and unit observations.
 1. Defenses: walls, towers, gates (and stairs so troops can man walls), with legal placement read from
