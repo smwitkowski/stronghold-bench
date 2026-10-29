@@ -11,7 +11,7 @@ from score import score  # noqa: E402
 
 KEY = b"test-key"
 PINS = {"exe_sha256": "e" * 64, "ucp3_version": "3.0.7", "module_sha256": "m" * 64, "save_sha256": "s" * 64}
-EXPECTED = {"scenario_sha256": "abc", "baseline": 10.0, "oracle": 20.0, "metric": "mean_food_window",
+EXPECTED = {"scenario_sha256": "abc", "baseline": 10.0, "oracle": 20.0, "metric": "mean_food_13_36",
             "params": {"first": 13, "last": 36}, "months": 36, "ticks_per_month": 800, "pins": PINS}
 
 

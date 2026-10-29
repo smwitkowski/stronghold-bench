@@ -1,7 +1,7 @@
 {
  "scenario": "econ-food-rate-real",
  "scenario_sha256": "90cb7325b9e8db6c3b69835de8f89f9c1db9b94e13319951736622c08ff3b7f4",
- "metric": "mean_food_window",
+ "metric": "mean_food_13_36",
  "params": {"first": 13, "last": 36},
  "months": 36,
  "ticks_per_month": 800,

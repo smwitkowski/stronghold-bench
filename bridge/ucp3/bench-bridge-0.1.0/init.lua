@@ -39,10 +39,26 @@ return {
   enable = function(self, config)
     local target = core.allocate(4)
     core.writeInteger(target, 0)  -- 0: the match pauses on its first tick until the bridge advances it
-    local stub = core.allocateCode(40)
+    -- Pending RNG seed: when the bridge writes a non-zero seed here (before loading a save), the next
+    -- tick re-seeds the game's RNG with it (RNG.seed = seed; populateRNG1040 0x0046A760: srand + refill
+    -- the 20000-entry table + reset indices, as a multiplayer start does at 0x4418CF) before that tick's
+    -- simulation runs, so the first tick after a load is already seeded.
+    local seed_slot = core.allocate(4)
+    core.writeInteger(seed_slot, 0)
+    local stub = core.allocateCode(96)
     local code = bytes(
       0x83, 0x05, le32(TICK), 0x01,             -- add dword [TICK], 1   (the instruction we replaced)
       0x50,                                     -- push eax
+      0xA1, le32(seed_slot),                    -- mov eax, [seed_slot]
+      0x85, 0xC0,                               -- test eax, eax
+      0x74, 27,                                 -- jz +27 (no pending seed)
+      0xA3, le32(RNG + 4),                      -- mov [RNG.seed], eax
+      0x60,                                     -- pushad
+      0xB9, le32(RNG))                          -- mov ecx, RNG
+    code = bytes(code, 0xE8, le32(0x0046A760 - (stub + #code + 5)))  -- call RNG::populateRNG1040
+    code = bytes(code,
+      0x61,                                     -- popad
+      0xC7, 0x05, le32(seed_slot), le32(0),     -- mov dword [seed_slot], 0
       0xA1, le32(TICK),                         -- mov eax, [TICK]
       0x3B, 0x05, le32(target),                 -- cmp eax, [target]
       0x7C, 0x0A,                               -- jl  +10 (skip the next instruction)
@@ -53,6 +69,23 @@ return {
     core.writeCode(stub, code)
     core.writeCode(HOOK, bytes(0xE9, le32(stub - (HOOK + 5)), 0x90, 0x90))  -- jmp stub; nop; nop
     log(INFO, string.format("[bench-bridge]: tick hook installed; advance target at 0x%X", target))
+    log(INFO, string.format("[bench-bridge]: rng seed slot at 0x%X", seed_slot))
+
+    -- One tick per frame. The main loop (0x0057C31A) asks how many ticks are due this frame (0x487A30),
+    -- stores it at 0x01FE7DC0 and runs that many command+tick iterations back to back; per-frame work
+    -- only runs between frames. At high game speed the batch size depends on wall-clock time, so the
+    -- same commands gave different games (RNG draw counts split around tick 820). Capping the batch at
+    -- one tick makes every tick see the same per-frame work; single-stepped runs matched exactly.
+    local TICKS_DUE_STORE = 0x0057C33C  -- mov [0x01FE7DC0], eax (A3 imm32, 5 bytes)
+    local cap = core.allocateCode(32)
+    local ccode = bytes(
+      0x83, 0xF8, 0x01,                         -- cmp eax, 1
+      0x7E, 0x05,                               -- jle +5
+      0xB8, le32(1),                            -- mov eax, 1
+      0xA3, le32(0x01FE7DC0))                   -- mov [ticksDue], eax (the instruction we replaced)
+    ccode = bytes(ccode, 0xE9, le32((TICKS_DUE_STORE + 5) - (cap + #ccode + 5)))
+    core.writeCode(cap, ccode)
+    core.writeCode(TICKS_DUE_STORE, bytes(0xE9, le32(cap - (TICKS_DUE_STORE + 5))))
 
     -- Command mailbox: {commandType, p0..p5}. Every frame (paused or not) the code at FRAME_HOOK runs;
     -- if commandType is set we copy p0..p5 into the game's command parameter slots and call the game's
@@ -75,15 +108,6 @@ return {
     local function call(target)                 -- call rel32 at the current end of fcode
       return bytes(0xE8, le32(target - (fstub + #fcode + 5)))
     end
-    -- Not a game command: 0x10000 re-seeds the game's RNG (0x01A279C0, the 20000-entry table every game
-    -- random draw reads) by calling its own populate function (0x0046A760: srand(seed), refill, reset
-    -- indices), after the bridge wrote the seed at RNG + 4. Same as a multiplayer match start (0x4418CF).
-    fcode = bytes(fcode,
-      0x3D, le32(0x10000),                      -- cmp eax, 0x10000
-      0x75, 12,                                 -- jne +12
-      0xB9, le32(RNG))                          -- mov ecx, RNG
-    fcode = bytes(fcode, call(0x0046A760))      -- call RNG::populateRNG1040
-    fcode = bytes(fcode, 0xEB, 45)              -- jmp clear (past the save block and queueCommand)
     -- GCT_SAVE (39): like the game's save dialog (0x4947C3), p0 = current tick and p1 = the unit hash
     -- GameSynchronyState::computeSomeHashOnUnitArray (0x0047EEB0); the bridge writes the file name into
     -- GameSynchronyState.shortMapName and p2 itself.

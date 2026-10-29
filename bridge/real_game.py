@@ -65,9 +65,7 @@ PLACE_BUILDING, CHANGE_TAXES, CHANGE_RATIONS, SAVE = 28, 34, 35, 39
 # In single player the save writer (0x495800 -> 0x4950B0) takes the file name from slot 2 of the save
 # dialog's text box at 0x01652740 (it selects slot 2 at 0x495102, then reads box + 0x150 + 0xFA * slot).
 SAVE_NAME = 0x01652740 + 0x150 + 0xFA * 2
-SAVES_DIR = "/root/Stronghold Crusader/Saves"
-RESEED = 0x10000  # bench-bridge mailbox: re-seed the game's RNG from RNG_SEED (not a game command)
-RNG_SEED = 0x01A279C0 + 4  # Random::RNG.seed  # Wine's Documents is /root in the container
+SAVES_DIR = "/root/Stronghold Crusader/Saves"  # Wine's Documents is /root in the container
 # Command building type (OpenSHC MappersEnum) and footprint side from the exe's size table (0x004FA550).
 # (x, y) is the footprint's top-left tile.
 BUILDINGS = {
@@ -210,9 +208,14 @@ def _click_until(pid, xy, done, what, tries=10):
         raise RealGameError(f"gave up waiting for {what}")
 
 
-def load_save(name, speed=1000, timeout=180):
+def seed_slot_address(pid):
+    return int(re.findall(r"rng seed slot at 0x([0-9A-F]+)", _ucp_log(pid))[-1], 16)
+
+
+def load_save(name, speed=1000, timeout=180, seed=None):
     """From a freshly started game, load the save called `name` through the game's own menus, checking
-    every step against game state, and stop paused on the first tick after loading."""
+    every step against game state, and stop paused on the first tick after loading. With a seed (> 0),
+    bench-bridge re-seeds the game's RNG on that first tick, so identical commands give identical games."""
     wait_for(lambda: mailbox_address(game_pid()) and i32(game_pid(), MENU) == MENU_ENTER_NAME, timeout, "title screen")
     pid = game_pid()
     _click_until(pid, (509, 357), lambda: i32(pid, MENU) == MENU_MAIN, "main menu")
@@ -230,9 +233,13 @@ def load_save(name, speed=1000, timeout=180):
     _click_until(pid, (560, y), lambda: i32(pid, LOAD_SEL_INDEX) + i32(pid, LOAD_SEL_OFFSET) == row, f"row {row} selected")
     if save_names(pid)[i32(pid, LOAD_SEL_INDEX) + i32(pid, LOAD_SEL_OFFSET)] != name:
         raise RealGameError(f"selected row is not {name!r}")
+    if seed:
+        write_i32(pid, seed_slot_address(pid), seed)
     _click_until(pid, (306, 503), lambda: i32(pid, MODAL) != MODAL_LOAD, "Load to start")
     wait_for(lambda: i32(pid, MENU) == MENU_IN_GAME and i32(pid, TICK) > 0 and i32(pid, PAUSED) == 1, timeout,
              "loaded match to pause on its first tick")
+    if seed and i32(pid, seed_slot_address(pid)) != 0:
+        raise RealGameError("the RNG seed was not applied on the first tick")
     write_i32(pid, SPEED, speed)
     return pid
 
@@ -404,14 +411,6 @@ def save_game(name, pid=None):
     queue_command(SAVE, 0, 0, 0, pid=pid)
 
 
-def seed_rng(seed, pid=None):
-    """Re-seed the game's RNG exactly as a multiplayer match start does, so identical commands from the
-    same save give identical games. Runs on the next frame, before any tick."""
-    pid = pid or game_pid()
-    write_i32(pid, RNG_SEED, seed)
-    queue_command(RESEED, pid=pid)
-
-
 def set_tax(level, pid=None):
     queue_command(CHANGE_TAXES, level, pid=pid)
 
@@ -473,8 +472,9 @@ class Game:
 
     def __init__(self, scenario, seed=0):
         self.save = scenario["save"]
-        self.pid = load_save(self.save, speed=scenario.get("speed", 1000))
-        seed_rng(seed, self.pid)
+        if not 0 < seed < 2**31:
+            raise RealGameError("seed must be in 1..2^31-1")
+        self.pid = load_save(self.save, speed=scenario.get("speed", 1000), seed=seed)
         self.budget = scenario["tick_budget"]
         self.events, self.game_over, self.finished = [], None, False
         self.start_tick = i32(self.pid, TICK)

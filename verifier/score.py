@@ -29,8 +29,9 @@ def peak_food(months, events, start, p):
     return max((m["food_produced"] for m in months), default=0.0), not events.get("game_over")
 
 
-def mean_food_window(months, events, start, p):
-    """Food delivered per month, averaged over months first..last (1-based, inclusive)."""
+def mean_food_13_36(months, events, start, p):
+    """Food delivered per month, averaged over months first..last (1-based, inclusive; 13..36 by default)."""
+    p = {"first": 13, "last": 36, **p}
     window = [m["food_produced"] for m in months if p["first"] <= m["month"] <= p["last"]]
     if len(window) != p["last"] - p["first"] + 1:
         raise ValueError(f"months {p['first']}..{p['last']} not all in the log")
@@ -60,7 +61,7 @@ def defense(months, events, start, p):
     return won["gold"] / start["gold"], True
 
 
-METRICS = {f.__name__: f for f in (peak_food, mean_food_window, peak_tax_floor, crisis_stable, defense)}
+METRICS = {f.__name__: f for f in (peak_food, mean_food_13_36, peak_tax_floor, crisis_stable, defense)}
 
 
 def check_complete(entries, start, n_months, ticks_per_month):
