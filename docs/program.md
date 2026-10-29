@@ -322,6 +322,17 @@ Film mode result (2026-10-29, .ultragoal/goals/archive/film-mode.md):
   plus contact-sheet.png (rows oracle, naive, nop). Copies on the droplet in /root/film/. A filmed 12-month run takes
   ~90 s wall (full drawing runs ~110 ticks/s).
 
+#### G6 replanned from G5 and film mode (2026-10-29)
+- Carry-overs from G5: the military surface (units, recruit, move, attack, trade, siege events) is the base.
+  Castle Builder respawns the lord, so track the starting lord's uid. Host-side reads need BENCH_CONTAINER_ID when
+  several games run. G5's attack smoke cannot tell an order from a no-op: give G6's attack check a no-order
+  control run. G5's oracle beat its naive bot by only 0.69 months: design the skirmish so skill has room to show.
+- Use film mode (`tools/film.py`) to look at what the CPU lord and your bots actually do; post-check that filmed and
+  unfilmed runs still match.
+- Never `git reset` or rewrite main: other sessions commit there.
+- Scoring: read the section "Scoring decision" below before you design the score. If it is not there yet, do the
+  other steps first and check again; the manager adds it when the user decides.
+
 ### G6 `skirmish-ai-real` — play against a CPU lord, added by the user 2026-10-29 (deep, 60+ turns)
 Builds on G5's recruit, move, attack and unit observations.
 1. Defenses: walls, towers, gates (and stairs so troops can man walls), with legal placement read from
