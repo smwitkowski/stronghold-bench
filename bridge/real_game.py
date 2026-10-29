@@ -12,7 +12,6 @@ Addresses below were checked live against the screen on 2026-10-28; see .ultrago
 """
 import array
 import heapq
-import itertools
 import json
 import os
 import re
@@ -319,24 +318,30 @@ class Terrain:
         size = BUILDINGS[building][1]
         need_grass = building in FARMS
         logic, logic2, bld, unit = self.logic, self.logic2, self.building, self.unit
-        # 2D prefix sums of "tile is unusable" so each anchor is checked in O(1); rows built with C-level list ops
-        pre = [[0] * (MAP_SIDE + 1)]
+        # Each row as one big int, one byte per tile (1 = usable), so "size tiles in a row are usable" is size
+        # shifted ANDs and "size rows" is size ANDs: whole rows at a time instead of tile by tile.
+        rows = []
         for y in range(MAP_SIDE):
-            start, lo, hi = self.row_start[y], self.row_lo[y], self.row_hi[y]
-            bad = [1] * MAP_SIDE
-            for i in range(max(lo, start), min(hi, start + MAP_SIDE)):
-                lg = logic[i]
-                if (lg & L_LAND and not lg & L_BLOCKED and bld[i] == 0 and unit[i] == 0
-                        and (not need_grass or logic2[i] & FARMABLE)):
-                    bad[i - start] = 0
-            pre.append([a + b for a, b in zip(pre[-1], itertools.accumulate(bad, initial=0))])
+            start = self.row_start[y]
+            lo, hi = max(self.row_lo[y], start), min(self.row_hi[y], start + MAP_SIDE)
+            ok = bytearray(MAP_SIDE)
+            ok[lo - start:hi - start] = bytes(
+                1 if lg & L_LAND and not lg & L_BLOCKED and b == 0 and u == 0 and (g & FARMABLE or not need_grass) else 0
+                for lg, b, u, g in zip(logic[lo:hi], bld[lo:hi], unit[lo:hi], logic2[lo:hi]))
+            r = h = int.from_bytes(ok, "little")
+            for k in range(1, size):
+                h &= r >> (8 * k)
+            rows.append(h)
         cx, cy = near
         spots = []
         for y in range(MAP_SIDE - size + 1):
-            top, bot = pre[y], pre[y + size]
-            dy2 = (y - cy) ** 2
-            spots += [((x - cx) ** 2 + dy2, x, y) for x, (a, b, c, d) in
-                      enumerate(zip(bot[size:], top[size:], bot, top)) if a - b - c + d == 0]
+            v = rows[y]
+            for k in range(1, size):
+                v &= rows[y + k]
+            if v:
+                dy2 = (y - cy) ** 2
+                spots += [((m.start() - cx) ** 2 + dy2, m.start(), y)
+                          for m in re.finditer(b"\x01", v.to_bytes(MAP_SIDE, "little"))]
         heapq.heapify(spots)  # same order as sorting them, popped only as far as needed
         out = []
         while spots and len(out) < limit:  # flatness is rare to fail; check it only on candidates
