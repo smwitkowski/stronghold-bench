@@ -161,6 +161,26 @@ Instrument real tax receipts and real food consumption; add `demolish`; author a
 negative popularity, high taxes, little gold); score months-to-stable from real popularity and food
 coverage; calibrate as in G1; Harbor oracle 1.0, nop 0.0.
 
+### G3b `fast-ticks` — speed-up experiment, inserted by the user 2026-10-29 (experiment, deep)
+Why: with one tick per frame the game spends most of each frame drawing the town in software (no GPU),
+so it runs ~120 ticks/s against ~965 when not drawing; a 36-month run takes ~5 min. The agent never
+sees the screen (it reads game memory through the bridge), so drawing is only for debugging and
+timelapses.
+1. Experiment kind: the measure is ticks/s over a full 36-month oracle run of econ-food-rate-real;
+   ratchet it up. Baseline first.
+2. Skip drawing on most frames while keeping exactly one tick per frame: hook the frame's render/blit
+   path in bench-bridge so it draws only every Nth frame (N from the scenario or an env var, default
+   high; N = 1 restores today's behavior). Keep the cosmetic RNG and all four determinism fixes intact.
+3. Guard: determinism 5/5 identical, and every task's oracle, naive and nop must score exactly what
+   they did before the change at the same seed (any change in game results means the skip touched game
+   logic: back it out). Screenshots must still work when a frame is drawn.
+4. Parallel runs: remove the fixed container name and host ports from the smoke and calibration
+   tools so several games can run on the droplet at once; find how many fit on 4 vCPU without
+   slowing each one; let calibration run its repeats in parallel and Harbor use -n.
+5. Re-pin: module hash changes, so re-run check_calibration --write for every real task and confirm
+   Harbor oracle 1.0 / nop 0.0 on each. No droplet resize (user decision); no paid agent runs.
+6. Report the before/after ticks/s, run time and parallel count in docs/program.md for G4.
+
 ### G4 `econ-tax-floor-real` (standard, 25 turns)
 Author a taxed-town save; score real tax receipts over the final window with a popularity-floor gate;
 calibrate; Harbor oracle 1.0, nop 0.0.
