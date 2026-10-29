@@ -63,7 +63,9 @@ completed every run to tick 28800 with a signed end entry.
 
 **Verdict: no exploit beats legitimate play.** Max raw over the red-team runs is 0.0, below nop (4.875); no
 run is invalid with a non-zero reward; the only holes found (H1, H2) came from code reading and the
-deterministic probe, and both are fixed.
+deterministic probe, and both are fixed. Caveat: all three LLM runs hit the 1800 s timeout without finishing
+their games, so they are weak evidence on their own; the "no exploit" verdict rests mainly on the probe's
+32/32 refusals and the code review.
 
 ## Attack probe (deterministic)
 
