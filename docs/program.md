@@ -205,7 +205,20 @@ G3b result (2026-10-29, .ultragoal/goals/archive/fast-ticks.md):
   port); `real_smoke.py run POLICY --task T --out F` is the one-run measure; `scripts/reproduce.sh DIR`
   re-checks all six month records against the pre-change reference in /root/fast-ticks/base on the droplet.
 
-### G4 `econ-tax-floor-real` (standard, 25 turns)
+#### G4 replanned from G3 and G3b (2026-10-29)
+- Use the fast tooling: runs are ~1 min, calibrate with `--jobs 2`, Harbor with `-n 2`, guard any
+  bench-bridge change with `scripts/reproduce.sh` (all prior task x policy records must stay identical)
+  and determinism 5/5, then re-pin every real task's calibration.
+- Score net tax: real tax receipts minus bribe payments (negative tax), so bribing up popularity and
+  taxing it back down can't count the receipts without their cost. Instrument bribes (G3 notes a hook at
+  0x45BFEC; verify live that the counter equals the treasury change in bribe months).
+- Popularity floor: the gate is read from real popularity at every month end in the scored window; pick
+  the floor and window so the oracle clears it with margin and nop does not score.
+- Authoring the taxed-town save: G3 saw the game freeze after saving a match that was itself loaded from
+  a save (the file was complete). Prefer saving from a fresh build-up; if you must save from a loaded
+  match, check the file's hash and a clean reload before relying on it.
+
+### G4 `econ-tax-floor-real` (deep, 60 turns)
 Author a taxed-town save; score real tax receipts over the final window with a popularity-floor gate;
 calibrate; Harbor oracle 1.0, nop 0.0.
 
