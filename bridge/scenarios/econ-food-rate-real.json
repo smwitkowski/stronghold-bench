@@ -2,5 +2,6 @@
  "backend": "real",
  "save": "bench-econ-v2",
  "tick_budget": 28800,
- "speed": 1000
+ "speed": 1000,
+ "seed": 1
 }

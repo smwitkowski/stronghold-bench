@@ -65,7 +65,9 @@ PLACE_BUILDING, CHANGE_TAXES, CHANGE_RATIONS, SAVE = 28, 34, 35, 39
 # In single player the save writer (0x495800 -> 0x4950B0) takes the file name from slot 2 of the save
 # dialog's text box at 0x01652740 (it selects slot 2 at 0x495102, then reads box + 0x150 + 0xFA * slot).
 SAVE_NAME = 0x01652740 + 0x150 + 0xFA * 2
-SAVES_DIR = "/root/Stronghold Crusader/Saves"  # Wine's Documents is /root in the container
+SAVES_DIR = "/root/Stronghold Crusader/Saves"
+RESEED = 0x10000  # bench-bridge mailbox: re-seed the game's RNG from RNG_SEED (not a game command)
+RNG_SEED = 0x01A279C0 + 4  # Random::RNG.seed  # Wine's Documents is /root in the container
 # Command building type (OpenSHC MappersEnum) and footprint side from the exe's size table (0x004FA550).
 # (x, y) is the footprint's top-left tile.
 BUILDINGS = {
@@ -402,6 +404,14 @@ def save_game(name, pid=None):
     queue_command(SAVE, 0, 0, 0, pid=pid)
 
 
+def seed_rng(seed, pid=None):
+    """Re-seed the game's RNG exactly as a multiplayer match start does, so identical commands from the
+    same save give identical games. Runs on the next frame, before any tick."""
+    pid = pid or game_pid()
+    write_i32(pid, RNG_SEED, seed)
+    queue_command(RESEED, pid=pid)
+
+
 def set_tax(level, pid=None):
     queue_command(CHANGE_TAXES, level, pid=pid)
 
@@ -464,6 +474,7 @@ class Game:
     def __init__(self, scenario, seed=0):
         self.save = scenario["save"]
         self.pid = load_save(self.save, speed=scenario.get("speed", 1000))
+        seed_rng(seed, self.pid)
         self.budget = scenario["tick_budget"]
         self.events, self.game_over, self.finished = [], None, False
         self.start_tick = i32(self.pid, TICK)

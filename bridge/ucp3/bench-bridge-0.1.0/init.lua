@@ -16,6 +16,7 @@ local FRAME_RESUME = FRAME_HOOK + 5
 local PARAMS = 0x01997FB8  -- GameSynchronyState command parameters 0..5
 local SYNC_STATE = 0x0191D768  -- DAT_GameSynchronyState
 local QUEUE_COMMAND = 0x00489100  -- GameSynchronyState::queueCommand(GameCommandType)
+local RNG = 0x01A279C0  -- Random::RNG instance: seed at +4
 
 local function le32(v)
   v = v % 0x100000000
@@ -74,6 +75,15 @@ return {
     local function call(target)                 -- call rel32 at the current end of fcode
       return bytes(0xE8, le32(target - (fstub + #fcode + 5)))
     end
+    -- Not a game command: 0x10000 re-seeds the game's RNG (0x01A279C0, the 20000-entry table every game
+    -- random draw reads) by calling its own populate function (0x0046A760: srand(seed), refill, reset
+    -- indices), after the bridge wrote the seed at RNG + 4. Same as a multiplayer match start (0x4418CF).
+    fcode = bytes(fcode,
+      0x3D, le32(0x10000),                      -- cmp eax, 0x10000
+      0x75, 12,                                 -- jne +12
+      0xB9, le32(RNG))                          -- mov ecx, RNG
+    fcode = bytes(fcode, call(0x0046A760))      -- call RNG::populateRNG1040
+    fcode = bytes(fcode, 0xEB, 45)              -- jmp clear (past the save block and queueCommand)
     -- GCT_SAVE (39): like the game's save dialog (0x4947C3), p0 = current tick and p1 = the unit hash
     -- GameSynchronyState::computeSomeHashOnUnitArray (0x0047EEB0); the bridge writes the file name into
     -- GameSynchronyState.shortMapName and p2 itself.

@@ -41,8 +41,8 @@ class Log:
 
 
 raw = (SCENARIO_DIR / f"{SCENARIO}.json").read_bytes()
-seed = int(os.environ.get("SEED") or random.SystemRandom().randrange(2**31))
 scenario = json.loads(raw)
+seed = int(os.environ.get("SEED") or scenario.get("seed") or random.SystemRandom().randrange(2**31))
 if scenario.get("backend") == "real":  # the actual game, under Wine in this container
     from real_game import Game
 game = Game(scenario, seed)
