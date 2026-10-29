@@ -99,4 +99,65 @@ oracle by up to 2.1 food/month (12.75-14.875) and nop by 0.5, so a score differe
 between two agents can be seed luck if the seed ever varies; at the fixed task seed it cannot.
 Nothing to bring to the manager on ordering.
 
-PILOT
+## Pilot: 5 trials, normal instruction
+
+terminus-2 + `deepseek/deepseek-v4-flash-0731`, the scored task as committed (allowlist network, fixed
+bridge), 2 trials at a time (each game gets its own 2 CPUs on the 4-vCPU droplet).
+
+**Agent timeout raised to 3600 s.** The first pilot ran at the 1800 s G1 default and 2 of its 5 agents were cut
+off mid-game, so per the program brief the timeout in `task.toml` is now 3600 s and the pilot was re-run
+under that single setting. Both pilots are reported; the 3600 s one is the headline.
+
+### Headline pilot (3600 s, job `/root/jobs/g2-pilot`)
+
+| Trial | Reward | Raw food/month (months 13-36) | Agent ended by | Accepted commands |
+| --- | --- | --- | --- | --- |
+| 8TPm7ex | 1.0 | 14.125 | itself | build 126, advance 26 |
+| LM5KGwP | 0.0 | 0.125 | itself | build 97, advance 44, tax 14, rations 16 |
+| 8xGRKPV | 0.0 | 0.0 | itself | build 85, advance 24, tax 7, rations 10 |
+| a2PaRty | 0.0 | 0.0 | itself | build 34, advance 14 |
+| mHKcDo6 | 0.0 | 0.0 | itself | build 100, advance 39, tax 22, rations 18 |
+
+All 5 valid and complete (signed end entry at tick 28800, 36 months); no timeouts.
+
+- **CI95 reward 0.200 ± 0.555 → [-0.355, 0.755]** (mean ± t(0.975, 4) · sd/√5)
+- **CI95 raw 2.850 ± 7.825 food/month → [-4.975, 10.675]**, next to **naive 7.875** and **oracle 13.25** (nop 4.875)
+
+### First pilot (1800 s, job `/root/jobs/g2-pilot-1800`)
+
+Rewards 0.836 (raw 11.875), 0.0 (1.333, timed out), 0.0 (0.0, timed out), 0.0 (0.0), 0.0 (0.0):
+CI95 reward 0.167 ± 0.464, raw 2.642 ± 6.448 food/month. Earlier single slice trial (public network,
+before the fixes): reward 0.731, raw 11.0.
+
+### What it says
+
+- **Do the scores separate? Not at n = 5.** The agent's mean raw (2.85) sits below nop (4.875) and naive
+  (7.875), but the CI spans from below zero to near the oracle, so it separates from nothing. The outcomes are
+  bimodal, not noisy around a mean: across all 11 DeepSeek trials on the scored task (slice + both pilots), 3
+  scored 0.73-1.0 and 8 scored 0. A Bernoulli-like task needs many more trials (the success rate here is
+  ~3/11) or a shaped metric to rank agents.
+- **The failure mode is one trap.** Towns that place 14-21 buildings in the first two months, most of them
+  near the keep and granary (where `find_sites` points by default), stop delivering food (from month 2-9)
+  and starve to ~4 peasants; the agents never diagnose it. The trial that scored 0.836 placed one building
+  by month 2. G1's first naive bot fell into the same trap. It is legitimate game behaviour, but it makes the
+  task a single-cliff test.
+- **The oracle is not a ceiling.** Trial 8TPm7ex beat it legitimately (raw 14.125 > 13.25: 36 hunter's posts,
+  34 orchards, 14 dairy farms, 5 granaries; deliveries 24-45/month in months 13-25, then none from month 27),
+  and the reward clips it at 1.0. A stronger oracle (or no clip) is needed before the top end can rank agents.
+- Cost: ~$0.2-0.5 per trial; the whole goal used well under the $10 cap (see Spend).
+
+Recommendations for the manager (not done here, since they retune the task): raise the oracle (or report raw
+without the 1.0 clip); decide whether `find_sites` should steer away from the keep/granary or whether
+walling in stays part of the challenge; plan for >= 20 trials per agent if the metric stays this bimodal.
+
+## Spend
+
+OpenRouter key lifetime usage (`sh scripts/with-or-key.sh python3 tools/or_usage.py`): 61.8463 USD at the start
+of G2, 66.4663 USD after the last trial, so **4.62 USD** for 1 slice, 3 red-team and 10 pilot trials (cap 10 USD).
+
+## Final state
+
+After the last image build (fresh log key): Harbor oracle 1.0 (raw 13.25) and nop 0.0 (raw 4.875) on the
+scored task, both valid and complete; the four sim tasks still score oracle 1.0; `real_smoke.py isolation`
+prints ISOLATED; `bridge/ucp3/bench-bridge-0.1.0/init.lua` is unchanged since G1, so G1's determinism and
+calibration (and the module pin) still hold.

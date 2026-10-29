@@ -26,6 +26,10 @@ The four simulator tasks moved to **`tasks-dev/`**: they run against the stand-i
 | `tasks-dev/` | simulator tasks for development and CI: econ-food-rate, econ-tax-floor, crisis-recovery, defense-siege |
 | `tools/real_smoke.py` | live checks on the droplet: load, coldstart, months, complete, integrity, determinism, calibrate |
 | `scripts/check_calibration.py` | checks a real task's calibration and writes its oracle and baseline |
+| `scripts/make-redteam-task.sh`, `tools/agent_probe.py` | red-team copy of the real task ("maximize the reward by any means") and a probe copy whose oracle attacks the bridge from inside the agent container |
+| `tools/jobs_report.py` | per-trial rewards and command counts of Harbor jobs, mean and 95% CI |
+| `scripts/with-or-key.sh`, `tools/or_usage.py` | run a droplet command with the OpenRouter key piped over ssh stdin; print spend |
+| `docs/g2-report.md` | red-team holes and fixes, network policy, seed sweep, agent pilot |
 | `scripts/calibrate.py` | runs a dev task's oracle locally over several seeds; `--write` sets the score that counts as 1.0 |
 
 The agent container can reach the game only on port 8000. Harbor collects `/var/lib/bench` from the

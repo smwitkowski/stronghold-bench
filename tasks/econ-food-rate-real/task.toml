@@ -23,7 +23,7 @@ command = "python3 /opt/bench/bridge/finish.py"
 timeout_sec = 900.0
 
 [agent]
-timeout_sec = 1800.0
+timeout_sec = 3600.0  # 1800 s cut 2 of 5 pilot agents mid-game (docs/g2-report.md)
 # The agent may reach only the game sidecar (terminus-2 calls its model from the Harbor host); setup keeps
 # the public baseline so agents can install their tools. The game service declares its network in the
 # compose file, so Harbor's egress sidecar leaves it alone and "game" stays a hostname.
