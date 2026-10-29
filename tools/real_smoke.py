@@ -474,7 +474,7 @@ def cmd_oracle(a):
     """Play the real task's oracle against a fresh bridge and print each month (for calibration)."""
     fresh_bridge()
     t0 = time.time()
-    r = subprocess.run([sys.executable, str(ROOT / "tasks/econ-food-rate-real/solution/solve.py")],
+    r = subprocess.run([sys.executable, str(ROOT / f"tasks/econ-food-rate-real/solution/{a.script}")],
                        env={"PYTHONPATH": str(ROOT / "sdk"), "CRUSADER_URL": "http://127.0.0.1:8000"},
                        capture_output=True, text=True)
     print(f"oracle exit {r.returncode} in {time.time() - t0:.0f}s {r.stderr[-400:]}")
@@ -482,7 +482,8 @@ def cmd_oracle(a):
         if e["kind"] != "event":
             continue
         if e["type"] == "month_end":
-            print(e["month"], "food", e["food_produced"], e["produced"], "pop", e["population"], "popularity", e["popularity"])
+            print(e["month"], "food", e["food_produced"], e["produced"], "pop", e["population"], "popularity", e["popularity"],
+                  "stock", e["food_stock"])
         else:
             print(e["type"], {k: v for k, v in e.items() if k not in ("prev", "mac", "kind")})
 
@@ -499,8 +500,10 @@ m.add_argument("--building", action="store_true")
 k = sub.add_parser("sdk")
 k.add_argument("--log", action="store_true")
 k.add_argument("--reject", action="store_true")
-for name in ("docs", "isolation", "oracle"):
+for name in ("docs", "isolation"):
     sub.add_parser(name)
+orc = sub.add_parser("oracle")
+orc.add_argument("script", nargs="?", default="solve.py")
 ld = sub.add_parser("load")
 ld.add_argument("--decoys", action="store_true")
 ld.add_argument("--missing", action="store_true")
