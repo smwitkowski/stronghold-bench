@@ -103,11 +103,11 @@ return {
     -- Draw only every Nth running in-match frame. The main loop draws the town and UI after the frame's tick
     -- (0x57C3EE..0x57C6D7, entered when [0xF983FC] == 0, ebx = 0) in software, which costs most of a frame;
     -- the bridge reads game memory, not pixels. Running in-match frames skip that block except every Nth
-    -- (draw_every, default 100; the bridge sets it from BENCH_DRAW_EVERY; 1 draws every frame as before).
+    -- (draw_every, default 1000; the bridge sets it from BENCH_DRAW_EVERY; 1 draws every frame as before).
     -- Paused frames and menus always draw, so screenshots of a paused match show its current tick.
     local DRAW = 0x0057C3EE  -- cmp [0x00F983FC], ebx (6 bytes)
     local draw_every = core.allocate(4)
-    core.writeInteger(draw_every, 100)
+    core.writeInteger(draw_every, 1000)
     local countdown = core.allocate(4)
     core.writeInteger(countdown, 0)
     local drawn = core.allocate(4)  -- running in-match frames drawn (smoke checks)
