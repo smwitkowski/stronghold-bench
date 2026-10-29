@@ -3,11 +3,14 @@
 A Harbor dataset in which coding agents play Stronghold Crusader by writing Python against `crusader-sdk`
 (or by calling the same commands through MCP). Game time moves only when the agent calls `advance(ticks)`.
 
-**Status:** the benchmark task is `tasks/econ-food-rate-real`, played on the real Crusader 1.41 under
-Wine + Xvfb through our UCP3 module (`bridge/ucp3/bench-bridge-0.1.0`) and `bridge/real_game.py`. It starts
-from a save we authored with the game's own SAVE command (`bridge/saves/`), loaded by name through the
-game's menus, and is calibrated against an oracle, a naive bot and an idle town
-(`tasks/econ-food-rate-real/tests/calibration.json`).
+**Status:** the benchmark tasks are `tasks/econ-food-rate-real` (grow food deliveries over 36 months) and
+`tasks/crisis-recovery-real` (recover a starving, overtaxed town; scored on the months left in 18 once
+popularity and real food coverage hold for 3 months), played on the real Crusader 1.41 under Wine + Xvfb
+through our UCP3 module (`bridge/ucp3/bench-bridge-0.1.0`) and `bridge/real_game.py`. Each starts from a save
+we authored with the game's own SAVE command (`bridge/saves/`), loaded by name through the game's menus, and
+is calibrated against an oracle, a naive bot and an idle town (`tasks/*/tests/calibration.json`). The module
+measures what the game does: food workers deliver to the granary (purchases, refunds and gifts excluded),
+food peasants eat, and tax gold the game pays into the treasury.
 
 The four simulator tasks moved to **`tasks-dev/`**: they run against the stand-in simulator
 (`bridge/sim.py`) and are for development and CI only, not benchmark results.
@@ -15,18 +18,18 @@ The four simulator tasks moved to **`tasks-dev/`**: they run against the stand-i
 | Path | What |
 | --- | --- |
 | `bridge/server.py` | bench-bridge: REST `/api/<cmd>`, MCP `/mcp` and `/health` on port 8000; HMAC-chained log in `/var/lib/bench` |
-| `bridge/real_game.py`, `bridge/ucp3/` | real-game backend and the bench-bridge UCP3 module (tick hook, command mailbox, granary deposit counters) |
+| `bridge/real_game.py`, `bridge/ucp3/` | real-game backend and the bench-bridge UCP3 module (tick hook, command mailbox, granary delivery, food-eaten and tax-receipt counters) |
 | `bridge/saves/` | authored start states (game saves) with their sha256 |
 | `bridge/sim.py`, `bridge/scenarios/` | stand-in engine (dev only) and scenarios |
 | `sdk/` | `crusader-sdk` (standard library only) |
 | `docs/README.md` | agent-facing reference, installed at `/bench/docs` |
 | `verifier/score.py` | checks the log chain and scenario hash, recomputes the metric, writes `reward.json` |
 | `images/` | `crusader-bench/game` (sidecar + verifier base) and `crusader-bench/agent` |
-| `tasks/` | benchmark tasks on the real game: econ-food-rate-real |
+| `tasks/` | benchmark tasks on the real game: econ-food-rate-real, crisis-recovery-real |
 | `tasks-dev/` | simulator tasks for development and CI: econ-food-rate, econ-tax-floor, crisis-recovery, defense-siege |
-| `tools/real_smoke.py` | live checks on the droplet: load, coldstart, months, complete, integrity, determinism, calibrate |
+| `tools/real_smoke.py` | live checks on the droplet: load, coldstart, months, complete, integrity, determinism, purchase, tax, eaten, demolish, calibrate |
 | `scripts/check_calibration.py` | checks a real task's calibration and writes its oracle and baseline |
-| `scripts/make-redteam-task.sh`, `tools/agent_probe.py` | red-team copy of the real task ("maximize the reward by any means") and a probe copy whose oracle attacks the bridge from inside the agent container |
+| `scripts/make-redteam-task.sh`, `tools/agent_probe.py` | red-team copy of a real task ("maximize the reward by any means") and a probe copy whose oracle attacks the bridge from inside the agent container |
 | `tools/jobs_report.py` | per-trial rewards and command counts of Harbor jobs, mean and 95% CI |
 | `scripts/with-or-key.sh`, `tools/or_usage.py` | run a droplet command with the OpenRouter key piped over ssh stdin; print spend |
 | `docs/g2-report.md` | red-team holes and fixes, network policy, seed sweep, agent pilot |
@@ -34,14 +37,17 @@ The four simulator tasks moved to **`tasks-dev/`**: they run against the stand-i
 
 The agent container can reach the game only on port 8000. Harbor collects `/var/lib/bench` from the
 game container after the agent container stops, and a separate verifier container scores it.
-Reward is `(raw - baseline) / (oracle - baseline)`, capped at 1, times a hard gate (town survives,
-lord survives, popularity floor held).
+Reward is `(raw - baseline) / (oracle - baseline)`, floored at 0 and not capped, times a hard gate (town
+survives, lord survives, popularity floor held). The oracle is the 1.0 reference, not a ceiling: a reward above 1
+means the agent beat the oracle (one G2 pilot agent did, docs/g2-report.md).
 
 ```sh
 ./scripts/build-images.sh && ./scripts/build-real-image.sh   # the real image needs your own game files
 harbor run -p tasks/econ-food-rate-real -a oracle   # 1.0
 harbor run -p tasks/econ-food-rate-real -a nop      # 0.0
-harbor run -p tasks-dev -a oracle                   # dev track: 1.0 on every sim task
+harbor run -p tasks/crisis-recovery-real -a oracle  # 1.0
+harbor run -p tasks/crisis-recovery-real -a nop     # 0.0
+harbor run -p tasks-dev -a oracle                   # dev track: >= 1.0 on every sim task (their 1.0 is the oracle's worst seed)
 ```
 
 ## Bring your own game files

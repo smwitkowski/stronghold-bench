@@ -161,13 +161,17 @@ return {
     -- Delivery counters: int[9 players][32 resources]. BuildingsState::addResourceToStockpile
     -- (0x0041BB30: this, buildingID, uid, resourceType, amount, max, apply) is where every good lands in
     -- a store. On entry we add positive, applied amounts that go into a granary (BuildingType 19) to
-    -- counters[owner][resourceType] — food delivered, which eating never touches.
+    -- counters[owner][resourceType] — food delivered, which eating never touches. Deposits made by
+    -- addResourceToGranary (its call returns to 0x0041BC6D) are skipped: that is processResourceGain's
+    -- granary path (market purchases, demolish refunds, ally gifts), never a worker's delivery.
     local counters = core.allocate(9 * 32 * 4)
     for i = 0, 9 * 32 - 1 do core.writeInteger(counters + 4 * i, 0) end
     local DEPOSIT = 0x0041BB30
-    local dstub = core.allocateCode(96)
+    local dstub = core.allocateCode(128)
     local dcode = bytes(
       0x60,                                     --  0 pushad: ret at esp+0x20, then buildingID, uid, type, amount, max, apply
+      0x81, 0x7C, 0x24, 0x20, le32(0x0041BC6D), -- +1 cmp dword [esp+0x20], 0x41BC6D (caller addResourceToGranary)
+      0x74, 73,                                 -- +9 je done
       0x8B, 0x44, 0x24, 0x30,                   --  1 mov eax, [esp+0x30]   amount
       0x85, 0xC0,                               --  5 test eax, eax
       0x7E, 65,                                 --  7 jle done
@@ -194,6 +198,49 @@ return {
     core.writeCode(dstub, dcode)
     core.writeCode(DEPOSIT, bytes(0xE9, le32(dstub - (DEPOSIT + 5)), 0x90, 0x90, 0x90))
     log(INFO, string.format("[bench-bridge]: delivery counters at 0x%X", counters))
+
+    -- Tax receipts: int[9 players]. GameStateStructures::updateTaxing pays the month's tax at 0x0045BFD9
+    -- (add [esi-0x1C7C], eax: eax = tax gold, edi = player, esi -> that player's record), once per game
+    -- month. We add eax to receipts[edi], then replay the instruction.
+    local receipts = core.allocate(9 * 4)
+    for i = 0, 8 do core.writeInteger(receipts + 4 * i, 0) end
+    local TAX_PAID = 0x0045BFD9
+    local tstub = core.allocateCode(32)
+    local tcode = bytes(
+      0x83, 0xFF, 0x09,                         -- cmp edi, 9
+      0x73, 7,                                  -- jae +7
+      0x01, 0x04, 0xBD, le32(receipts),         -- add [edi*4+receipts], eax
+      0x01, 0x86, 0x84, 0xE3, 0xFF, 0xFF)       -- add [esi-0x1C7C], eax (the instruction we replaced)
+    tcode = bytes(tcode, 0xE9, le32((TAX_PAID + 6) - (tstub + #tcode + 5)))
+    core.writeCode(tstub, tcode)
+    core.writeCode(TAX_PAID, bytes(0xE9, le32(tstub - (TAX_PAID + 5)), 0x90))
+    log(INFO, string.format("[bench-bridge]: tax receipts at 0x%X", receipts))
+
+    -- Food eaten: int[9 players][32 resources]. GameStateStructures::processFoodConsumption eats exactly
+    -- one unit per food-clock pass; its four food paths join at 0x00458D00 (push ebx; mov ecx, 0xF98520)
+    -- with ebx = player and [esp] = the food type already pushed for processResourceLoss(player, type, 1).
+    local eaten = core.allocate(9 * 32 * 4)
+    for i = 0, 9 * 32 - 1 do core.writeInteger(eaten + 4 * i, 0) end
+    local EAT = 0x00458D00
+    local estub = core.allocateCode(48)
+    local ecode = bytes(
+      0x50,                                     -- push eax
+      0x52,                                     -- push edx
+      0x8B, 0x44, 0x24, 0x08,                   -- mov eax, [esp+8]   food type
+      0x89, 0xDA,                               -- mov edx, ebx       player
+      0xC1, 0xE2, 0x05,                         -- shl edx, 5
+      0x01, 0xC2,                               -- add edx, eax
+      0x81, 0xFA, 0x20, 0x01, 0x00, 0x00,       -- cmp edx, 9*32
+      0x73, 7,                                  -- jae +7
+      0xFF, 0x04, 0x95, le32(eaten),            -- inc dword [edx*4+eaten]
+      0x5A,                                     -- pop edx
+      0x58,                                     -- pop eax
+      0x53,                                     -- push ebx (the instructions we replaced)
+      0xB9, le32(0x00F98520))                   -- mov ecx, BuildingsState
+    ecode = bytes(ecode, 0xE9, le32((EAT + 6) - (estub + #ecode + 5)))
+    core.writeCode(estub, ecode)
+    core.writeCode(EAT, bytes(0xE9, le32(estub - (EAT + 5)), 0x90))
+    log(INFO, string.format("[bench-bridge]: food eaten at 0x%X", eaten))
   end,
   disable = function(self, config) end,
 }

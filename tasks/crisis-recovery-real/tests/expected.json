@@ -1,0 +1,19 @@
+{
+ "scenario": "crisis-recovery-real",
+ "scenario_sha256": "eefdc93ac2cc46f7ff90f15c3bd90e17d330bff3dd81fbf84e535fccb9ed1810",
+ "metric": "crisis_months_stable",
+ "params": {
+  "hold": 3,
+  "months": 18
+ },
+ "months": 18,
+ "ticks_per_month": 800,
+ "pins": {
+  "exe_sha256": "3bb0a8c1e72331b3a30a5aa93ed94beca0081b476b04c1960e26d5b45387ac5a",
+  "ucp3_version": "3.0.7-77c6accf14a55fb95434fe6ffd96516e005568b5",
+  "module_sha256": "af88d5622efe25a0a81cafdfbb973244b24a88a7becbcfc04bf1ea9fc7372c31:9700b8db512156c1492337fcdcaf3059bab4483188901a18dcf107526861e1d9",
+  "save_sha256": "5c217eb16e45b5aafa77800a187263cc851f007a5db16157a73e884fcc602d20"
+ },
+ "baseline": 0.0,
+ "oracle": 9.0
+}

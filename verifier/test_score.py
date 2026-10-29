@@ -52,8 +52,12 @@ def test_metric_is_mean_of_months_13_to_36():
 
 def test_reward_is_normalized_between_nop_and_oracle():
     assert score(EXPECTED, run(food=lambda k: 15.0), KEY)["reward"] == 0.5
-    assert score(EXPECTED, run(food=lambda k: 25.0), KEY)["reward"] == 1.0
+    assert score(EXPECTED, run(food=lambda k: 20.0), KEY)["reward"] == 1.0
     assert score(EXPECTED, run(food=lambda k: 5.0), KEY)["reward"] == 0.0
+
+
+def test_reward_above_oracle_not_capped():
+    assert score(EXPECTED, run(food=lambda k: 25.0), KEY)["reward"] == 1.5  # beat the oracle by half its margin
 
 
 def test_incomplete_runs_rejected():
@@ -65,6 +69,46 @@ def test_incomplete_runs_rejected():
 def test_pinned_hashes_checked():
     for k in PINS:
         rejects(run(start={k: "tampered"}), k)
+
+
+CRISIS = {**EXPECTED, "metric": "crisis_months_stable", "params": {"hold": 3, "months": 18}, "months": 18,
+          "baseline": 0.0, "oracle": 12.0}
+
+
+def crisis_run(month, events=()):
+    """18 months; month(k) gives (popularity, food_stock, food_eaten)."""
+    entries = [{"kind": "start", "scenario_sha256": "abc", "tick_budget": 14400, **PINS}]
+    for k in range(1, 19):
+        pop, stock, ate = month(k)
+        entries.append({"kind": "event", "type": "month_end", "month": k, "tick": 800 * k, "popularity": pop,
+                        "food_stock": stock, "food_eaten": ate})
+    entries += [{"kind": "event", "type": t, "tick": 800 * 5} for t in events]
+    entries.append({"kind": "end", "tick": 14400, "months": 18})
+    return write_log(entries)
+
+
+def test_crisis_stable_after_three_months_in_a_row():
+    # stable from month 4; month 6 is a broken streak (popularity 49), so months 7-9 make it: 18 - 9 = 9
+    r = score(CRISIS, crisis_run(lambda k: (49 if k < 4 or k == 6 else 60, 10, 5)), KEY)
+    assert r["raw"] == 9.0 and r["reward"] == 0.75, r
+
+
+def test_crisis_food_coverage_uses_real_eaten():
+    # popularity is fine throughout, but stock < eaten until month 5, and the stores are empty in month 6
+    r = score(CRISIS, crisis_run(lambda k: (80, 0 if k == 6 else 10 if k >= 5 else 4, 0 if k == 6 else 5)), KEY)
+    assert r["raw"] == 18 - 9, r  # months 7, 8, 9
+    # a tiny town that ate nothing in a month is still stable if food is in store
+    assert score(CRISIS, crisis_run(lambda k: (80, 3, 0)), KEY)["raw"] == 15
+
+
+def test_crisis_never_stable_scores_zero():
+    r = score(CRISIS, crisis_run(lambda k: (45, 50, 5)), KEY)
+    assert r["raw"] == 0.0 and r["reward"] == 0.0, r
+
+
+def test_crisis_abandoned_town_scores_zero():
+    r = score(CRISIS, crisis_run(lambda k: (90, 50, 5), events=("game_over",)), KEY)
+    assert r["gate"] == 0 and r["reward"] == 0.0, r
 
 
 def test_forged_entry_rejected():

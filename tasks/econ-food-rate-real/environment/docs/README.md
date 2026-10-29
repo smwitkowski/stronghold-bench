@@ -1,7 +1,7 @@
 # Crusader reference (real game)
 
 You play the human lord in a real Stronghold Crusader 1.41 match (Castle Builder, map "A Mighty Oasis"),
-started from a saved game with a small working town. The game is paused; it moves only when you call
+started from a saved game (the task instruction describes the town). The game is paused; it moves only when you call
 `advance(ticks)`. Your task has a fixed tick budget counted from the start (`tick` 0); once it is spent,
 commands are refused. Month k of the run is exactly ticks 800(k-1) to 800k, whatever the in-game
 calendar says. When you stop, the rest of the budget is played out with no commands.
@@ -19,23 +19,33 @@ g.find_sites("wheat_farm", limit=5, near=(235, 230))  # legal top-left corners, 
 g.build("wheat_farm", x=218, y=231)   # (x, y) is the footprint's top-left tile
 g.set_tax(0)                           # -3..8: negative = bribe, 0 = no tax, 1..8 = heavier taxes
 g.set_rations("normal")                # none, half, normal, extra, double
+g.demolish(building_id=22)             # one of your buildings (ids in state()["buildings"]); not the keep
 g.advance(800)                         # 1..3000 ticks per call
-g.events(since=0)                      # month_end, build_refused, game_over (fields below)
+g.events(since=0)                      # month_end, build_refused, demolish_refused, game_over (below)
 ```
 
 Every illegal command raises `CrusaderError` with the reason. The same commands are tools on the
-`crusader` MCP server (`ascii_map` is `g.map()`). Not available on the real game yet: `demolish`,
-`trade`, `recruit`, `move`, `attack`.
+`crusader` MCP server (`ascii_map` is `g.map()`). Not available on the real game yet: `trade`,
+`recruit`, `move`, `attack`.
 
 A build is checked against the map and your stock when you call it, then placed by the game itself
 when time next moves. If the game still refuses it, a `build_refused` event appears after `advance`.
+A demolish is removed by the game when time next moves; the game refunds half of the building's cost,
+as its own demolish tool does.
 
 ## Events
 
-`month_end` closes each 800-tick month: `month`, `tick`, `food_produced` (food delivered to your
-granary that month) and `produced` (the same by food type), plus `population`, `popularity`, `gold`,
-`food_stock`, `tax` and `rations` read from the game at that tick. `build_refused` means the game itself
-refused a build you queued. `game_over` means the town was abandoned.
+`month_end` closes each 800-tick month: `month`, `tick`, `food_produced` (food your workers delivered
+to the granary that month) and `produced` (the same by food type), `food_eaten` (food your peasants
+actually ate that month) and `eaten` (by type), `tax_receipts` (tax gold the game paid into your
+treasury that month), plus `population`, `popularity`, `gold`, `food_stock`, `tax` and `rations` read
+from the game at that tick. `build_refused` / `demolish_refused` mean the game itself refused a build or
+demolish you queued. `game_over` means the town was abandoned.
+
+## Score
+
+Your raw score (see the task instruction) is normalized so that the reference solution scores 1 and an
+idle town 0. A reward above 1 means you beat the reference solution.
 
 ## Map legend
 

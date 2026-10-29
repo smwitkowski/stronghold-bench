@@ -9,13 +9,18 @@
   python3 tools/real_smoke.py docs               agent docs list exactly the buildings build() accepts
   python3 tools/real_smoke.py isolation          the agent container cannot see the game or its log
   python3 tools/real_smoke.py author NAME        build a working economy on Castle Builder and SAVE it as NAME
-  python3 tools/real_smoke.py load [--decoys|--missing]  cold container -> the econ save loaded by name
+  python3 tools/real_smoke.py load [--decoys|--missing|--save NAME]  cold container -> a save loaded by name
+  python3 tools/real_smoke.py purchase           bought food is not counted as delivered; worker deliveries are
+  python3 tools/real_smoke.py tax                tax-receipt counter == the game's monthly tax payout
+  python3 tools/real_smoke.py eaten              food-eaten counter closes the granary balance every month
+  python3 tools/real_smoke.py demolish [--refusals]  demolish removes an own building / refuses bad targets
+  python3 tools/real_smoke.py author-crisis NAME  author the crisis start state from the econ save
   python3 tools/real_smoke.py coldstart N        N cold containers in a row reach the loaded save
   python3 tools/real_smoke.py months             month buckets are exact 800-tick windows of the budget
   python3 tools/real_smoke.py complete           the collect hook runs out the budget and signs the end
   python3 tools/real_smoke.py integrity          start-record pins match the files; VNC is off
   python3 tools/real_smoke.py determinism        5 runs of identical commands give identical months
-  python3 tools/real_smoke.py calibrate POLICY N  N full runs of oracle|naive|nop, raw scores to calibration.json
+  python3 tools/real_smoke.py calibrate POLICY N [--task T]  N full runs of oracle|naive|nop, raw scores to calibration.json
 
 Each prints one decisive line (PASS/FAIL-style) and exits non-zero on failure.
 """
@@ -192,15 +197,16 @@ def cmd_sdk(a):
             print("REJECT-REPORTED" if ok else f"REJECT FAIL log entry {last}")
             sys.exit(0 if ok else 1)
     if a.log:
-        seen = 0
-        while seen < 2:
-            sdk.advance(10)
-            seen = sum(1 for e in sdk.events() if e["type"] == "month_end")
-        m = [e for e in sdk.events() if e["type"] == "month_end"][-1]
-        st = g.read_state(g.game_pid())
-        same = (m["popularity"] == st["popularity"] and m["population"] == st["population"]
-                and m["game_tick"] == st["tick"] and m["gold"] == st["stock"]["gold"])
-        print("LOG-MATCHES-GAME" if same else f"LOG FAIL month_end {m} vs game {st}")
+        sdk.set_tax(4)
+        sdk.advance(1600)  # exactly two months; each holds one game-month edge (tax payout)
+        months = [e for e in sdk.events() if e["type"] == "month_end"]
+        m, pid = months[-1], g.game_pid()
+        st = g.read_state(pid)
+        same = (len(months) == 2 and m["popularity"] == st["popularity"] and m["population"] == st["population"]
+                and m["game_tick"] == st["tick"] and m["gold"] == st["stock"]["gold"]
+                and m["tax_receipts"] == g.i32(pid, g.LAST_MONTHS_TAX) > 0
+                and sum(e["food_eaten"] for e in months) == sum(g.eaten(pid).values()) > 0)
+        print("LOG-MATCHES-GAME" if same else f"LOG FAIL month_end {m} vs game {st} last tax {g.i32(pid, g.LAST_MONTHS_TAX)} eaten {g.eaten(pid)}")
         sys.exit(0 if same else 1)
     results = {}
 
@@ -276,8 +282,25 @@ def economy(pid):
     return {k: kinds.count(k) for k in sorted(set(kinds))}
 
 
+def crisis_check(a):
+    """The crisis save: starving, popularity low and falling with no commands, high tax, little gold."""
+    pid = g.load_save(a.save, seed=1)
+    st = g.read_state(pid)
+    food = sum(st["stock"][f] for f in g.FOODS)
+    g.advance(g.TICKS_PER_MONTH, pid)
+    after = g.read_state(pid)
+    ok = (st["paused"] and food <= 10 and st["popularity"] < 50 and after["popularity"] < st["popularity"]
+          and st["tax"] - 3 >= 4 and st["stock"]["gold"] <= 100 and st["population"] >= 20)
+    print(f"{'CRISIS PASS' if ok else 'CRISIS FAIL'} tick {st['tick']} food {food} popularity {st['popularity']}"
+          f" -> {after['popularity']} after a month, tax {st['tax'] - 3}, gold {st['stock']['gold']},"
+          f" population {st['population']} -> {after['population']}, {economy(pid)}")
+    sys.exit(0 if ok else 1)
+
+
 def cmd_load(a):
     cold_container()
+    if a.save:
+        crisis_check(a)
     if a.missing:
         try:
             g.load_save("no-such-save")
@@ -335,6 +358,149 @@ def cmd_coldstart(a):
         print(f"start {i + 1}: {'ok' if good else 'FAIL'} {time.time() - t0:.0f}s {'' if good else st}", flush=True)
     print(f"COLDSTART {ok}/{a.n}")
     sys.exit(0 if ok == a.n else 1)
+
+
+def cmd_author_crisis(a):
+    """Author the crisis start state from the econ save through the real backend: heavy tax, the food
+    producers demolished, the granary eaten down, then (with --save) gold written low and the game's SAVE.
+    Prints the town month by month so the knobs can be tuned."""
+    cold_container()
+    pid = g.load_save(SAVE, seed=1)
+    g.set_tax(a.tax + 3, pid)
+    g.set_rations(a.rations, pid)
+    for b in g.buildings(pid, g.Terrain(pid)):
+        if b["owner"] == 1 and b["type"] in a.demolish.split(","):
+            g.demolish(b["id"], b["uid"], pid)
+            g.advance(1, pid)
+    for k in range(a.months * 4):
+        g.advance(g.TICKS_PER_MONTH // 4, pid)
+        st = g.read_state(pid)
+        food = sum(st["stock"][f] for f in g.FOODS)
+        print(f"week {k + 1}: popularity {st['popularity']} pop {st['population']}/{st['housing']} food {food} "
+              f"gold {st['stock']['gold']} wood {st['stock']['wood']} eaten {sum(g.eaten(pid).values())}", flush=True)
+        if food <= a.stop_food and st["popularity"] <= a.stop_popularity:
+            break
+    print("town", economy(pid))
+    if not a.save:
+        return
+    g.set_rations(2, pid)  # the crisis starts at normal rations; the tax stays as authored
+    g.write_i32(pid, g.STOCK + 4 * g.GOODS["gold"], a.gold)
+    g.advance(2, pid)
+    g.save_game(a.name, pid)
+    g.advance(2, pid)
+    out = ROOT / "bridge" / "saves" / f"{a.name}.sav"
+    subprocess.run(["docker", "cp", f"{CONTAINER}:{g.SAVES_DIR}/{a.name}.sav", str(out)], check=True)
+    import hashlib
+    digest = hashlib.sha256(out.read_bytes()).hexdigest()
+    (out.parent / f"{a.name}.sav.sha256").write_text(f"{digest}  bridge/saves/{a.name}.sav\n")
+    print(f"AUTHORED {out} {digest} state {g.read_state(pid)}")
+
+
+def counters_run():
+    """A cold container on the econ save (task seed), paused past the first game-month edge."""
+    cold_container()
+    pid = g.load_save(SAVE, seed=1)
+    g.advance(30, pid)  # game months turn at ticks = 2 mod 800; the save pauses at 782 mod 800
+    return pid
+
+
+def cmd_purchase(a):
+    """Food bought with the game's own BUY command reaches the granary through processResourceGain ->
+    addResourceToGranary; the delivery counter must skip it while worker deliveries still count. Cheese:
+    the econ town has no dairy farm, so no worker delivers any."""
+    pid = counters_run()
+    st0, d0 = g.read_state(pid), g.delivered(pid)
+    g.queue_command(g.BUY_OR_SELL, 0, g.GOODS["cheese"], pid=pid)  # executor has no marketplace check
+    g.advance(5, pid)
+    st1, d1 = g.read_state(pid), g.delivered(pid)
+    bought = st1["stock"]["cheese"] - st0["stock"]["cheese"]
+    ok = bought == 5 and st1["stock"]["gold"] < st0["stock"]["gold"] and d1["cheese"] == d0["cheese"]
+    print(f"{'PURCHASE-NOT-COUNTED' if ok else 'PURCHASE FAIL'} bought {bought} cheese for "
+          f"{st0['stock']['gold'] - st1['stock']['gold']} gold; delivered cheese {d0['cheese']} -> {d1['cheese']}")
+    g.advance(2 * g.TICKS_PER_MONTH, pid)
+    d2 = g.delivered(pid)
+    fed = {f: d2[f] - d1[f] for f in g.FOODS}
+    good = sum(fed.values()) > 0 and fed["cheese"] == 0
+    print(f"{'DELIVERIES-COUNTED' if good else 'DELIVERIES FAIL'} worker deliveries in 2 months {fed}")
+    sys.exit(0 if ok and good else 1)
+
+
+def cmd_tax(a):
+    """Over 4 game months at tax +4, the tax counter equals lastMonthsIncomeTax and the treasury change
+    (nothing else moves gold: no builds, no bribes)."""
+    pid = counters_run()
+    g.set_tax(7, pid)  # raw 7 = level +4
+    rows = []
+    for _ in range(4):
+        r0, gold0 = g.tax_receipts(pid), g.read_state(pid)["stock"]["gold"]
+        g.advance(g.TICKS_PER_MONTH, pid)
+        r1, gold1 = g.tax_receipts(pid), g.read_state(pid)["stock"]["gold"]
+        rows.append((r1 - r0, g.i32(pid, g.LAST_MONTHS_TAX), gold1 - gold0))
+    ok = all(c == last == dg > 0 for c, last, dg in rows)
+    print(f"{'TAX-RECEIPTS PASS' if ok else 'TAX-RECEIPTS FAIL'} (counter, lastMonthsIncomeTax, gold change) per month {rows}")
+    sys.exit(0 if ok else 1)
+
+
+def cmd_eaten(a):
+    """Every month: food in stock changes by exactly delivered - eaten (no market, no other food losses)."""
+    pid = counters_run()
+    rows = []
+    for _ in range(4):
+        st0, d0, e0 = g.read_state(pid), g.delivered(pid), g.eaten(pid)
+        g.advance(g.TICKS_PER_MONTH, pid)
+        st1, d1, e1 = g.read_state(pid), g.delivered(pid), g.eaten(pid)
+        stock = sum(st1["stock"][f] - st0["stock"][f] for f in g.FOODS)
+        rows.append((stock, sum(d1.values()) - sum(d0.values()), sum(e1.values()) - sum(e0.values())))
+    ok = all(ds == d - e and e > 0 for ds, d, e in rows)
+    print(f"{'FOOD-EATEN PASS' if ok else 'FOOD-EATEN FAIL'} (stock change, delivered, eaten) per month {rows}")
+    sys.exit(0 if ok else 1)
+
+
+def cmd_demolish(a):
+    if a.refusals:
+        sdk = fresh_bridge("econ-food-rate-real-months")
+        from crusader import CrusaderError
+        pid = g.game_pid()
+        t = g.Terrain(pid)
+        listed = {b["id"] for b in g.buildings(pid, t)}
+        furniture = next(b for b in sorted(set(t.building)) if b > 0 and b not in listed)
+        keep = next(b["id"] for b in sdk.state()["buildings"] if b["type"] == "keep")
+        own = next(b["id"] for b in sdk.state()["buildings"] if b["type"] == "hovel")
+        attempts = {"keep": lambda: sdk.demolish(keep), "nonexistent id": lambda: sdk.demolish(9999),
+                    "map furniture": lambda: sdk.demolish(int(furniture)), "float id": lambda: sdk.demolish(own + 0.5),
+                    "string id": lambda: sdk.demolish(str(own))}
+        def past_budget():
+            while sdk.state()["ticks_left"] > 0:
+                sdk.advance(min(3000, sdk.state()["ticks_left"]))
+            return sdk.demolish(own)
+        attempts["after the budget"] = past_budget
+        ok = 0
+        import urllib.request
+        for name, fn in attempts.items():
+            try:
+                fn()
+                why, good = "accepted", False
+            except CrusaderError as e:
+                why, good = str(e)[:90], True
+            good &= urllib.request.urlopen("http://127.0.0.1:8000/health", timeout=10).status == 200
+            ok += good
+            print(f"{'ok  ' if good else 'FAIL'} {name}: {why}")
+        print(f"DEMOLISH-REFUSALS {'PASS' if ok == len(attempts) else 'FAIL'} {ok}/{len(attempts)}")
+        sys.exit(0 if ok == len(attempts) else 1)
+    sdk = fresh_bridge()
+    pid = g.game_pid()
+    target = next(b for b in sdk.state()["buildings"] if b["type"] == "hovel")
+    st0, d0 = g.read_state(pid), g.delivered(pid)
+    out = sdk.demolish(target["id"])
+    sdk.advance(1)
+    st1, d1 = g.read_state(pid), g.delivered(pid)
+    gone = all(b["id"] != target["id"] for b in sdk.state()["buildings"])
+    refund = st1["stock"]["wood"] - st0["stock"]["wood"]
+    refused = [e for e in sdk.events() if e["type"] == "demolish_refused"]
+    ok = gone and refund > 0 and d1 == d0 and not refused
+    print(f"{'DEMOLISH PASS' if ok else 'DEMOLISH FAIL'} {out} gone {gone} wood refund {refund} "
+          f"food counter {'unchanged' if d1 == d0 else (d0, d1)} refused events {refused}")
+    sys.exit(0 if ok else 1)
 
 
 def finish_run(key="smoke-key"):
@@ -430,7 +596,7 @@ def cmd_calibrate(a):
     import json
     sys.path.insert(0, str(ROOT / "verifier"))
     from score import METRICS
-    task = ROOT / "tasks/econ-food-rate-real"
+    task = ROOT / "tasks" / a.task
     exp = json.loads((task / "tests/expected.json").read_text())
     # --seed: the seed sweep (scenario seed override; the task itself keeps its fixed seed)
     out = task / ("tests/seed_sweep.json" if a.seed else "tests/calibration.json")
@@ -439,7 +605,7 @@ def cmd_calibrate(a):
     script = {"oracle": task / "solution/solve.py", "naive": task / "solution/naive.py", "nop": None}[a.policy]
     for i in range(a.n):
         t0 = time.time()
-        fresh_bridge(seed=a.seed)
+        fresh_bridge(exp["scenario"], seed=a.seed)
         if script:
             r = subprocess.run([sys.executable, str(script)], capture_output=True, text=True,
                                env={"PYTHONPATH": str(ROOT / "sdk"), "CRUSADER_URL": "http://127.0.0.1:8000"})
@@ -477,9 +643,10 @@ def cmd_isolation(a):
 
 def cmd_oracle(a):
     """Play the real task's oracle against a fresh bridge and print each month (for calibration)."""
-    fresh_bridge()
+    import json
+    fresh_bridge(json.loads((ROOT / f"tasks/{a.task}/tests/expected.json").read_text())["scenario"])
     t0 = time.time()
-    r = subprocess.run([sys.executable, str(ROOT / f"tasks/econ-food-rate-real/solution/{a.script}")],
+    r = subprocess.run([sys.executable, str(ROOT / f"tasks/{a.task}/solution/{a.script}")],
                        env={"PYTHONPATH": str(ROOT / "sdk"), "CRUSADER_URL": "http://127.0.0.1:8000"},
                        capture_output=True, text=True)
     print(f"oracle exit {r.returncode} in {time.time() - t0:.0f}s {r.stderr[-400:]}")
@@ -487,8 +654,8 @@ def cmd_oracle(a):
         if e["kind"] != "event":
             continue
         if e["type"] == "month_end":
-            print(e["month"], "food", e["food_produced"], e["produced"], "pop", e["population"], "popularity", e["popularity"],
-                  "stock", e["food_stock"])
+            print(e["month"], "food", e["food_produced"], e["produced"], "eaten", e["food_eaten"], "pop", e["population"],
+                  "popularity", e["popularity"], "stock", e["food_stock"], "gold", e["gold"], "tax", e["tax"])
         else:
             print(e["type"], {k: v for k, v in e.items() if k not in ("prev", "mac", "kind")})
 
@@ -509,9 +676,25 @@ for name in ("docs", "isolation"):
     sub.add_parser(name)
 orc = sub.add_parser("oracle")
 orc.add_argument("script", nargs="?", default="solve.py")
+orc.add_argument("--task", default="econ-food-rate-real")
 ld = sub.add_parser("load")
 ld.add_argument("--decoys", action="store_true")
 ld.add_argument("--missing", action="store_true")
+ld.add_argument("--save", help="check this save as the crisis start state")
+for name in ("purchase", "tax", "eaten"):
+    sub.add_parser(name)
+dm = sub.add_parser("demolish")
+dm.add_argument("--refusals", action="store_true")
+ac = sub.add_parser("author-crisis")
+ac.add_argument("name")
+ac.add_argument("--tax", type=int, default=6)
+ac.add_argument("--rations", type=int, default=4, help="raw rations while eating the granary down (4 = double)")
+ac.add_argument("--demolish", default="apple_orchard,hunters_post")
+ac.add_argument("--months", type=int, default=6)
+ac.add_argument("--stop-food", type=int, default=5)
+ac.add_argument("--stop-popularity", type=float, default=40)
+ac.add_argument("--gold", type=int, default=60)
+ac.add_argument("--save", action="store_true")
 cs = sub.add_parser("coldstart")
 cs.add_argument("n", type=int)
 dt = sub.add_parser("determinism")
@@ -520,6 +703,7 @@ cb = sub.add_parser("calibrate")
 cb.add_argument("policy", choices=["oracle", "naive", "nop"])
 cb.add_argument("n", type=int, nargs="?", default=5)
 cb.add_argument("--seed", type=int)
+cb.add_argument("--task", default="econ-food-rate-real")
 for name in ("months", "complete", "integrity"):
     sub.add_parser(name)
 au = sub.add_parser("author")
@@ -529,4 +713,5 @@ au.add_argument("--gold", type=int, default=500)
 a = p.parse_args()
 {"start": cmd_start, "speed": cmd_speed, "sites": cmd_sites, "map": cmd_map, "sdk": cmd_sdk, "oracle": cmd_oracle, "author": cmd_author,
  "load": cmd_load, "coldstart": cmd_coldstart, "months": cmd_months, "complete": cmd_complete, "integrity": cmd_integrity,
- "determinism": cmd_determinism, "calibrate": cmd_calibrate, "isolation": cmd_isolation}.get(a.cmd, lambda a: fail(f"{a.cmd}: not built yet"))(a)
+ "determinism": cmd_determinism, "calibrate": cmd_calibrate, "isolation": cmd_isolation, "purchase": cmd_purchase,
+ "tax": cmd_tax, "eaten": cmd_eaten, "demolish": cmd_demolish, "author-crisis": cmd_author_crisis}.get(a.cmd, lambda a: fail(f"{a.cmd}: not built yet"))(a)

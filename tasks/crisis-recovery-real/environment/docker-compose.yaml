@@ -1,0 +1,9 @@
+# The real game runs in its own container; the agent reaches it only through port 8000.
+# The log key is baked into the image at build time (scripts/build-real-image.sh); VNC stays off.
+services:
+  game:
+    image: crusader-base:1.41
+    # explicit network: Harbor's egress control then routes only the agent container through its proxy
+    networks: [default]
+    environment:
+      SCENARIO: crisis-recovery-real

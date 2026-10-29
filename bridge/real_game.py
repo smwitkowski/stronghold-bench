@@ -25,6 +25,7 @@ POPULARITY_X100 = PLAYER + 0x60  # the book shows it rounded down
 HOUSING = PLAYER + 0x74
 POPULATION = PLAYER + 0x78
 TAXES = PLAYER + 0x2188  # 0..11; 3 = no tax, 0..2 bribes
+LAST_MONTHS_TAX = PLAYER + 0x2154  # lastMonthsIncomeTax: tax gold paid at the last game-month edge
 RATIONS = PLAYER + 0x218C  # 0 none .. 4 double; 2 = normal
 STOCK = 0x0115FCBC  # int32 per good, same indices as UCP3's startResources table
 GOODS = {"wood": 2, "hops": 3, "stone": 4, "iron": 6, "pitch": 7, "wheat": 9, "bread": 10, "cheese": 11,
@@ -55,13 +56,14 @@ FARMS = {"wheat_farm", "hops_farm", "apple_orchard", "dairy_farm"}
 
 # Buildings (OpenSHC BuildingsState 0x00F98520): record i at BUILDINGS_BASE + i*0x32C
 BUILDINGS_BASE, BUILDING_SIZE = 0x00F98534, 0x32C
-B_TYPE, B_OWNER = 0xD2, 0xD6
+B_TYPE, B_OWNER, B_UID = 0xD2, 0xD6, 0xD8
 BT_NAMES = {1: "hovel", 3: "woodcutter", 7: "hunters_post", 10: "stockpile", 17: "bakery", 18: "brewery",
             19: "granary", 20: "quarry", 22: "inn", 26: "market", 27: "well", 30: "wheat_farm", 31: "hops_farm",
             32: "apple_orchard", 33: "dairy_farm", 34: "mill", 36: "chapel", 37: "church"}
 
 # Commands (OpenSHC Commands/GameCommandType.hpp)
-PLACE_BUILDING, CHANGE_TAXES, CHANGE_RATIONS, SAVE = 28, 34, 35, 39
+PLACE_BUILDING, DESTROY_BUILDING, CHANGE_TAXES, CHANGE_RATIONS, BUY_OR_SELL, SAVE = 28, 29, 34, 35, 38, 39
+DEMOLISH_REFUND = 50  # percent of the cost refunded, as the game's map demolish tool sends (asm 0x438AD3)
 # In single player the save writer (0x495800 -> 0x4950B0) takes the file name from slot 2 of the save
 # dialog's text box at 0x01652740 (it selects slot 2 at 0x495102, then reads box + 0x150 + 0xFA * slot).
 SAVE_NAME = 0x01652740 + 0x150 + 0xFA * 2
@@ -355,10 +357,10 @@ def buildings(pid, terrain):
     with open(f"/proc/{pid}/mem", "rb") as mem:
         for b, (x, y) in sorted(first.items()):
             mem.seek(BUILDINGS_BASE + b * BUILDING_SIZE + B_TYPE)
-            kind, _, owner = struct.unpack("<hhh", mem.read(6))
+            kind, _, owner, uid = struct.unpack("<hhhi", mem.read(10))
             name = "keep" if 40 <= kind <= 44 else BT_NAMES.get(kind)
             if name:  # skip keep doors, signposts, the campfire and other map furniture
-                out.append({"id": b, "type": name, "x": x, "y": y, "owner": owner})
+                out.append({"id": b, "type": name, "x": x, "y": y, "owner": owner, "uid": uid})
     return out
 
 
@@ -370,16 +372,29 @@ def ascii_map(pid, terrain=None):
 
 # ---- commands and time
 
-def counters_address(pid):
-    return int(re.findall(r"delivery counters at 0x([0-9A-F]+)", _ucp_log(pid))[-1], 16)
+def _counter_row(pid, what, player, n):
+    addr = int(re.findall(rf"{what} at 0x([0-9A-F]+)", _ucp_log(pid))[-1], 16)
+    with open(f"/proc/{pid}/mem", "rb") as mem:
+        mem.seek(addr + 4 * n * player)
+        return struct.unpack(f"<{n}i", mem.read(4 * n))
 
 
 def delivered(pid, player=1):
-    """Food delivered to the player's granaries since the game started (bench-bridge deposit hook)."""
-    with open(f"/proc/{pid}/mem", "rb") as mem:
-        mem.seek(counters_address(pid) + 4 * 32 * player)
-        row = struct.unpack("<32i", mem.read(128))
+    """Food workers delivered to the player's granaries since the game started (bench-bridge deposit hook;
+    purchases, refunds and gifts are not counted)."""
+    row = _counter_row(pid, "delivery counters", player, 32)
     return {f: row[GOODS[f]] for f in FOODS}
+
+
+def eaten(pid, player=1):
+    """Food the player's peasants ate since the game started, by type (bench-bridge eat hook)."""
+    row = _counter_row(pid, "food eaten", player, 32)
+    return {f: row[GOODS[f]] for f in FOODS}
+
+
+def tax_receipts(pid, player=1):
+    """Tax gold the game paid into the player's treasury since the game started (bench-bridge tax hook)."""
+    return _counter_row(pid, "tax receipts", 0, 9)[player]
 
 
 def queue_command(command_type, *params, pid=None, timeout=5):
@@ -408,6 +423,11 @@ def save_game(name, pid=None):
         mem.seek(SAVE_NAME)
         mem.write(raw)
     queue_command(SAVE, 0, 0, 0, pid=pid)
+
+
+def demolish(building_id, uid, pid=None):
+    """GCT_DESTROY_BUILDING: the game checks only that uid matches the building; ownership is ours to check."""
+    queue_command(DESTROY_BUILDING, building_id, DEMOLISH_REFUND, uid, pid=pid)
 
 
 def set_tax(level, pid=None):
@@ -479,8 +499,11 @@ class Game:
         self.start_tick = i32(self.pid, TICK)
         self.gold = self._stock()["gold"]
         self._last_food = delivered(self.pid)
+        self._last_eaten = eaten(self.pid)
+        self._last_tax = tax_receipts(self.pid)
         self._months_done = 0
         self._pending = []  # builds queued but not yet seen on the map
+        self._pending_demolish = []  # (id, uid) queued but not yet gone
 
     def pins(self):
         return {**pins(self.pid, self.save), "start_game_tick": self.start_tick}
@@ -526,7 +549,16 @@ class Game:
         return {"queued": building, "x": x, "y": y, "note": "placed when game time next moves"}
 
     def demolish(self, building_id):
-        raise RealGameError("demolish is not supported on the real game yet")
+        self._check_budget()
+        self._check(type(building_id) is int, "building_id must be an integer")
+        own = {b["id"]: b for b in buildings(self.pid, Terrain(self.pid)) if b["owner"] == 1}
+        b = own.get(building_id)
+        self._check(b is not None, f"no building of yours has id {building_id}; see state()['buildings']")
+        self._check(b["type"] != "keep", "the keep cannot be demolished")
+        demolish(building_id, b["uid"], self.pid)
+        self._pending_demolish.append((building_id, b["uid"], b["type"]))
+        return {"queued": "demolish", "building_id": building_id, "type": b["type"],
+                "note": "removed when game time next moves; part of its cost is refunded"}
 
     def set_tax(self, level):
         self._check_budget()
@@ -588,12 +620,15 @@ class Game:
 
     def _close_month(self):
         st = read_state(self.pid)
-        now = delivered(self.pid)
+        now, ate, tax = delivered(self.pid), eaten(self.pid), tax_receipts(self.pid)
         produced = {f: now[f] - self._last_food[f] for f in FOODS}
-        self._last_food = now
+        ate_month = {f: ate[f] - self._last_eaten[f] for f in FOODS}
+        tax_month = tax - self._last_tax
+        self._last_food, self._last_eaten, self._last_tax = now, ate, tax
         self._months_done += 1
         self._emit("month_end", month=self._months_done, food_produced=float(sum(produced.values())),
-                   produced=produced, gold=float(st["stock"]["gold"]), popularity=st["popularity"],
+                   produced=produced, food_eaten=float(sum(ate_month.values())), eaten=ate_month,
+                   tax_receipts=float(tax_month), gold=float(st["stock"]["gold"]), popularity=st["popularity"],
                    population=st["population"], food_stock=float(sum(st["stock"][f] for f in FOODS)),
                    rations=RATION_NAMES[st["rations"]] if 0 <= st["rations"] <= 4 else st["rations"],
                    tax=st["tax"] - 3, game_tick=st["tick"])
@@ -602,7 +637,7 @@ class Game:
             self._emit("game_over", reason=self.game_over)
 
     def _resolve_pending(self):
-        if not self._pending:
+        if not self._pending and not self._pending_demolish:
             return
         t = Terrain(self.pid)
         for building, x, y in self._pending:
@@ -610,6 +645,11 @@ class Game:
             if i is None or t.building[i] <= 0:
                 self._emit("build_refused", building=building, x=x, y=y)
         self._pending = []
+        left = {(b["id"], b["uid"]) for b in buildings(self.pid, t)}
+        for bid, uid, kind in self._pending_demolish:
+            if (bid, uid) in left:
+                self._emit("demolish_refused", building_id=bid, type=kind)
+        self._pending_demolish = []
 
     # observation
     def state(self):

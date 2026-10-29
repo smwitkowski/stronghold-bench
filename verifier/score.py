@@ -54,6 +54,20 @@ def crisis_stable(months, events, start, p):
     return 0.0, False
 
 
+def crisis_months_stable(months, events, start, p):
+    """Real crisis recovery: months of the horizon left once the town was stable `hold` months in a row.
+    A month is stable when popularity >= 50 and the stores are not empty and hold at least the food actually
+    eaten that month (bench-bridge eat counter). Never stable scores 0."""
+    p = {"hold": 3, "popularity": 50, **p}
+    streak = 0
+    for m in months:
+        ok = m["popularity"] >= p["popularity"] and m["food_stock"] >= max(m["food_eaten"], 1)
+        streak = streak + 1 if ok else 0
+        if streak == p["hold"]:
+            return float(p["months"] - m["month"]), not events.get("game_over")
+    return 0.0, not events.get("game_over")
+
+
 def defense(months, events, start, p):
     won = events.get("siege_defeated")
     if not won or events.get("lord_died"):
@@ -61,7 +75,8 @@ def defense(months, events, start, p):
     return won["gold"] / start["gold"], True
 
 
-METRICS = {f.__name__: f for f in (peak_food, mean_food_13_36, peak_tax_floor, crisis_stable, defense)}
+METRICS = {f.__name__: f for f in (peak_food, mean_food_13_36, peak_tax_floor, crisis_stable, crisis_months_stable,
+                                    defense)}
 
 
 def check_complete(entries, start, n_months, ticks_per_month):
@@ -94,7 +109,8 @@ def score(expected, log_path, key):
         firsts.setdefault(e["type"], e)
     raw, gate = METRICS[expected["metric"]](months, firsts, start, expected.get("params", {}))
     base, best = expected["baseline"], expected["oracle"]
-    reward = max(0.0, min(1.0, (raw - base) / (best - base))) if gate else 0.0
+    # No cap at 1: the oracle is the 1.0 reference, and a reward above 1 means the agent beat it.
+    reward = max(0.0, (raw - base) / (best - base)) if gate else 0.0
     out = {"reward": round(reward, 4), "raw": round(raw, 4), "gate": int(gate), "months": len(months),
            "rejected_commands": sum(1 for e in entries if e["kind"] == "command" and not e["ok"])}
     if "months" in expected:
