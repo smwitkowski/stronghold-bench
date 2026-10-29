@@ -3,5 +3,7 @@
 services:
   game:
     image: crusader-base:1.41
+    # explicit network: Harbor's egress control then routes only the agent container through its proxy
+    networks: [default]
     environment:
       SCENARIO: econ-food-rate-real

@@ -13,3 +13,5 @@ log.key
 .claude/settings.local.json
 .claude/worktrees/
 /logs/
+tasks-dev/econ-food-rate-real-redteam/
+tasks-dev/econ-food-rate-real-probe/

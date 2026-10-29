@@ -4,6 +4,7 @@ an MCP server (/mcp) with the same commands, and /health on one port.
 Every mutating command and every game event goes into an HMAC-chained log in
 DATA_DIR, which the verifier reads after the agent container is stopped.
 """
+import asyncio
 import functools
 import hashlib
 import hmac
@@ -16,7 +17,7 @@ from pathlib import Path
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, StreamingResponse
 
 from sim import Game, GameError
 
@@ -191,6 +192,13 @@ async def finish(request: Request):
     return JSONResponse({"result": end})
 
 
+def _call(fn, body):
+    try:
+        return 200, {"result": fn(**body)}
+    except (ToolError, TypeError) as e:  # refused, or bad or missing arguments
+        return 400, {"error": str(e)}
+
+
 @mcp.custom_route("/api/{cmd}", methods=["POST"])
 async def api(request: Request):
     fn = API.get(request.path_params["cmd"])
@@ -198,11 +206,24 @@ async def api(request: Request):
         return JSONResponse({"error": f"unknown command; one of {sorted(API)}"}, status_code=404)
     try:
         body = await request.json() if await request.body() else {}
-        return JSONResponse({"result": fn(**body)})
-    except ToolError as e:
-        return JSONResponse({"error": str(e)}, status_code=400)
-    except TypeError as e:  # bad or missing arguments
-        return JSONResponse({"error": str(e)}, status_code=400)
+    except ValueError as e:
+        return JSONResponse({"error": f"bad JSON body: {e}"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "the body must be a JSON object of arguments"}, status_code=400)
+    task = asyncio.ensure_future(asyncio.to_thread(_call, fn, body))
+    done, _ = await asyncio.wait({task}, timeout=5)
+    if done:
+        status, payload = task.result()
+        return JSONResponse(payload, status_code=status)
+
+    # Slow command (a long advance): proxies such as Harbor's egress control drop a connection that is
+    # silent for ~15 s, so send a 200 with a space every 5 s, then the JSON ({"result"} or {"error"}).
+    async def keepalive():
+        while not task.done():
+            yield b" "
+            await asyncio.wait({task}, timeout=5)
+        yield json.dumps(task.result()[1]).encode()
+    return StreamingResponse(keepalive(), media_type="application/json")
 
 
 if __name__ == "__main__":

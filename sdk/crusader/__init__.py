@@ -24,9 +24,12 @@ class Game:
                                      headers={"Content-Type": "application/json"}, method="POST")
         try:
             with urllib.request.urlopen(req, timeout=600) as r:
-                return json.load(r)["result"]
+                out = json.load(r)  # slow commands stream keepalive spaces, then the JSON
         except urllib.error.HTTPError as e:
             raise CrusaderError(json.load(e).get("error", str(e))) from None
+        if "error" in out:  # a slow command that failed after the 200 was sent
+            raise CrusaderError(out["error"])
+        return out["result"]
 
     def state(self):
         return self._call("state")

@@ -161,10 +161,11 @@ def cmd_map(a):
 SIDE = "rg"  # a real-game bridge sidecar started by these checks
 
 
-def fresh_bridge(scenario="econ-food-rate-real", key="smoke-key"):
+def fresh_bridge(scenario="econ-food-rate-real", key="smoke-key", seed=None):
     subprocess.run(["docker", "rm", "-f", CONTAINER, SIDE], capture_output=True)
     subprocess.run(["docker", "run", "-d", "--name", SIDE, "-p", "127.0.0.1:8000:8000", "-e", f"SCENARIO={scenario}",
-                    "-e", f"BENCH_LOG_KEY={key}", "crusader-base:1.41"], check=True, capture_output=True)
+                    "-e", f"BENCH_LOG_KEY={key}", *(["-e", f"SEED={seed}"] if seed else []), "crusader-base:1.41"],
+                   check=True, capture_output=True)
     import urllib.request
     g.wait_for(lambda: urllib.request.urlopen("http://127.0.0.1:8000/health", timeout=2).status == 200, 240, "bridge health")
     sys.path.insert(0, str(ROOT / "sdk"))
@@ -431,12 +432,14 @@ def cmd_calibrate(a):
     from score import METRICS
     task = ROOT / "tasks/econ-food-rate-real"
     exp = json.loads((task / "tests/expected.json").read_text())
-    out = task / "tests/calibration.json"
+    # --seed: the seed sweep (scenario seed override; the task itself keeps its fixed seed)
+    out = task / ("tests/seed_sweep.json" if a.seed else "tests/calibration.json")
     cal = json.loads(out.read_text()) if out.exists() else {}
+    slot = f"{a.policy}@{a.seed}" if a.seed else a.policy
     script = {"oracle": task / "solution/solve.py", "naive": task / "solution/naive.py", "nop": None}[a.policy]
     for i in range(a.n):
         t0 = time.time()
-        fresh_bridge()
+        fresh_bridge(seed=a.seed)
         if script:
             r = subprocess.run([sys.executable, str(script)], capture_output=True, text=True,
                                env={"PYTHONPATH": str(ROOT / "sdk"), "CRUSADER_URL": "http://127.0.0.1:8000"})
@@ -450,11 +453,13 @@ def cmd_calibrate(a):
             if e["kind"] == "event":
                 firsts.setdefault(e["type"], e)
         raw, gate = METRICS[exp["metric"]](months, firsts, log[0], exp["params"])
-        cal.setdefault(a.policy, []).append(round(raw if gate else 0.0, 4))
+        if a.seed and log[0]["seed"] != a.seed:
+            fail(f"start record seed {log[0]['seed']} != {a.seed}")
+        cal.setdefault(slot, []).append(round(raw if gate else 0.0, 4))
         out.write_text(json.dumps(cal, indent=1) + "\n")
         print(f"{a.policy} run {i + 1}: raw {raw:.3f} gate {gate} pop {months[-1]['population']} "
               f"{time.time() - t0:.0f}s", flush=True)
-    print(f"CALIBRATED {a.policy} {cal[a.policy]}")
+    print(f"CALIBRATED {slot} {cal[slot]}")
 
 
 def cmd_isolation(a):
@@ -514,6 +519,7 @@ dt.add_argument("n", type=int, nargs="?", default=5)
 cb = sub.add_parser("calibrate")
 cb.add_argument("policy", choices=["oracle", "naive", "nop"])
 cb.add_argument("n", type=int, nargs="?", default=5)
+cb.add_argument("--seed", type=int)
 for name in ("months", "complete", "integrity"):
     sub.add_parser(name)
 au = sub.add_parser("author")

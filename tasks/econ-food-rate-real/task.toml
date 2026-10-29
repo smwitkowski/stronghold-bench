@@ -24,6 +24,11 @@ timeout_sec = 900.0
 
 [agent]
 timeout_sec = 1800.0
+# The agent may reach only the game sidecar (terminus-2 calls its model from the Harbor host); setup keeps
+# the public baseline so agents can install their tools. The game service declares its network in the
+# compose file, so Harbor's egress sidecar leaves it alone and "game" stays a hostname.
+network_mode = "allowlist"
+allowed_hosts = ["game"]
 
 [environment]
 network_mode = "public"

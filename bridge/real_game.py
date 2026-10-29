@@ -500,14 +500,19 @@ class Game:
         if not cond:
             raise RealGameError(msg)
 
+    def _check_budget(self):
+        """Commands are refused once the tick budget is spent (they could only run in unscored time)."""
+        self._check(self.tick < self.budget, "tick budget exhausted; the run is over for commands")
+
     def _emit(self, kind, **data):
         self.events.append({"type": kind, "tick": self.tick, **data})
 
     # commands
     def build(self, building, x, y):
+        self._check_budget()
         self._check(building in BUILDINGS and building != "keep",
                     f"unknown building {building!r}; one of {sorted(b for b in BUILDINGS if b != 'keep')}")
-        self._check(isinstance(x, int) and isinstance(y, int), "x and y must be integers")
+        self._check(type(x) is int and type(y) is int, "x and y must be integers")
         err = Terrain(self.pid).site_error(building, x, y)
         self._check(err is None, f"cannot place {building} at ({x},{y}): {err}")
         with open(f"/proc/{self.pid}/mem", "rb") as mem:
@@ -524,11 +529,13 @@ class Game:
         raise RealGameError("demolish is not supported on the real game yet")
 
     def set_tax(self, level):
-        self._check(isinstance(level, int) and -3 <= level <= 8, "tax level must be in -3..8")
+        self._check_budget()
+        self._check(type(level) is int and -3 <= level <= 8, "tax level must be in -3..8")
         set_tax(level + 3, self.pid)
         return {"tax": level}
 
     def set_rations(self, level):
+        self._check_budget()
         self._check(level in RATION_NAMES, f"rations must be one of {RATION_NAMES}")
         set_rations(RATION_NAMES.index(level), self.pid)
         return {"rations": level}
@@ -549,7 +556,7 @@ class Game:
     attack = move
 
     def advance(self, ticks):
-        self._check(isinstance(ticks, int) and 1 <= ticks <= 3000, "ticks must be 1..3000")
+        self._check(type(ticks) is int and 1 <= ticks <= 3000, "ticks must be 1..3000")
         self._check(self.tick < self.budget, "tick budget exhausted")
         self._run(min(ticks, self.budget - self.tick))
         self._resolve_pending()

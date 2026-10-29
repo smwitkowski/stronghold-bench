@@ -2,6 +2,7 @@
 # Build the private real-game image on the droplet (game files and UCP3 come from /root, never git).
 set -e
 cd "$(dirname "$0")/.."
+sh scripts/check-game-files.sh /root/games/crusader /root/ucp3/UCP3-3.0.7-77c6accf14.zip
 # A fresh log key per build: baked into the game image and into each real task's verifier, never in git.
 key=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
 printf %s "$key" > bridge/log.key

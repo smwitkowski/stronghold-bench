@@ -40,6 +40,35 @@ harbor run -p tasks/econ-food-rate-real -a nop      # 0.0
 harbor run -p tasks-dev -a oracle                   # dev track: 1.0 on every sim task
 ```
 
+## Bring your own game files
+
+The game is not in this repo or in any image we publish, and it never will be. To build the real image
+you need your own copy of Stronghold Crusader 1.41 HD (the Steam build; `Stronghold Crusader.exe` sha256
+`3bb0a8c1e72331b3a30a5aa93ed94beca0081b476b04c1960e26d5b45387ac5a`) in `/root/games/crusader`, and the
+UCP3 3.0.7 release zip (`UCP3-3.0.7-77c6accf14.zip`, sha256
+`a979816e4475e054b46b2f2793ef6a2109cfd03bf650e58e2b2f764804a8c105`, from the UnofficialCrusaderPatch3
+GitHub releases) unzipped in `/root/ucp3/x`. Check them before building:
+
+```sh
+sh scripts/check-game-files.sh /root/games/crusader /root/ucp3/UCP3-3.0.7-77c6accf14.zip   # GAME-FILES OK (UCP3 OK)
+```
+
+`build-real-image.sh` runs the same check and refuses other builds; every run's start record pins the exe
+and UCP3 hashes again, and the verifier rejects a mismatch. The image it builds is private: never push it.
+
+## Licenses and trademarks
+
+- **UCP3 license check.** UnofficialCrusaderPatch3 is GPL-3.0 (its GitHub repo, checked 2026-10-29). We do
+  not redistribute UCP3: you download the release yourself. Our module `bridge/ucp3/bench-bridge-0.1.0` is
+  a Lua module that UCP3 loads and that patches the game through UCP3's API, so treat it as a work based on
+  UCP3: if you redistribute the module, do it under GPL-3.0-compatible terms (GPL-3.0-or-later is the
+  simple choice). The rest of the repo (SDK, bridge server, verifier, tasks) talks to the module only
+  over memory reads and HTTP. Choosing the repo's own license is still open (no LICENSE file yet).
+- **Trademark.** "Stronghold" and "Stronghold Crusader" are trademarks of FireFly Studios. Crusader-Bench
+  is an unofficial benchmark, not affiliated with or endorsed by FireFly; the dataset name only describes
+  which game it runs on. If it is published, a neutral name (e.g. "castle-econ-bench") with "runs on
+  Stronghold Crusader" in the description avoids implying endorsement.
+
 Real runs are complete by construction: after the agent stops, a `[[verifier.collect]]` hook plays the
 game out to the horizon with no commands and signs an end entry; the verifier rejects logs without it,
 and checks the start record's exe, UCP3, module, scenario and save hashes. The real task's log key is
