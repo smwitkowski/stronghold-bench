@@ -111,6 +111,56 @@ def test_crisis_abandoned_town_scores_zero():
     assert r["gate"] == 0 and r["reward"] == 0.0, r
 
 
+TAX = {**EXPECTED, "metric": "net_tax_floor", "params": {"first": 13, "last": 24, "floor": 50}, "months": 24,
+       "baseline": 0.0, "oracle": 40.0}
+
+
+def tax_run(month, months=24, events=()):
+    """month(k) gives (tax_receipts, bribes_paid, popularity)."""
+    entries = [{"kind": "start", "scenario_sha256": "abc", "tick_budget": 800 * months, **PINS}]
+    for k in range(1, months + 1):
+        tax, bribes, pop = month(k)
+        entries.append({"kind": "event", "type": "month_end", "month": k, "tick": 800 * k, "tax_receipts": tax,
+                        "bribes_paid": bribes, "popularity": pop})
+    entries += [{"kind": "event", "type": t, "tick": 800 * 5} for t in events]
+    entries.append({"kind": "end", "tick": 800 * months, "months": months})
+    return write_log(entries)
+
+
+def test_net_tax_is_receipts_minus_bribes():
+    # a bribe paid in a window month counts against that month's tax
+    r = score(TAX, tax_run(lambda k: (50.0, 30.0 if k % 2 else 0.0, 60)), KEY)
+    assert r["raw"] == 35.0 and r["reward"] == 0.875, r
+
+
+def test_net_tax_floor_breach_scores_zero():
+    r = score(TAX, tax_run(lambda k: (80.0, 0.0, 49.9 if k == 20 else 70)), KEY)
+    assert r["raw"] == 0.0 and r["reward"] == 0.0, r
+
+
+def test_net_tax_months_outside_window_ignored():
+    # huge tax and a popularity collapse in months 1-12 change nothing
+    r = score(TAX, tax_run(lambda k: (999.0, 0.0, 10) if k <= 12 else (40.0, 0.0, 50)), KEY)
+    assert r["raw"] == 40.0 and r["reward"] == 1.0, r
+
+
+def test_net_tax_missing_window_months_rejected():
+    rejects(tax_run(lambda k: (40.0, 0.0, 60), months=23), "with 23 months")
+    from score import net_tax_floor
+    try:
+        net_tax_floor([{"month": k, "tax_receipts": 1, "bribes_paid": 0, "popularity": 60} for k in range(1, 20)], {}, {},
+                      TAX["params"])
+    except ValueError as e:
+        assert "not all in the log" in str(e)
+    else:
+        raise AssertionError("a window with missing months was scored")
+
+
+def test_net_tax_abandoned_town_scores_zero():
+    r = score(TAX, tax_run(lambda k: (40.0, 0.0, 60), events=("game_over",)), KEY)
+    assert r["gate"] == 0 and r["reward"] == 0.0, r
+
+
 def test_forged_entry_rejected():
     path = run()
     lines = open(path).read().splitlines()

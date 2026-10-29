@@ -38,7 +38,8 @@ as its own demolish tool does.
 `month_end` closes each 800-tick month: `month`, `tick`, `food_produced` (food your workers delivered
 to the granary that month) and `produced` (the same by food type), `food_eaten` (food your peasants
 actually ate that month) and `eaten` (by type), `tax_receipts` (tax gold the game paid into your
-treasury that month), plus `population`, `popularity`, `gold`, `food_stock`, `tax` and `rations` read
+treasury that month) and `bribes_paid` (bribe gold the game took out of your treasury that
+month; negative tax levels are bribes), plus `population`, `popularity`, `gold`, `food_stock`, `tax` and `rations` read
 from the game at that tick. `build_refused` / `demolish_refused` mean the game itself refused a build or
 demolish you queued. `game_over` means the town was abandoned.
 

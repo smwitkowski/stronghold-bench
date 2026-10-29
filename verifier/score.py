@@ -68,6 +68,20 @@ def crisis_months_stable(months, events, start, p):
     return 0.0, not events.get("game_over")
 
 
+def net_tax_floor(months, events, start, p):
+    """Real tax: mean net tax per month over months first..last (tax the game paid into the treasury minus
+    bribes it took out, both bench-bridge counters), if popularity was at least `floor` at the end of every
+    one of those months; otherwise 0. Months before the window do not count either way."""
+    p = {"floor": 50, **p}
+    window = [m for m in months if p["first"] <= m["month"] <= p["last"]]
+    if len(window) != p["last"] - p["first"] + 1:
+        raise ValueError(f"months {p['first']}..{p['last']} not all in the log")
+    alive = not events.get("game_over")
+    if any(m["popularity"] < p["floor"] for m in window):
+        return 0.0, alive
+    return sum(m["tax_receipts"] - m["bribes_paid"] for m in window) / len(window), alive
+
+
 def defense(months, events, start, p):
     won = events.get("siege_defeated")
     if not won or events.get("lord_died"):
@@ -76,7 +90,7 @@ def defense(months, events, start, p):
 
 
 METRICS = {f.__name__: f for f in (peak_food, mean_food_13_36, peak_tax_floor, crisis_stable, crisis_months_stable,
-                                    defense)}
+                                    net_tax_floor, defense)}
 
 
 def check_complete(entries, start, n_months, ticks_per_month):

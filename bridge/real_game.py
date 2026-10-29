@@ -27,6 +27,7 @@ HOUSING = PLAYER + 0x74
 POPULATION = PLAYER + 0x78
 TAXES = PLAYER + 0x2188  # 0..11; 3 = no tax, 0..2 bribes
 LAST_MONTHS_TAX = PLAYER + 0x2154  # lastMonthsIncomeTax: tax gold paid at the last game-month edge
+LAST_MONTHS_BRIBE = PLAYER + 0x2140  # lastMonthsBribeTax: bribe charged at the last game-month edge
 RATIONS = PLAYER + 0x218C  # 0 none .. 4 double; 2 = normal
 STOCK = 0x0115FCBC  # int32 per good, same indices as UCP3's startResources table
 GOODS = {"wood": 2, "hops": 3, "stone": 4, "iron": 6, "pitch": 7, "wheat": 9, "bread": 10, "cheese": 11,
@@ -405,6 +406,11 @@ def tax_receipts(pid, player=1):
     return _counter_row(pid, "tax receipts", 0, 9)[player]
 
 
+def bribes_paid(pid, player=1):
+    """Bribe gold the game took out of the player's treasury since the game started (bench-bridge bribe hook)."""
+    return _counter_row(pid, "bribes paid", 0, 9)[player]
+
+
 def queue_command(command_type, *params, pid=None, timeout=5):
     """Hand a command to the game's own command queue (bench-bridge picks it up on the next frame).
     It runs when game time next moves, like a click in the UI."""
@@ -509,6 +515,7 @@ class Game:
         self._last_food = delivered(self.pid)
         self._last_eaten = eaten(self.pid)
         self._last_tax = tax_receipts(self.pid)
+        self._last_bribes = bribes_paid(self.pid)
         self._months_done = 0
         self._pending = []  # builds queued but not yet seen on the map
         self._pending_demolish = []  # (id, uid) queued but not yet gone
@@ -628,15 +635,15 @@ class Game:
 
     def _close_month(self):
         st = read_state(self.pid)
-        now, ate, tax = delivered(self.pid), eaten(self.pid), tax_receipts(self.pid)
+        now, ate, tax, bribes = delivered(self.pid), eaten(self.pid), tax_receipts(self.pid), bribes_paid(self.pid)
         produced = {f: now[f] - self._last_food[f] for f in FOODS}
         ate_month = {f: ate[f] - self._last_eaten[f] for f in FOODS}
-        tax_month = tax - self._last_tax
-        self._last_food, self._last_eaten, self._last_tax = now, ate, tax
+        tax_month, bribes_month = tax - self._last_tax, bribes - self._last_bribes
+        self._last_food, self._last_eaten, self._last_tax, self._last_bribes = now, ate, tax, bribes
         self._months_done += 1
         self._emit("month_end", month=self._months_done, food_produced=float(sum(produced.values())),
                    produced=produced, food_eaten=float(sum(ate_month.values())), eaten=ate_month,
-                   tax_receipts=float(tax_month), gold=float(st["stock"]["gold"]), popularity=st["popularity"],
+                   tax_receipts=float(tax_month), bribes_paid=float(bribes_month), gold=float(st["stock"]["gold"]), popularity=st["popularity"],
                    population=st["population"], food_stock=float(sum(st["stock"][f] for f in FOODS)),
                    rations=RATION_NAMES[st["rations"]] if 0 <= st["rations"] <= 4 else st["rations"],
                    tax=st["tax"] - 3, game_tick=st["tick"])

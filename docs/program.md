@@ -222,6 +222,24 @@ G3b result (2026-10-29, .ultragoal/goals/archive/fast-ticks.md):
 Author a taxed-town save; score real tax receipts over the final window with a popularity-floor gate;
 calibrate; Harbor oracle 1.0, nop 0.0.
 
+G4 result (2026-10-29, .ultragoal/goals/archive/econ-tax-floor-real.md):
+- New task `tasks/econ-tax-floor-real`: an overtaxed working town (save bench-tax-v1, authored in a fresh Castle Builder
+  match: 3 orchards, 2 dairy farms, 2 hunters' posts, 5 woodcutters, 6 hovels, 35 peasants, tax +5, popularity 77.5 and
+  falling, 300 gold). 24 months; raw = net tax per month (tax receipts minus bribes paid) averaged over months 13-24,
+  0 if popularity is below 50 at the end of any of those months. Calibration: oracle 48.0 (tax 0 until month 11, extra
+  rations and more food, then +4; lowest window popularity 64.5), naive 20.0 (tax +1 for good), nop 0.0 (+5 forever:
+  popularity falls to 0). Deterministic at the task seed (CV 0). Harbor oracle 1.0 / nop 0.0.
+- Bribes are measured: bench-bridge hooks 0x45BFEC and counts the gold that actually leaves the treasury (the game
+  clamps gold at 0, so a short treasury pays less than lastMonthsBribeTax says); month_end carries `bribes_paid`
+  in every real task. All earlier month fields are unchanged (reproduce.sh 6/6, determinism 5/5); econ and crisis
+  re-pinned at the same values (13.25/7.875/4.875 and 9/3/0) and re-confirmed under Harbor.
+- Game facts for G5: popularity responds to tax about +8: -23, +5: -11, +4: -3, 0: +5, -3: +7 per month in this town;
+  tax income is ~0.2 gold per level per peasant per month, paid a month in arrears; the population grew only to 40
+  with 56 housing at popularity 100. Placing hovels and woodcutters nearest the keep walls in the granary and stops
+  all food deliveries (authoring now takes --near).
+- Headroom: the oracle is deliberately simple; +5 in some window months or double rations should beat it (rewards
+  above 1 are allowed).
+
 ### G5 `siege-defense-real` (deep, 60 turns; riskiest)
 Market trade (never counted as production), recruit, move and attack, unit observations, and a scripted
 siege on an authored save (fixed attacking force, no AI lord); `defense-siege-real` task; calibrate;

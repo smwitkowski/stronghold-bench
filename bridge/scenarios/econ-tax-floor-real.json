@@ -1,0 +1,7 @@
+{
+ "backend": "real",
+ "save": "bench-tax-v1",
+ "tick_budget": 19200,
+ "speed": 1000,
+ "seed": 1
+}

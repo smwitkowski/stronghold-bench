@@ -8,10 +8,11 @@
   python3 tools/real_smoke.py sdk [--log|--reject]  the unchanged SDK against the bridge on the real game
   python3 tools/real_smoke.py docs               agent docs list exactly the buildings build() accepts
   python3 tools/real_smoke.py isolation          the agent container cannot see the game or its log
-  python3 tools/real_smoke.py author NAME        build a working economy on Castle Builder and SAVE it as NAME
-  python3 tools/real_smoke.py load [--decoys|--missing|--save NAME]  cold container -> a save loaded by name
+  python3 tools/real_smoke.py author NAME [--plan B,B.. --tax T --tax-weeks W --dry]  grow a town on Castle Builder and SAVE it as NAME
+  python3 tools/real_smoke.py load [--decoys|--missing|--save NAME|--taxtown NAME]  cold container -> a save loaded by name
   python3 tools/real_smoke.py purchase           bought food is not counted as delivered; worker deliveries are
   python3 tools/real_smoke.py tax                tax-receipt counter == the game's monthly tax payout
+  python3 tools/real_smoke.py bribe [--log]       bribe counter == gold the treasury lost (also when gold runs short)
   python3 tools/real_smoke.py eaten              food-eaten counter closes the granary balance every month
   python3 tools/real_smoke.py demolish [--refusals]  demolish removes an own building / refuses bad targets
   python3 tools/real_smoke.py author-crisis NAME  author the crisis start state from the econ save
@@ -249,8 +250,11 @@ def cmd_sdk(a):
 
 
 def cmd_author(a):
-    """Author the working-economy start state: a fresh Castle Builder match, a small staffed town grown
-    through the game's own commands, some gold, then the game's SAVE command. Copies the .sav out."""
+    """Author a start state: a fresh Castle Builder match, a staffed town grown through the game's own commands
+    (--plan, built in order as wood allows), --months of growth, then --tax for --tax-weeks weeks, some gold,
+    and the game's SAVE command (never from a loaded match: G3 saw the game freeze after that). Copies the .sav
+    out. Prints the town each month so the knobs can be tuned."""
+    import struct
     pid = fresh_match()
     t = g.Terrain(pid)
     for name in ("keep", "granary"):
@@ -258,25 +262,44 @@ def cmd_author(a):
         g.build(name, site["x"], site["y"], pid)
         g.advance(40, pid)
         t = g.Terrain(pid)
-    plan = (["woodcutter"] * 3 + ["hunters_post", "apple_orchard", "hovel", "woodcutter", "apple_orchard",
-            "hovel", "apple_orchard", "woodcutter", "hovel", "hunters_post", "hovel"])
-    costs = {"woodcutter": 3, "hovel": 6, "apple_orchard": 5, "hunters_post": 5}
+    plan = a.plan.split(",")
+    with open(f"/proc/{pid}/mem", "rb") as mem:
+        def wood(b):
+            mem.seek(g.COSTS + g.BT_OF[b] * 20)
+            return struct.unpack("<5i", mem.read(20))[0]
+        costs = {b: wood(b) for b in set(plan)}
+    g.set_tax(3 + a.grow_tax, pid)
     while plan:
-        wood = g.read_state(pid)["stock"]["wood"]
-        if wood >= costs[plan[0]]:
-            site = g.Terrain(pid).find_sites(plan[0], 1)[0]
-            g.build(plan[0], site["x"], site["y"], pid)
+        if g.read_state(pid)["stock"]["wood"] >= costs[plan[0]]:
+            away = plan[0] in ("hovel", "woodcutter") and a.near  # keep the granary's approaches open
+            sites = g.Terrain(pid).find_sites(plan[0], 1, *([tuple(map(int, a.near.split(",")))] if away else []))
+            if not sites:
+                print(f"no site for {plan.pop(0)}")
+                continue
+            g.build(plan[0], sites[0]["x"], sites[0]["y"], pid)
             g.advance(20, pid)
-            if placed(pid, site["x"], site["y"]):
+            if placed(pid, sites[0]["x"], sites[0]["y"]):
                 plan.pop(0)
             continue
         g.advance(200, pid)
-    g.advance(a.months * g.TICKS_PER_MONTH, pid)
+    def show(what):
+        st = g.read_state(pid)
+        print(what, {k: st[k] for k in ("tick", "population", "housing", "popularity", "tax")},
+              {k: v for k, v in st["stock"].items() if v}, f"tax paid {g.tax_receipts(pid)} delivered {sum(g.delivered(pid).values())} eaten {sum(g.eaten(pid).values())}",
+              f"rations {st['rations']}", flush=True)
+    for m in range(a.months):
+        g.advance(g.TICKS_PER_MONTH, pid)
+        show(f"month {m + 1}")
+    g.set_tax(3 + a.tax, pid)
+    for w in range(a.tax_weeks):
+        g.advance(g.TICKS_PER_MONTH // 4, pid)
+        show(f"taxed week {w + 1}")
     g.write_i32(pid, g.STOCK + 4 * g.GOODS["gold"], a.gold)
     g.advance(20, pid)
-    st = g.read_state(pid)
-    kinds = [b["type"] for b in g.buildings(pid, g.Terrain(pid)) if b["owner"] == 1]
-    print("state", {k: st[k] for k in ("tick", "population", "housing", "popularity")}, st["stock"], sorted(kinds))
+    show("state")
+    print("town", economy(pid))
+    if a.dry:
+        return
     g.save_game(a.name, pid)
     g.advance(2, pid)
     out = ROOT / "bridge" / "saves" / f"{a.name}.sav"
@@ -308,10 +331,27 @@ def crisis_check(a):
     sys.exit(0 if ok else 1)
 
 
+def taxtown_check(a):
+    """The tax-town save: a working town under heavy tax, popularity still >= 50 but falling with no commands."""
+    pid = g.load_save(a.taxtown, seed=1)
+    st = g.read_state(pid)
+    food = sum(st["stock"][f] for f in g.FOODS)
+    g.advance(g.TICKS_PER_MONTH, pid)
+    after = g.read_state(pid)
+    ok = (st["paused"] and st["tax"] - 3 >= 4 and st["popularity"] >= 50 and after["popularity"] < st["popularity"]
+          and st["population"] >= 20 and food > 0 and st["stock"]["gold"] > 0)
+    print(f"{'TAXTOWN PASS' if ok else 'TAXTOWN FAIL'} tick {st['tick']} tax {st['tax'] - 3} popularity {st['popularity']}"
+          f" -> {after['popularity']} after a month, population {st['population']}, food {food}, gold {st['stock']['gold']},"
+          f" {economy(pid)}")
+    sys.exit(0 if ok else 1)
+
+
 def cmd_load(a):
     cold_container()
     if a.save:
         crisis_check(a)
+    if a.taxtown:
+        taxtown_check(a)
     if a.missing:
         try:
             g.load_save("no-such-save")
@@ -449,6 +489,41 @@ def cmd_tax(a):
         rows.append((r1 - r0, g.i32(pid, g.LAST_MONTHS_TAX), gold1 - gold0))
     ok = all(c == last == dg > 0 for c, last, dg in rows)
     print(f"{'TAX-RECEIPTS PASS' if ok else 'TAX-RECEIPTS FAIL'} (counter, lastMonthsIncomeTax, gold change) per month {rows}")
+    sys.exit(0 if ok else 1)
+
+
+def cmd_bribe(a):
+    """Bribes: the counter equals what the treasury lost. Three months at the largest bribe (-3, no tax income):
+    counter == lastMonthsBribeTax == gold drop. Then a month with gold written below the bribe: the game clamps
+    the treasury at 0, so the counter must equal the (smaller) drop, not the bribe charged.
+    --log: the same through the bridge; each month_end's bribes_paid matches the game."""
+    if a.log:
+        sdk = fresh_bridge("econ-food-rate-real-months")
+        pid = g.game_pid()
+        b0 = g.bribes_paid(pid)
+        sdk.set_tax(-3)
+        sdk.advance(1600)  # two months, each with one game-month edge
+        months = [e for e in sdk.events() if e["type"] == "month_end"]
+        ok = (len(months) == 2 and months[-1]["bribes_paid"] == g.i32(pid, g.LAST_MONTHS_BRIBE) > 0
+              and sum(m["bribes_paid"] for m in months) == g.bribes_paid(pid) - b0 and all(m["tax_receipts"] == 0 for m in months))
+        print("LOG-BRIBES-MATCH" if ok else f"LOG-BRIBES FAIL months {[(m['bribes_paid'], m['tax_receipts']) for m in months]} "
+              f"last bribe {g.i32(pid, g.LAST_MONTHS_BRIBE)} counter {g.bribes_paid(pid) - b0}")
+        sys.exit(0 if ok else 1)
+    pid = counters_run()
+    g.set_tax(0, pid)  # raw 0 = level -3, the largest bribe
+    rows = []
+    for k in range(4):
+        if k == 3:  # gold short: less than the month's bribe
+            g.write_i32(pid, g.STOCK + 4 * g.GOODS["gold"], 7)
+        b0, gold0 = g.bribes_paid(pid), g.read_state(pid)["stock"]["gold"]
+        g.advance(g.TICKS_PER_MONTH, pid)
+        b1, gold1 = g.bribes_paid(pid), g.read_state(pid)["stock"]["gold"]
+        rows.append((b1 - b0, g.i32(pid, g.LAST_MONTHS_BRIBE), gold0 - gold1))
+    full = all(c == last == drop > 0 for c, last, drop in rows[:3])
+    short = rows[3][0] == rows[3][2] == 7 < rows[3][1]
+    ok = full and short
+    print(f"{'BRIBES PASS' if ok else 'BRIBES FAIL'} (counter, lastMonthsBribeTax, gold drop) per month {rows[:3]}; "
+          f"gold short {rows[3]}")
     sys.exit(0 if ok else 1)
 
 
@@ -639,12 +714,15 @@ def cmd_run(a):
     import json
     t0 = time.time()
     rate, start, months, raw, gate = play(a.task, a.policy, a.seed)
+    import json as _j
+    p = _j.loads((ROOT / "tasks" / a.task / "tests/expected.json").read_text()).get("params", {})
+    window = [m["popularity"] for m in months if p.get("first", 1) <= m["month"] <= p.get("last", len(months))]
     records = [{k: v for k, v in m.items() if k not in ("prev", "mac")} for m in months]
     blob = json.dumps(records, sort_keys=True)
     if a.out:
         Path(a.out).write_text(blob + "\n")
     print(f"RUN {a.task} {a.policy} ticks/s {rate:.1f} wall {time.time() - t0:.0f}s raw {raw} gate {gate} "
-          f"months {len(months)} sha {hashlib.sha256(blob.encode()).hexdigest()[:16]}", flush=True)
+          f"months {len(months)} minpop {min(window, default=None)} sha {hashlib.sha256(blob.encode()).hexdigest()[:16]}", flush=True)
 
 
 def cmd_calibrate(a):
@@ -740,7 +818,8 @@ def cmd_oracle(a):
             continue
         if e["type"] == "month_end":
             print(e["month"], "food", e["food_produced"], e["produced"], "eaten", e["food_eaten"], "pop", e["population"],
-                  "popularity", e["popularity"], "stock", e["food_stock"], "gold", e["gold"], "tax", e["tax"])
+                  "popularity", e["popularity"], "stock", e["food_stock"], "gold", e["gold"], "tax", e["tax"],
+                  "rations", e["rations"], "receipts", e.get("tax_receipts"), "bribes", e.get("bribes_paid"))
         else:
             print(e["type"], {k: v for k, v in e.items() if k not in ("prev", "mac", "kind")})
 
@@ -766,8 +845,11 @@ ld = sub.add_parser("load")
 ld.add_argument("--decoys", action="store_true")
 ld.add_argument("--missing", action="store_true")
 ld.add_argument("--save", help="check this save as the crisis start state")
+ld.add_argument("--taxtown", help="check this save as the tax-town start state")
 for name in ("purchase", "tax", "eaten"):
     sub.add_parser(name)
+br = sub.add_parser("bribe")
+br.add_argument("--log", action="store_true")
 dm = sub.add_parser("demolish")
 dm.add_argument("--refusals", action="store_true")
 ac = sub.add_parser("author-crisis")
@@ -804,8 +886,15 @@ au = sub.add_parser("author")
 au.add_argument("name")
 au.add_argument("--months", type=int, default=10, help="months to let the town run before saving")
 au.add_argument("--gold", type=int, default=500)
+au.add_argument("--plan", default="woodcutter,woodcutter,woodcutter,hunters_post,apple_orchard,hovel,woodcutter,"
+                "apple_orchard,hovel,apple_orchard,woodcutter,hovel,hunters_post,hovel", help="buildings, in order")
+au.add_argument("--grow-tax", type=int, default=0, help="tax level while the town grows")
+au.add_argument("--tax", type=int, default=0, help="tax level for the last --tax-weeks weeks before saving")
+au.add_argument("--tax-weeks", type=int, default=0)
+au.add_argument("--near", help="X,Y: put hovels and woodcutters near here instead of next to the keep and granary")
+au.add_argument("--dry", action="store_true", help="print the town, don't save")
 a = p.parse_args()
 {"start": cmd_start, "speed": cmd_speed, "sites": cmd_sites, "map": cmd_map, "sdk": cmd_sdk, "oracle": cmd_oracle, "author": cmd_author,
  "load": cmd_load, "coldstart": cmd_coldstart, "months": cmd_months, "complete": cmd_complete, "integrity": cmd_integrity,
  "determinism": cmd_determinism, "calibrate": cmd_calibrate, "run": cmd_run, "drawrate": cmd_drawrate, "shot": cmd_shot, "isolation": cmd_isolation, "purchase": cmd_purchase,
- "tax": cmd_tax, "eaten": cmd_eaten, "demolish": cmd_demolish, "author-crisis": cmd_author_crisis}.get(a.cmd, lambda a: fail(f"{a.cmd}: not built yet"))(a)
+ "tax": cmd_tax, "bribe": cmd_bribe, "eaten": cmd_eaten, "demolish": cmd_demolish, "author-crisis": cmd_author_crisis}.get(a.cmd, lambda a: fail(f"{a.cmd}: not built yet"))(a)

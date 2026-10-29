@@ -269,6 +269,32 @@ return {
     core.writeCode(TAX_PAID, bytes(0xE9, le32(tstub - (TAX_PAID + 5)), 0x90))
     log(INFO, string.format("[bench-bridge]: tax receipts at 0x%X", receipts))
 
+    -- Bribes paid: int[9 players]. Right after the tax payout, updateTaxing takes the month's bribe out of the
+    -- treasury at 0x0045BFEC (sub [esi-0x1C7C], eax: eax = bribe, edi = player) and clamps gold at 0 when it
+    -- goes negative (jns 0x45BFFA; mov [esi-0x1C7C], ebp). We add what actually leaves the treasury,
+    -- min(bribe, gold) or 0 when gold <= 0, to bribes[edi], then replay the sub so its flags reach the jns.
+    local bribes = core.allocate(9 * 4)
+    for i = 0, 8 do core.writeInteger(bribes + 4 * i, 0) end
+    local BRIBE_PAID = 0x0045BFEC
+    local bstub = core.allocateCode(48)
+    local bcode = bytes(
+      0x83, 0xFF, 0x09,                         --  0 cmp edi, 9
+      0x73, 25,                                 --  3 jae replay
+      0x52,                                     --  5 push edx
+      0x8B, 0x96, 0x84, 0xE3, 0xFF, 0xFF,       --  6 mov edx, [esi-0x1C7C]   gold after the tax payout
+      0x85, 0xD2,                               -- 12 test edx, edx
+      0x7E, 13,                                 -- 14 jle skip (no gold: nothing paid)
+      0x39, 0xC2,                               -- 16 cmp edx, eax
+      0x7E, 0x02,                               -- 18 jle +2 (gold <= bribe: all the gold goes)
+      0x89, 0xC2,                               -- 20 mov edx, eax
+      0x01, 0x14, 0xBD, le32(bribes),           -- 22 add [edi*4+bribes], edx
+      0x5A,                                     -- 29 skip: pop edx
+      0x29, 0x86, 0x84, 0xE3, 0xFF, 0xFF)       -- 30 replay: sub [esi-0x1C7C], eax (the instruction we replaced)
+    bcode = bytes(bcode, 0xE9, le32((BRIBE_PAID + 6) - (bstub + #bcode + 5)))  -- 36 jmp 0x45BFF2 (jns)
+    core.writeCode(bstub, bcode)
+    core.writeCode(BRIBE_PAID, bytes(0xE9, le32(bstub - (BRIBE_PAID + 5)), 0x90))
+    log(INFO, string.format("[bench-bridge]: bribes paid at 0x%X", bribes))
+
     -- Food eaten: int[9 players][32 resources]. GameStateStructures::processFoodConsumption eats exactly
     -- one unit per food-clock pass; its four food paths join at 0x00458D00 (push ebx; mov ecx, 0xF98520)
     -- with ebx = player and [esp] = the food type already pushed for processResourceLoss(player, type, 1).
