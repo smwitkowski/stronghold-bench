@@ -12,3 +12,4 @@ games/
 log.key
 .claude/settings.local.json
 .claude/worktrees/
+/logs/
