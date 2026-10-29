@@ -20,11 +20,13 @@
   python3 tools/real_smoke.py complete           the collect hook runs out the budget and signs the end
   python3 tools/real_smoke.py integrity          start-record pins match the files; VNC is off
   python3 tools/real_smoke.py determinism        5 runs of identical commands give identical months
-  python3 tools/real_smoke.py calibrate POLICY N [--task T]  N full runs of oracle|naive|nop, raw scores to calibration.json
+  python3 tools/real_smoke.py calibrate POLICY N [--task T] [--jobs J]  N full runs of oracle|naive|nop (J at once) -> calibration.json
+  python3 tools/real_smoke.py run POLICY [--task T] [--out F]  one full run: ticks/s, raw score, month-record fingerprint
 
 Each prints one decisive line (PASS/FAIL-style) and exits non-zero on failure.
 """
 import argparse
+import os
 import subprocess
 import sys
 import time
@@ -163,19 +165,25 @@ def cmd_map(a):
     sys.exit(0 if ok else 1)
 
 
-SIDE = "rg"  # a real-game bridge sidecar started by these checks
+# A real-game bridge sidecar started by these checks. BENCH_SIDE names it, so several runs can share the host;
+# its port 8000 is published on a free host port (URL).
+SIDE = os.environ.get("BENCH_SIDE", "rg")
+URL = None
 
 
 def fresh_bridge(scenario="econ-food-rate-real", key="smoke-key", seed=None):
-    subprocess.run(["docker", "rm", "-f", CONTAINER, SIDE], capture_output=True)
-    subprocess.run(["docker", "run", "-d", "--name", SIDE, "-p", "127.0.0.1:8000:8000", "-e", f"SCENARIO={scenario}",
+    global URL
+    subprocess.run(["docker", "rm", "-f", SIDE, *([CONTAINER] if SIDE == "rg" else [])], capture_output=True)
+    subprocess.run(["docker", "run", "-d", "--name", SIDE, "-p", "127.0.0.1::8000", "-e", f"SCENARIO={scenario}",
                     "-e", f"BENCH_LOG_KEY={key}", *(["-e", f"SEED={seed}"] if seed else []), "crusader-base:1.41"],
                    check=True, capture_output=True)
+    port = subprocess.run(["docker", "port", SIDE, "8000"], capture_output=True, text=True, check=True).stdout.split()[0]
+    URL = "http://" + port
     import urllib.request
-    g.wait_for(lambda: urllib.request.urlopen("http://127.0.0.1:8000/health", timeout=2).status == 200, 240, "bridge health")
+    g.wait_for(lambda: urllib.request.urlopen(URL + "/health", timeout=2).status == 200, 240, "bridge health")
     sys.path.insert(0, str(ROOT / "sdk"))
     from crusader import Game
-    return Game.connect("http://127.0.0.1:8000")
+    return Game.connect(URL)
 
 
 def side_log():
@@ -482,7 +490,7 @@ def cmd_demolish(a):
                 why, good = "accepted", False
             except CrusaderError as e:
                 why, good = str(e)[:90], True
-            good &= urllib.request.urlopen("http://127.0.0.1:8000/health", timeout=10).status == 200
+            good &= urllib.request.urlopen(URL + "/health", timeout=10).status == 200
             ok += good
             print(f"{'ok  ' if good else 'FAIL'} {name}: {why}")
         print(f"DEMOLISH-REFUSALS {'PASS' if ok == len(attempts) else 'FAIL'} {ok}/{len(attempts)}")
@@ -592,39 +600,74 @@ def cmd_determinism(a):
     sys.exit(0 if same == a.n else 1)
 
 
-def cmd_calibrate(a):
+def play(task, policy, seed=None):
+    """One complete run of policy on a real task: (ticks/s over the scored budget, start record, month_end events,
+    raw, gate). The clock runs from the loaded, paused save (bridge health) to the signed end record."""
     import json
     sys.path.insert(0, str(ROOT / "verifier"))
     from score import METRICS
+    exp = json.loads((ROOT / "tasks" / task / "tests/expected.json").read_text())
+    script = {"oracle": "solve.py", "naive": "naive.py", "nop": None}[policy]
+    fresh_bridge(exp["scenario"], seed=seed)
+    t0 = time.time()
+    if script:
+        r = subprocess.run([sys.executable, str(ROOT / "tasks" / task / "solution" / script)], capture_output=True,
+                           text=True, env={"PYTHONPATH": str(ROOT / "sdk"), "CRUSADER_URL": URL})
+        if r.returncode:
+            fail(f"{policy} failed: {r.stderr[-500:]}")
+    finish_run()
+    rate = exp["months"] * exp["ticks_per_month"] / (time.time() - t0)
+    log = side_log()
+    subprocess.run(["docker", "rm", "-f", SIDE], capture_output=True)
+    if seed and log[0]["seed"] != seed:
+        fail(f"start record seed {log[0]['seed']} != {seed}")
+    months = [e for e in log if e["kind"] == "event" and e["type"] == "month_end"]
+    firsts = {}
+    for e in log:
+        if e["kind"] == "event":
+            firsts.setdefault(e["type"], e)
+    raw, gate = METRICS[exp["metric"]](months, firsts, log[0], exp["params"])
+    return rate, log[0], months, raw, gate
+
+
+def cmd_run(a):
+    """Measure: one full run; prints ticks/s, the raw score and a fingerprint of every month record."""
+    import hashlib
+    import json
+    t0 = time.time()
+    rate, start, months, raw, gate = play(a.task, a.policy, a.seed)
+    records = [{k: v for k, v in m.items() if k not in ("prev", "mac")} for m in months]
+    blob = json.dumps(records, sort_keys=True)
+    if a.out:
+        Path(a.out).write_text(blob + "\n")
+    print(f"RUN {a.task} {a.policy} ticks/s {rate:.1f} wall {time.time() - t0:.0f}s raw {raw} gate {gate} "
+          f"months {len(months)} sha {hashlib.sha256(blob.encode()).hexdigest()[:16]}", flush=True)
+
+
+def cmd_calibrate(a):
+    """N full runs of a policy, a.jobs at a time (each in its own sidecar), raw scores to calibration.json."""
+    import json
+    import re
+    from concurrent.futures import ThreadPoolExecutor
     task = ROOT / "tasks" / a.task
-    exp = json.loads((task / "tests/expected.json").read_text())
     # --seed: the seed sweep (scenario seed override; the task itself keeps its fixed seed)
     out = task / ("tests/seed_sweep.json" if a.seed else "tests/calibration.json")
-    cal = json.loads(out.read_text()) if out.exists() else {}
     slot = f"{a.policy}@{a.seed}" if a.seed else a.policy
-    script = {"oracle": task / "solution/solve.py", "naive": task / "solution/naive.py", "nop": None}[a.policy]
-    for i in range(a.n):
-        t0 = time.time()
-        fresh_bridge(exp["scenario"], seed=a.seed)
-        if script:
-            r = subprocess.run([sys.executable, str(script)], capture_output=True, text=True,
-                               env={"PYTHONPATH": str(ROOT / "sdk"), "CRUSADER_URL": "http://127.0.0.1:8000"})
-            if r.returncode:
-                fail(f"{a.policy} failed: {r.stderr[-500:]}")
-        finish_run()
-        log = side_log()
-        months = [e for e in log if e["kind"] == "event" and e["type"] == "month_end"]
-        firsts = {}
-        for e in log:
-            if e["kind"] == "event":
-                firsts.setdefault(e["type"], e)
-        raw, gate = METRICS[exp["metric"]](months, firsts, log[0], exp["params"])
-        if a.seed and log[0]["seed"] != a.seed:
-            fail(f"start record seed {log[0]['seed']} != {a.seed}")
-        cal.setdefault(slot, []).append(round(raw if gate else 0.0, 4))
-        out.write_text(json.dumps(cal, indent=1) + "\n")
-        print(f"{a.policy} run {i + 1}: raw {raw:.3f} gate {gate} pop {months[-1]['population']} "
-              f"{time.time() - t0:.0f}s", flush=True)
+
+    def one(i):
+        cmd = [sys.executable, __file__, "run", a.policy, "--task", a.task, *(["--seed", str(a.seed)] if a.seed else [])]
+        r = subprocess.run(cmd, capture_output=True, text=True, env={**os.environ, "BENCH_SIDE": f"rg-cal-{i}"})
+        m = re.search(r"raw (\S+) gate (\S+)", r.stdout)
+        if r.returncode or not m:
+            fail(f"{a.policy} run {i + 1} failed: {(r.stdout + r.stderr)[-500:]}")
+        print(f"{a.policy} run {i + 1}: {r.stdout.strip()}", flush=True)
+        return round(float(m[1]) if m[2] == "True" else 0.0, 4)
+
+    with ThreadPoolExecutor(a.jobs) as pool:
+        scores = list(pool.map(one, range(a.n)))
+    cal = json.loads(out.read_text()) if out.exists() else {}
+    cal.setdefault(slot, []).extend(scores)
+    out.write_text(json.dumps(cal, indent=1) + "\n")
     print(f"CALIBRATED {slot} {cal[slot]}")
 
 
@@ -647,7 +690,7 @@ def cmd_oracle(a):
     fresh_bridge(json.loads((ROOT / f"tasks/{a.task}/tests/expected.json").read_text())["scenario"])
     t0 = time.time()
     r = subprocess.run([sys.executable, str(ROOT / f"tasks/{a.task}/solution/{a.script}")],
-                       env={"PYTHONPATH": str(ROOT / "sdk"), "CRUSADER_URL": "http://127.0.0.1:8000"},
+                       env={"PYTHONPATH": str(ROOT / "sdk"), "CRUSADER_URL": URL},
                        capture_output=True, text=True)
     print(f"oracle exit {r.returncode} in {time.time() - t0:.0f}s {r.stderr[-400:]}")
     for e in side_log():
@@ -704,6 +747,12 @@ cb.add_argument("policy", choices=["oracle", "naive", "nop"])
 cb.add_argument("n", type=int, nargs="?", default=5)
 cb.add_argument("--seed", type=int)
 cb.add_argument("--task", default="econ-food-rate-real")
+cb.add_argument("--jobs", type=int, default=1, help="runs at once")
+rn = sub.add_parser("run")
+rn.add_argument("policy", choices=["oracle", "naive", "nop"])
+rn.add_argument("--task", default="econ-food-rate-real")
+rn.add_argument("--seed", type=int)
+rn.add_argument("--out", help="write the month records (JSON) here")
 for name in ("months", "complete", "integrity"):
     sub.add_parser(name)
 au = sub.add_parser("author")
@@ -713,5 +762,5 @@ au.add_argument("--gold", type=int, default=500)
 a = p.parse_args()
 {"start": cmd_start, "speed": cmd_speed, "sites": cmd_sites, "map": cmd_map, "sdk": cmd_sdk, "oracle": cmd_oracle, "author": cmd_author,
  "load": cmd_load, "coldstart": cmd_coldstart, "months": cmd_months, "complete": cmd_complete, "integrity": cmd_integrity,
- "determinism": cmd_determinism, "calibrate": cmd_calibrate, "isolation": cmd_isolation, "purchase": cmd_purchase,
+ "determinism": cmd_determinism, "calibrate": cmd_calibrate, "run": cmd_run, "isolation": cmd_isolation, "purchase": cmd_purchase,
  "tax": cmd_tax, "eaten": cmd_eaten, "demolish": cmd_demolish, "author-crisis": cmd_author_crisis}.get(a.cmd, lambda a: fail(f"{a.cmd}: not built yet"))(a)
