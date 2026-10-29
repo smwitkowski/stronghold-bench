@@ -59,12 +59,36 @@ FARMS = {"wheat_farm", "hops_farm", "apple_orchard", "dairy_farm"}
 # Buildings (OpenSHC BuildingsState 0x00F98520): record i at BUILDINGS_BASE + i*0x32C
 BUILDINGS_BASE, BUILDING_SIZE = 0x00F98534, 0x32C
 B_TYPE, B_OWNER, B_UID = 0xD2, 0xD6, 0xD8
-BT_NAMES = {1: "hovel", 3: "woodcutter", 7: "hunters_post", 10: "stockpile", 17: "bakery", 18: "brewery",
-            19: "granary", 20: "quarry", 22: "inn", 26: "market", 27: "well", 30: "wheat_farm", 31: "hops_farm",
-            32: "apple_orchard", 33: "dairy_farm", 34: "mill", 36: "chapel", 37: "church"}
+BT_NAMES = {1: "hovel", 3: "woodcutter", 7: "hunters_post", 9: "barracks", 10: "stockpile", 11: "armory", 17: "bakery",
+            18: "brewery", 19: "granary", 20: "quarry", 22: "inn", 26: "market", 27: "well", 30: "wheat_farm",
+            31: "hops_farm", 32: "apple_orchard", 33: "dairy_farm", 34: "mill", 36: "chapel", 37: "church"}
+BARRACKS_ID, MARKET_ID = PLAYER + 0x15C, PLAYER + 0x1AC  # the player's barracks / marketplace building id (0 = none)
+
+# Units (OpenSHC UnitsState 0x01387F38; unit i at UNITS + i*UNIT_SIZE, slots 1..[UNITS_STATE]-1)
+UNITS_STATE, UNITS, UNIT_SIZE = 0x01387F38, 0x0138854C, 0x490
+U_STATE, U_TYPE, U_OWNER, U_UID, U_X, U_Y, U_HP = 0x8C, 0x8E, 0x96, 0x98, 0xC4, 0xC6, 0x3C8  # U_STATE 2 = alive
+SELECTION = 0x01387FAC  # UnitsState.selectedUnitsBitFlags[400]: unit i = byte i>>3, bit i&7
+UNIT_NAMES = {5: "tunneler", 22: "archer", 23: "crossbowman", 24: "spearman", 25: "pikeman", 26: "maceman",
+              27: "swordsman", 28: "knight", 29: "laddermen", 30: "engineer", 37: "monk", 55: "lord",
+              70: "arabian_archer", 71: "slave", 72: "slinger", 73: "assassin", 74: "horse_archer",
+              75: "arabian_swordsman", 76: "fire_thrower"}
+UNIT_TYPE = {n: t for t, n in UNIT_NAMES.items()}
+PEASANT = 1  # an idle peasant at the campfire; recruiting turns one into a soldier
+# European troops come from the barracks: gold per unit (int table 0x00AB9114) and the goods it uses up (4 ints per
+# type at 0x00B55260; -1 = a horse), both indexed by type - 22 and read from the game (re-findings §4).
+RECRUITABLE = ("archer", "crossbowman", "spearman", "pikeman", "maceman", "swordsman", "knight")
+RECRUIT_GOLD, RECRUIT_GOODS = 0x00AB9114, 0x00B55260
+LORD_ID, LORD_UID = PLAYER + 0x21F8, PLAYER + 0x21FC
+# Market (MapAndTimeState 0x0117C78C): price per lot of 5 (buy, sell) at +0x848 + res*8; tradeable flags at +0x9D8
+PRICES, TRADEABLE = 0x0117CFD4, 0x0117D164
+# Scenario invasions (MapPropertiesState 0x01653858): events at +0x5B0, 0xE4 each, count at +0x5AC; an event of type 1
+# spawns units[k] (k: the game's invasion categories) for player invader + 2 at signpost `point` when the date comes.
+EVENTS, EVENT_COUNT, EVENT_SIZE = 0x01653858 + 0x5B0, 0x01653858 + 0x5AC, 0xE4
+INVASION_SLOT = {"archer": 0, "crossbowman": 1, "spearman": 2, "pikeman": 3, "maceman": 4, "swordsman": 5, "knight": 6}
 
 # Commands (OpenSHC Commands/GameCommandType.hpp)
 PLACE_BUILDING, DESTROY_BUILDING, CHANGE_TAXES, CHANGE_RATIONS, BUY_OR_SELL, SAVE = 28, 29, 34, 35, 38, 39
+MOVE, RECRUIT, ATTACK = 17, 31, 36  # GCT_UNITS_MOVE, GCT_RECRUIT_UNIT, GCT_DISBAND_AND_ATTACK_UNITS
 DEMOLISH_REFUND = 50  # percent of the cost refunded, as the game's map demolish tool sends (asm 0x438AD3)
 # In single player the save writer (0x495800 -> 0x4950B0) takes the file name from slot 2 of the save
 # dialog's text box at 0x01652740 (it selects slot 2 at 0x495102, then reads box + 0x150 + 0xFA * slot).
@@ -76,8 +100,12 @@ BUILDINGS = {
     "woodcutter": (51, 3), "stockpile": (52, 5), "hovel": (54, 4), "quarry": (56, 6), "keep": (60, 7),
     "wheat_farm": (70, 9), "hops_farm": (71, 9), "apple_orchard": (72, 11), "dairy_farm": (73, 10),
     "mill": (74, 3), "bakery": (75, 4), "brewery": (76, 4), "market": (77, 5), "hunters_post": (78, 3),
-    "granary": (80, 4), "inn": (92, 5), "chapel": (95, 6), "church": (96, 9), "well": (330, 3),
+    "granary": (80, 4), "armory": (81, 4), "barracks": (87, 4), "inn": (92, 5), "chapel": (95, 6), "church": (96, 9),
+    "well": (330, 3),
 }
+# The game refused barracks in tight spots that the footprint check accepts, and placed them with a 2-tile clear border
+# (live, G5; the exact rule is not known).
+MARGIN = {"barracks": 2}
 MAP_CHARS = {"hovel": "h", "woodcutter": "w", "market": "m", "chapel": "c", "apple_orchard": "a", "dairy_farm": "d",
              "hunters_post": "p", "wheat_farm": "f", "mill": "n", "bakery": "k", "granary": "g", "stockpile": "s",
              "quarry": "q", "brewery": "b", "inn": "i", "well": "o", "hops_farm": "j", "church": "c", "keep": "K"}
@@ -98,6 +126,8 @@ class RealGameError(GameError):
 
 def game_pid():
     pids = subprocess.run(["pgrep", "-f", "Stronghold Crusader.exe"], capture_output=True, text=True).stdout.split()
+    if os.environ.get("BENCH_CONTAINER_ID"):  # on a host running several games: only this container's
+        pids = [p for p in pids if os.environ["BENCH_CONTAINER_ID"] in open(f"/proc/{p}/cgroup").read()]
     if not pids:
         raise RealGameError("game is not running")
     # the game is the largest process with that name; the others are Wine launcher stubs
@@ -316,7 +346,8 @@ class Terrain:
         return None
 
     def find_sites(self, building, limit=5, near=(235, 230)):
-        size = BUILDINGS[building][1]
+        m = MARGIN.get(building, 0)  # search with a clear border around the footprint, return the footprint's corner
+        size = BUILDINGS[building][1] + 2 * m
         need_grass = building in FARMS
         logic, logic2, bld, unit = self.logic, self.logic2, self.building, self.unit
         # Each row as one big int, one byte per tile (1 = usable), so "size tiles in a row are usable" is size
@@ -347,8 +378,8 @@ class Terrain:
         out = []
         while spots and len(out) < limit:  # flatness is rare to fail; check it only on candidates
             _, x, y = heapq.heappop(spots)
-            if self.site_error(building, x, y) is None:
-                out.append({"x": x, "y": y})
+            if self.site_error(building, x + m, y + m) is None:
+                out.append({"x": x + m, "y": y + m})
         return out
 
 
@@ -439,6 +470,50 @@ def save_game(name, pid=None):
     queue_command(SAVE, 0, 0, 0, pid=pid)
 
 
+def units(pid):
+    """Every live unit (logical state 2): {id, type (game type id), owner, uid, x, y, hp}."""
+    n = i32(pid, UNITS_STATE)
+    with open(f"/proc/{pid}/mem", "rb") as mem:
+        mem.seek(UNITS)
+        blob = mem.read(n * UNIT_SIZE)
+    out = []
+    for i in range(1, n):
+        b = i * UNIT_SIZE
+        state, kind = struct.unpack_from("<hh", blob, b + U_STATE)
+        if state == 2:
+            owner, = struct.unpack_from("<h", blob, b + U_OWNER)
+            uid, = struct.unpack_from("<i", blob, b + U_UID)
+            x, y = struct.unpack_from("<hh", blob, b + U_X)
+            hp, = struct.unpack_from("<i", blob, b + U_HP)
+            out.append({"id": i, "type": kind, "owner": owner, "uid": uid, "x": x, "y": y, "hp": hp})
+    return out
+
+
+def lord_alive(pid, uid, live=None):
+    """The lord whose uid is `uid` is still a live unit with hp left (the game's own check compares
+    units[lordID].uid with lordUID; Castle Builder respawns a dead lord as a new unit with a new uid)."""
+    lid = i32(pid, LORD_ID)
+    if lid <= 0 or i32(pid, LORD_UID) != uid:
+        return False
+    u = next((u for u in (live if live is not None else units(pid)) if u["id"] == lid), None)
+    return u is not None and u["uid"] == uid and u["hp"] > 0
+
+
+def select(unit_ids, pid=None):
+    """GCT_ESCAPE (15) deselects the player's units, then GCT_UNITS_SELECT (16) makes a tribe of exactly
+    unit_ids; bench-bridge takes the tribe id the way the UI does and leaves it in its tribe slot."""
+    pid = pid or game_pid()
+    queue_command(15, pid=pid)  # without it, units selected earlier would join the new tribe
+    bits = bytearray(400)
+    for i in unit_ids:
+        bits[i >> 3] |= 1 << (i & 7)
+    with open(f"/proc/{pid}/mem", "r+b") as mem:
+        mem.seek(SELECTION)
+        mem.write(bytes(bits))
+    queue_command(16, 0, pid=pid)
+    return i32(pid, int(re.findall(r"selected tribe at 0x([0-9A-F]+)", _ucp_log(pid))[-1], 16))
+
+
 def demolish(building_id, uid, pid=None):
     """GCT_DESTROY_BUILDING: the game checks only that uid matches the building; ownership is ours to check."""
     queue_command(DESTROY_BUILDING, building_id, DEMOLISH_REFUND, uid, pid=pid)
@@ -519,6 +594,32 @@ class Game:
         self._months_done = 0
         self._pending = []  # builds queued but not yet seen on the map
         self._pending_demolish = []  # (id, uid) queued but not yet gone
+        self._reserved = {}  # gold, goods and idle peasants promised to commands queued in this pause
+        self.lord_uid = i32(self.pid, LORD_UID)  # the run's lord; a respawned lord is a new unit, not this one
+        self.lord_died = False
+        self.siege = scenario.get("siege")
+        self.siege_state = None  # None -> "arrived" -> "defeated"
+        self.check_every = scenario.get("check_every")  # watch the lord and the siege on this tick grid
+        if self.siege:
+            self._author_invasion(self.siege)
+
+    def _author_invasion(self, siege):
+        """Write the scenario's attack as one of the game's own invasion events (type 1), so the game spawns it
+        for player invader + 2 at signpost `point` at the game-month edge inside task month `month`, and its
+        attack-wave logic leads it. Done while paused before the first tick, so every run sees the same event."""
+        counts = [0] * 24
+        for name, n in siege["units"].items():
+            counts[INVASION_SLOT[name]] = n
+        n_events = i32(self.pid, EVENT_COUNT)
+        when = i32(self.pid, YEAR) * 12 + i32(self.pid, MONTH) + siege["month"]  # the load pauses before its month edge
+        ev = EVENTS + n_events * EVENT_SIZE
+        with open(f"/proc/{self.pid}/mem", "r+b") as mem:
+            for off, data in ((0, struct.pack("<iiihh", when % 12, when // 12, 1, 0, 0)),
+                              (0x14, struct.pack("<24i", *counts)), (0x78, struct.pack("<i", siege["point"])),
+                              (0x84, struct.pack("<i", siege.get("invader", 0)))):
+                mem.seek(ev + off)
+                mem.write(data)
+        write_i32(self.pid, EVENT_COUNT, n_events + 1)
 
     def pins(self):
         return {**pins(self.pid, self.save), "start_game_tick": self.start_tick}
@@ -592,20 +693,101 @@ class Game:
         return Terrain(self.pid).find_sites(building, limit, near or (235, 230))
 
     def trade(self, good, qty):
-        raise RealGameError("trading is not supported on the real game yet")
+        """GCT_BUY_OR_SELL (38): the game buys in lots of 5 and sells 5/10/20/50 at a time depending on stock, and checks
+        neither the marketplace nor the gold (re-findings §3); the bridge does."""
+        self._check_budget()
+        self._check(good in GOODS and good != "gold", f"unknown good {good!r}; one of {sorted(g for g in GOODS if g != 'gold')}")
+        res = GOODS[good]
+        self._check(i32(self.pid, TRADEABLE + 4 * (8 if res == 7 else res)) != 0, f"{good} cannot be traded")
+        self._check(type(qty) is int and qty != 0 and qty % 5 == 0 and abs(qty) <= 500,
+                    "qty must be a non-zero multiple of 5 (at most 500): > 0 buys, < 0 sells")
+        self._check(i32(self.pid, MARKET_ID) > 0, "you need a market to trade")
+        buy, sell = i32(self.pid, PRICES + 8 * res), i32(self.pid, PRICES + 8 * res + 4)
+        stock = self._stock()
+        if qty > 0:
+            lots = qty // 5
+            gold = stock["gold"] - self._reserved.get("gold", 0)
+            self._check(gold >= lots * buy, f"{qty} {good} cost {lots * buy} gold ({buy} per 5); you have {gold} not yet spent")
+            self._reserved["gold"] = self._reserved.get("gold", 0) + lots * buy
+            for _ in range(lots):
+                queue_command(BUY_OR_SELL, 0, res, pid=self.pid)
+            return {"queued": "buy", "good": good, "qty": qty, "gold": -lots * buy, "note": "bought when game time next moves"}
+        # The game sells all of a stock below 5, else 5 below 50, 10 below 100, 20 below 200, otherwise 50 (0x458940).
+        have, left, plan = stock[good], -qty, []
+        while left > 0:
+            lot = have if have < 5 else 5 if have < 50 else 10 if have < 100 else 20 if have < 200 else 50
+            self._check(0 < lot <= left, f"cannot sell exactly {-qty} {good} from {stock[good]}: the game sells "
+                                         "5 at a time below 50 in stock, 10 below 100, 20 below 200, else 50")
+            plan.append(lot)
+            have, left = have - lot, left - lot
+        for _ in plan:
+            queue_command(BUY_OR_SELL, 1, res, pid=self.pid)
+        return {"queued": "sell", "good": good, "qty": qty, "gold": sum(plan) * sell // 5,
+                "note": "sold when game time next moves"}
 
-    def recruit(self, unit, count):
-        raise RealGameError("recruiting is not supported on the real game yet")
+    def recruit(self, unit, count=1):
+        """GCT_RECRUIT_UNIT (31) once per soldier. The game takes the gold and the weapons on the next tick and the
+        soldier appears when the peasant has walked to the barracks (~20-40 ticks, seen live), but it does not check for a
+        barracks (re-findings §4); the bridge checks everything the game checks first, so queued recruits happen."""
+        self._check_budget()
+        self._check(unit in RECRUITABLE, f"unknown unit {unit!r}; one of {list(RECRUITABLE)}")
+        self._check(type(count) is int and 1 <= count <= 50, "count must be 1..50")
+        barracks = i32(self.pid, BARRACKS_ID)
+        self._check(barracks > 0, "you need a barracks to recruit")
+        t = UNIT_TYPE[unit]
+        gold = i32(self.pid, RECRUIT_GOLD + 4 * (t - 22))
+        goods = [r for r in (i32(self.pid, RECRUIT_GOODS + 16 * (t - 22) + 4 * k) for k in range(4)) if r > 0]
+        names = {v: k for k, v in GOODS.items()}
+        stock, res = self._stock(), self._reserved  # what this pause's queued commands have not yet spent
+        have = stock["gold"] - res.get("gold", 0)
+        self._check(have >= count * gold, f"{count} {unit} cost {count * gold} gold; you have {have} not yet spent")
+        for r in goods:
+            have = stock[names[r]] - res.get(names[r], 0)
+            self._check(have >= count, f"each {unit} needs one {names[r]}; you have {have} not yet used")
+        live = units(self.pid)
+        idle = sum(1 for u in live if u["owner"] == 1 and u["type"] == PEASANT) - res.get("peasants", 0)
+        self._check(idle >= count, f"each recruit needs an idle peasant at the campfire; you have {idle} not yet used")
+        for _ in range(count):
+            queue_command(RECRUIT, t, barracks, pid=self.pid)
+        for k, v in (("gold", count * gold), ("peasants", count), *((names[r], count) for r in goods)):
+            res[k] = res.get(k, 0) + v
+        return {"queued": unit, "count": count, "gold": -count * gold,
+                "note": "paid when game time next moves; each soldier appears at the barracks ~40 ticks later"}
+
+    def _own_army(self, unit_ids):
+        self._check(isinstance(unit_ids, list) and 1 <= len(unit_ids) <= 500 and all(type(i) is int for i in unit_ids)
+                    and len(set(unit_ids)) == len(unit_ids), "unit_ids must be a list of 1..500 distinct integers")
+        live = {u["id"]: u for u in units(self.pid)}
+        for i in unit_ids:
+            u = live.get(i)
+            self._check(u is not None and u["owner"] == 1 and u["type"] in UNIT_NAMES,
+                        f"unit {i} is not one of your live soldiers; see state()['units'] (owner 1)")
+        return live
 
     def move(self, unit_ids, x, y):
-        raise RealGameError("unit orders are not supported on the real game yet")
+        """Select exactly these soldiers into a tribe and send it to tile (x, y), as the UI does (commands 15, 16, 17)."""
+        self._check_budget()
+        self._own_army(unit_ids)
+        self._check(type(x) is int and type(y) is int and Terrain(self.pid).tile(x, y) is not None, f"({x},{y}) is off the map")
+        queue_command(MOVE, select(unit_ids, self.pid), x, y, 0, 1, pid=self.pid)
+        return {"queued": "move", "units": len(unit_ids), "x": x, "y": y, "note": "they set off when game time next moves"}
 
-    attack = move
+    def attack(self, unit_ids, target_id):
+        """Select these soldiers into a tribe and order it to attack an enemy unit (commands 15, 16, 36 with instruction 4)."""
+        self._check_budget()
+        live = self._own_army(unit_ids)
+        t = live.get(target_id) if type(target_id) is int else None
+        self._check(t is not None and t["owner"] not in (0, 1) and t["type"] in UNIT_NAMES,
+                    f"unit {target_id} is not a live enemy soldier; see state()['units']")
+        queue_command(ATTACK, select(unit_ids, self.pid), 4, target_id, t["uid"], 0, pid=self.pid)
+        return {"queued": "attack", "units": len(unit_ids), "target_id": target_id,
+                "note": "they attack when game time next moves"}
 
     def advance(self, ticks):
         self._check(type(ticks) is int and 1 <= ticks <= 3000, "ticks must be 1..3000")
         self._check(self.tick < self.budget, "tick budget exhausted")
-        self._run(min(ticks, self.budget - self.tick))
+        ticks = min(ticks, self.budget - self.tick)
+        self._run(ticks)
         self._resolve_pending()
         return {"tick": self.tick, "ticks_left": self.budget - self.tick, "game_over": self.game_over}
 
@@ -620,18 +802,48 @@ class Game:
                 "budget": self.budget, "game_over": self.game_over}
 
     def _run(self, ticks):
-        """Advance exactly `ticks`, stopping on every month boundary to close that month."""
+        """Advance exactly `ticks`, stopping on every month boundary to close that month (and, with check_every, on
+        every multiple of check_every ticks to watch the lord and the siege, so their events do not depend on how
+        the agent splits its advances)."""
         end = self.tick + ticks
         first = self.tick == 0
         while self.tick < end:
             boundary = TICKS_PER_MONTH * (self._months_done + 1)
-            advance(min(end, boundary) - self.tick, self.pid)
+            stop = min(end, boundary)
+            if self.check_every:
+                stop = min(stop, (self.tick // self.check_every + 1) * self.check_every)
+            advance(stop - self.tick, self.pid)
             if first:
                 first = False
                 if i32(self.pid, seed_slot_address(self.pid)) != 0:
                     raise RealGameError("the RNG seed was not applied on the first tick")
+            if self.check_every and self.tick % self.check_every == 0:
+                self._watch()
             if self.tick == boundary:
                 self._close_month()
+
+    def _armies(self, live):
+        mine = [u for u in live if u["owner"] == 1 and u["type"] in UNIT_NAMES and u["type"] != UNIT_TYPE["lord"]]
+        enemy = [u for u in live if u["owner"] >= 2 and u["type"] in UNIT_NAMES]
+        return mine, enemy
+
+    def _watch(self, live=None):
+        """Lord and siege events, read from the unit array: lord_died the first time the run's lord is no longer a live
+        unit with hp; siege_arrived when the attackers first exist; siege_defeated when none is left alive."""
+        live = live if live is not None else units(self.pid)
+        if not self.lord_died and not lord_alive(self.pid, self.lord_uid, live):
+            self.lord_died = True
+            self._emit("lord_died")
+        if self.siege:
+            _, enemy = self._armies(live)
+            if self.siege_state is None and enemy:
+                self.siege_state = "arrived"
+                kinds = [UNIT_NAMES[u["type"]] for u in enemy]
+                self._emit("siege_arrived", attackers=len(enemy), units={k: kinds.count(k) for k in sorted(set(kinds))})
+            elif self.siege_state == "arrived" and not enemy:
+                self.siege_state = "defeated"
+                self._emit("siege_defeated")
+        return live
 
     def _close_month(self):
         st = read_state(self.pid)
@@ -639,6 +851,8 @@ class Game:
         produced = {f: now[f] - self._last_food[f] for f in FOODS}
         ate_month = {f: ate[f] - self._last_eaten[f] for f in FOODS}
         tax_month, bribes_month = tax - self._last_tax, bribes - self._last_bribes
+        live = self._watch()
+        mine, enemy = self._armies(live)
         self._last_food, self._last_eaten, self._last_tax, self._last_bribes = now, ate, tax, bribes
         self._months_done += 1
         self._emit("month_end", month=self._months_done, food_produced=float(sum(produced.values())),
@@ -646,12 +860,14 @@ class Game:
                    tax_receipts=float(tax_month), bribes_paid=float(bribes_month), gold=float(st["stock"]["gold"]), popularity=st["popularity"],
                    population=st["population"], food_stock=float(sum(st["stock"][f] for f in FOODS)),
                    rations=RATION_NAMES[st["rations"]] if 0 <= st["rations"] <= 4 else st["rations"],
-                   tax=st["tax"] - 3, game_tick=st["tick"])
+                   tax=st["tax"] - 3, game_tick=st["tick"], army=len(mine), enemy_army=len(enemy),
+                   lord_alive=not self.lord_died)
         if not self.game_over and st["population"] == 0 and self._months_done >= 3:
             self.game_over = "town abandoned"
             self._emit("game_over", reason=self.game_over)
 
     def _resolve_pending(self):
+        self._reserved = {}
         if not self._pending and not self._pending_demolish:
             return
         t = Terrain(self.pid)
@@ -670,6 +886,7 @@ class Game:
     def state(self):
         st = read_state(self.pid)
         t = Terrain(self.pid)
+        live = units(self.pid)
         return {
             "tick": self.tick, "month": self._months_done, "ticks_per_month": TICKS_PER_MONTH,
             "ticks_left": self.budget - self.tick, "game_over": self.game_over,
@@ -678,6 +895,10 @@ class Game:
             "rations": RATION_NAMES[st["rations"]] if 0 <= st["rations"] <= 4 else st["rations"],
             "stock": st["stock"], "date": {"month": st["month"], "year": st["year"]},
             "buildings": [{k: b[k] for k in ("id", "type", "x", "y")} for b in buildings(self.pid, t) if b["owner"] == 1],
+            "idle_peasants": sum(1 for u in live if u["owner"] == 1 and u["type"] == PEASANT),
+            "units": [{"id": u["id"], "type": UNIT_NAMES[u["type"]], "owner": u["owner"], "x": u["x"], "y": u["y"], "hp": u["hp"]}
+                      for u in live if u["type"] in UNIT_NAMES],
+            "lord_alive": not self.lord_died,
         }
 
     def ascii_map(self):

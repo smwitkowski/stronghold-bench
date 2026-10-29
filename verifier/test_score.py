@@ -35,9 +35,9 @@ def run(food=lambda k: 15.0, months=36, end=True, end_tick=28800, start=None):
     return write_log(entries)
 
 
-def rejects(path, why):
+def rejects(path, why, expected=EXPECTED):
     try:
-        score(EXPECTED, path, KEY)
+        score(expected, path, KEY)
     except ValueError as e:
         assert why in str(e), e
         return
@@ -169,6 +169,50 @@ def test_forged_entry_rejected():
     lines[20] = json.dumps(e, sort_keys=True)
     open(path, "w").write("\n".join(lines) + "\n")
     rejects(path, "chain broken")
+
+
+SIEGE = {**EXPECTED, "metric": "siege_defense", "params": {}, "months": 12, "baseline": 0.0, "oracle": 6.0}
+
+
+def siege_run(events):
+    """events: (type, tick) pairs logged among 12 complete months."""
+    entries = [{"kind": "start", "scenario_sha256": "abc", "tick_budget": 9600, **PINS}]
+    entries += [{"kind": "event", "type": "month_end", "month": k, "tick": 800 * k} for k in range(1, 13)]
+    entries += [{"kind": "event", "type": kind, "tick": tick} for kind, tick in events]
+    entries.append({"kind": "end", "tick": 9600, "months": 12})
+    return write_log(entries)
+
+
+def test_siege_months_left_after_the_last_attacker():
+    r = score(SIEGE, siege_run([("siege_arrived", 1700), ("siege_defeated", 4800)]), KEY)
+    assert r["raw"] == 6.0 and r["reward"] == 1.0 and r["gate"] == 1, r
+    r = score(SIEGE, siege_run([("siege_arrived", 1700), ("siege_defeated", 7200)]), KEY)
+    assert r["raw"] == 3.0 and r["reward"] == 0.5, r
+
+
+def test_siege_lord_died_scores_zero():
+    # even after winning: the lord died first (Castle Builder respawns a lord; the run's lord is still dead)
+    r = score(SIEGE, siege_run([("siege_arrived", 1700), ("lord_died", 4000), ("siege_defeated", 4800)]), KEY)
+    assert r["reward"] == 0.0 and r["gate"] == 0, r
+
+
+def test_siege_attackers_left_at_horizon_scores_zero():
+    r = score(SIEGE, siege_run([("siege_arrived", 1700)]), KEY)
+    assert r["reward"] == 0.0 and r["gate"] == 0, r
+    r = score(SIEGE, siege_run([]), KEY)  # the attack never came
+    assert r["reward"] == 0.0 and r["gate"] == 0, r
+
+
+def test_siege_events_after_the_budget_ignored():
+    r = score(SIEGE, siege_run([("siege_arrived", 1700), ("siege_defeated", 9650)]), KEY)
+    assert r["reward"] == 0.0 and r["gate"] == 0, r
+
+
+def test_siege_incomplete_run_rejected():
+    entries = [{"kind": "start", "scenario_sha256": "abc", "tick_budget": 9600, **PINS}]
+    entries += [{"kind": "event", "type": "month_end", "month": k, "tick": 800 * k} for k in range(1, 6)]
+    entries += [{"kind": "event", "type": "siege_arrived", "tick": 1700}, {"kind": "event", "type": "siege_defeated", "tick": 3200}]
+    rejects(write_log(entries), "no end entry", SIEGE)
 
 
 if __name__ == "__main__":

@@ -82,6 +82,15 @@ def net_tax_floor(months, events, start, p):
     return sum(m["tax_receipts"] - m["bribes_paid"] for m in window) / len(window), alive
 
 
+def siege_defense(months, events, start, p):
+    """Real siege: months of the horizon left when the last attacker died (siege_defeated, read from the unit array on a
+    fixed tick grid), if the run's lord never died. A lord that died, or attackers still alive at the horizon, score 0."""
+    won, arrived = events.get("siege_defeated"), events.get("siege_arrived")
+    if events.get("lord_died") or not won or not arrived or won["tick"] < arrived["tick"]:
+        return 0.0, False
+    return (start["tick_budget"] - won["tick"]) / p.get("ticks_per_month", 800), True
+
+
 def defense(months, events, start, p):
     won = events.get("siege_defeated")
     if not won or events.get("lord_died"):
@@ -90,7 +99,7 @@ def defense(months, events, start, p):
 
 
 METRICS = {f.__name__: f for f in (peak_food, mean_food_13_36, peak_tax_floor, crisis_stable, crisis_months_stable,
-                                    net_tax_floor, defense)}
+                                    net_tax_floor, siege_defense, defense)}
 
 
 def check_complete(entries, start, n_months, ticks_per_month):

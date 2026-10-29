@@ -139,25 +139,25 @@ def set_rations(level: str) -> dict:
 
 @command()
 def trade(good: str, qty: int) -> dict:
-    """Buy (qty > 0) or sell (qty < 0) at the market. Needs a market building."""
+    """Buy (qty > 0) or sell (qty < 0) at your market, in multiples of 5. Needs a market building."""
     return game.trade(good, qty)
 
 
 @command()
-def recruit(unit: str, count: int) -> list:
-    """Hire units for gold; they appear next to the keep. Returns their ids."""
+def recruit(unit: str, count: int = 1) -> dict:
+    """Recruit soldiers at your barracks for gold, one weapon (and armour) each and an idle peasant each."""
     return game.recruit(unit, count)
 
 
 @command()
 def move(unit_ids: list[int], x: int, y: int) -> dict:
-    """Send your units to tile (x, y)."""
+    """Send these of your soldiers (ids from state()['units']) to tile (x, y) as one group."""
     return game.move(unit_ids, x, y)
 
 
 @command()
 def attack(unit_ids: list[int], target_id: int) -> dict:
-    """Order your units to attack an enemy unit."""
+    """Order these of your soldiers to attack one enemy soldier (its id from state()['units'])."""
     return game.attack(unit_ids, target_id)
 
 

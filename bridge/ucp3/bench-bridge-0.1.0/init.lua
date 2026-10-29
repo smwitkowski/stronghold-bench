@@ -159,7 +159,7 @@ return {
     -- The bridge writes p0..p5 first and commandType last.
     local mailbox = core.allocate(28)
     for i = 0, 6 do core.writeInteger(mailbox + 4 * i, 0) end
-    local fstub = core.allocateCode(224)
+    local fstub = core.allocateCode(256)
     local fcode = bytes(
       0x60,                                     -- pushad
       0xA1, le32(mailbox),                      -- mov eax, [mailbox]
@@ -174,6 +174,25 @@ return {
     local function call(target)                 -- call rel32 at the current end of fcode
       return bytes(0xE8, le32(target - (fstub + #fcode + 5)))
     end
+    -- GCT_UNITS_SELECT (16): like the UI (UnitsState::createTribeFromSelectedUnits 0x535B00), take a free tribe id
+    -- for the local player (TribesState::getAvailableTribeID 0x522720, thiscall on 0x01667F78, which marks it used)
+    -- into p0 and TribesState's current tribe, and leave it in `tribe` for the bridge's move/attack orders. The
+    -- bridge has already written the selection bitset (UnitsState+0x74), which queueCommand snapshots.
+    local tribe = core.allocate(4)
+    core.writeInteger(tribe, 0)
+    fcode = bytes(fcode,
+      0x83, 0xF8, 0x10,                         -- cmp eax, 16
+      0x75, 33,                                 -- jne +33
+      0x50,                                     -- push eax
+      0xFF, 0x35, le32(0x01A275DC),             -- push dword [localPlayer]
+      0xB9, le32(0x01667F78))                   -- mov ecx, TribesState
+    fcode = bytes(fcode, call(0x00522720))      -- call getAvailableTribeID (ret 4)
+    fcode = bytes(fcode,
+      0xA3, le32(PARAMS),                       -- mov [PARAMS], eax
+      0xA3, le32(0x01667F78),                   -- mov [TribesState.currentTribe], eax
+      0xA3, le32(tribe),                        -- mov [tribe], eax
+      0x58)                                     -- pop eax
+    log(INFO, string.format("[bench-bridge]: selected tribe at 0x%X", tribe))
     -- GCT_SAVE (39): like the game's save dialog (0x4947C3), p0 = current tick and p1 = the unit hash
     -- GameSynchronyState::computeSomeHashOnUnitArray (0x0047EEB0); the bridge writes the file name into
     -- GameSynchronyState.shortMapName and p2 itself.

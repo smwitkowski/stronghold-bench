@@ -37,6 +37,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "bridge"))
+sys.path.insert(0, str(ROOT / "sdk"))
 import real_game as g  # noqa: E402
 
 CONTAINER = g.CONTAINER
@@ -177,10 +178,11 @@ URL = None
 def fresh_bridge(scenario="econ-food-rate-real", key="smoke-key", seed=None):
     global URL
     subprocess.run(["docker", "rm", "-f", SIDE, *([CONTAINER] if SIDE == "rg" else [])], capture_output=True)
-    subprocess.run(["docker", "run", "-d", "--name", SIDE, "-p", "127.0.0.1::8000", "-e", f"SCENARIO={scenario}",
-                    "-e", f"BENCH_LOG_KEY={key}", *(["-e", f"SEED={seed}"] if seed else []), "-e", "BENCH_DRAW_EVERY",
-                    "crusader-base:1.41"],
-                   check=True, capture_output=True)
+    cid = subprocess.run(["docker", "run", "-d", "--name", SIDE, "-p", "127.0.0.1::8000", "-e", f"SCENARIO={scenario}",
+                          "-e", f"BENCH_LOG_KEY={key}", *(["-e", f"SEED={seed}"] if seed else []), "-e", "BENCH_DRAW_EVERY",
+                          "crusader-base:1.41"],
+                         check=True, capture_output=True, text=True).stdout.strip()
+    os.environ["BENCH_CONTAINER_ID"] = cid  # host-side memory reads (g.game_pid) see only this sidecar's game
     port = subprocess.run(["docker", "port", SIDE, "8000"], capture_output=True, text=True, check=True).stdout.split()[0]
     URL = "http://" + port
     import urllib.request
@@ -262,6 +264,15 @@ def cmd_author(a):
         g.build(name, site["x"], site["y"], pid)
         g.advance(40, pid)
         t = g.Terrain(pid)
+    def buy(spec):  # authoring only: the game's raw BUY, which needs no market (G3); the bridge's trade() does
+        for item in filter(None, (spec or "").split(",")):
+            good, qty = item.split(":")
+            for _ in range(int(qty) // 5):
+                g.queue_command(g.BUY_OR_SELL, 0, g.GOODS[good], pid=pid)
+        g.advance(20, pid)
+    if a.prebuy:
+        g.write_i32(pid, g.STOCK + 4 * g.GOODS["gold"], 10000)
+        buy(a.prebuy)
     plan = a.plan.split(",")
     with open(f"/proc/{pid}/mem", "rb") as mem:
         def wood(b):
@@ -269,9 +280,11 @@ def cmd_author(a):
             return struct.unpack("<5i", mem.read(20))[0]
         costs = {b: wood(b) for b in set(plan)}
     g.set_tax(3 + a.grow_tax, pid)
+    refused = 0
     while plan:
         if g.read_state(pid)["stock"]["wood"] >= costs[plan[0]]:
-            away = plan[0] in ("hovel", "woodcutter") and a.near  # keep the granary's approaches open
+            away = plan[0] in ("hovel", "woodcutter", "barracks") and a.near  # keep the granary's approaches open; the game
+            # also refused a barracks next to the keep (G5)
             sites = g.Terrain(pid).find_sites(plan[0], 1, *([tuple(map(int, a.near.split(",")))] if away else []))
             if not sites:
                 print(f"no site for {plan.pop(0)}")
@@ -280,6 +293,10 @@ def cmd_author(a):
             g.advance(20, pid)
             if placed(pid, sites[0]["x"], sites[0]["y"]):
                 plan.pop(0)
+                refused = 0
+            elif (refused := refused + 1) >= 5:
+                print(f"game refused {plan.pop(0)} 5 times; skipped")
+                refused = 0
             continue
         g.advance(200, pid)
     def show(what):
@@ -290,6 +307,7 @@ def cmd_author(a):
     for m in range(a.months):
         g.advance(g.TICKS_PER_MONTH, pid)
         show(f"month {m + 1}")
+    buy(a.buy)
     g.set_tax(3 + a.tax, pid)
     for w in range(a.tax_weeks):
         g.advance(g.TICKS_PER_MONTH // 4, pid)
@@ -657,6 +675,8 @@ def month_series(log):
 
 
 def cmd_determinism(a):
+    if a.task == SIEGE_TASK:
+        cmd_siege_determinism(a.n)
     runs = []
     for i in range(a.n):
         sdk = fresh_bridge()
@@ -676,6 +696,9 @@ def cmd_determinism(a):
             print(f"run {i + 1} first differs at month {k + 1}: {runs[0][k]} vs {r[k]}")
     print(f"DETERMINISM {'PASS' if same == a.n else 'FAIL'} {same}/{a.n}")
     sys.exit(0 if same == a.n else 1)
+
+
+SIEGE_LOG = []  # the last play()'s lord and siege events
 
 
 def play(task, policy, seed=None):
@@ -700,6 +723,8 @@ def play(task, policy, seed=None):
     if seed and log[0]["seed"] != seed:
         fail(f"start record seed {log[0]['seed']} != {seed}")
     months = [e for e in log if e["kind"] == "event" and e["type"] == "month_end"]
+    SIEGE_LOG[:] = [{k: v for k, v in e.items() if k not in ("prev", "mac", "seq")} for e in log
+                    if e["kind"] == "event" and e["type"] in ("lord_died", "siege_arrived", "siege_defeated")]
     firsts = {}
     for e in log:
         if e["kind"] == "event":
@@ -722,7 +747,9 @@ def cmd_run(a):
     if a.out:
         Path(a.out).write_text(blob + "\n")
     print(f"RUN {a.task} {a.policy} ticks/s {rate:.1f} wall {time.time() - t0:.0f}s raw {raw} gate {gate} "
-          f"months {len(months)} minpop {min(window, default=None)} sha {hashlib.sha256(blob.encode()).hexdigest()[:16]}", flush=True)
+          f"months {len(months)} minpop {min(window, default=None)} sha {hashlib.sha256(blob.encode()).hexdigest()[:16]}"
+          + (f" events {[(e['type'], e['tick']) for e in SIEGE_LOG]} army {[(m['army'], m['enemy_army']) for m in months]}"
+             if SIEGE_LOG else ""), flush=True)
 
 
 def cmd_calibrate(a):
@@ -804,6 +831,318 @@ def cmd_isolation(a):
     sys.exit(0 if not sees_log and not sees_game else 1)
 
 
+# ---- G5: units, siege, recruit, orders, trade (defense-siege-real)
+
+SIEGE_TASK = "defense-siege-real"
+
+
+def siege_bridge():
+    return fresh_bridge(SIEGE_TASK)
+
+
+def scan_units(pid):
+    """An independent reading of the unit array, field by field (not real_game.units): live military units."""
+    out = []
+    for i in range(1, g.i32(pid, g.UNITS_STATE)):
+        base = g.UNITS + i * g.UNIT_SIZE
+        word = lambda off: int.from_bytes(g.i32(pid, base + off).to_bytes(4, "little", signed=True)[:2], "little", signed=True)
+        if word(g.U_STATE) == 2 and word(g.U_TYPE) in g.UNIT_NAMES:
+            out.append({"id": i, "type": g.UNIT_NAMES[word(g.U_TYPE)], "owner": word(g.U_OWNER), "x": word(g.U_X),
+                        "y": word(g.U_Y), "hp": g.i32(pid, base + g.U_HP)})
+    return out
+
+
+def siege_events(sdk, kind):
+    return [e for e in sdk.events() if e["type"] == kind]
+
+
+def until(sdk, cond, ticks, step=200):
+    """Advance in steps until cond() or `ticks` have passed; True if cond() held."""
+    for _ in range(ticks // step):
+        if cond():
+            return True
+        sdk.advance(step)
+    return cond()
+
+
+def keep_xy(sdk):
+    k = next(b for b in sdk.state()["buildings"] if b["type"] == "keep")
+    return k["x"] + 3, k["y"] + 3
+
+
+def cmd_units(a):
+    """state()['units'] equals an independent scan of the unit array, with the lord and (after it arrives) the attackers."""
+    sdk = siege_bridge()
+    pid = g.game_pid()
+    until(sdk, lambda: siege_events(sdk, "siege_arrived"), 4000)
+    st, scan = sdk.state()["units"], scan_units(pid)
+    lord = [u for u in st if u["type"] == "lord" and u["owner"] == 1]
+    ok = (st == scan and len(lord) == 1 and lord[0]["id"] == g.i32(pid, g.LORD_ID)
+          and any(u["owner"] == 2 for u in st))
+    owners = sorted({(u["owner"], u["type"]) for u in st})
+    print(f"{'UNITS PASS' if ok else 'UNITS FAIL'} {len(st)} units, bridge == scan {st == scan}, lord {lord}, (owner, type) {owners}")
+    sys.exit(0 if ok else 1)
+
+
+def cmd_siege(a):
+    import json
+    sc = json.loads((ROOT / f"bridge/scenarios/{SIEGE_TASK}.json").read_text())["siege"]
+    sdk = siege_bridge()
+    pid = g.game_pid()
+    if a.nop:
+        # Step 50 ticks at a time (the bridge's watch grid); at every step the game's own lord check must agree with
+        # whether lord_died has been logged.
+        uid0, agree, died = g.i32(pid, g.LORD_UID), True, None
+        while sdk.state()["ticks_left"] > 0:
+            sdk.advance(50)
+            game_says = g.lord_alive(pid, uid0)
+            logged = siege_events(sdk, "lord_died")
+            agree &= game_says == (not logged)
+            if logged and died is None:
+                died = (logged[0]["tick"], sdk.state()["tick"], g.i32(pid, g.LORD_ID), g.i32(pid, g.LORD_UID))
+        finish_run()
+        log = side_log()
+        months = [e for e in log if e["kind"] == "event" and e["type"] == "month_end"]
+        ok = (agree and died is not None and died[0] == died[1] and log[-1]["kind"] == "end"
+              and log[-1]["tick"] == 9600 and len(months) == 12 and months[-1]["lord_alive"] is False)
+        print(f"{'LORD-DIED PASS' if ok else 'LORD-DIED FAIL'} logged/stepped tick, lordID, lordUID {died} (run's lord uid {uid0}); "
+              f"game check agreed every 50 ticks {agree}; end {log[-1]['kind']} tick {log[-1].get('tick')} months {len(months)}")
+        sys.exit(0 if ok else 1)
+    kx, ky = keep_xy(sdk)
+    p2 = 0x0115BDF8 + 2 * 0x39F4
+    until(sdk, lambda: siege_events(sdk, "siege_arrived"), 4000, step=50)
+    arrived = siege_events(sdk, "siege_arrived")
+    if not arrived:
+        fail("SIEGE FAIL no attack in 4000 ticks")
+    ev = arrived[0]
+    def dist():
+        return min(abs(u["x"] - kx) + abs(u["y"] - ky) for u in sdk.state()["units"] if u["owner"] == 2)
+    d0 = dist()
+    sdk.advance(800)
+    d1 = dist()
+    want = dict(sorted(sc["units"].items()))
+    ok = (800 * (sc["month"] - 1) <= ev["tick"] < 800 * sc["month"] and ev["units"] == want
+          and g.i32(pid, p2 + 0x94) == 0 and g.i32(pid, p2 + 0x21F8) == 0 and d1 < d0)
+    print(f"{'SIEGE PASS' if ok else 'SIEGE FAIL'} arrived at tick {ev['tick']} (task month {ev['tick'] // 800 + 1}) "
+          f"{ev['units']} vs scenario {want}; player 2 keep {g.i32(pid, p2 + 0x94)} lord {g.i32(pid, p2 + 0x21F8)}; "
+          f"nearest attacker to the keep {d0} -> {d1} tiles a month later")
+    sys.exit(0 if ok else 1)
+
+
+def cmd_recruit(a):
+    from crusader import CrusaderError
+    import urllib.request
+    if a.refusals:
+        sdk = fresh_bridge("econ-food-rate-real-months")  # no barracks in the econ town
+        tries = {"no barracks": lambda: sdk.recruit("archer", 1)}
+        tries_ok = {}
+        for name, fn in tries.items():
+            try:
+                fn(); tries_ok[name] = (False, "accepted")
+            except CrusaderError as e:
+                tries_ok[name] = ("barracks" in str(e), str(e)[:80])
+        sdk = siege_bridge()
+        pid = g.game_pid()
+        st = sdk.state()
+        tries = {"unknown unit": lambda: sdk.recruit("dragon", 1), "count 0": lambda: sdk.recruit("archer", 0),
+                 "count 1000": lambda: sdk.recruit("archer", 1000), "float count": lambda: sdk.recruit("archer", 1.5),
+                 "no weapons": lambda: sdk.recruit("crossbowman", 1) if st["stock"]["crossbows"] == 0 else None,
+                 "more than the weapons": lambda: sdk.recruit("spearman", st["stock"]["spears"] + 1)}
+        def no_gold():
+            g.write_i32(pid, g.STOCK + 4 * g.GOODS["gold"], 5)
+            try:
+                return sdk.recruit("archer", 1)
+            finally:
+                g.write_i32(pid, g.STOCK + 4 * g.GOODS["gold"], st["gold"])
+        tries["no gold"] = no_gold
+        def after_budget():
+            while sdk.state()["ticks_left"] > 0:
+                sdk.advance(min(3000, sdk.state()["ticks_left"]))
+            return sdk.recruit("archer", 1)
+        tries["after the budget"] = after_budget
+        for name, fn in tries.items():
+            try:
+                out = fn()
+                tries_ok[name] = (False, f"accepted {out}")
+            except CrusaderError as e:
+                tries_ok[name] = (True, str(e)[:80])
+            tries_ok[name] = (tries_ok[name][0] and urllib.request.urlopen(URL + "/health", timeout=10).status == 200, tries_ok[name][1])
+        n = sum(ok for ok, _ in tries_ok.values())
+        for name, (ok, why) in tries_ok.items():
+            print(f"{'ok  ' if ok else 'FAIL'} {name}: {why}")
+        print(f"RECRUIT-REFUSALS {'PASS' if n == len(tries_ok) else 'FAIL'} {n}/{len(tries_ok)}")
+        sys.exit(0 if n == len(tries_ok) else 1)
+    sdk = siege_bridge()
+    pid = g.game_pid()
+    st0 = sdk.state()
+    before = {u["id"] for u in st0["units"]}
+    price = {u: g.i32(pid, g.RECRUIT_GOLD + 4 * (g.UNIT_TYPE[u] - 22)) for u in ("archer", "spearman")}
+    sdk.recruit("archer", 3)
+    sdk.recruit("spearman", 2)
+    sdk.advance(100)  # paid on the next tick; the soldiers appear when their peasants reach the barracks
+    st1 = sdk.state()
+    new = [u for u in st1["units"] if u["id"] not in before and u["owner"] == 1]
+    kinds = sorted(u["type"] for u in new)
+    spent = st0["gold"] - st1["gold"]
+    ok = (kinds == ["archer"] * 3 + ["spearman"] * 2 and spent == 3 * price["archer"] + 2 * price["spearman"]
+          and st0["stock"]["bows"] - st1["stock"]["bows"] == 3 and st0["stock"]["spears"] - st1["stock"]["spears"] == 2)
+    print(f"{'RECRUIT PASS' if ok else 'RECRUIT FAIL'} new units {kinds}; gold -{spent} (game prices {price}); "
+          f"bows {st0['stock']['bows']}->{st1['stock']['bows']} spears {st0['stock']['spears']}->{st1['stock']['spears']} "
+          )
+    sys.exit(0 if ok else 1)
+
+
+def cmd_move(a):
+    from crusader import CrusaderError
+    sdk = siege_bridge()
+    pid = g.game_pid()
+    sdk.recruit("archer", 6)
+    sdk.advance(1200)  # new recruits walk from the barracks to their own spot first
+    mine = [u for u in sdk.state()["units"] if u["owner"] == 1 and u["type"] == "archer"]
+    if a.refusals:
+        until(sdk, lambda: siege_events(sdk, "siege_arrived"), 4000, step=50)
+        st = sdk.state()
+        enemy = next(u for u in st["units"] if u["owner"] == 2)
+        peasant = next(u["id"] for u in g.units(pid) if u["owner"] == 1 and u["type"] == g.PEASANT)
+        animal = next((u["id"] for u in g.units(pid) if u["owner"] == 0), None)
+        live = {u["id"] for u in g.units(pid)}
+        dead = next(i for i in range(1, 2500) if i not in live)
+        me = mine[0]["id"]
+        tries = {"move an enemy": lambda: sdk.move([enemy["id"]], 200, 200),
+                 "move own + enemy": lambda: sdk.move([me, enemy["id"]], 200, 200),
+                 "move a dead id": lambda: sdk.move([dead], 200, 200), "move unknown id": lambda: sdk.move([99999], 200, 200),
+                 "move a peasant": lambda: sdk.move([peasant], 200, 200), "move nobody": lambda: sdk.move([], 200, 200),
+                 "move off the map": lambda: sdk.move([me], 5, 5), "duplicate ids": lambda: sdk.move([me, me], 200, 200),
+                 "attack with an enemy": lambda: sdk.attack([enemy["id"]], me),
+                 "attack own unit": lambda: sdk.attack([me], mine[1]["id"]),
+                 "attack a dead id": lambda: sdk.attack([me], dead)}
+        if animal:
+            tries["attack an animal"] = lambda: sdk.attack([me], animal)
+        pos0 = {u["id"]: (u["x"], u["y"]) for u in g.units(pid)}
+        n = 0
+        for name, fn in tries.items():
+            try:
+                fn()
+                good, why = False, "accepted"
+            except CrusaderError as e:
+                good, why = True, str(e)[:80]
+            n += good
+            print(f"{'ok  ' if good else 'FAIL'} {name}: {why}")
+        accepted = [e for e in side_log() if e["kind"] == "command" and e["cmd"] in ("move", "attack") and e["ok"]]
+        same = pos0 == {u["id"]: (u["x"], u["y"]) for u in g.units(pid)}
+        ok = n == len(tries) and not accepted and same
+        print(f"ORDER-REFUSALS {'PASS' if ok else 'FAIL'} {n}/{len(tries)} refused, accepted orders {len(accepted)}, "
+              f"nothing moved while paused {same}")
+        sys.exit(0 if ok else 1)
+    a_ids, b_ids, rest = [u["id"] for u in mine[:2]], [u["id"] for u in mine[2:4]], mine[4:]
+    kx, ky = keep_xy(sdk)
+    ta, tb = (kx - 22, ky + 6), (kx + 6, ky - 22)
+    sdk.move(a_ids, *ta)
+    sdk.move(b_ids, *tb)
+    sdk.advance(800)
+    at = {u["id"]: (u["x"], u["y"]) for u in sdk.state()["units"]}
+    near = lambda ids, t: all(abs(at[i][0] - t[0]) <= 3 and abs(at[i][1] - t[1]) <= 3 for i in ids)
+    stayed = all(abs(at[u["id"]][0] - u["x"]) <= 5 and abs(at[u["id"]][1] - u["y"]) <= 5 for u in rest)  # idle shuffling
+    ok = near(a_ids, ta) and near(b_ids, tb) and stayed
+    print("rest before", [(u["id"], u["x"], u["y"]) for u in rest])
+    print(f"{'MOVE PASS' if ok else 'MOVE FAIL'} group A {[at[i] for i in a_ids]} -> {ta}; group B {[at[i] for i in b_ids]} -> {tb}; "
+          f"others stayed {stayed} {[at[u['id']] for u in rest]}")
+    sys.exit(0 if ok else 1)
+
+
+def cmd_attack(a):
+    """Recruited archers ordered to attack one attacker kill it; the target was alive and the order was accepted."""
+    sdk = siege_bridge()
+    pid = g.game_pid()
+    stock = sdk.state()["stock"]
+    sdk.recruit("archer", min(10, stock["bows"]))
+    kx, ky = keep_xy(sdk)
+    until(sdk, lambda: siege_events(sdk, "siege_arrived"), 4000, step=50)
+    def nearest():
+        en = [u for u in sdk.state()["units"] if u["owner"] == 2]
+        return min(en, key=lambda u: abs(u["x"] - kx) + abs(u["y"] - ky)) if en else None
+    until(sdk, lambda: abs(nearest()["x"] - kx) + abs(nearest()["y"] - ky) < 60, 3000, step=100)
+    target = nearest()
+    mine = [u["id"] for u in sdk.state()["units"] if u["owner"] == 1 and u["type"] == "archer"]
+    out = sdk.attack(mine, target["id"])
+    hp0 = target["hp"]
+    dead = until(sdk, lambda: all(u["id"] != target["id"] for u in sdk.state()["units"]), 1600, step=50)
+    ok = dead and out["queued"] == "attack"
+    print(f"{'ATTACK PASS' if ok else 'ATTACK FAIL'} {len(mine)} archers on {target['type']} {target['id']} (hp {hp0}, "
+          f"{abs(target['x'] - kx) + abs(target['y'] - ky)} tiles from the keep): dead {dead} at tick {sdk.state()['tick']}")
+    sys.exit(0 if ok else 1)
+
+
+def cmd_trade(a):
+    from crusader import CrusaderError
+    import urllib.request
+    if a.refusals:
+        sdk = fresh_bridge("econ-food-rate-real-months")
+        res = {}
+        try:
+            sdk.trade("wood", 5); res["no market"] = (False, "accepted")
+        except CrusaderError as e:
+            res["no market"] = ("market" in str(e), str(e)[:80])
+        sdk = siege_bridge()
+        st = sdk.state()
+        price = g.i32(g.game_pid(), g.PRICES + 8 * g.GOODS["swords"])
+        tries = {"more than the gold": lambda: sdk.trade("swords", 5 * (st["gold"] // price + 1)),
+                 "sell more than the stock": lambda: sdk.trade("bows", -5 * (st["stock"]["bows"] // 5 + 1)),
+                 "gold is not traded": lambda: sdk.trade("gold", 5), "unknown good": lambda: sdk.trade("diamonds", 5),
+                 "not a lot of 5": lambda: sdk.trade("wood", 7), "zero": lambda: sdk.trade("wood", 0),
+                 "float qty": lambda: sdk.trade("wood", 5.0)}
+        for name, fn in tries.items():
+            try:
+                out = fn(); res[name] = (False, f"accepted {out}")
+            except CrusaderError as e:
+                res[name] = (urllib.request.urlopen(URL + "/health", timeout=10).status == 200, str(e)[:80])
+        n = sum(ok for ok, _ in res.values())
+        for name, (ok, why) in res.items():
+            print(f"{'ok  ' if ok else 'FAIL'} {name}: {why}")
+        print(f"TRADE-REFUSALS {'PASS' if n == len(res) else 'FAIL'} {n}/{len(res)}")
+        sys.exit(0 if n == len(res) else 1)
+    sdk = siege_bridge()
+    pid = g.game_pid()
+    def price(good):
+        return g.i32(pid, g.PRICES + 8 * g.GOODS[good]), g.i32(pid, g.PRICES + 8 * g.GOODS[good] + 4)
+    st0, d0 = sdk.state(), sum(g.delivered(pid).values())
+    sdk.trade("stone", 10)  # the armory is full (25 bows + 25 spears); stone goes to the stockpile
+    sdk.trade("cheese", 10)
+    sdk.advance(5)
+    st1, d1 = sdk.state(), sum(g.delivered(pid).values())
+    buy_cost = 2 * price("stone")[0] + 2 * price("cheese")[0]
+    have = st1["stock"]["wood"]
+    lot = 5 if have < 50 else 10 if have < 100 else 20  # the game's sell lot at this stock
+    out = sdk.trade("wood", -lot)
+    sdk.advance(5)
+    st2 = sdk.state()
+    ok = (st1["stock"]["stone"] - st0["stock"]["stone"] == 10 and st1["stock"]["cheese"] - st0["stock"]["cheese"] == 10
+          and st0["gold"] - st1["gold"] == buy_cost and d1 == d0
+          and st1["stock"]["wood"] - st2["stock"]["wood"] == lot and st2["gold"] - st1["gold"] == lot * price("wood")[1] // 5 == out["gold"])
+    sdk.advance(800 - sdk.state()["tick"] % 800)
+    m = [e for e in sdk.events() if e["type"] == "month_end"][0]
+    ok &= m["produced"]["cheese"] == 0
+    print(f"{'TRADE PASS' if ok else 'TRADE FAIL'} bought stone {st0['stock']['stone']}->{st1['stock']['stone']}, cheese "
+          f"{st0['stock']['cheese']}->{st1['stock']['cheese']} for {st0['gold'] - st1['gold']} gold (game prices {buy_cost}); "
+          f"food counted as delivered {d0}->{d1}, month 1 cheese produced {m['produced']['cheese']}; sold {lot} wood for "
+          f"{st2['gold'] - st1['gold']} (game {lot * price('wood')[1] // 5})")
+    sys.exit(0 if ok else 1)
+
+
+def cmd_siege_determinism(n):
+    shas = []
+    for i in range(n):
+        rate, start, months, raw, gate = play(SIEGE_TASK, "oracle")
+        import hashlib
+        import json
+        blob = json.dumps([{k: v for k, v in m.items() if k not in ("prev", "mac")} for m in months] + SIEGE_LOG, sort_keys=True)
+        shas.append(hashlib.sha256(blob.encode()).hexdigest()[:16])
+        print(f"run {i + 1}: raw {raw} gate {gate} sha {shas[-1]} events {SIEGE_LOG}", flush=True)
+    same = shas.count(shas[0])
+    print(f"SIEGE-DETERMINISM {'PASS' if same == n else 'FAIL'} {same}/{n}")
+    sys.exit(0 if same == n else 1)
+
+
 def cmd_oracle(a):
     """Play the real task's oracle against a fresh bridge and print each month (for calibration)."""
     import json
@@ -866,6 +1205,13 @@ cs = sub.add_parser("coldstart")
 cs.add_argument("n", type=int)
 dt = sub.add_parser("determinism")
 dt.add_argument("n", type=int, nargs="?", default=5)
+dt.add_argument("--task", default="econ-food-rate-real", help="defense-siege-real: 5 oracle runs, unit outcomes compared")
+for name in ("units", "attack"):
+    sub.add_parser(name)
+sg = sub.add_parser("siege")
+sg.add_argument("--nop", action="store_true")
+for name in ("recruit", "move", "trade"):
+    sub.add_parser(name).add_argument("--refusals", action="store_true")
 cb = sub.add_parser("calibrate")
 cb.add_argument("policy", choices=["oracle", "naive", "nop"])
 cb.add_argument("n", type=int, nargs="?", default=5)
@@ -893,8 +1239,11 @@ au.add_argument("--tax", type=int, default=0, help="tax level for the last --tax
 au.add_argument("--tax-weeks", type=int, default=0)
 au.add_argument("--near", help="X,Y: put hovels and woodcutters near here instead of next to the keep and granary")
 au.add_argument("--dry", action="store_true", help="print the town, don't save")
+au.add_argument("--prebuy", help="GOOD:QTY,..: bought (raw BUY) before the plan, e.g. stone for a barracks")
+au.add_argument("--buy", help="GOOD:QTY,..: bought after the growth months, e.g. weapons into the armory")
 a = p.parse_args()
 {"start": cmd_start, "speed": cmd_speed, "sites": cmd_sites, "map": cmd_map, "sdk": cmd_sdk, "oracle": cmd_oracle, "author": cmd_author,
  "load": cmd_load, "coldstart": cmd_coldstart, "months": cmd_months, "complete": cmd_complete, "integrity": cmd_integrity,
  "determinism": cmd_determinism, "calibrate": cmd_calibrate, "run": cmd_run, "drawrate": cmd_drawrate, "shot": cmd_shot, "isolation": cmd_isolation, "purchase": cmd_purchase,
+ "units": cmd_units, "siege": cmd_siege, "recruit": cmd_recruit, "move": cmd_move, "attack": cmd_attack, "trade": cmd_trade,
  "tax": cmd_tax, "bribe": cmd_bribe, "eaten": cmd_eaten, "demolish": cmd_demolish, "author-crisis": cmd_author_crisis}.get(a.cmd, lambda a: fail(f"{a.cmd}: not built yet"))(a)

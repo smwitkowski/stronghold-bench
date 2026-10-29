@@ -1,0 +1,17 @@
+{
+ "backend": "real",
+ "save": "bench-siege-v1",
+ "tick_budget": 9600,
+ "speed": 1000,
+ "seed": 1,
+ "check_every": 50,
+ "siege": {
+  "month": 3,
+  "point": 4,
+  "units": {
+   "archer": 6,
+   "spearman": 10,
+   "maceman": 12
+  }
+ }
+}
