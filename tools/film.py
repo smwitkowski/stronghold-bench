@@ -1,0 +1,175 @@
+"""Film mode: one real-task run with every frame drawn, recorded to MP4, camera kept on the action. Opt-in only:
+scored runs, the bridge and the task files never use it. Run on the droplet as root, from the repo root:
+
+  python3 tools/film.py run POLICY [--task T] --out F.mp4   filmed run of oracle|naive|nop; prints real_smoke's RUN line
+  python3 tools/film.py camtest                             a host-side write of the view position moves the camera
+
+The run is tools/real_smoke.play (same sidecar, solution script, run-out and scoring) with BENCH_DRAW_EVERY=1, plus
+the host's ffmpeg recording Xvfb :99 at 10 fps (nsenter into the game container's network namespace reaches the X
+server's abstract socket, and into its IPC namespace for MIT-SHM) and a thread that pans the view toward the enemy
+centroid, else own soldiers, else the lord, re-aimed every 200 ticks. Camera moves are plain writes to the game's view position from outside the game, so
+the RUN line's month-record sha must equal an unfilmed `real_smoke.py run` of the same policy.
+"""
+import argparse
+import os
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import real_smoke as rs  # noqa: E402
+g = rs.g
+
+# ViewportRenderState (OpenSHC DAT_ViewportRenderState). focusOnTile (0x4E5E20) finds the tile in the screen grid
+# (+0x4E5E0: rows of 200/201 ints alternating, 400 rows, from a start index set by the map size at 0x1FE7AA4) and
+# sets viewX = (col - [+0xAC]) * 32, viewY = (row - [+0xB0]) * 8, which centres that tile.
+VRS = 0x021AEBD8
+VIEW_X, VIEW_Y, HALF_COLS, HALF_ROWS = VRS + 0x78, VRS + 0x7C, VRS + 0xAC, VRS + 0xB0
+GRID = VRS + 0x4E5E0
+MAP_SIZE = 0x1FE7AA4
+GRID_START = {0: 8, 6: 0x13A18, 4: 0x27428, 2: 0x3AE38}
+ROWS = 0x02337300  # tile = rowStart[y] + x (12-byte rows)
+
+
+class Camera:
+    def __init__(self, pid):
+        import struct
+        self.pid = pid
+        start = GRID_START.get(g.i32(pid, MAP_SIZE), 8)
+        with open(f"/proc/{pid}/mem", "rb") as mem:
+            mem.seek(GRID + 4 * start)
+            grid = struct.unpack(f"<{80200}i", mem.read(4 * 80200))
+            mem.seek(ROWS)
+            rows = mem.read(12 * 400)
+        self.row_start = [struct.unpack_from("<i", rows, 12 * y)[0] for y in range(400)]
+        self.where, i = {}, 0
+        for r in range(400):  # same walk as focusOnTile
+            for c in range(200 + (r % 2)):
+                self.where.setdefault(grid[i], (r, c))
+                i += 1
+
+    def view_for(self, x, y):
+        r, c = self.where[self.row_start[y] + x]
+        return (c - g.i32(self.pid, HALF_COLS)) * 32, (r - g.i32(self.pid, HALF_ROWS)) * 8
+
+    def view(self):
+        return g.i32(self.pid, VIEW_X), g.i32(self.pid, VIEW_Y)
+
+    def set_view(self, vx, vy):
+        g.write_i32(self.pid, VIEW_X, int(vx))
+        g.write_i32(self.pid, VIEW_Y, int(vy))
+
+
+def action_point(live):
+    soldiers = [u for u in live if u["type"] in g.UNIT_NAMES]
+    for group in ([u for u in soldiers if u["owner"] >= 2],
+                  [u for u in soldiers if u["owner"] == 1 and u["type"] != g.UNIT_TYPE["lord"]],
+                  [u for u in soldiers if u["owner"] == 1]):
+        if group:
+            return sum(u["x"] for u in group) // len(group), sum(u["y"] for u in group) // len(group)
+    return None
+
+
+class Film:
+    def __init__(self, out):
+        self.out, self.stop = out, threading.Event()
+
+    def start(self):
+        self.pid = g.game_pid()
+        self.cam = Camera(self.pid)
+        self.rec = subprocess.Popen(
+            ["nsenter", "-t", str(self.pid), "-n", "-i", "ffmpeg", "-loglevel", "error", "-y", "-f", "x11grab",
+             "-framerate", "10", "-video_size", "1024x768", "-i", ":99", "-c:v", "libx264", "-preset", "veryfast",
+             "-crf", "30", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-threads", "1", self.out],
+            stdin=subprocess.PIPE)
+        self.thread = threading.Thread(target=self._pan, daemon=True)
+        self.thread.start()
+
+    def _pan(self):
+        aimed, target = -10**9, None
+        while not self.stop.is_set():
+            try:
+                tick = g.i32(self.pid, g.TICK)
+                if tick - aimed >= 200:
+                    p = action_point(g.units(self.pid))
+                    target, aimed = (self.cam.view_for(*p) if p else target), tick
+                if target:
+                    vx, vy = self.cam.view()
+                    self.cam.set_view(vx + (target[0] - vx) * 0.15, vy + (target[1] - vy) * 0.15)
+            except (OSError, KeyError, IndexError):
+                pass  # game going away at the end of the run
+            time.sleep(0.1)
+
+    def finish(self):
+        self.stop.set()
+        self.thread.join()
+        self.rec.communicate(b"q")  # ffmpeg finalises the file (faststart rewrite) on q
+
+
+def cmd_run(a):
+    os.environ["BENCH_DRAW_EVERY"] = "1"
+    os.environ.setdefault("BENCH_SIDE", f"film-{a.policy}")
+    rs.SIDE = os.environ["BENCH_SIDE"]
+    film = Film(a.out)
+    fresh, finish = rs.fresh_bridge, rs.finish_run
+
+    def fresh_bridge(*args, **kw):
+        sdk = fresh(*args, **kw)
+        film.start()
+        return sdk
+
+    def finish_run(*args, **kw):
+        finish(*args, **kw)  # the run-out with no commands is filmed too
+        film.finish()
+    rs.fresh_bridge, rs.finish_run = fresh_bridge, finish_run
+    rs.cmd_run(argparse.Namespace(task=a.task, policy=a.policy, seed=None, out=None))
+
+
+def changed(p, q):
+    """Fraction of pixels that differ between two screenshots in the sidecar."""
+    r = subprocess.run(["docker", "exec", rs.SIDE, "compare", "-metric", "AE", p, q, "null:"],
+                       capture_output=True, text=True)
+    return float(r.stderr.split()[0]) / (1024 * 768)
+
+
+def cmd_camtest(a):
+    """Control: 20 ticks without a move change few pixels. Then the view is written to a tile 60 tiles from the
+    keep, 20 ticks run, and most pixels change; the view reads back as written (the game did not undo it)."""
+    os.environ["BENCH_DRAW_EVERY"] = "1"
+    rs.SIDE = os.environ.get("BENCH_SIDE", "film-cam")
+    sdk = rs.fresh_bridge(rs.SIEGE_TASK)  # the siege scenario is named like its task
+    pid = g.game_pid()
+    cam = Camera(pid)
+    shots = []
+    for i, move in enumerate((False, False, True)):
+        if move:
+            lord = next(u for u in g.units(pid) if u["type"] == g.UNIT_TYPE["lord"] and u["owner"] == 1)
+            want = cam.view_for(lord["x"] + 60, lord["y"])
+            before = cam.view()
+            cam.set_view(*want)
+        sdk.advance(20)
+        rs.in_side("import", "-window", "root", f"/tmp/cam{i}.png")
+        shots.append(f"/tmp/cam{i}.png")
+    control, moved, got = changed(shots[0], shots[1]), changed(shots[1], shots[2]), cam.view()
+    subprocess.run(["docker", "cp", f"{rs.SIDE}:/tmp/cam2.png", a.out], check=True)
+    subprocess.run(["docker", "cp", f"{rs.SIDE}:/tmp/cam1.png", a.out.replace(".png", "-before.png")], check=True)
+    subprocess.run(["docker", "rm", "-f", rs.SIDE], capture_output=True)
+    ok = control < 0.2 and moved > 0.5 and got == want
+    print(f"CAMERA {'PASS' if ok else 'FAIL'} control changed {control:.2f}, after move {moved:.2f}; "
+          f"view {before} -> wrote {want} read {got} -> {a.out}")
+    sys.exit(0 if ok else 1)
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser()
+    sub = p.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("run")
+    r.add_argument("policy", choices=["oracle", "naive", "nop"])
+    r.add_argument("--task", default=rs.SIEGE_TASK)
+    r.add_argument("--out", required=True)
+    c = sub.add_parser("camtest")
+    c.add_argument("--out", default="/root/film/camtest.png")
+    a = p.parse_args()
+    {"run": cmd_run, "camtest": cmd_camtest}[a.cmd](a)

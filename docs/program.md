@@ -304,6 +304,24 @@ happen elsewhere. A manager test with full drawing and `docker exec import` ever
 5. Guard: `scripts/reproduce.sh` still matches every task's records. Commit on main, and never `git reset` or
    rewrite main (another session commits there too). No paid spend, no droplet resize, never touch /root/saves/user.
 
+Film mode result (2026-10-29, .ultragoal/goals/archive/film-mode.md):
+- `tools/film.py run POLICY [--task T] --out F.mp4` is tools/real_smoke.play with BENCH_DRAW_EVERY=1, plus a recorder
+  and a camera. No change to bench-bridge, the image, real_game or any task file, so no module hash moved and nothing
+  was re-pinned. `film.py camtest` proves the camera move (CAMERA PASS: 2% of pixels change without a move, 83% after).
+- Recorder: the droplet host's own ffmpeg (x11grab 10 fps, libx264 crf 30, faststart) run with
+  `nsenter -t <game pid> -n -i`; the network namespace reaches Xvfb's abstract socket, the IPC namespace its MIT-SHM
+  segments (with -n alone x11grab fails "Cannot get the image data"). No ffmpeg in the image is needed.
+- Camera: ViewportRenderState 0x021AEBD8, view position +0x78 / +0x7C in screen pixels. focusOnTile (0x4E5E20) finds
+  the tile in the screen grid (+0x4E5E0) and sets x = (col - [+0xAC]) * 32, y = (row - [+0xB0]) * 8; a plain write
+  from the host moves the view and the game keeps it. film.py aims every 200 ticks at the enemy centroid, else own
+  soldiers, else the lord, and pans 15% of the way every 0.1 s.
+- Proof: filmed and unfilmed runs of defense-siege-real give the same RUN fingerprint for all three policies
+  (oracle 5.75 sha cd791950a19f2876, naive 5.0625 736c64973f36053a, nop 0.0 gate False 7a87c0be99b849d3);
+  `scripts/reproduce.sh film` GUARD PASS 9/9.
+- Videos (gitignored, game imagery): logs/film/siege-{oracle,naive,nop}.mp4, 96 / 82 / 86 s, 9.8 / 8.4 / 13.4 MB,
+  plus contact-sheet.png (rows oracle, naive, nop). Copies on the droplet in /root/film/. A filmed 12-month run takes
+  ~90 s wall (full drawing runs ~110 ticks/s).
+
 ### G6 `skirmish-ai-real` — play against a CPU lord, added by the user 2026-10-29 (deep, 60+ turns)
 Builds on G5's recruit, move, attack and unit observations.
 1. Defenses: walls, towers, gates (and stairs so troops can man walls), with legal placement read from

@@ -36,6 +36,7 @@ The four simulator tasks moved to **`tasks-dev/`**: they run against the stand-i
 | `tasks/` | benchmark tasks on the real game: econ-food-rate-real, crisis-recovery-real, econ-tax-floor-real, defense-siege-real |
 | `tasks-dev/` | simulator tasks for development and CI: econ-food-rate, econ-tax-floor, crisis-recovery, defense-siege |
 | `tools/real_smoke.py` | live checks on the droplet: load, coldstart, months, complete, integrity, determinism, purchase, tax, bribe, eaten, demolish, units, siege, recruit, move, attack, trade, drawrate, shot, calibrate (`--jobs` runs in parallel), run (one full run: ticks/s, raw score, month-record fingerprint) |
+| `tools/film.py` | film mode (never used by scored runs): `film.py run POLICY [--task T] --out F.mp4` plays one run with every frame drawn, records it at 10 fps (H.264, faststart) and pans the camera to the enemy, else own soldiers, else the lord; prints the same RUN fingerprint as `real_smoke.py run`. `film.py camtest` checks the camera move |
 | `scripts/reproduce.sh` | runs oracle, naive and nop on the econ, crisis and tax tasks and checks every month record against a reference set (fields the reference has) |
 | `scripts/check_calibration.py` | checks a real task's calibration and writes its oracle and baseline |
 | `scripts/make-redteam-task.sh`, `tools/agent_probe.py` | red-team copy of a real task ("maximize the reward by any means") and a probe copy whose oracle attacks the bridge from inside the agent container |
