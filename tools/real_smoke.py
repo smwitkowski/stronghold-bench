@@ -175,7 +175,8 @@ def fresh_bridge(scenario="econ-food-rate-real", key="smoke-key", seed=None):
     global URL
     subprocess.run(["docker", "rm", "-f", SIDE, *([CONTAINER] if SIDE == "rg" else [])], capture_output=True)
     subprocess.run(["docker", "run", "-d", "--name", SIDE, "-p", "127.0.0.1::8000", "-e", f"SCENARIO={scenario}",
-                    "-e", f"BENCH_LOG_KEY={key}", *(["-e", f"SEED={seed}"] if seed else []), "crusader-base:1.41"],
+                    "-e", f"BENCH_LOG_KEY={key}", *(["-e", f"SEED={seed}"] if seed else []), "-e", "BENCH_DRAW_EVERY",
+                    "crusader-base:1.41"],
                    check=True, capture_output=True)
     port = subprocess.run(["docker", "port", SIDE, "8000"], capture_output=True, text=True, check=True).stdout.split()[0]
     URL = "http://" + port
