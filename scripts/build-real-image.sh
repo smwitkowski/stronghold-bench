@@ -2,5 +2,9 @@
 # Build the private real-game image on the droplet (game files and UCP3 come from /root, never git).
 set -e
 cd "$(dirname "$0")/.."
+# A fresh log key per build: baked into the game image and into each real task's verifier, never in git.
+key=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
+printf %s "$key" > bridge/log.key
+for t in tasks/*-real; do printf %s "$key" > "$t/tests/log.key"; done
 docker build -q --build-context game=/root/games/crusader --build-context ucp3=/root/ucp3/x \
   --build-context bridge=bridge -t crusader-base:1.41 images/crusader-base

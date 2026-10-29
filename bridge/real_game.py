@@ -183,6 +183,7 @@ RESOURCES = 0x011BF130  # ResourceManager: +0 file count, +0xBC8 names char[500]
 LOAD_ORDER, LOAD_SEL_INDEX, LOAD_SEL_OFFSET = 0x01126E28, 0x01126624, 0x01126628
 LOAD_ROWS, LOAD_ROW0_Y, LOAD_ROW_H = 15, 244, 20  # visible rows and their screen layout at 1024x768
 MENU_IN_GAME = 14
+LAST_LOAD_LIST = []  # the load dialog's rows at the last load_save, for checks
 
 
 def save_names(pid):
@@ -215,7 +216,8 @@ def load_save(name, speed=1000, timeout=180):
     _click_until(pid, (509, 357), lambda: i32(pid, MENU) == MENU_MAIN, "main menu")
     _click_until(pid, (640, 632), lambda: i32(pid, MODAL) == MODAL_OPTIONS, "Game Options dialog")
     _click_until(pid, (509, 305), lambda: i32(pid, MODAL) == MODAL_LOAD and i32(pid, RESOURCES) > 0, "Load dialog")
-    names = save_names(pid)
+    global LAST_LOAD_LIST
+    names = LAST_LOAD_LIST = save_names(pid)
     if names.count(name) != 1:
         raise RealGameError(f"save {name!r} is not in the load list exactly once: {names}")
     row = names.index(name)
@@ -436,27 +438,42 @@ def read_state(pid=None):
 COSTS = 0x00F98520 + 0x18C7D4  # BuildingsState.buildingCosts: (wood, stone, iron, pitch, gold) per BuildingType
 BT_OF = {name: bt for bt, name in BT_NAMES.items()}
 RATION_NAMES = ["none", "half", "normal", "extra", "double"]
-STEP = 20  # ticks per step while advancing; month ends are detected at this resolution
+def _sha256(path):
+    import hashlib
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+def pins(pid, save):
+    """What this run is made of, hashed from the files the game actually uses (start record)."""
+    root = f"/proc/{pid}/root"
+    module = f"{root}/opt/crusader/ucp/modules/bench-bridge-0.1.0"
+    v = dict(re.findall(r"^(\w+): *\"?([^\"\n]*)", open(f"{root}/opt/crusader/ucp/ucp-version.yml").read(), re.M))
+    return {"exe_sha256": _sha256(f"{root}/opt/crusader/Stronghold Crusader.exe"),
+            "ucp3_version": f"{v['major']}.{v['minor']}.{v['patch']}-{v['sha']}",
+            "module_sha256": _sha256(f"{module}/init.lua") + ":" + _sha256(f"{module}/definition.yml"),
+            "save_sha256": _sha256(f"{root}{SAVES_DIR}/{save}.sav")}
 
 
 class Game:
-    """One real match driven for the bench. Raises sim.GameError-compatible errors (RealGameError)."""
+    """One real match driven for the bench. Raises sim.GameError-compatible errors (RealGameError).
+
+    The match is the scenario's save, loaded by name. The tick budget counts from the tick the loaded save
+    pauses on; month k is exactly ticks [800(k-1), 800k) of the budget, whatever the game calendar says."""
 
     def __init__(self, scenario, seed=0):
-        self.pid = start_match(speed=scenario.get("speed", 1000))
+        self.save = scenario["save"]
+        self.pid = load_save(self.save, speed=scenario.get("speed", 1000))
         self.budget = scenario["tick_budget"]
-        self.events, self.game_over = [], None
-        for name, (x, y) in scenario.get("start_buildings", {}).items():
-            build(name, x, y, self.pid)
-            advance(40, self.pid)
-        if scenario.get("settle_ticks"):
-            advance(scenario["settle_ticks"], self.pid)
-        self.start_tick = i32(self.pid, TICK)  # the budget counts from here
+        self.events, self.game_over, self.finished = [], None, False
+        self.start_tick = i32(self.pid, TICK)
         self.gold = self._stock()["gold"]
         self._last_food = delivered(self.pid)
-        self._month = i32(self.pid, MONTH)
-        self._months_done, self._produced, self._tax = 0, {f: 0 for f in FOODS}, 0
+        self._months_done = 0
         self._pending = []  # builds queued but not yet seen on the map
+
+    def pins(self):
+        return {**pins(self.pid, self.save), "start_game_tick": self.start_tick}
 
     @property
     def tick(self):
@@ -466,6 +483,8 @@ class Game:
         return read_state(self.pid)["stock"]
 
     def _check(self, cond, msg):
+        if self.finished:
+            raise RealGameError("the run is over")
         if self.game_over:
             raise RealGameError(f"game over: {self.game_over}")
         if not cond:
@@ -522,39 +541,43 @@ class Game:
     def advance(self, ticks):
         self._check(isinstance(ticks, int) and 1 <= ticks <= 3000, "ticks must be 1..3000")
         self._check(self.tick < self.budget, "tick budget exhausted")
-        left = min(ticks, self.budget - self.tick)
-        while left > 0:
-            n = min(STEP, left)
-            advance(n, self.pid)
-            left -= n
-            self._sample()
-            if self.game_over:
-                break
+        self._run(min(ticks, self.budget - self.tick))
         self._resolve_pending()
         return {"tick": self.tick, "ticks_left": self.budget - self.tick, "game_over": self.game_over}
 
-    def _sample(self):
+    def finish(self):
+        """End of the run (the task's collect hook): play out the rest of the budget with no commands,
+        then refuse every command. Returns the end record."""
+        if not self.finished:
+            self._run(self.budget - self.tick)
+            self._resolve_pending()
+            self.finished = True
+        return {"tick": self.tick, "months": self._months_done, "game_tick": i32(self.pid, TICK),
+                "budget": self.budget, "game_over": self.game_over}
+
+    def _run(self, ticks):
+        """Advance exactly `ticks`, stopping on every month boundary to close that month."""
+        end = self.tick + ticks
+        while self.tick < end:
+            boundary = TICKS_PER_MONTH * (self._months_done + 1)
+            advance(min(end, boundary) - self.tick, self.pid)
+            if self.tick == boundary:
+                self._close_month()
+
+    def _close_month(self):
         st = read_state(self.pid)
         now = delivered(self.pid)
-        for f in FOODS:
-            self._produced[f] += now[f] - self._last_food[f]
+        produced = {f: now[f] - self._last_food[f] for f in FOODS}
         self._last_food = now
-        if st["month"] != self._month:
-            self._month = st["month"]
-            self._months_done += 1
-            mult = [0, 0.5, 1, 1.5, 2][st["rations"]] if 0 <= st["rations"] <= 4 else 1
-            self._emit("month_end", month=self._months_done,
-                       food_produced=float(sum(self._produced.values())), produced=dict(self._produced),
-                       tax_income=float(st["stock"]["gold"] - self.gold), gold=float(st["stock"]["gold"]),
-                       popularity=st["popularity"], population=st["population"],
-                       food_stock=float(sum(st["stock"][f] for f in FOODS)),
-                       food_need=st["population"] * mult, rations=RATION_NAMES[st["rations"]] if 0 <= st["rations"] <= 4 else st["rations"],
-                       tax=st["tax"] - 3, game_tick=st["tick"])
-            self.gold = st["stock"]["gold"]
-            self._produced = {f: 0 for f in FOODS}
-            if self._months_done >= 3 and st["population"] == 0:
-                self.game_over = "town abandoned"
-                self._emit("game_over", reason=self.game_over)
+        self._months_done += 1
+        self._emit("month_end", month=self._months_done, food_produced=float(sum(produced.values())),
+                   produced=produced, gold=float(st["stock"]["gold"]), popularity=st["popularity"],
+                   population=st["population"], food_stock=float(sum(st["stock"][f] for f in FOODS)),
+                   rations=RATION_NAMES[st["rations"]] if 0 <= st["rations"] <= 4 else st["rations"],
+                   tax=st["tax"] - 3, game_tick=st["tick"])
+        if not self.game_over and st["population"] == 0 and self._months_done >= 3:
+            self.game_over = "town abandoned"
+            self._emit("game_over", reason=self.game_over)
 
     def _resolve_pending(self):
         if not self._pending:

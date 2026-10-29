@@ -19,6 +19,9 @@ RUN cd /opt/crusader && mv binkw32.dll binkw32_real.dll && cp binkw32_ucp.dll bi
 COPY --from=bridge ucp3/ucp-config.yml /opt/crusader/
 COPY --from=bridge ucp3/bench-bridge-0.1.0 /opt/crusader/ucp/modules/bench-bridge-0.1.0/
 COPY --from=bridge . /opt/bench/bridge/
+# Our authored start states (bridge/saves), where the game's Load dialog looks (Wine's Documents is /root).
+COPY --from=bridge ["saves/", "/root/Stronghold Crusader/Saves/"]
+RUN chmod 600 /opt/bench/bridge/log.key
 ENV DATA_DIR=/var/lib/bench
 COPY run.sh /run.sh
 WORKDIR /opt/crusader

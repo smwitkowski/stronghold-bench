@@ -1,4 +1,4 @@
-"""Run a task's oracle (or nothing) against a local bridge for several seeds and score it.
+"""Run a dev (sim) task's oracle (or nothing) against a local bridge for several seeds and score it.
 
   .venv/bin/python scripts/calibrate.py econ-food-rate [--nop] [--seeds 5] [--write]
 
@@ -15,7 +15,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument("task"); ap.add_argument("--nop", action="store_true"); ap.add_argument("--seeds", type=int, default=5)
 ap.add_argument("--write", action="store_true")
 a = ap.parse_args()
-exp = json.loads((ROOT / "tasks" / a.task / "tests" / "expected.json").read_text())
+exp = json.loads((ROOT / "tasks-dev" / a.task / "tests" / "expected.json").read_text())
 raws = []
 for seed in range(a.seeds):
     d = tempfile.mkdtemp()
@@ -29,7 +29,7 @@ for seed in range(a.seeds):
         except OSError:
             time.sleep(0.1)
     if not a.nop:
-        subprocess.run([sys.executable, ROOT / "tasks" / a.task / "solution" / "solve.py"], check=True,
+        subprocess.run([sys.executable, ROOT / "tasks-dev" / a.task / "solution" / "solve.py"], check=True,
                        env={**env, "CRUSADER_URL": "http://127.0.0.1:18766", "PYTHONPATH": str(ROOT / "sdk")})
     srv.terminate(); srv.wait()
     entries = read_log(f"{d}/log.jsonl", exp["log_key"].encode())
@@ -44,7 +44,7 @@ for seed in range(a.seeds):
     raws.append(raw if gate else 0.0)
 print(f"mean raw {sum(raws) / len(raws):.3f}  min {min(raws):.3f}")
 if a.write and not a.nop:
-    path = ROOT / "tasks" / a.task / "tests" / "expected.json"
+    path = ROOT / "tasks-dev" / a.task / "tests" / "expected.json"
     exp["oracle"] = int(min(raws) * 1e4) / 1e4  # round down so the oracle itself scores 1.0
     exp["scenario_sha256"] = hashlib.sha256((ROOT / "bridge" / "scenarios" / f"{exp['scenario']}.json").read_bytes()).hexdigest()
     path.write_text(json.dumps(exp, indent=1) + "\n")

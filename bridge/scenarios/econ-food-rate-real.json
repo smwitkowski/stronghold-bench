@@ -1,8 +1,6 @@
 {
  "backend": "real",
- "map": "A Mighty Oasis (Castle Builder)",
- "tick_budget": 19200,
- "speed": 1000,
- "start_buildings": {"keep": [235, 230], "granary": [240, 249]},
- "settle_ticks": 400
+ "save": "bench-econ-v2",
+ "tick_budget": 28800,
+ "speed": 1000
 }

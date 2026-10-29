@@ -9,6 +9,13 @@
   python3 tools/real_smoke.py docs               agent docs list exactly the buildings build() accepts
   python3 tools/real_smoke.py isolation          the agent container cannot see the game or its log
   python3 tools/real_smoke.py author NAME        build a working economy on Castle Builder and SAVE it as NAME
+  python3 tools/real_smoke.py load [--decoys|--missing]  cold container -> the econ save loaded by name
+  python3 tools/real_smoke.py coldstart N        N cold containers in a row reach the loaded save
+  python3 tools/real_smoke.py months             month buckets are exact 800-tick windows of the budget
+  python3 tools/real_smoke.py complete           the collect hook runs out the budget and signs the end
+  python3 tools/real_smoke.py integrity          start-record pins match the files; VNC is off
+  python3 tools/real_smoke.py determinism        5 runs of identical commands give identical months
+  python3 tools/real_smoke.py calibrate POLICY N  N full runs of oracle|naive|nop, raw scores to calibration.json
 
 Each prints one decisive line (PASS/FAIL-style) and exits non-zero on failure.
 """
@@ -30,9 +37,23 @@ def fail(msg):
     sys.exit(1)
 
 
+SAVE = "bench-econ-v2"  # the econ task's authored start state
+IMAGE = "crusader-base:1.41"
+
+
+def cold_container():
+    """A brand-new game container from the image (no state from earlier runs, no host mounts)."""
+    subprocess.run(["docker", "rm", "-f", CONTAINER, "rg"], capture_output=True)
+    subprocess.run(["docker", "run", "-d", "--name", CONTAINER, IMAGE], check=True, capture_output=True)
+
+
 def fresh_match():
-    subprocess.run(["docker", "restart", CONTAINER], check=True, capture_output=True)
+    cold_container()
     return g.start_match()
+
+
+def in_game(*cmd):
+    return subprocess.run(["docker", "exec", CONTAINER, *cmd], capture_output=True, text=True)
 
 
 def placed(pid, x, y):
@@ -249,6 +270,207 @@ def cmd_author(a):
     print(f"AUTHORED {out} {digest}")
 
 
+def economy(pid):
+    kinds = [b["type"] for b in g.buildings(pid, g.Terrain(pid)) if b["owner"] == 1]
+    return {k: kinds.count(k) for k in sorted(set(kinds))}
+
+
+def cmd_load(a):
+    cold_container()
+    if a.missing:
+        try:
+            g.load_save("no-such-save")
+        except g.RealGameError as e:
+            ok = "not in the load list" in str(e) and g.i32(g.game_pid(), g.MENU) != g.MENU_IN_GAME
+            print("MISSING-REFUSED" if ok else f"MISSING FAIL {e}")
+            sys.exit(0 if ok else 1)
+        fail("MISSING FAIL a missing save loaded")
+    if a.decoys:
+        # Two different saves named to sort before and after ours, dated before and after it too.
+        pid = g.start_match()
+        for name in ("aaa-decoy", "zzz-decoy"):
+            g.save_game(name, pid)
+            g.advance(2, pid)
+        d = g.SAVES_DIR
+        in_game("touch", "-d", "2020-01-01", f"{d}/aaa-decoy.sav")
+        in_game("touch", "-d", "2021-01-01", f"{d}/{SAVE}.sav")
+        in_game("touch", "-d", "2022-01-01", f"{d}/zzz-decoy.sav")
+        subprocess.run(["docker", "restart", CONTAINER], check=True, capture_output=True)
+    pid = g.load_save(SAVE)
+    st = g.read_state(pid)
+    if a.decoys:
+        rows = g.LAST_LOAD_LIST
+        ok = (st["population"] == 34 and st["tick"] > 15000  # the decoys are empty maps at tick ~44
+              and 0 < rows.index(SAVE) < len(rows) - 1)
+        print("LOADED-BY-NAME" if ok else f"DECOY FAIL loaded {st}")
+        print(f"load list {rows}")
+        sys.exit(0 if ok else 1)
+    eco = economy(pid)
+    wood0, food0 = st["stock"]["wood"], sum(g.delivered(pid).values())
+    g.advance(2 * g.TICKS_PER_MONTH, pid)
+    after = g.read_state(pid)
+    fed = sum(g.delivered(pid).values()) - food0
+    need = {"keep": 1, "granary": 1, "woodcutter": 3, "apple_orchard": 2, "hunters_post": 1, "hovel": 2}
+    ok = (st["paused"] and all(eco.get(k, 0) >= n for k, n in need.items()) and st["stock"]["gold"] > 0
+          and wood0 > 0 and sum(st["stock"][f] for f in g.FOODS) > 0 and st["population"] > 0
+          and fed > 0 and after["stock"]["wood"] > wood0)
+    print(f"{'ECONOMY PASS' if ok else 'ECONOMY FAIL'} tick {st['tick']} {eco} pop {st['population']} "
+          f"gold {st['stock']['gold']} wood {wood0}->{after['stock']['wood']} food delivered in 2 months {fed}")
+    sys.exit(0 if ok else 1)
+
+
+def cmd_coldstart(a):
+    ok = 0
+    for i in range(a.n):
+        t0 = time.time()
+        cold_container()
+        try:
+            pid = g.load_save(SAVE)
+            st = g.read_state(pid)
+            good = st["paused"] and st["tick"] == 15183 and st["population"] == 34
+        except g.RealGameError as e:
+            good, st = False, str(e)
+        ok += good
+        print(f"start {i + 1}: {'ok' if good else 'FAIL'} {time.time() - t0:.0f}s {'' if good else st}", flush=True)
+    print(f"COLDSTART {ok}/{a.n}")
+    sys.exit(0 if ok == a.n else 1)
+
+
+def finish_run(key="smoke-key"):
+    r = subprocess.run(["docker", "exec", SIDE, "python3", "/opt/bench/bridge/finish.py"], capture_output=True, text=True)
+    if r.returncode:
+        fail(f"finish failed: {r.stderr[-300:]}")
+
+
+def cmd_months(a):
+    sdk = fresh_bridge("econ-food-rate-real-months")
+    for n in (333, 1000, 7, 799, 1, 260):  # 2400 ticks in odd steps
+        sdk.advance(n)
+    log = side_log()
+    months = [e for e in log if e["kind"] == "event" and e["type"] == "month_end"]
+    start = log[0]["start_game_tick"]
+    ok = ([(m["month"], m["tick"], m["game_tick"] - start) for m in months]
+          == [(k, 800 * k, 800 * k) for k in (1, 2, 3)])
+    print("MONTHS-EXACT PASS" if ok else f"MONTHS FAIL {[(m['month'], m['tick'], m['game_tick'] - start) for m in months]}")
+    sys.exit(0 if ok else 1)
+
+
+def cmd_complete(a):
+    sdk = fresh_bridge()
+    sdk.advance(1000)  # the agent stops early
+    finish_run()
+    from crusader import CrusaderError
+    try:
+        sdk.advance(10)
+        refused = False
+    except CrusaderError:
+        refused = True
+    log = side_log()
+    end = log[-1]
+    months = [e for e in log if e["kind"] == "event" and e["type"] == "month_end"]
+    ok = (end["kind"] == "end" and end["tick"] == 28800 and end["months"] == 36 and len(months) == 36
+          and refused and months[-1]["tick"] == 28800)
+    print("COMPLETE PASS" if ok else f"COMPLETE FAIL end {end} months {len(months)} refused {refused}")
+    sys.exit(0 if ok else 1)
+
+
+def sha(path):
+    import hashlib
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def cmd_integrity(a):
+    fresh_bridge()
+    start = side_log()[0]
+    mod = ROOT / "bridge/ucp3/bench-bridge-0.1.0"
+    want = {"exe_sha256": sha("/root/games/crusader/Stronghold Crusader.exe"),
+            "module_sha256": sha(mod / "init.lua") + ":" + sha(mod / "definition.yml"),
+            "save_sha256": sha(ROOT / f"bridge/saves/{SAVE}.sav"),
+            "scenario_sha256": sha(ROOT / "bridge/scenarios/econ-food-rate-real.json")}
+    bad = {k: (start.get(k), v) for k, v in want.items() if start.get(k) != v}
+    if start.get("ucp3_version", "unknown") == "unknown":
+        bad["ucp3_version"] = start.get("ucp3_version")
+    print("START-RECORD PASS " + start["ucp3_version"] if not bad else f"START-RECORD FAIL {bad}")
+    vnc = subprocess.run(["docker", "exec", SIDE, "pgrep", "x11vnc"], capture_output=True).returncode == 0
+    tcp = subprocess.run(["docker", "exec", SIDE, "cat", "/proc/net/tcp", "/proc/net/tcp6"], capture_output=True, text=True).stdout
+    listening = any(f":{5900:04X} " in line and line.split()[3] == "0A" for line in tcp.splitlines()[1:] if len(line.split()) > 3)
+    print("VNC-OFF" if not vnc and not listening else f"VNC FAIL running={vnc} listening={listening}")
+    sys.exit(0 if not bad and not vnc and not listening else 1)
+
+
+def month_series(log):
+    keys = ("month", "tick", "food_produced", "produced", "population", "popularity", "gold", "food_stock")
+    return [{k: e[k] for k in keys} for e in log if e["kind"] == "event" and e["type"] == "month_end"]
+
+
+def cmd_determinism(a):
+    runs = []
+    for i in range(a.n):
+        sdk = fresh_bridge()
+        sdk.set_tax(0)
+        for kind in ("apple_orchard", "hovel", "woodcutter", "hunters_post", "dairy_farm"):
+            site = sdk.find_sites(kind, 1)[0]
+            sdk.build(kind, site["x"], site["y"])
+            sdk.advance(400)
+        finish_run()
+        runs.append(month_series(side_log()))
+        print(f"run {i + 1}: total food {sum(m['food_produced'] for m in runs[-1])} "
+              f"pop {runs[-1][-1]['population']} same as run 1: {runs[-1] == runs[0]}", flush=True)
+    same = sum(r == runs[0] for r in runs)
+    if same != a.n:
+        for k, (x, y) in enumerate(zip(runs[0], runs[-1])):
+            if x != y:
+                print(f"first difference at month {k + 1}: {x} vs {y}")
+                break
+    print(f"DETERMINISM {'PASS' if same == a.n else 'FAIL'} {same}/{a.n}")
+    sys.exit(0 if same == a.n else 1)
+
+
+def cmd_calibrate(a):
+    import json
+    sys.path.insert(0, str(ROOT / "verifier"))
+    from score import METRICS
+    task = ROOT / "tasks/econ-food-rate-real"
+    exp = json.loads((task / "tests/expected.json").read_text())
+    out = task / "tests/calibration.json"
+    cal = json.loads(out.read_text()) if out.exists() else {}
+    script = {"oracle": task / "solution/solve.py", "naive": task / "solution/naive.py", "nop": None}[a.policy]
+    for i in range(a.n):
+        t0 = time.time()
+        fresh_bridge()
+        if script:
+            r = subprocess.run([sys.executable, str(script)], capture_output=True, text=True,
+                               env={"PYTHONPATH": str(ROOT / "sdk"), "CRUSADER_URL": "http://127.0.0.1:8000"})
+            if r.returncode:
+                fail(f"{a.policy} failed: {r.stderr[-500:]}")
+        finish_run()
+        log = side_log()
+        months = [e for e in log if e["kind"] == "event" and e["type"] == "month_end"]
+        firsts = {}
+        for e in log:
+            if e["kind"] == "event":
+                firsts.setdefault(e["type"], e)
+        raw, gate = METRICS[exp["metric"]](months, firsts, log[0], exp["params"])
+        cal.setdefault(a.policy, []).append(round(raw if gate else 0.0, 4))
+        out.write_text(json.dumps(cal, indent=1) + "\n")
+        print(f"{a.policy} run {i + 1}: raw {raw:.3f} gate {gate} pop {months[-1]['population']} "
+              f"{time.time() - t0:.0f}s", flush=True)
+    print(f"CALIBRATED {a.policy} {cal[a.policy]}")
+
+
+def cmd_isolation(a):
+    """The real task's agent image, run next to a live game, sees neither the log dir nor the game process."""
+    fresh_bridge()
+    env = ROOT / "tasks/econ-food-rate-real/environment"
+    subprocess.run(["docker", "build", "-q", "-t", "g1-agent-env", str(env)], check=True, capture_output=True)
+    def agent(cmd):
+        return subprocess.run(["docker", "run", "--rm", "g1-agent-env", "sh", "-c", cmd], capture_output=True, text=True)
+    sees_log = agent("ls /var/lib/bench").returncode == 0
+    sees_game = "Crusader" in agent("cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\\0' ' '").stdout
+    print("ISOLATED" if not sees_log and not sees_game else f"ISOLATION FAIL log={sees_log} game={sees_game}")
+    sys.exit(0 if not sees_log and not sees_game else 1)
+
+
 def cmd_oracle(a):
     """Play the real task's oracle against a fresh bridge and print each month (for calibration)."""
     fresh_bridge()
@@ -280,9 +502,23 @@ k.add_argument("--log", action="store_true")
 k.add_argument("--reject", action="store_true")
 for name in ("docs", "isolation", "oracle"):
     sub.add_parser(name)
+ld = sub.add_parser("load")
+ld.add_argument("--decoys", action="store_true")
+ld.add_argument("--missing", action="store_true")
+cs = sub.add_parser("coldstart")
+cs.add_argument("n", type=int)
+dt = sub.add_parser("determinism")
+dt.add_argument("n", type=int, nargs="?", default=5)
+cb = sub.add_parser("calibrate")
+cb.add_argument("policy", choices=["oracle", "naive", "nop"])
+cb.add_argument("n", type=int, nargs="?", default=5)
+for name in ("months", "complete", "integrity"):
+    sub.add_parser(name)
 au = sub.add_parser("author")
 au.add_argument("name")
 au.add_argument("--months", type=int, default=10, help="months to let the town run before saving")
 au.add_argument("--gold", type=int, default=500)
 a = p.parse_args()
-{"start": cmd_start, "speed": cmd_speed, "sites": cmd_sites, "map": cmd_map, "sdk": cmd_sdk, "oracle": cmd_oracle, "author": cmd_author}.get(a.cmd, lambda a: fail(f"{a.cmd}: not built yet"))(a)
+{"start": cmd_start, "speed": cmd_speed, "sites": cmd_sites, "map": cmd_map, "sdk": cmd_sdk, "oracle": cmd_oracle, "author": cmd_author,
+ "load": cmd_load, "coldstart": cmd_coldstart, "months": cmd_months, "complete": cmd_complete, "integrity": cmd_integrity,
+ "determinism": cmd_determinism, "calibrate": cmd_calibrate, "isolation": cmd_isolation}.get(a.cmd, lambda a: fail(f"{a.cmd}: not built yet"))(a)

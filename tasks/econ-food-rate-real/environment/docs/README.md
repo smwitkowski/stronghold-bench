@@ -1,8 +1,10 @@
 # Crusader reference (real game)
 
-You play the human lord in a real Stronghold Crusader 1.41 match (Castle Builder, map "A Mighty Oasis").
-The game is paused; it moves only when you call `advance(ticks)`. One in-game month is 800 ticks.
-Your task has a fixed tick budget; once it is spent, commands are refused.
+You play the human lord in a real Stronghold Crusader 1.41 match (Castle Builder, map "A Mighty Oasis"),
+started from a saved game with a small working town. The game is paused; it moves only when you call
+`advance(ticks)`. Your task has a fixed tick budget counted from the start (`tick` 0); once it is spent,
+commands are refused. Month k of the run is exactly ticks 800(k-1) to 800k, whatever the in-game
+calendar says. When you stop, the rest of the budget is played out with no commands.
 
 ## Python SDK
 
@@ -18,7 +20,7 @@ g.build("wheat_farm", x=218, y=231)   # (x, y) is the footprint's top-left tile
 g.set_tax(0)                           # -3..8: negative = bribe, 0 = no tax, 1..8 = heavier taxes
 g.set_rations("normal")                # none, half, normal, extra, double
 g.advance(800)                         # 1..3000 ticks per call
-g.events(since=0)                      # month_end (food produced, popularity, ...), build_refused, game_over
+g.events(since=0)                      # month_end, build_refused, game_over (fields below)
 ```
 
 Every illegal command raises `CrusaderError` with the reason. The same commands are tools on the
@@ -27,6 +29,13 @@ Every illegal command raises `CrusaderError` with the reason. The same commands 
 
 A build is checked against the map and your stock when you call it, then placed by the game itself
 when time next moves. If the game still refuses it, a `build_refused` event appears after `advance`.
+
+## Events
+
+`month_end` closes each 800-tick month: `month`, `tick`, `food_produced` (food delivered to your
+granary that month) and `produced` (the same by food type), plus `population`, `popularity`, `gold`,
+`food_stock`, `tax` and `rations` read from the game at that tick. `build_refused` means the game itself
+refused a build you queued. `game_over` means the town was abandoned.
 
 ## Map legend
 
@@ -72,4 +81,5 @@ popularity is high and there is housing.
 
 Peasants eat apples, cheese, meat and bread from the granary. Rations above normal and more food
 types raise popularity; empty granaries and taxes lower it. Wheat must be milled into flour and baked
-into bread before anyone can eat it. "Food produced" in a month counts food delivered to the granary.
+into bread before anyone can eat it. "Food produced" in a month counts food delivered to the granary;
+eating does not reduce it.

@@ -23,7 +23,9 @@ from sim import Game, GameError
 SCENARIO = os.environ["SCENARIO"]
 SCENARIO_DIR = Path(os.environ.get("SCENARIO_DIR", Path(__file__).parent / "scenarios"))
 DATA_DIR = Path(os.environ.get("DATA_DIR", "/var/lib/bench"))
-KEY = os.environ["BENCH_LOG_KEY"].encode()
+KEY_FILE = Path(__file__).parent / "log.key"  # generated per image build (scripts/build-real-image.sh)
+KEY = (os.environ.get("BENCH_LOG_KEY") or KEY_FILE.read_text().strip()).encode()
+FINISH_TOKEN = hmac.new(KEY, b"finish", hashlib.sha256).hexdigest()
 
 
 class Log:
@@ -47,7 +49,7 @@ game = Game(scenario, seed)
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 log = Log(DATA_DIR / "log.jsonl")
 log.write("start", scenario=SCENARIO, scenario_sha256=hashlib.sha256(raw).hexdigest(), seed=seed,
-          tick_budget=game.budget, gold=game.gold)
+          tick_budget=game.budget, gold=game.gold, **(game.pins() if hasattr(game, "pins") else {}))
 lock = threading.Lock()
 mcp = MCPServer("crusader", instructions="Stronghold Crusader. Game time moves only when you call advance(ticks).")
 API = {}
@@ -58,6 +60,8 @@ def command(mutates=True):
         @functools.wraps(fn)
         def wrapped(**kw):
             with lock:
+                if getattr(game, "finished", False):  # after the end entry the log is closed
+                    raise ToolError("the run is over")
                 try:
                     out = fn(**kw)
                 except GameError as e:
@@ -165,6 +169,26 @@ def advance(ticks: int) -> dict:
 @mcp.custom_route("/health", methods=["GET"])
 async def health(request: Request):
     return JSONResponse({"ok": True, "scenario": SCENARIO})
+
+
+@mcp.custom_route("/finish", methods=["POST"])
+async def finish(request: Request):
+    """Collect hook (finish.py, after the agent stopped): run out the budget with no commands and sign
+    the end entry. Needs the log key, which only the game container has."""
+    if not hmac.compare_digest(request.headers.get("x-bench-finish", ""), FINISH_TOKEN):
+        return JSONResponse({"error": "forbidden"}, status_code=403)
+    if not hasattr(game, "finish"):
+        return JSONResponse({"error": "this backend has no finish"}, status_code=404)
+    with lock:
+        if game.finished:
+            return JSONResponse({"error": "already finished"}, status_code=409)
+        end = game.finish()
+        for ev in game.events:
+            log.write("event", **ev)
+        game.events.clear()
+        log.write("end", **end)
+        (DATA_DIR / "state.json").write_text(json.dumps(game.state()))
+    return JSONResponse({"result": end})
 
 
 @mcp.custom_route("/api/{cmd}", methods=["POST"])

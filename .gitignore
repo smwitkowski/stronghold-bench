@@ -9,3 +9,4 @@ games/
 .ultragoal/goals/active/*/.turns
 .ultragoal/goals/active/*/.rubric-hash
 .ultragoal/memory/.sessions
+log.key

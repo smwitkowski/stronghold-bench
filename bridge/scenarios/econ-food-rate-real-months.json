@@ -1,0 +1,7 @@
+{
+ "backend": "real",
+ "save": "bench-econ-v2",
+ "tick_budget": 2400,
+ "speed": 1000,
+ "note": "smoke-test scenario: three months, for tools/real_smoke.py months"
+}
