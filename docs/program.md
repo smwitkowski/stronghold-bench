@@ -240,6 +240,21 @@ G4 result (2026-10-29, .ultragoal/goals/archive/econ-tax-floor-real.md):
 - Headroom: the oracle is deliberately simple; +5 in some window months or double rations should beat it (rewards
   above 1 are allowed).
 
+#### G5 replanned from G4 (2026-10-29)
+- G6 (skirmish against a CPU lord) builds on G5's military surface, so design recruit, move, attack and
+  the unit observations for general use: unit groups by id, own and enemy units with position, type, hp
+  and owner, and a lord-death / match-end event. Only what G5's task needs has to be scored.
+- Combat uses the game RNG: prove determinism 5/5 on the siege itself (same commands, identical unit
+  outcomes), not only on the economy tasks.
+- Market: the game's BUY command has no marketplace check (G3), so the bridge must require a marketplace
+  and enough gold; purchases and gifts never count as production (the granary filter from G3 covers
+  food; check any other counted resource).
+- Every bench-bridge change keeps the three earlier real tasks byte-identical (`scripts/reproduce.sh`,
+  extended to econ-tax-floor-real) and determinism 5/5, then re-pins all calibrations. Fast tooling
+  (`--jobs 2`, `-n 2`). Author the siege save in a fresh match, not from a loaded one.
+- Score from game memory: e.g. the lord survives to the horizon, gated, plus attackers killed or
+  buildings kept; pick it so the oracle clears it with margin and nop scores 0.
+
 ### G5 `siege-defense-real` (deep, 60 turns; riskiest)
 Market trade (never counted as production), recruit, move and attack, unit observations, and a scripted
 siege on an authored save (fixed attacking force, no AI lord); `defense-siege-real` task; calibrate;
