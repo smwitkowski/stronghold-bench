@@ -140,6 +140,15 @@ def mission_outcome(months, events, start, p):
     return (1.0 if end and end["result"] == "won" else 0.0), True
 
 
+def mission_months_left(months, events, start, p):
+    """Built-in mission, faster wins score higher: game months left of the tick budget when the game itself ended the
+    mission as won ((budget - win tick) / 800, so a win at tick 5844 of 19200 scores 16.695); 0 if lost or unfinished."""
+    end = events.get("match_end")
+    if not end or end["result"] != "won":
+        return 0.0, False
+    return (start["tick_budget"] - end["tick"]) / p.get("ticks_per_month", 800), True
+
+
 def mission_details(months, events, start):
     end = events.get("match_end")
     sc = end["game_score"] if end else months[-1].get("game_score") if months else None
@@ -157,7 +166,8 @@ def defense(months, events, start, p):
 
 
 METRICS = {f.__name__: f for f in (peak_food, mean_food_13_36, peak_tax_floor, crisis_stable, crisis_months_stable,
-                                    net_tax_floor, siege_defense, skirmish_win, skirmish_score, mission_outcome, defense)}
+                                    net_tax_floor, siege_defense, skirmish_win, skirmish_score, mission_outcome, mission_months_left,
+                                    defense)}
 
 
 def check_complete(entries, start, n_months, ticks_per_month):
@@ -207,7 +217,7 @@ def score(expected, log_path, key):
         out["fraction_of_bound"] = round(reward / expected["bound"], 4)
     if "months" in expected:
         out["complete"] = 1
-    if expected["metric"] == "mission_outcome":
+    if expected["metric"] in ("mission_outcome", "mission_months_left"):
         out.update(mission_details(months, firsts, start))
     return out
 

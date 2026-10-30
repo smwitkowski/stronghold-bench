@@ -34,7 +34,7 @@ def report(trial):
     months = [e for e in ev if e["kind"] == "event" and e["type"] == "month_end"]
     cmds = [e for e in ev if e["kind"] == "command"]
     month = lambda t: 1 + (t or 0) // 800  # noqa: E731  (command ticks count from the start save, 800 per month)
-    out = [f"Ending: {det.get('outcome')} at month {det.get('end_month')}; gold at the end {months[-1]['gold'] if months else '?'}, "
+    out = [f"Ending: {det.get('outcome')} at month {det.get('end_month')} (tick {det.get('end_tick')}); score {det.get('reward')}; gold at the end {months[-1]['gold'] if months else '?'}, "
            f"highest gold {max((m['gold'] for m in months), default=0)}."]
     out.append("Month records (month: gold, popularity, population, tax level, tax received that month):")
     out.append("  " + "; ".join(f"{m['month']}: {m['gold']:g}g pop {m['popularity']:g} people {m['population']} "
@@ -68,7 +68,7 @@ def make_task(task, notes, dest):
     ins = dest / "instruction.md"
     if notes:
         ins.write_text(ins.read_text().rstrip() + "\n\n## Your earlier attempts at this mission\n\n"
-                       "You have played this exact mission before, from the same start, and did not win. Each attempt below "
+                       "You have played this exact mission before, from the same start. Each attempt below "
                        "is a report from its game log. Learn from them and try a better plan this time.\n\n" + notes + "\n")
 
 
@@ -98,7 +98,7 @@ def cmd_climb(a):
                        capture_output=True)
         print(f"round {r}: {text.splitlines()[0]}", flush=True)
         n += 1
-        if outcome == "won":
+        if outcome == "won" and not a.all_rounds:
             break
     print(f"CLIMB done: {n} rounds")
 
@@ -112,4 +112,5 @@ if __name__ == "__main__":
     p.add_argument("--rounds", type=int, default=5)
     p.add_argument("--seed-job", help="an earlier Harbor job of this task to report as attempt 1")
     p.add_argument("--out", default="/root/climb")
+    p.add_argument("--all-rounds", action="store_true", help="keep climbing after a win (a speed score can still improve)")
     cmd_climb(p.parse_args())

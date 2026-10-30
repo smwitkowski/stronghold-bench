@@ -289,9 +289,9 @@ def sc(earned=500, sold=0, bpts=0, kills=233, lords=1, months=6):
             "lord_kills": lords, "months": months}
 
 
-def sks_run(events, months=18, end_tick=14400, game_over=None, score_at=None):
+def sks_run(events, months=18, end_tick=14400, game_over=None, score_at=None, budget=14400):
     """events: (type, tick, extra) triples; every month_end carries game_score inputs (score_at(month) or a default)."""
-    entries = [{"kind": "start", "scenario_sha256": "abc", "tick_budget": 14400, **PINS}]
+    entries = [{"kind": "start", "scenario_sha256": "abc", "tick_budget": budget, **PINS}]
     entries += [{"kind": "event", "type": "month_end", "month": k, "tick": 800 * k,
                  "game_score": (score_at or (lambda k: sc(earned=0, kills=10 * k, lords=0, months=k)))(k)}
                 for k in range(1, months + 1)]
@@ -340,6 +340,26 @@ def test_mission_lost_or_unfinished_scores_zero():
     open_ = score(MISSION, sks_run([]), KEY)
     assert lost["reward"] == 0.0 and lost["outcome"] == "lost" and lost["end_month"] == 6, lost
     assert open_["reward"] == 0.0 and open_["outcome"] == "unfinished" and open_["end_month"] == 18, open_
+
+
+SPEED = {**SKS, "metric": "mission_months_left", "months": 24, "reward": "raw"}
+
+
+def test_mission_speed_scores_months_left_at_the_win():
+    early = score(SPEED, sks_run([("match_end", 5844, {"result": "won", "game_score": sc()})], months=7, end_tick=5844,
+                                 game_over="match won", budget=19200), KEY)
+    late = score(SPEED, sks_run([("match_end", 14034, {"result": "won", "game_score": sc()})], months=17, end_tick=14034,
+                                game_over="match won", budget=19200), KEY)
+    assert early["reward"] == 16.695 and early["outcome"] == "won" and early["gate"] == 1, early
+    assert late["reward"] == 6.4575 and late["reward"] < early["reward"], late
+
+
+def test_mission_speed_zero_unless_won():
+    lost = score(SPEED, sks_run([("match_end", 4000, {"result": "lost", "game_score": sc()})], months=5, end_tick=4000,
+                                game_over="match lost", budget=19200), KEY)
+    open_ = score(SPEED, sks_run([], months=24, end_tick=19200, budget=19200), KEY)
+    assert lost["reward"] == 0.0 and lost["gate"] == 0, lost
+    assert open_["reward"] == 0.0 and open_["outcome"] == "unfinished", open_
 
 
 if __name__ == "__main__":
