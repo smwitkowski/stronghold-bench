@@ -786,6 +786,8 @@ class Game:
             raise RealGameError("seed must be in 1..2^31-1")
         self.pid = load_save(self.save, speed=scenario.get("speed", 1000), seed=seed)
         self.budget = scenario["tick_budget"]
+        self.realtime = scenario.get("realtime")  # {"speed": game speed}: time runs on its own (rt_begin / rt_step)
+        self.rt_stop = False  # the agent is done: the clock stops and finish() fast-forwards the rest
         self.events, self.game_over, self.finished = [], None, False
         self.start_tick = i32(self.pid, TICK)
         self.gold = self._stock()["gold"]
@@ -1077,9 +1079,84 @@ class Game:
         self._resolve_pending()
         return {"tick": self.tick, "ticks_left": self.budget - self.tick, "game_over": self.game_over}
 
+    # ---- real time (scenario "realtime"): once the agent first calls, the game runs at a fixed game speed (about that
+    # many ticks per second) with every frame drawn; nothing pauses it except a moment at each month boundary, where the
+    # month is closed exactly as in paused runs. advance(ticks) only waits for the clock. Thinking time costs game time.
+    TICKS_DUE_STORE, TICKS_DUE_ORIGINAL = 0x0057C33C, bytes.fromhex("a3c07dfe01")  # mov [0x01FE7DC0], eax
+
+    def rt_begin(self):
+        """Start the clock: undo bench-bridge's one-tick-per-frame cap (the game's own speed decides ticks per frame),
+        draw every frame, set the game speed."""
+        with open(f"/proc/{self.pid}/mem", "r+b") as mem:
+            mem.seek(self.TICKS_DUE_STORE)
+            mem.write(self.TICKS_DUE_ORIGINAL)
+        write_i32(self.pid, int(re.findall(r"draw every at 0x([0-9A-F]+)", _ucp_log(self.pid))[-1], 16), 1)
+        write_i32(self.pid, SPEED, self.realtime["speed"])
+        self._rt_seen = ([], [], [])
+        self._emit("clock_started", speed=self.realtime["speed"], wall=round(time.time(), 2))
+
+    def rt_step(self, lock, flush):
+        """Run in real time to the next month boundary (or the end of the budget): the game holds there for a moment
+        while the month is closed. Lords, orders and the mission end are watched about 5 times a second meanwhile."""
+        boundary = min(TICKS_PER_MONTH * (self._months_done + 1), self.budget)
+        first = self.tick == 0
+        write_i32(self.pid, target_address(self.pid), self.start_tick + boundary)
+        n = 0
+        while True:
+            time.sleep(0.05)
+            n += 1
+            if not (self.tick >= boundary and i32(self.pid, PAUSED) == 1) and n % 4 and not self.rt_stop:
+                continue
+            with lock:
+                if first and self.tick > 0:
+                    first = False
+                    if i32(self.pid, seed_slot_address(self.pid)) != 0:
+                        raise RealGameError("the RNG seed was not applied on the first tick")
+                self._watch()
+                self._rt_resolve()
+                flush()
+                if self.match_over or (self.tick >= boundary and i32(self.pid, PAUSED) == 1):
+                    break
+                if self.rt_stop:  # hold the game here; finish() takes it from this tick
+                    write_i32(self.pid, target_address(self.pid), i32(self.pid, TICK))
+                    wait_for(lambda: i32(self.pid, PAUSED) == 1, 30, "the clock to stop")
+                    if self.tick < boundary:
+                        return
+        with lock:
+            if self.tick == boundary and not self.match_over:
+                self._close_month()
+            flush()
+
+    def _rt_resolve(self):
+        """Real time: report refused builds and demolitions only for orders already pending at the previous check, so
+        the game has had a few frames to act on them; promised gold and peasants are free again."""
+        now = (list(self._pending), list(self._pending_demolish), list(self._pending_walls))
+        old = [[x for x in cur if x in seen] for cur, seen in zip(now, self._rt_seen)]
+        if any(old):
+            self._pending, self._pending_demolish, self._pending_walls = (list(x) for x in old)
+            self._resolve_pending()
+            self._pending, self._pending_demolish, self._pending_walls = (
+                [x for x in cur if x not in done] for cur, done in zip(now, old))
+        self._reserved = {}
+        self._rt_seen = (list(self._pending), list(self._pending_demolish), list(self._pending_walls))
+
+    def rt_wait(self, ticks):
+        """advance() in real time: wait until the clock has moved `ticks` (or the run is over); it does not move time."""
+        self._check(type(ticks) is int and 1 <= ticks <= 3000, "ticks must be 1..3000")
+        self._check(self.tick < self.budget, "tick budget exhausted")
+        until = min(self.tick + ticks, self.budget)
+        while self.tick < until and not self.match_over and not self.finished:
+            time.sleep(0.05)
+        return {"tick": self.tick, "ticks_left": self.budget - self.tick, "game_over": self.game_over}
+
     def finish(self):
         """End of the run (the task's collect hook): play out the rest of the budget with no commands (unless the game
-        already ended the match), then refuse every command. Returns the end record."""
+        already ended the match), then refuse every command. Returns the end record. In real time the clock has been
+        stopped first; the rest is played fast (no agent is left to think), as in paused runs."""
+        if self.realtime and not self.finished:
+            self.check_every = TICKS_PER_MONTH  # no agent left to react: watch once a month (the game still stops at its end)
+            write_i32(self.pid, SPEED, 1000)
+            write_i32(self.pid, int(re.findall(r"draw every at 0x([0-9A-F]+)", _ucp_log(self.pid))[-1], 16), 1000)
         if not self.finished:
             if not self.match_over:
                 self._run(self.budget - self.tick)

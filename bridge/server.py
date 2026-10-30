@@ -52,14 +52,52 @@ log = Log(DATA_DIR / "log.jsonl")
 log.write("start", scenario=SCENARIO, scenario_sha256=hashlib.sha256(raw).hexdigest(), seed=seed,
           tick_budget=game.budget, gold=game.gold, **(game.pins() if hasattr(game, "pins") else {}))
 lock = threading.Lock()
-mcp = MCPServer("crusader", instructions="Stronghold Crusader. Game time moves only when you call advance(ticks).")
+REALTIME = bool(scenario.get("realtime"))
+mcp = MCPServer("crusader", instructions="Stronghold Crusader. " + (
+    "The game runs on its own at a fixed speed from your first call; advance(ticks) only waits." if REALTIME else
+    "Game time moves only when you call advance(ticks)."))
 API = {}
+clock = {"thread": None}
+
+
+def flush():
+    """Write the game's pending events to the signed log (caller holds the lock)."""
+    for ev in game.events:
+        log.write("event", **ev)
+    game.events.clear()
+
+
+def run_clock():
+    while not game.finished and not game.match_over and not game.rt_stop and game.tick < game.budget:
+        game.rt_step(lock, flush)
+
+
+def start_clock():
+    """Real time: the agent's first game call starts the clock (health checks do not)."""
+    with lock:
+        if clock["thread"] is None:
+            game.rt_begin()
+            flush()
+            clock["thread"] = threading.Thread(target=run_clock, daemon=True)
+            clock["thread"].start()
 
 
 def command(mutates=True):
     def deco(fn):
         @functools.wraps(fn)
         def wrapped(**kw):
+            if REALTIME:
+                start_clock()
+                if fn.__name__ == "advance":  # waits for the clock, so it must not hold the lock the clock needs
+                    try:
+                        out = fn(**kw)
+                    except GameError as e:
+                        with lock:
+                            log.write("command", tick=game.tick, cmd="advance", args=kw, ok=False, error=str(e))
+                        raise ToolError(str(e)) from None
+                    with lock:
+                        log.write("command", tick=game.tick, cmd="advance", args=kw, ok=True)
+                    return out
             with lock:
                 if getattr(game, "finished", False):  # after the end entry the log is closed
                     raise ToolError("the run is over")
@@ -175,10 +213,13 @@ def build_wall(x1: int, y1: int, x2: int, y2: int, kind: str = "wall") -> dict:
     return game.build_wall(x1, y1, x2, y2, kind)
 
 
-@command()
 def advance(ticks: int) -> dict:
-    """Run the game for this many ticks (1..3000). The only way time moves."""
-    return game.advance(ticks)
+    return game.rt_wait(ticks) if REALTIME else game.advance(ticks)
+
+
+advance.__doc__ = ("Wait until the game clock, which runs on its own, has moved this many ticks (1..3000). It does not "
+                   "move time." if REALTIME else "Run the game for this many ticks (1..3000). The only way time moves.")
+command()(advance)
 
 
 @mcp.custom_route("/health", methods=["GET"])
@@ -194,6 +235,10 @@ async def finish(request: Request):
         return JSONResponse({"error": "forbidden"}, status_code=403)
     if not hasattr(game, "finish"):
         return JSONResponse({"error": "this backend has no finish"}, status_code=404)
+    if REALTIME:  # the agent is done: stop the clock where it is; finish() plays the rest fast, with no commands
+        start_clock()
+        game.rt_stop = True
+        await asyncio.to_thread(clock["thread"].join)
     with lock:
         if game.finished:
             return JSONResponse({"error": "already finished"}, status_code=409)
