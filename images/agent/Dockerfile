@@ -5,5 +5,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certifi
     && rm -rf /var/lib/apt/lists/*
 COPY sdk /tmp/sdk
 RUN pip install --no-cache-dir /tmp/sdk && rm -rf /tmp/sdk
-COPY docs /bench/docs
+# Only the agent-facing reference: the rest of docs/ is project notes (plans, reference strategies, results).
+COPY docs/README.md /bench/docs/README.md
 WORKDIR /bench
