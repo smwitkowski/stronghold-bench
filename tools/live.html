@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Crusader Live</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<style>
+:root {
+  --bg: #f4f1ea; --panel: #fffdf8; --ink: #24211c; --muted: #7a7266; --line: #e2dccf;
+  --gold: #b7791f; --pop: #2f6f9f; --people: #4f8a4b; --think: #8a7fa8; --runs: #2f6f9f; --game: #a35d1c; --bad: #b3362b;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #17150f; --panel: #211e17; --ink: #ece6d8; --muted: #9c9383; --line: #39342a;
+    --gold: #e0a84a; --pop: #6aa6d6; --people: #7fbf78; --think: #b2a7d4; --runs: #6aa6d6; --game: #e09a5a; --bad: #e0675c;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #17150f; --panel: #211e17; --ink: #ece6d8; --muted: #9c9383; --line: #39342a;
+  --gold: #e0a84a; --pop: #6aa6d6; --people: #7fbf78; --think: #b2a7d4; --runs: #6aa6d6; --game: #e09a5a; --bad: #e0675c;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 ui-sans-serif, system-ui, -apple-system, sans-serif; }
+header { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: baseline; padding: 14px 16px; border-bottom: 1px solid var(--line); }
+h1 { font: 600 17px/1.2 Georgia, serif; margin: 0; }
+#trial { color: var(--muted); font-family: ui-monospace, monospace; font-size: 12px; }
+.tiles { display: flex; gap: 18px; margin-left: auto; flex-wrap: wrap; }
+.tile b { display: block; font-size: 20px; font-variant-numeric: tabular-nums; }
+.tile span { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
+main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(320px, 0.9fr); gap: 16px; padding: 16px; }
+@media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
+.panel h2 { margin: 0 0 8px; font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+#screen { width: 100%; aspect-ratio: 4/3; object-fit: contain; background: #000; border-radius: 4px; display: block; }
+.note { color: var(--muted); font-size: 12px; margin-top: 6px; }
+.charts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 16px; }
+@media (max-width: 600px) { .charts { grid-template-columns: 1fr; } }
+.chart { position: relative; height: 200px; }
+#log { height: calc(100vh - 130px); min-height: 420px; overflow-y: auto; font-size: 13px; }
+.e { padding: 6px 0; border-bottom: 1px solid var(--line); }
+.tag { display: inline-block; min-width: 54px; font: 600 10px/1.8 ui-monospace, monospace; letter-spacing: .05em; }
+.SAYS .tag { color: var(--ink); } .SAYS .body { font-weight: 500; }
+.THINKS .tag, .THINKS .body { color: var(--think); } .THINKS .body { font-style: italic; }
+.RUNS .tag { color: var(--runs); } .GAME .tag { color: var(--game); } .ORDER .tag { color: var(--muted); }
+.ORDER.bad .tag, .ORDER.bad .body { color: var(--bad); }
+.body { white-space: pre-wrap; word-break: break-word; }
+code, pre { font: 12px/1.4 ui-monospace, monospace; }
+details pre { max-height: 220px; overflow: auto; margin: 4px 0 0; padding: 6px; background: var(--bg); border-radius: 4px; white-space: pre-wrap; }
+summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+.when { color: var(--muted); font: 11px ui-monospace, monospace; margin-right: 6px; }
+label { color: var(--muted); font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Crusader Live</h1>
+  <span id="trial">waiting for a trial…</span>
+  <div class="tiles">
+    <div class="tile"><b id="t-month">–</b><span>game month</span></div>
+    <div class="tile"><b id="t-gold">–</b><span>gold (goal 450)</span></div>
+    <div class="tile"><b id="t-pop">–</b><span>popularity</span></div>
+    <div class="tile"><b id="t-people">–</b><span>people</span></div>
+  </div>
+</header>
+<main>
+  <section>
+    <div class="panel">
+      <h2>Game screen</h2>
+      <img id="screen" alt="Live game screen">
+      <div class="note">The game pauses while the agent thinks and redraws only at each 50-tick pause, so the picture moves in jumps.</div>
+    </div>
+    <div class="charts">
+      <div class="panel"><h2>Gold</h2><div class="chart"><canvas id="c-gold"></canvas></div></div>
+      <div class="panel"><h2>Popularity and people</h2><div class="chart"><canvas id="c-pop"></canvas></div></div>
+    </div>
+  </section>
+  <section class="panel">
+    <h2>Agent steps <label><input type="checkbox" id="follow" checked> follow</label>
+      <label><input type="checkbox" id="orders" checked> game orders</label></h2>
+    <div id="log"></div>
+  </section>
+</main>
+<script>
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const $ = id => document.getElementById(id);
+let tick = 0, t0 = null;
+const mo = t => (t / 800).toFixed(2);
+function mk(id, sets, y2) {
+  return new Chart($(id), {
+    type: 'line',
+    data: { datasets: sets.map(([label, color, axis]) => ({ label, data: [], borderColor: color, backgroundColor: color,
+      pointRadius: 0, borderWidth: 2, stepped: false, yAxisID: axis || 'y' })) },
+    options: { animation: false, maintainAspectRatio: false, parsing: false,
+      plugins: { legend: { display: sets.length > 1, labels: { color: css('--muted'), boxWidth: 10 } } },
+      scales: { x: { type: 'linear', min: 0, max: 24, title: { display: true, text: 'game month', color: css('--muted') },
+                     ticks: { color: css('--muted'), stepSize: 4 }, grid: { color: css('--line') } },
+                y: { beginAtZero: true, ticks: { color: css('--muted') }, grid: { color: css('--line') } },
+                ...(y2 ? { y2: { position: 'right', beginAtZero: true, ticks: { color: css('--muted') }, grid: { display: false } } } : {}) } }
+  });
+}
+let gold, pop;
+function charts() {
+  gold && gold.destroy(); pop && pop.destroy();
+  gold = mk('c-gold', [['gold', css('--gold')]]);
+  pop = mk('c-pop', [['popularity', css('--pop')], ['people', css('--people'), 'y2']], true);
+  pop.options.scales.y.max = 100;
+}
+charts();
+function point(c, i, x, y) {
+  const d = c.data.datasets[i].data;
+  if (d.some(p => p.x === x)) return;
+  d.push({ x, y }); d.sort((a, b) => a.x - b.x);
+}
+function add(cls, tag, text, out, t) {
+  if (cls.startsWith('ORDER') && !$('orders').checked) return;
+  const e = document.createElement('div'); e.className = 'e ' + cls;
+  const when = t != null ? `<span class="when">m${mo(t)}</span>` : '';
+  e.innerHTML = `${when}<span class="tag">${tag}</span><span class="body"></span>`;
+  e.querySelector('.body').textContent = text;
+  if (out) { const d = document.createElement('details'); d.innerHTML = '<summary>output</summary><pre></pre>';
+             d.querySelector('pre').textContent = out; e.appendChild(d); }
+  $('log').appendChild(e);
+  if ($('follow').checked) $('log').scrollTop = $('log').scrollHeight;
+}
+function reset(name) {
+  $('trial').textContent = name; $('log').innerHTML = ''; tick = 0; t0 = null; charts();
+  ['t-month', 't-gold', 't-pop', 't-people'].forEach(i => $(i).textContent = '–');
+}
+const es = new EventSource('/events');
+es.onmessage = m => {
+  const e = JSON.parse(m.data);
+  if (e.k === 'trial') reset(e.name);
+  else if (e.k === 'agent') add(e.t, e.t, e.text, e.out, null);
+  else if (e.k === 'live') {
+    if (t0 === null) return;
+    tick = Math.max(0, e.tick - t0);
+    $('t-month').textContent = mo(tick); $('t-gold').textContent = e.gold;
+    $('t-pop').textContent = e.popularity; $('t-people').textContent = e.population;
+    const x = +mo(tick);
+    point(gold, 0, x, e.gold); point(pop, 0, x, e.popularity); point(pop, 1, x, e.population);
+    gold.update('none'); pop.update('none');
+  } else if (e.k === 'bench' && e.kind === 'start') { t0 = e.start_game_tick;
+  } else if (e.k === 'bench' && e.kind === 'month') {
+    point(gold, 0, e.month, e.gold); point(pop, 0, e.month, e.popularity); point(pop, 1, e.month, e.population);
+    gold.update('none'); pop.update('none');
+    add('ORDER', 'MONTH', `month ${e.month} ended: ${e.gold} gold, popularity ${e.popularity}, ${e.population} people, tax ${e.tax}, +${e.tax_receipts} tax`, null, e.tick);
+  } else if (e.k === 'bench' && e.kind === 'command' && e.cmd !== 'advance') {
+    const args = Object.entries(e.args || {}).filter(([k]) => k !== 'unit_ids').map(([k, v]) => `${k} ${v}`).join(', ');
+    add('ORDER' + (e.ok ? '' : ' bad'), e.ok ? 'ORDER' : 'REFUSED', `${e.cmd} ${args}${e.ok ? '' : ' — ' + (e.error || '')}`, null, e.tick);
+  }
+};
+function screen() { $('screen').src = '/screen?' + Date.now(); }
+$('screen').onerror = () => setTimeout(screen, 5000);
+screen();
+</script>
+</body>
+</html>
