@@ -189,7 +189,8 @@ def cmd_job(a):
         if not log.exists():
             print(f"{trial.name}: no log, skipped", flush=True)
             continue
-        task, rec = trial.name.split("__")[0], out / f"{trial.name}.json"
+        import json  # the start record names the scenario; a copied task dir (e.g. climb's campaign-1-r3) does not
+        task, rec = json.loads(log.open().readline())["scenario"], out / f"{trial.name}.json"
         env = {**os.environ, "BENCH_REPLAY": str(log), "BENCH_SIDE": f"film-{trial.name.lower()}"}
         r = subprocess.run([sys.executable, __file__, "run", "replay", "--task", task, "--out", str(out / f"{trial.name}.mp4"),
                             "--records", str(rec), *QUIET_FILM.get(task, [])], env=env, capture_output=True, text=True)

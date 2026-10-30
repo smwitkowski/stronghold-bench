@@ -66,9 +66,10 @@ def make_task(task, notes, dest):
     shutil.rmtree(dest, ignore_errors=True)
     shutil.copytree(ROOT / "tasks-dev" / task, dest)
     ins = dest / "instruction.md"
-    ins.write_text(ins.read_text().rstrip() + "\n\n## Your earlier attempts at this mission\n\n"
-                   "You have played this exact mission before, from the same start, and did not win. Each attempt below "
-                   "is a report from its game log. Learn from them and try a better plan this time.\n\n" + notes + "\n")
+    if notes:
+        ins.write_text(ins.read_text().rstrip() + "\n\n## Your earlier attempts at this mission\n\n"
+                       "You have played this exact mission before, from the same start, and did not win. Each attempt below "
+                       "is a report from its game log. Learn from them and try a better plan this time.\n\n" + notes + "\n")
 
 
 def cmd_climb(a):
@@ -82,7 +83,9 @@ def cmd_climb(a):
         task_dir = out / f"{a.task}-r{r}"
         make_task(a.task, "\n\n".join(notes), task_dir)
         job = out / f"job-r{r}"
-        res = subprocess.run([HARBOR, "run", "-p", str(task_dir), *CODEX, "-o", str(job)], capture_output=True, text=True)
+        first = r == len(notes) + 1 and not a.seed_job or r == 2 and a.seed_job
+        res = subprocess.run([HARBOR, "run", "-p", str(task_dir), *CODEX, *(["--force-build"] if first else []), "-o", str(job)],
+                             capture_output=True, text=True)  # first round rebuilds, so no stale cached task image is used
         try:
             trial = trial_of(job)
             text, outcome = report(trial)
