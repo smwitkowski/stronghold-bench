@@ -401,6 +401,26 @@ G6 result (2026-10-29, .ultragoal/goals/archive/skirmish-ai-real.md):
   writes the target. (Drawing and the second RNG index were ruled out first.) The oracle stalls for months on buildings it
   cannot reach, so agents have headroom (more gold from tax, better targeting).
 
+### Built-in missions demo `builtin-missions` — user request 2026-10-30 (quick, ~20 turns)
+Not a scored benchmark task: a demo of an AI agent playing the game's own preloaded content, filmed.
+1. Start two built-in missions through the game's own menus, checked from game state at each step (as G6 did for
+   skirmish): Crusader Trail mission 1, and the first mission of the first historical campaign. Record each
+   mission's win and loss conditions from the game (memory or mission text), and add `win` / `lose` / match-end
+   events if the bridge does not already emit them for these modes.
+2. A Harbor task per mission under tasks-dev/ (e.g. tasks-dev/trail-1, tasks-dev/campaign-1) with a plain
+   instruction: "play this mission and try to win it", the normal SDK/MCP docs, the G2 carry-overs (3600 s
+   agent timeout, egress allowlist ["game"], isolation), and a verifier that reports the outcome (won / lost /
+   unfinished, the month it ended, the game's own score if the mode has one) in raw units. No calibration needed.
+3. Run Harbor's terminus-2 agent with OpenRouter DeepSeek V4 Flash (the dated build G2 pinned, or the current
+   build `~deepseek/deepseek-v4-flash-latest` resolves to; record which) once on each mission. Key from
+   `/Users/switkowski/bin/op-agent read 'op://Agent Secrets/openrouter-api-key/credential'`, piped over stdin to
+   the droplet only, never printed, logged, written to disk or passed to a subagent. Spend cap: $5 in total.
+4. Film each agent run with tools/film.py (replay its logged commands against the same mission if live filming
+   the Harbor run is not workable), and put the videos (< 15 MB each) under logs/film/.
+5. Report per mission: outcome, what the agent tried (a short summary of its trace), cost, and the film path.
+Guards: the five real tasks stay byte-identical (`scripts/reproduce.sh`); never git reset main; no droplet resize;
+never touch /root/saves/user; leave /root/capture.sh running if it is.
+
 ## Why these cuts
 
 - G1 holds the risky unknowns (authoring and loading saves, completeness, determinism); its findings
