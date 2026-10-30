@@ -10,7 +10,7 @@ scored runs, the bridge and the task files never use it. Run on the droplet as r
 The run is tools/real_smoke.play (same sidecar, solution script, run-out and scoring) with BENCH_DRAW_EVERY=1, plus
 the host's ffmpeg recording Xvfb :99 at 10 fps (nsenter into the game container's network namespace reaches the X
 server's abstract socket, and into its IPC namespace for MIT-SHM) and a thread that pans the view toward the enemy
-centroid, else own soldiers, else the lord, re-aimed every 200 ticks. Camera moves are plain writes to the game's view position from outside the game, so
+director (fights, then where orders point, then marching soldiers, then the lord). Camera moves are plain writes to the game's view position from outside the game, so
 the RUN line's month-record sha must equal an unfilmed `real_smoke.py run` of the same policy.
 """
 import argparse
@@ -65,19 +65,58 @@ class Camera:
         g.write_i32(self.pid, VIEW_Y, int(vy))
 
 
-def action_point(live):
-    soldiers = [u for u in live if u["type"] in g.UNIT_NAMES]
-    for group in ([u for u in soldiers if u["owner"] >= 2],
-                  [u for u in soldiers if u["owner"] == 1 and u["type"] != g.UNIT_TYPE["lord"]],
-                  [u for u in soldiers if u["owner"] == 1]):
-        if group:
-            return sum(u["x"] for u in group) // len(group), sum(u["y"] for u in group) // len(group)
-    return None
+class Director:
+    """Picks what the camera shows, highest priority first: a fight (units losing health), a place the replayed orders
+    just pointed at (a new building, a march or attack target), own soldiers on the move, else the lord. A shot is held
+    for a while so the view does not jitter; a higher-priority shot cuts in."""
+    HOLD = {"fight": 300, "order": 160, "march": 200, "home": 0}  # ticks a shot is kept after its last sighting
+    RANK = {"fight": 3, "order": 2, "march": 1, "home": 0}
+
+    def __init__(self):
+        self.hp, self.pos, self.shot, self.until, self.orders = {}, {}, None, -1, []
+
+    def order(self, tick, cmd, args, live):
+        """A replayed order: where it points, if anywhere."""
+        where = None
+        if cmd == "build" or (cmd == "move" and "x" in args):
+            where = (args["x"], args["y"])
+        elif cmd == "attack":
+            t = next((u for u in live if u["id"] == args.get("target_id")), None)
+            where = (t["x"], t["y"]) if t else None
+        if where:
+            self.orders.append((tick, where))
+
+    def pick(self, tick, live):
+        soldiers = [u for u in live if u["type"] in g.UNIT_NAMES]
+        hurt = [u for u in soldiers if u["id"] in self.hp and u["hp"] < self.hp[u["id"]]]
+        movers = [u for u in soldiers if u["owner"] == 1 and u["type"] != g.UNIT_TYPE["lord"] and u["id"] in self.pos
+                  and abs(u["x"] - self.pos[u["id"]][0]) + abs(u["y"] - self.pos[u["id"]][1]) >= 2]
+        self.hp = {u["id"]: u["hp"] for u in soldiers}
+        self.pos = {u["id"]: (u["x"], u["y"]) for u in soldiers}
+        lord = next((u for u in soldiers if u["owner"] == 1 and u["type"] == g.UNIT_TYPE["lord"]), None)
+        mid = lambda us: (sorted(u["x"] for u in us)[len(us) // 2], sorted(u["y"] for u in us)[len(us) // 2])  # noqa: E731
+        seen = []
+        if len(hurt) >= 2:
+            seen.append(("fight", mid(hurt)))
+        if self.orders:
+            seen.append(("order", self.orders.pop()[1]))
+            self.orders.clear()
+        if len(movers) >= 3:
+            seen.append(("march", mid(movers)))
+        if lord:
+            seen.append(("home", (lord["x"], lord["y"])))
+        for kind, where in seen:
+            current = self.shot[0] if self.shot and tick <= self.until else None
+            if current is None or self.RANK[kind] > self.RANK[current] or kind == current:
+                self.shot, self.until = (kind, where), tick + self.HOLD[kind]
+                break
+        return self.shot[1] if self.shot else None
 
 
 class Film:
     def __init__(self, out, camera=True):
         self.out, self.stop, self.camera = out, threading.Event(), camera
+        self.director, self.pending = Director(), []
 
     def start(self):
         self.pid = g.game_pid()
@@ -102,19 +141,30 @@ class Film:
             time.sleep(0.25)
 
     def _pan(self):
-        aimed, target = -10**9, None
+        last, target = None, None
         while not self.stop.is_set():
             try:
                 tick = g.i32(self.pid, g.TICK)
-                if tick - aimed >= 200:
-                    p = action_point(g.units(self.pid))
-                    target, aimed = (self.cam.view_for(*p) if p else target), tick
+                if tick != last:
+                    live = g.units(self.pid)
+                    for cmd, args in self.pending[:]:
+                        self.director.order(tick, cmd, args, live)
+                    self.pending.clear()
+                    p = self.director.pick(tick, live)
+                    target, last = (self.cam.view_for(*p) if p else target), tick
                 if target:
                     vx, vy = self.cam.view()
-                    self.cam.set_view(vx + (target[0] - vx) * 0.15, vy + (target[1] - vy) * 0.15)
+                    if abs(target[0] - vx) > 1200 or abs(target[1] - vy) > 900:  # far away: cut, do not sweep the map
+                        self.cam.set_view(*target)
+                    else:
+                        self.cam.set_view(vx + (target[0] - vx) * 0.25, vy + (target[1] - vy) * 0.25)
             except (OSError, KeyError, IndexError):
                 pass  # game going away at the end of the run
             time.sleep(0.1)
+
+    def note(self, cmd, args):
+        """Called with every replayed order, so the director can look where it points."""
+        self.pending.append((cmd, args))
 
     def finish(self):
         self.stop.set()
@@ -140,6 +190,12 @@ def cmd_run(a):
     def fresh_bridge(*args, **kw):
         sdk = fresh(*args, **kw)
         film.start()
+        call = sdk._call
+
+        def noted(cmd, **kw2):  # replayed orders tell the camera where to look
+            film.note(cmd, kw2)
+            return call(cmd, **kw2)
+        sdk._call = noted
         if a.view:  # one fixed view, written while the loaded match is still paused before its first tick
             film.cam.set_view(*film.cam.view_for(*map(int, a.view.split(","))))
         return sdk
