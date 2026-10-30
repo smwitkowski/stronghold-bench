@@ -5,6 +5,7 @@ scored runs, the bridge and the task files never use it. Run on the droplet as r
                                                             (replay: the logged commands of $BENCH_REPLAY, e.g. an agent run)
   python3 tools/film.py compare LOG REC [LOG REC..]          replayed runs equal the logged runs they replay
   python3 tools/film.py camtest                             a host-side write of the view position moves the camera
+  python3 tools/film.py job JOB_DIR --out DIR               film every trial of a Harbor job (replays) and compare them
 
 The run is tools/real_smoke.play (same sidecar, solution script, run-out and scoring) with BENCH_DRAW_EVERY=1, plus
 the host's ffmpeg recording Xvfb :99 at 10 fps (nsenter into the game container's network namespace reaches the X
@@ -160,14 +161,47 @@ def cmd_compare(a):
         orig = [e for e in ev if e["kind"] == "event" and e["type"] == "month_end"]
         end = next(((e["result"], e["tick"]) for e in ev if e["kind"] == "event" and e["type"] == "match_end"), None)
         rep = json.load(open(records))
+        newer = set(rep[0]) - set(orig[0]) if orig and rep else set()  # fields the bridge added after the logged run
+        rep = [{k: v for k, v in m.items() if k not in newer} for m in rep]
         rep_end = next(((e["result"], e["tick"]) for e in json.load(open(records + ".events"))
                         if e["type"] == "match_end"), None) if Path(records + ".events").exists() else None
         same = records_sha(orig) == records_sha(rep) and end == rep_end
         ok += same
-        print(f"{log}: harbor {records_sha(orig)} end {end} | replay {records_sha(rep)} end {rep_end} -> {'same' if same else 'DIFFERS'}")
+        print(f"{log}: harbor {records_sha(orig)} end {end} | replay {records_sha(rep)} end {rep_end} -> {'same' if same else 'DIFFERS'}"
+              + (f" (newer fields not compared: {sorted(newer)})" if newer else ""))
     n = len(a.logs) // 2
     print(f"REPLAY-SAME {'PASS' if ok == n else 'FAIL'} {ok}/{n}")
     sys.exit(0 if ok == n else 1)
+
+
+# Film settings for tasks whose game changes when drawn more or when the view moves (see --draw-every, --no-camera).
+QUIET_FILM = {"campaign-1": ["--draw-every", "0", "--no-camera", "--view", "186,150", "--slow", "2.5"]}
+
+
+def cmd_job(a):
+    """Film every trial of a Harbor job: replay its signed log with the recorder on, then check the replay equals the
+    trial. Writes OUT/<trial>.mp4 and OUT/compare.log; the trials themselves are untouched."""
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    pairs = []
+    for trial in sorted(Path(a.job).glob("*/*__*")):
+        log = trial / "artifacts/var/lib/bench/log.jsonl"
+        if not log.exists():
+            print(f"{trial.name}: no log, skipped", flush=True)
+            continue
+        task, rec = trial.name.split("__")[0], out / f"{trial.name}.json"
+        env = {**os.environ, "BENCH_REPLAY": str(log), "BENCH_SIDE": f"film-{trial.name.lower()}"}
+        r = subprocess.run([sys.executable, __file__, "run", "replay", "--task", task, "--out", str(out / f"{trial.name}.mp4"),
+                            "--records", str(rec), *QUIET_FILM.get(task, [])], env=env, capture_output=True, text=True)
+        print(f"{trial.name}: {r.stdout.strip().splitlines()[-1] if r.returncode == 0 else 'FAILED ' + r.stderr[-300:]}",
+              flush=True)
+        if r.returncode == 0:
+            pairs += [str(log), str(rec)]
+    if pairs:
+        with open(out / "compare.log", "w") as f:
+            r = subprocess.run([sys.executable, __file__, "compare", *pairs], stdout=f, stderr=subprocess.STDOUT)
+        print((out / "compare.log").read_text().splitlines()[-1])
+        sys.exit(r.returncode)
 
 
 def changed(p, q):
@@ -223,5 +257,8 @@ if __name__ == "__main__":
     cp.add_argument("logs", nargs="+", help="pairs: HARBOR_LOG.jsonl REPLAY_RECORDS.json")
     c = sub.add_parser("camtest")
     c.add_argument("--out", default="/root/film/camtest.png")
+    j = sub.add_parser("job")
+    j.add_argument("job", help="a Harbor job directory, e.g. /root/jobs/bm-ds-trail-1")
+    j.add_argument("--out", required=True, help="directory for one MP4 per trial and compare.log")
     a = p.parse_args()
-    {"run": cmd_run, "camtest": cmd_camtest, "compare": cmd_compare}[a.cmd](a)
+    {"run": cmd_run, "camtest": cmd_camtest, "compare": cmd_compare, "job": cmd_job}[a.cmd](a)
