@@ -67,13 +67,16 @@ class Camera:
 
 class Director:
     """Picks what the camera shows, highest priority first: a fight (units losing health), a place the replayed orders
-    just pointed at (a new building, a march or attack target), own soldiers on the move, else the lord. A shot is held
-    for a while so the view does not jitter; a higher-priority shot cuts in."""
-    HOLD = {"fight": 300, "order": 160, "march": 200, "home": 0}  # ticks a shot is kept after its last sighting
+    just pointed at (a new building, a march or attack target), own soldiers on the move, else the lord. Shots are timed
+    in real seconds of video: each lasts at least MIN_SHOT, only a fight may cut in sooner (after MIN_CUT), and a shot
+    ends HOLD seconds after its subject was last seen."""
+    HOLD = {"fight": 5.0, "order": 3.0, "march": 4.0, "home": 0.0}
     RANK = {"fight": 3, "order": 2, "march": 1, "home": 0}
+    MIN_SHOT, MIN_CUT = 4.0, 2.0
 
     def __init__(self):
-        self.hp, self.pos, self.shot, self.until, self.orders = {}, {}, None, -1, []
+        self.hp, self.pos, self.orders = {}, {}, []
+        self.kind, self.where, self.start, self.seen_at = None, None, 0.0, 0.0
 
     def order(self, tick, cmd, args, live):
         """A replayed order: where it points, if anywhere."""
@@ -84,9 +87,9 @@ class Director:
             t = next((u for u in live if u["id"] == args.get("target_id")), None)
             where = (t["x"], t["y"]) if t else None
         if where:
-            self.orders.append((tick, where))
+            self.orders.append(where)
 
-    def pick(self, tick, live):
+    def pick(self, now, live):
         soldiers = [u for u in live if u["type"] in g.UNIT_NAMES]
         hurt = [u for u in soldiers if u["id"] in self.hp and u["hp"] < self.hp[u["id"]]]
         movers = [u for u in soldiers if u["owner"] == 1 and u["type"] != g.UNIT_TYPE["lord"] and u["id"] in self.pos
@@ -95,22 +98,27 @@ class Director:
         self.pos = {u["id"]: (u["x"], u["y"]) for u in soldiers}
         lord = next((u for u in soldiers if u["owner"] == 1 and u["type"] == g.UNIT_TYPE["lord"]), None)
         mid = lambda us: (sorted(u["x"] for u in us)[len(us) // 2], sorted(u["y"] for u in us)[len(us) // 2])  # noqa: E731
-        seen = []
+        seen = {}
         if len(hurt) >= 2:
-            seen.append(("fight", mid(hurt)))
+            seen["fight"] = mid(hurt)
         if self.orders:
-            seen.append(("order", self.orders.pop()[1]))
+            seen["order"] = self.orders[-1]
             self.orders.clear()
         if len(movers) >= 3:
-            seen.append(("march", mid(movers)))
+            seen["march"] = mid(movers)
         if lord:
-            seen.append(("home", (lord["x"], lord["y"])))
-        for kind, where in seen:
-            current = self.shot[0] if self.shot and tick <= self.until else None
-            if current is None or self.RANK[kind] > self.RANK[current] or kind == current:
-                self.shot, self.until = (kind, where), tick + self.HOLD[kind]
+            seen["home"] = (lord["x"], lord["y"])
+        if self.kind in seen:  # the current subject is still there: follow it
+            self.where, self.seen_at = seen[self.kind], now
+        age, alive = now - self.start, self.kind and now - self.seen_at <= self.HOLD[self.kind]
+        for kind in sorted(seen, key=self.RANK.get, reverse=True):
+            if kind == self.kind:
                 break
-        return self.shot[1] if self.shot else None
+            higher = self.kind is None or self.RANK[kind] > self.RANK[self.kind]
+            if (not alive and age >= self.MIN_SHOT) or (kind == "fight" and higher and age >= self.MIN_CUT):
+                self.kind, self.where, self.start, self.seen_at = kind, seen[kind], now, now
+                break
+        return self.where
 
 
 class Film:
@@ -141,7 +149,7 @@ class Film:
             time.sleep(0.25)
 
     def _pan(self):
-        last, target = None, None
+        last, target, shot = None, None, None
         while not self.stop.is_set():
             try:
                 tick = g.i32(self.pid, g.TICK)
@@ -150,14 +158,20 @@ class Film:
                     for cmd, args in self.pending[:]:
                         self.director.order(tick, cmd, args, live)
                     self.pending.clear()
-                    p = self.director.pick(tick, live)
-                    target, last = (self.cam.view_for(*p) if p else target), tick
+                    p = self.director.pick(time.time(), live)
+                    if p:
+                        want = self.cam.view_for(*p)
+                        if self.director.start != shot:  # a new shot: aim at it
+                            target, shot = want, self.director.start
+                        elif abs(want[0] - target[0]) > 200 or abs(want[1] - target[1]) > 150:  # same shot: only big shifts
+                            target = (target[0] + (want[0] - target[0]) * 0.3, target[1] + (want[1] - target[1]) * 0.3)
+                    last = tick
                 if target:
                     vx, vy = self.cam.view()
                     if abs(target[0] - vx) > 1200 or abs(target[1] - vy) > 900:  # far away: cut, do not sweep the map
                         self.cam.set_view(*target)
                     else:
-                        self.cam.set_view(vx + (target[0] - vx) * 0.25, vy + (target[1] - vy) * 0.25)
+                        self.cam.set_view(vx + (target[0] - vx) * 0.08, vy + (target[1] - vy) * 0.08)
             except (OSError, KeyError, IndexError):
                 pass  # game going away at the end of the run
             time.sleep(0.1)
