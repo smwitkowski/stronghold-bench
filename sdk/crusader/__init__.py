@@ -68,5 +68,11 @@ class Game:
     def attack(self, unit_ids, target_id):
         return self._call("attack", unit_ids=list(unit_ids), target_id=target_id)
 
+    def attack_building(self, unit_ids, building_id):
+        return self._call("attack_building", unit_ids=list(unit_ids), building_id=building_id)
+
+    def build_wall(self, x1, y1, x2, y2, kind="wall"):
+        return self._call("build_wall", x1=x1, y1=y1, x2=x2, y2=y2, kind=kind)
+
     def advance(self, ticks):
         return self._call("advance", ticks=ticks)

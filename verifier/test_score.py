@@ -12,7 +12,7 @@ from score import score  # noqa: E402
 KEY = b"test-key"
 PINS = {"exe_sha256": "e" * 64, "ucp3_version": "3.0.7", "module_sha256": "m" * 64, "save_sha256": "s" * 64}
 EXPECTED = {"scenario_sha256": "abc", "baseline": 10.0, "oracle": 20.0, "metric": "mean_food_13_36",
-            "params": {"first": 13, "last": 36}, "months": 36, "ticks_per_month": 800, "pins": PINS}
+            "params": {"first": 13, "last": 36}, "months": 36, "ticks_per_month": 800, "pins": PINS, "reward": "raw"}
 
 
 def write_log(entries):
@@ -50,14 +50,22 @@ def test_metric_is_mean_of_months_13_to_36():
     assert r["complete"] == 1 and r["months"] == 36
 
 
-def test_reward_is_normalized_between_nop_and_oracle():
-    assert score(EXPECTED, run(food=lambda k: 15.0), KEY)["reward"] == 0.5
-    assert score(EXPECTED, run(food=lambda k: 20.0), KEY)["reward"] == 1.0
-    assert score(EXPECTED, run(food=lambda k: 5.0), KEY)["reward"] == 0.0
+def test_reward_is_the_raw_metric_in_game_units():
+    # no nop subtraction, no oracle in the formula (Scoring decision): reward == raw food a month
+    for food in (5.0, 15.0, 20.0, 25.0):
+        r = score(EXPECTED, run(food=lambda k: food), KEY)
+        assert r["reward"] == r["raw"] == food and r["delta_vs_nop"] == food - EXPECTED["baseline"], r
 
 
-def test_reward_above_oracle_not_capped():
-    assert score(EXPECTED, run(food=lambda k: 25.0), KEY)["reward"] == 1.5  # beat the oracle by half its margin
+def test_dev_tasks_keep_the_normalized_reward():
+    dev = {k: v for k, v in EXPECTED.items() if k != "reward"}
+    assert score(dev, run(food=lambda k: 15.0), KEY)["reward"] == 0.5
+    assert score(dev, run(food=lambda k: 25.0), KEY)["reward"] == 1.5
+
+
+def test_details_hold_the_diagnostics():
+    r = score({**EXPECTED, "bound": 40.0}, run(food=lambda k: 15.0), KEY)
+    assert r["fraction_of_bound"] == 0.375 and r["complete"] == 1 and r["gate"] == 1, r
 
 
 def test_incomplete_runs_rejected():
@@ -90,7 +98,7 @@ def crisis_run(month, events=()):
 def test_crisis_stable_after_three_months_in_a_row():
     # stable from month 4; month 6 is a broken streak (popularity 49), so months 7-9 make it: 18 - 9 = 9
     r = score(CRISIS, crisis_run(lambda k: (49 if k < 4 or k == 6 else 60, 10, 5)), KEY)
-    assert r["raw"] == 9.0 and r["reward"] == 0.75, r
+    assert r["raw"] == 9.0 and r["reward"] == 9.0, r
 
 
 def test_crisis_food_coverage_uses_real_eaten():
@@ -130,7 +138,7 @@ def tax_run(month, months=24, events=()):
 def test_net_tax_is_receipts_minus_bribes():
     # a bribe paid in a window month counts against that month's tax
     r = score(TAX, tax_run(lambda k: (50.0, 30.0 if k % 2 else 0.0, 60)), KEY)
-    assert r["raw"] == 35.0 and r["reward"] == 0.875, r
+    assert r["raw"] == 35.0 and r["reward"] == 35.0, r
 
 
 def test_net_tax_floor_breach_scores_zero():
@@ -141,7 +149,7 @@ def test_net_tax_floor_breach_scores_zero():
 def test_net_tax_months_outside_window_ignored():
     # huge tax and a popularity collapse in months 1-12 change nothing
     r = score(TAX, tax_run(lambda k: (999.0, 0.0, 10) if k <= 12 else (40.0, 0.0, 50)), KEY)
-    assert r["raw"] == 40.0 and r["reward"] == 1.0, r
+    assert r["raw"] == 40.0 and r["reward"] == 40.0, r
 
 
 def test_net_tax_missing_window_months_rejected():
@@ -185,9 +193,9 @@ def siege_run(events):
 
 def test_siege_months_left_after_the_last_attacker():
     r = score(SIEGE, siege_run([("siege_arrived", 1700), ("siege_defeated", 4800)]), KEY)
-    assert r["raw"] == 6.0 and r["reward"] == 1.0 and r["gate"] == 1, r
+    assert r["raw"] == 6.0 and r["reward"] == 6.0 and r["gate"] == 1, r
     r = score(SIEGE, siege_run([("siege_arrived", 1700), ("siege_defeated", 7200)]), KEY)
-    assert r["raw"] == 3.0 and r["reward"] == 0.5, r
+    assert r["raw"] == 3.0 and r["reward"] == 3.0, r
 
 
 def test_siege_lord_died_scores_zero():
@@ -213,6 +221,108 @@ def test_siege_incomplete_run_rejected():
     entries += [{"kind": "event", "type": "month_end", "month": k, "tick": 800 * k} for k in range(1, 6)]
     entries += [{"kind": "event", "type": "siege_arrived", "tick": 1700}, {"kind": "event", "type": "siege_defeated", "tick": 3200}]
     rejects(write_log(entries), "no end entry", SIEGE)
+
+
+SKIRMISH = {**EXPECTED, "metric": "skirmish_win", "params": {}, "months": 18, "baseline": 0.0, "oracle": 9.0}
+
+
+def skirmish_run(events, months=18, end=True, end_tick=14400, game_over=None):
+    """events: (type, tick) pairs logged among complete months of an 18-month (14400-tick) skirmish."""
+    entries = [{"kind": "start", "scenario_sha256": "abc", "tick_budget": 14400, **PINS}]
+    entries += [{"kind": "event", "type": "month_end", "month": k, "tick": 800 * k} for k in range(1, months + 1)]
+    entries += [{"kind": "event", "type": kind, "tick": tick, **({"player": 2} if kind == "enemy_lord_died" else {})}
+                for kind, tick in events]
+    if end:
+        entries.append({"kind": "end", "tick": end_tick, "months": months, "game_over": game_over})
+    return write_log(entries)
+
+
+def test_skirmish_match_the_game_ended_is_complete():
+    # the win ends the match: the bridge stops the clock at the match_end tick (on its 50-tick grid)
+    won = [("enemy_lord_died", 4550), ("match_end", 4550)]
+    r = score(SKIRMISH, skirmish_run(won, months=5, end_tick=4550, game_over="match won"), KEY)
+    assert r["raw"] == 12.3125 and r["gate"] == 1 and r["complete"] == 1, r
+    # an early end without the game's match_end, or with the wrong month count, is incomplete
+    rejects(skirmish_run([("enemy_lord_died", 4550)], months=5, end_tick=4550, game_over="match won"), "incomplete run", SKIRMISH)
+    rejects(skirmish_run(won, months=4, end_tick=4550, game_over="match won"), "incomplete run", SKIRMISH)
+    rejects(skirmish_run(won, months=5, end_tick=4600, game_over="match won"), "incomplete run", SKIRMISH)
+    # lost: the CPU lord killed ours
+    lost = [("lord_died", 6000), ("match_end", 6000)]
+    r = score(SKIRMISH, skirmish_run(lost, months=7, end_tick=6000, game_over="match lost"), KEY)
+    assert r["reward"] == 0.0 and r["gate"] == 0 and r["complete"] == 1, r
+
+
+def test_skirmish_months_left_after_the_enemy_lord_dies():
+    r = score(SKIRMISH, skirmish_run([("enemy_lord_died", 7200)]), KEY)
+    assert r["raw"] == 9.0 and r["reward"] == 9.0 and r["gate"] == 1, r
+    r = score(SKIRMISH, skirmish_run([("enemy_lord_died", 10800)]), KEY)
+    assert r["raw"] == 4.5 and r["reward"] == 4.5, r
+
+
+def test_skirmish_own_lord_died_scores_zero():
+    for events in ([("lord_died", 3000), ("enemy_lord_died", 7200)], [("enemy_lord_died", 7200), ("lord_died", 9000)]):
+        r = score(SKIRMISH, skirmish_run(events), KEY)
+        assert r["reward"] == 0.0 and r["gate"] == 0, r
+
+
+def test_skirmish_enemy_lord_alive_at_horizon_scores_zero():
+    r = score(SKIRMISH, skirmish_run([]), KEY)
+    assert r["reward"] == 0.0 and r["raw"] == 0.0 and r["gate"] == 0, r
+
+
+def test_skirmish_win_after_the_budget_ignored():
+    r = score(SKIRMISH, skirmish_run([("enemy_lord_died", 14450)]), KEY)
+    assert r["reward"] == 0.0 and r["gate"] == 0, r
+
+
+def test_skirmish_incomplete_run_rejected():
+    rejects(skirmish_run([("enemy_lord_died", 3200)], months=5, end=False), "no end entry", SKIRMISH)
+    rejects(skirmish_run([("enemy_lord_died", 3200)], months=5), "incomplete run", SKIRMISH)
+
+
+
+SKS = {**EXPECTED, "metric": "skirmish_score", "params": {}, "months": 18, "baseline": 0.0, "oracle": 342.0}
+
+
+def sc(earned=500, sold=0, bpts=0, kills=233, lords=1, months=6):
+    return {"gold_earned": earned, "market_sales": sold, "building_points": bpts, "kill_points": kills,
+            "lord_kills": lords, "months": months}
+
+
+def sks_run(events, months=18, end_tick=14400, game_over=None, score_at=None):
+    """events: (type, tick, extra) triples; every month_end carries game_score inputs (score_at(month) or a default)."""
+    entries = [{"kind": "start", "scenario_sha256": "abc", "tick_budget": 14400, **PINS}]
+    entries += [{"kind": "event", "type": "month_end", "month": k, "tick": 800 * k,
+                 "game_score": (score_at or (lambda k: sc(earned=0, kills=10 * k, lords=0, months=k)))(k)}
+                for k in range(1, months + 1)]
+    entries += [{"kind": "event", "type": kind, "tick": tick, **extra} for kind, tick, extra in events]
+    entries.append({"kind": "end", "tick": end_tick, "months": months, "game_over": game_over})
+    return write_log(entries)
+
+
+def test_skirmish_score_is_the_games_formula():
+    # the oracle's live match (the game itself stored 342 at 0x00DF5A44): (500/10 + 233) * 1.25 * 200 / 206
+    won = [("enemy_lord_died", 4750, {"player": 2}), ("match_end", 4800, {"result": "won", "game_score": sc()})]
+    r = score(SKS, sks_run(won, months=6, end_tick=4800, game_over="match won"), KEY)
+    assert r["raw"] == 342.0 and r["reward"] == 342.0 and r["gate"] == 1 and r["complete"] == 1, r
+
+
+def test_skirmish_score_takes_market_sales_out():
+    # 2000 gold of sales would add 200 points before the lord-kill bonus; the bench removes them
+    won = [("match_end", 4800, {"result": "won", "game_score": sc(earned=2500, sold=2000)})]
+    r = score(SKS, sks_run(won, months=6, end_tick=4800, game_over="match won"), KEY)
+    assert r["raw"] == 342.0, r
+
+
+def test_skirmish_score_at_the_horizon_without_a_match_end():
+    r = score(SKS, sks_run([]), KEY)  # month 18: (0 + 180) * 200 / 218
+    assert r["raw"] == 165.0 and r["gate"] == 1, r
+
+
+def test_skirmish_score_zero_if_your_lord_died():
+    r = score(SKS, sks_run([("lord_died", 6000, {}), ("match_end", 6000, {"result": "lost", "game_score": sc(lords=0)})],
+                           months=7, end_tick=6000, game_over="match lost"), KEY)
+    assert r["reward"] == 0.0 and r["gate"] == 0 and r["complete"] == 1, r
 
 
 if __name__ == "__main__":

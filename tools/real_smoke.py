@@ -55,7 +55,8 @@ IMAGE = "crusader-base:1.41"
 def cold_container():
     """A brand-new game container from the image (no state from earlier runs, no host mounts)."""
     subprocess.run(["docker", "rm", "-f", CONTAINER, "rg"], capture_output=True)
-    subprocess.run(["docker", "run", "-d", "--name", CONTAINER, IMAGE], check=True, capture_output=True)
+    cid = subprocess.run(["docker", "run", "-d", "--name", CONTAINER, IMAGE], check=True, capture_output=True, text=True).stdout
+    os.environ["BENCH_CONTAINER_ID"] = cid.strip()  # host-side reads see only this container's game
 
 
 def fresh_match():
@@ -364,8 +365,29 @@ def taxtown_check(a):
     sys.exit(0 if ok else 1)
 
 
+def ai_load_check(a):
+    """The skirmish save loaded by name in a cold container: the CPU lord is back in his slot, alive, and keeps playing
+    (more of his buildings two months later, none of ours placed)."""
+    pid = g.load_save(a.save, seed=1)
+    p2 = g.PLAYER + g.STRIDE
+    slots = [g.i32(pid, g.AI_SLOTS + 4 * i) for i in range(9)]
+    lord = g.lord_alive(pid, g.i32(pid, g.LORD_UID + g.STRIDE), player=2)
+    def mine_theirs():
+        bs = g.buildings(pid, g.Terrain(pid))
+        return sum(b["owner"] == 1 for b in bs), sum(b["owner"] == 2 for b in bs)
+    m0, t0 = mine_theirs()
+    g.advance(1600, pid)
+    m1, t1 = mine_theirs()
+    ok = slots[2] == 1 and g.i32(pid, p2 + 0x2300) == 2 and lord and t1 > t0 and m1 == m0
+    print(f"AI-LOAD {'PASS' if ok else 'FAIL'} save {a.save} at tick {g.read_state(pid)['tick'] - 1600}: ai slots {slots[:3]}, "
+          f"p2 aiType {g.i32(pid, p2 + 0x2300)}, lord alive {lord}; Rat buildings {t0} -> {t1} in 2 months (ours {m0} -> {m1})")
+    sys.exit(0 if ok else 1)
+
+
 def cmd_load(a):
     cold_container()
+    if a.ai:
+        ai_load_check(a)
     if a.save:
         crisis_check(a)
     if a.taxtown:
@@ -677,6 +699,8 @@ def month_series(log):
 def cmd_determinism(a):
     if a.task == SIEGE_TASK:
         cmd_siege_determinism(a.n)
+    if a.task == SK_TASK:  # 5 oracle runs against the CPU lord: month records (incl. enemy buildings, score) and lord events
+        cmd_siege_determinism(a.n, SK_TASK, "SKIRMISH")
     runs = []
     for i in range(a.n):
         sdk = fresh_bridge()
@@ -724,7 +748,8 @@ def play(task, policy, seed=None):
         fail(f"start record seed {log[0]['seed']} != {seed}")
     months = [e for e in log if e["kind"] == "event" and e["type"] == "month_end"]
     SIEGE_LOG[:] = [{k: v for k, v in e.items() if k not in ("prev", "mac", "seq")} for e in log
-                    if e["kind"] == "event" and e["type"] in ("lord_died", "siege_arrived", "siege_defeated")]
+                    if e["kind"] == "event" and e["type"] in ("lord_died", "siege_arrived", "siege_defeated", "enemy_lord_died",
+                                                              "match_end")]
     firsts = {}
     for e in log:
         if e["kind"] == "event":
@@ -820,8 +845,10 @@ def in_side(*cmd):
 
 def cmd_isolation(a):
     """The real task's agent image, run next to a live game, sees neither the log dir nor the game process."""
-    fresh_bridge()
-    env = ROOT / "tasks/econ-food-rate-real/environment"
+    import json
+    task = getattr(a, "task", None) or "econ-food-rate-real"
+    fresh_bridge(json.loads((ROOT / f"tasks/{task}/tests/expected.json").read_text())["scenario"])
+    env = ROOT / f"tasks/{task}/environment"
     subprocess.run(["docker", "build", "-q", "-t", "g1-agent-env", str(env)], check=True, capture_output=True)
     def agent(cmd):
         return subprocess.run(["docker", "run", "--rm", "g1-agent-env", "sh", "-c", cmd], capture_output=True, text=True)
@@ -1129,17 +1156,17 @@ def cmd_trade(a):
     sys.exit(0 if ok else 1)
 
 
-def cmd_siege_determinism(n):
+def cmd_siege_determinism(n, task=SIEGE_TASK, label="SIEGE"):
     shas = []
     for i in range(n):
-        rate, start, months, raw, gate = play(SIEGE_TASK, "oracle")
+        rate, start, months, raw, gate = play(task, "oracle")
         import hashlib
         import json
         blob = json.dumps([{k: v for k, v in m.items() if k not in ("prev", "mac")} for m in months] + SIEGE_LOG, sort_keys=True)
         shas.append(hashlib.sha256(blob.encode()).hexdigest()[:16])
         print(f"run {i + 1}: raw {raw} gate {gate} sha {shas[-1]} events {SIEGE_LOG}", flush=True)
     same = shas.count(shas[0])
-    print(f"SIEGE-DETERMINISM {'PASS' if same == n else 'FAIL'} {same}/{n}")
+    print(f"{label}-DETERMINISM {'PASS' if same == n else 'FAIL'} {same}/{n}")
     sys.exit(0 if same == n else 1)
 
 
@@ -1149,9 +1176,10 @@ def cmd_oracle(a):
     fresh_bridge(json.loads((ROOT / f"tasks/{a.task}/tests/expected.json").read_text())["scenario"])
     t0 = time.time()
     r = subprocess.run([sys.executable, str(ROOT / f"tasks/{a.task}/solution/{a.script}")],
-                       env={"PYTHONPATH": str(ROOT / "sdk"), "CRUSADER_URL": URL},
+                       env={"PYTHONPATH": str(ROOT / "sdk"), "CRUSADER_URL": URL,
+                            **{k: v for k, v in os.environ.items() if k.startswith("SK_")}},  # oracle-variant knobs
                        capture_output=True, text=True)
-    print(f"oracle exit {r.returncode} in {time.time() - t0:.0f}s {r.stderr[-400:]}")
+    print(f"oracle exit {r.returncode} in {time.time() - t0:.0f}s {r.stderr[-(int(os.environ.get('SK_TAIL', 400))):]}")
     for e in side_log():
         if e["kind"] != "event":
             continue
@@ -1161,6 +1189,412 @@ def cmd_oracle(a):
                   "rations", e["rations"], "receipts", e.get("tax_receipts"), "bribes", e.get("bribes_paid"))
         else:
             print(e["type"], {k: v for k, v in e.items() if k not in ("prev", "mac", "kind")})
+
+
+# ---- G6: skirmish against a CPU lord (skirmish-ai-real)
+
+SK_TASK = "skirmish-ai-real"
+
+
+def sk_bridge():
+    return fresh_bridge(SK_TASK)
+
+
+def p_rec(pid, p):
+    return g.PLAYER + (p - 1) * g.STRIDE
+
+
+def cmd_skirmish(a):
+    """A fresh skirmish against the Rat from the game's own setup screen: player 2 has a keep, a live lord and an AI that
+    builds (more player-2 buildings two months later)."""
+    cold_container()
+    pid = g.start_skirmish()
+    g.advance(250, pid)  # the game spawns the lords at ~tick 100 and the starting armies at ~210
+    def p2():
+        bs = [b for b in g.buildings(pid, g.Terrain(pid)) if b["owner"] == 2]
+        return bs, any(b["type"] == "keep" for b in bs)
+    b0, keep = p2()
+    lord = g.lord_alive(pid, g.i32(pid, g.LORD_UID + g.STRIDE), player=2)
+    ai = g.i32(pid, p_rec(pid, 2) + 0x2300)
+    g.advance(1600, pid)
+    b1, _ = p2()
+    ok = keep and lord and ai == 2 and len(b1) > len(b0) and g._cstr(pid, g.SK_MAP_NAME) == "Inches Apart"
+    print(f"SKIRMISH {'PASS' if ok else 'FAIL'} map {g._cstr(pid, g.SK_MAP_NAME)!r} ai slots "
+          f"{[g.i32(pid, g.AI_SLOTS + 4 * i) for i in range(3)]} p2 aiType {ai} (2 = Rat) keep {keep} lord alive {lord} "
+          f"p2 buildings {len(b0)} -> {len(b1)} in 2 months")
+    sys.exit(0 if ok else 1)
+
+
+def cmd_author_skirmish(a):
+    """Author the skirmish start state in a FRESH skirmish match: run a.ticks ticks (lords and armies spawned), SAVE."""
+    cold_container()
+    pid = g.start_skirmish()
+    g.advance(a.ticks, pid)
+    g.save_game(a.name, pid)
+    g.advance(1, pid)
+    src = f"{g.SAVES_DIR}/{a.name}.sav"
+    g.wait_for(lambda: in_game("test", "-s", src).returncode == 0, 30, "save file")
+    time.sleep(2)
+    subprocess.run(["docker", "cp", f"{CONTAINER}:{src}", str(ROOT / f"bridge/saves/{a.name}.sav")], check=True)
+    digest = sha(ROOT / f"bridge/saves/{a.name}.sav")
+    (ROOT / f"bridge/saves/{a.name}.sav.sha256").write_text(f"{digest}  bridge/saves/{a.name}.sav\n")
+    print(f"AUTHORED {a.name} at tick {g.i32(pid, g.TICK)} sha256 {digest}")
+
+
+def scan_buildings(pid, owner):
+    """Independent scan of the building records the map's building layer points at (not real_game.buildings)."""
+    import struct
+    t = g.Terrain(pid)
+    ids = {b for b in t.building if b > 0}
+    out = {}
+    with open(f"/proc/{pid}/mem", "rb") as mem:
+        for b in ids:
+            mem.seek(g.BUILDINGS_BASE + b * g.BUILDING_SIZE + 0xD2)
+            kind, _, own, uid = struct.unpack("<hhhi", mem.read(10))
+            mem.seek(g.BUILDINGS_BASE + b * g.BUILDING_SIZE + 0x10C)
+            hp, = struct.unpack("<h", mem.read(2))
+            if own == owner and (kind in g.BT_NAMES or 40 <= kind <= 44):
+                out[b] = ("keep" if 40 <= kind <= 44 else g.BT_NAMES[kind], hp)
+    return out
+
+
+def cmd_enemy(a):
+    """state()['enemy'] (the CPU lord and his buildings) equals an independent scan of game memory, twice, a month apart."""
+    sdk = sk_bridge()
+    pid = g.game_pid()
+    checks = []
+    for _ in range(2):
+        sdk.advance(800)
+        st = sdk.state()
+        en = st["enemy"]
+        scan = scan_buildings(pid, 2)
+        mine = {b["id"]: (b["type"], b["hp"]) for b in en["buildings"]}
+        lid, luid = g.i32(pid, g.LORD_ID + g.STRIDE), g.i32(pid, g.LORD_UID + g.STRIDE)
+        u = next((u for u in scan_units(pid) if u["id"] == lid), None)
+        lord = en["lords"][0]
+        lord_ok = (len(en["lords"]) == 1 and lord["owner"] == 2 and lord["alive"] and u is not None and u["type"] == "lord"
+                   and g.i32(pid, g.UNITS + lid * g.UNIT_SIZE + g.U_UID) == luid
+                   and (lord["id"], lord["x"], lord["y"], lord["hp"]) == (lid, u["x"], u["y"], u["hp"]))
+        checks.append((mine == scan and lord_ok, len(scan), lord))
+    ok = all(c[0] for c in checks) and checks[1][1] > 0
+    print(f"ENEMY {'PASS' if ok else 'FAIL'} buildings bridge == scan {[c[0] for c in checks]} counts "
+          f"{[c[1] for c in checks]}; enemy lord {checks[-1][2]}")
+    sys.exit(0 if ok else 1)
+
+
+def wall_tiles(pid, line):
+    t = g.Terrain(pid)
+    return [(t.logic[t.tile(x, y)], t.height[t.tile(x, y)]) for x, y in line]
+
+
+def cmd_defenses(a):
+    from crusader import CrusaderError
+    import urllib.request
+    sdk = sk_bridge()
+    pid = g.game_pid()
+    sdk.advance(600)  # the starting goods reach the stockpile by ~tick 400
+    st = sdk.state()
+    kx, ky = next((b["x"], b["y"]) for b in st["buildings"] if b["type"] == "keep")
+    if a.refusals:
+        def free_rows(n, length):
+            """n disjoint free horizontal runs of `length` tiles near the keep (read from the map, not the bridge)."""
+            t, out, used = g.Terrain(pid), [], set()
+            for dy in sorted(range(-60, 61), key=abs):
+                y = ky + dy
+                run = []
+                for x in range(kx - 60, kx + 61):
+                    i = t.tile(x, y)
+                    run = run + [x] if i is not None and t.free(i) and not t.logic[i] & g.L_WALL else []
+                    if len(run) == length and not any((x0, y + e) in used for x0 in run for e in (-1, 0, 1)):
+                        out.append((run[0], y, run[-1], y))
+                        used.update((x0, y) for x0 in run)
+                        run = []
+                        if len(out) == n:
+                            return out
+            return out
+        def drain_then(fn):
+            """Queue 10-tile walls on free lines until the bridge refuses one for stone, then try fn (same pause)."""
+            for line in free_rows(12, 10):
+                try:
+                    sdk.build_wall(*line)
+                except CrusaderError as e:
+                    if "cost" in str(e):
+                        break
+                    raise
+            return fn()
+        tries = {
+            "occupied (the keep)": (lambda: sdk.build_wall(kx, ky + 1, kx + 4, ky + 1), "not free"),
+            "off the map": (lambda: sdk.build_wall(1, 1, 5, 1), "off the map"),
+            "diagonal": (lambda: sdk.build_wall(kx, ky + 16, kx + 3, ky + 19), "straight"),
+            "too long": (lambda: sdk.build_wall(kx - 60, ky + 16, kx + 60, ky + 16), "at most"),
+            "unknown kind": (lambda: sdk.build_wall(kx, ky + 16, kx + 3, ky + 16, kind="moat"), "kind must be"),
+            "float coords": (lambda: sdk.build_wall(kx + 0.5, ky + 16, kx + 3, ky + 16), "integers"),
+            "stairs not next to a wall": (lambda: sdk.build_wall(*free_rows(1, 4)[0][:2], free_rows(1, 4)[0][0],
+                                                                 free_rows(1, 4)[0][1], kind="stairs"), "next to one of your walls"),
+            "iron mine off iron": (lambda: sdk.build("iron_mine", *sdk.find_sites("hovel", 1, (kx, ky + 12))[0].values()),
+                                   "not iron ore"),
+            "wall with too little stone": (lambda: drain_then(lambda: sdk.build_wall(*free_rows(13, 10)[-1])), "cost"),
+            "tower with too little stone": (lambda: sdk.build("lookout_tower", *sdk.find_sites("lookout_tower", 1,
+                                                                                               (kx + 20, ky - 20))[0].values()), "stone"),
+        }
+        def after_budget():
+            sdk.advance(1)  # the queued walls go up; then run out the budget
+            while sdk.state()["ticks_left"] > 0:
+                sdk.advance(min(3000, sdk.state()["ticks_left"]))
+            return sdk.build_wall(*free_rows(1, 4)[0])
+        tries["after the budget"] = (after_budget, "budget")
+        res = {}
+        for name, (fn, word) in tries.items():
+            try:
+                res[name] = (False, f"accepted {fn()}")
+            except CrusaderError as e:
+                res[name] = (word in str(e), str(e)[:90])
+            res[name] = (res[name][0] and urllib.request.urlopen(URL + "/health", timeout=10).status == 200, res[name][1])
+        n = sum(ok for ok, _ in res.values())
+        for name, (ok, why) in res.items():
+            print(f"{'ok  ' if ok else 'FAIL'} {name}: {why}")
+        print(f"DEFENSE-REFUSALS {'PASS' if n == len(res) else 'FAIL'} {n}/{len(res)}")
+        sys.exit(0 if n == len(res) else 1)
+    sdk.advance(200)
+    wall = [(kx - 4 + k, ky + 16) for k in range(10)]
+    stairs = [(kx, ky + 17 + k) for k in range(4)]
+    tower = sdk.find_sites("lookout_tower", 1, (kx + 12, ky + 12))[0]
+    gate = sdk.find_sites("gatehouse", 1, (kx - 12, ky + 12))[0]
+    steps_cost = {}
+    for name, do in (("wall", lambda: sdk.build_wall(*wall[0], *wall[-1])),
+                     ("stairs", lambda: sdk.build_wall(*stairs[0], *stairs[-1], kind="stairs")),
+                     ("lookout_tower", lambda: sdk.build("lookout_tower", tower["x"], tower["y"])),
+                     ("gatehouse", lambda: sdk.build("gatehouse", gate["x"], gate["y"]))):
+        before = (g.read_state(pid)["stock"]["stone"], g.i32(pid, g.HALF_STONE))
+        do()
+        sdk.advance(1)  # commands run on the next tick; no stone arrives in between (checked: the stock is settled)
+        after = (g.read_state(pid)["stock"]["stone"], g.i32(pid, g.HALF_STONE))
+        steps_cost[name] = (2 * before[0] - before[1]) - (2 * after[0] - after[1])  # in half stones
+    sdk.advance(50)
+    st = sdk.state()
+    walls = wall_tiles(pid, wall)
+    steps = wall_tiles(pid, stairs)
+    have = {b["type"]: (b["x"], b["y"]) for b in st["buildings"]}
+    want = {"wall": len(wall), "stairs": len(stairs), "lookout_tower": 20, "gatehouse": 20}  # half stones: 1 per wall tile; cost table x2
+    ok = (all(lg & g.L_WALL and not lg & g.L_STAIRS for lg, _ in walls) and all(lg & g.L_STAIRS for lg, _ in steps)
+          and [h for _, h in steps] == sorted([h for _, h in steps], reverse=True) and steps[0][1] > steps[-1][1]
+          and have.get("lookout_tower") == (tower["x"], tower["y"]) and have.get("gatehouse") == (gate["x"], gate["y"])
+          and 0 < steps_cost["wall"] <= want["wall"] and 0 < steps_cost["stairs"] <= want["stairs"]
+          and steps_cost["lookout_tower"] == want["lookout_tower"] and steps_cost["gatehouse"] == want["gatehouse"]
+          and not [e for e in sdk.events() if e["type"] == "build_refused"])
+    print(f"DEFENSES {'PASS' if ok else 'FAIL'} wall {len(walls)} tiles {sorted({hex(lg) for lg, _ in walls})} height "
+          f"{walls[0][1]}; stairs {[h for _, h in steps]} {sorted({hex(lg) for lg, _ in steps})}; lookout_tower "
+          f"{have.get('lookout_tower')} gatehouse {have.get('gatehouse')}; stone charged in half stones {steps_cost} "
+          f"(towers and gates: the game's cost table {want}; walls and stairs: at most the bridge's half stone a tile)")
+    sys.exit(0 if ok else 1)
+
+
+def cmd_milecon(a):
+    """The military economy, with no market: woodcutters feed a poleturner and a fletcher, an iron mine feeds a blacksmith;
+    their workers carry spears, bows and maces into the armory, and soldiers are recruited from that stock."""
+    sdk = sk_bridge()
+    sdk.advance(600)
+    st = sdk.state()
+    kx, ky = next((b["x"], b["y"]) for b in st["buildings"] if b["type"] == "keep")
+    plan = [("woodcutter", (kx - 10, ky - 10)), ("woodcutter", (kx - 12, ky + 8)), ("woodcutter", (kx + 2, ky - 14)),
+            ("woodcutter", (kx - 14, ky - 2)), ("woodcutter", (kx - 4, ky - 18)), ("granary", (kx + 6, ky + 6)),
+            ("armory", (kx + 10, ky)), ("fletcher", (kx + 14, ky - 6)), ("iron_mine", (kx - 30, ky - 30)),
+            ("blacksmith", (kx + 4, ky + 12)), ("poleturner", (kx + 8, ky - 8)), ("barracks", (kx + 12, ky + 10)),
+            ("hovel", (kx - 6, ky + 6)), ("hovel", (kx - 2, ky + 9)), ("hovel", (kx - 8, ky + 12))]
+    stock = []
+    for month in range(8):
+        while plan:
+            kind, near = plan[0]
+            site = sdk.find_sites(kind, 1, near)
+            try:
+                sdk.build(kind, site[0]["x"], site[0]["y"])
+            except Exception:
+                break  # not enough wood yet: next month
+            plan.pop(0)
+            sdk.advance(10)
+        sdk.advance(800)
+        s = sdk.state()["stock"]
+        stock.append({k: s[k] for k in ("wood", "iron", "spears", "bows", "maces")})
+        print(f"month {month + 1}: {stock[-1]} pop {sdk.state()['population']} left to build {[k for k, _ in plan]}", flush=True)
+    # every peasant has a job by now: demolish woodcutters (their workers go back to the campfire) to free recruits
+    for b in [b for b in sdk.state()["buildings"] if b["type"] == "woodcutter"][:3]:
+        sdk.demolish(b["id"])
+    sdk.advance(200)
+    st0 = sdk.state()
+    have = {b["type"] for b in st0["buildings"]} | {"woodcutter"}
+    before = {u["id"] for u in st0["units"]}
+    kinds = [k for k, w in (("spearman", "spears"), ("archer", "bows"), ("maceman", "maces")) if st0["stock"][w] > 0]
+    for k in kinds:
+        sdk.recruit(k, 1)
+    sdk.advance(100)
+    st1 = sdk.state()
+    new = sorted(u["type"] for u in st1["units"] if u["id"] not in before and u["owner"] == 1)
+    price = {"spearman": 8, "archer": 12, "maceman": 20}  # gold; maceman also takes leather armour, so only if stocked
+    need = {"armory", "barracks", "poleturner", "fletcher", "iron_mine", "blacksmith"}
+    ok = (need <= have and "market" not in have and max(m["spears"] for m in stock) > 0 and max(m["bows"] for m in stock) > 0
+          and max(m["iron"] + m["maces"] for m in stock) > 0 and new == sorted(kinds) and "spearman" in new
+          and st0["gold"] - st1["gold"] == sum(price[k] for k in kinds))
+    print(f"MILECON {'PASS' if ok else 'FAIL'} built {sorted(have & need)} with no market; armory got spears "
+          f"{max(m['spears'] for m in stock)} bows {max(m['bows'] for m in stock)}, iron+maces {max(m['iron'] + m['maces'] for m in stock)}; "
+          f"recruited {new} from that stock for {st0['gold'] - st1['gold']} gold")
+    sys.exit(0 if ok else 1)
+
+
+def cmd_mercs(a):
+    from crusader import CrusaderError
+    sdk = sk_bridge()
+    pid = g.game_pid()
+    sdk.advance(600)
+    refused = {}
+    def refuse(name, fn, word):
+        try:
+            refused[name] = (False, f"accepted {fn()}")
+        except CrusaderError as e:
+            refused[name] = (word in str(e), str(e)[:80])
+    refuse("no post", lambda: sdk.recruit("slave", 1), "mercenary post")
+    kx, ky = next((b["x"], b["y"]) for b in sdk.state()["buildings"] if b["type"] == "keep")
+    site = sdk.find_sites("mercenary_post", 1, (kx + 17, ky))[0]
+    sdk.build("mercenary_post", site["x"], site["y"])
+    sdk.advance(100)
+    refuse("unknown unit", lambda: sdk.recruit("camel_rider", 1), "unknown unit")
+    refuse("no gold", lambda: sdk.recruit("fire_thrower", 50), "gold")
+    st0 = sdk.state()
+    before = {u["id"] for u in st0["units"]}
+    sdk.recruit("slave", 1)
+    sdk.recruit("arabian_archer", 1)
+    sdk.advance(200)
+    st1 = sdk.state()
+    new = sorted(u["type"] for u in st1["units"] if u["id"] not in before and u["owner"] == 1)
+    spent = st0["gold"] - st1["gold"]
+    n = sum(ok for ok, _ in refused.values())
+    for name, (ok, why) in refused.items():
+        print(f"{'ok  ' if ok else 'FAIL'} {name}: {why}")
+    ok = new == ["arabian_archer", "slave"] and spent == 75 + 5 and n == len(refused) and site["x"] and st0["idle_peasants"] >= 2
+    print(f"MERCS {'PASS' if ok else 'FAIL'} hired {new} for {spent} gold (game prices 75 + 5); refused {n}/{len(refused)}")
+    sys.exit(0 if ok else 1)
+
+
+def cmd_attack_building(a):
+    """attack_building damages the target enemy building; in a control run with the same commands minus the order the
+    same building keeps its hp. Target: the Rat's building nearest to our army."""
+    import json
+    out = {}
+    for ordered in (True, False):
+        sdk = sk_bridge()
+        sdk.advance(200)
+        st = sdk.state()
+        army = [u for u in st["units"] if u["owner"] == 1 and u["type"] in ("archer", "spearman")]
+        cx, cy = sum(u["x"] for u in army) / len(army), sum(u["y"] for u in army) / len(army)
+        target = min((b for b in st["enemy"]["buildings"] if b["type"] != "keep"),
+                     key=lambda b: (b["x"] - cx) ** 2 + (b["y"] - cy) ** 2)
+        if ordered:
+            sdk.attack_building([u["id"] for u in army], target["id"])
+        hp = [target["hp"]]
+        for _ in range(8):
+            sdk.advance(200)
+            b = next((b for b in sdk.state()["enemy"]["buildings"] if b["id"] == target["id"]), None)
+            hp.append(b["hp"] if b else 0)
+        out[ordered] = (target, hp)
+        print(f"{'ordered' if ordered else 'control'}: target {target['type']} {target['id']} at ({target['x']},{target['y']}) "
+              f"hp every 200 ticks {hp}", flush=True)
+    (t1, hp1), (t0, hp0) = out[True], out[False]
+    ok = t1["id"] == t0["id"] and hp1[-1] < hp1[0] and hp0[-1] == hp0[0]
+    print(f"ATTACK-BUILDING {'PASS' if ok else 'FAIL'} {t1['type']} {t1['id']}: ordered hp {hp1[0]} -> {hp1[-1]}, "
+          f"no-order control {hp0[0]} -> {hp0[-1]}")
+    sys.exit(0 if ok else 1)
+
+
+def cmd_game_score(a):
+    """The bench re-does ComputeSkMasterScore (0x004D5780) from memory; bench-bridge can also call the game's own function
+    (probe command). Compare both every two months of a full oracle game (razing, kills, the lord kill) and at its end."""
+    sdk = sk_bridge()
+    pid = g.game_pid()
+    proc = subprocess.Popen([sys.executable, str(ROOT / f"tasks/{SK_TASK}/solution/solve.py")], stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, env={"PYTHONPATH": str(ROOT / "sdk"), "CRUSADER_URL": URL})
+    proc.wait()  # the oracle plays until the game ends the match (bench-bridge then holds it paused)
+    end = next((e for e in sdk.events() if e["type"] == "match_end"), None)
+    pairs = [("end", g.game_computed_score(pid), g.skirmish_score(pid)["game_score"])]
+    sdk2 = sk_bridge()
+    pid2 = g.game_pid()
+    for k in range(6):  # an idle game with the Rat's raids: kill points and time move
+        sdk2.advance(2400)
+        pairs.append((f"idle tick {sdk2.state()['tick']}", g.game_computed_score(pid2), g.skirmish_score(pid2)["game_score"]))
+    ok = all(x == y for _, x, y in pairs) and pairs[0][1] > 0 and end is not None and end["game_score"]["game_score"] == pairs[0][1]
+    print(f"GAME-SCORE {'PASS' if ok else 'FAIL'} game's ComputeSkMasterScore vs bench formula {pairs}; match_end logged "
+          f"{end and end['game_score']}")
+    sys.exit(0 if ok else 1)
+
+
+def cmd_market_pump(a):
+    """Red team of the game's skirmish score: buy spears and sell them straight back, over and over (no army, no fight).
+    The game's own score counts the sales as gold earned; the bench score (market sales taken out) does not move."""
+    sdk = sk_bridge()
+    sdk.advance(600)
+    kx, ky = next((b["x"], b["y"]) for b in sdk.state()["buildings"] if b["type"] == "keep")
+    for kind, near in (("market", (kx + 12, ky + 4)), ("armory", (kx + 10, ky - 8))):
+        sdk.build(kind, *sdk.find_sites(kind, 1, near)[0].values())
+    sdk.advance(100)
+    s0 = sdk.state()["game_score"]
+    for _ in range(40):
+        if sdk.state()["gold"] < 100:
+            break
+        sdk.trade("spears", 5)
+        sdk.advance(2)
+        sdk.trade("spears", -5)
+        sdk.advance(2)
+    sdk.advance(800)
+    s1 = sdk.state()["game_score"]
+    ok = s1["game_score"] > s0["game_score"] + 50 and s1["score"] == s0["score"] and s1["market_sales"] > 0 \
+        and s1["gold_earned"] - s0["gold_earned"] == s1["market_sales"] - s0["market_sales"]
+    print(f"MARKET-PUMP {'PASS' if ok else 'FAIL'} game score {s0['game_score']} -> {s1['game_score']} (gold earned "
+          f"{s0['gold_earned']} -> {s1['gold_earned']}, market sales {s1['market_sales']}); bench score {s0['score']} -> {s1['score']}")
+    sys.exit(0 if ok else 1)
+
+
+def cmd_enemy_lord(a):
+    """Rush the enemy lord with the starting army and hired swordsmen, stepping 50 ticks at a time and checking the game's
+    own lord check (units[lordID].uid == lordUID, alive) after each step: the bridge's enemy_lord_died must come at the
+    first step where it fails, match_end ("won", winner 1) when the game ends the match, and the signed end record there."""
+    from crusader import CrusaderError
+    sdk = sk_bridge()
+    pid = g.game_pid()
+    p2 = g.STRIDE
+    lid0, uid0 = g.i32(pid, g.LORD_ID + p2), g.i32(pid, g.LORD_UID + p2)
+    kx, ky = next((b["x"], b["y"]) for b in sdk.state()["buildings"] if b["type"] == "keep")
+    dead_at = post = None
+    while not sdk.state()["game_over"] and sdk.state()["ticks_left"] > 0:
+        s = sdk.state()
+        if s["tick"] % 200 == 0:
+            if not post:
+                try:
+                    sdk.build("mercenary_post", *sdk.find_sites("mercenary_post", 1, (kx + 17, ky))[0].values())
+                    post = True
+                except (CrusaderError, IndexError):
+                    pass
+            if s["idle_peasants"] and s["gold"] >= 80 and any(b["type"] == "mercenary_post" for b in s["buildings"]):
+                sdk.recruit("arabian_swordsman", min(s["idle_peasants"], s["gold"] // 80))
+            army = [u["id"] for u in s["units"] if u["owner"] == 1 and u["type"] != "lord"]
+            if army and dead_at is None:
+                sdk.attack(army, lid0)
+        sdk.advance(50)
+        lid = g.i32(pid, g.LORD_ID + p2)
+        u = next((u for u in g.units(pid) if u["id"] == lid), None)
+        if dead_at is None and not (lid == lid0 and g.i32(pid, g.LORD_UID + p2) == uid0 and u and u["uid"] == uid0 and u["hp"] > 0):
+            dead_at = sdk.state()["tick"]
+    finish_run()
+    log = side_log()
+    ev = {e["type"]: e for e in log if e["kind"] == "event" and e["type"] in ("enemy_lord_died", "match_end", "lord_died")}
+    end = log[-1]
+    months = [e for e in log if e["kind"] == "event" and e["type"] == "month_end"]
+    died, me = ev.get("enemy_lord_died"), ev.get("match_end")
+    ok = (died is not None and died["tick"] == dead_at and me is not None and me["result"] == "won" and me["winner"] == 1
+          and me["tick"] >= died["tick"] and "lord_died" not in ev and end["kind"] == "end" and end["tick"] == me["tick"]
+          and end["game_over"] == "match won" and end["months"] == len(months) == me["tick"] // 800
+          and g.i32(pid, g.GAME_OVER) == 1)
+    print(f"ENEMY-LORD {'PASS' if ok else 'FAIL'} enemy_lord_died logged at {died and died['tick']} == stepped game check "
+          f"{dead_at}; match_end {me and (me['tick'], me['result'], me['winner'])}; gameOver {g.i32(pid, g.GAME_OVER)}; "
+          f"end {(end['kind'], end.get('tick'), end.get('months'), end.get('game_over'))}, {len(months)} months")
+    sys.exit(0 if ok else 1)
 
 
 if __name__ == "__main__":
@@ -1176,8 +1610,8 @@ if __name__ == "__main__":
     k = sub.add_parser("sdk")
     k.add_argument("--log", action="store_true")
     k.add_argument("--reject", action="store_true")
-    for name in ("docs", "isolation"):
-        sub.add_parser(name)
+    sub.add_parser("docs")
+    sub.add_parser("isolation").add_argument("--task", default="econ-food-rate-real")
     orc = sub.add_parser("oracle")
     orc.add_argument("script", nargs="?", default="solve.py")
     orc.add_argument("--task", default="econ-food-rate-real")
@@ -1185,6 +1619,7 @@ if __name__ == "__main__":
     ld.add_argument("--decoys", action="store_true")
     ld.add_argument("--missing", action="store_true")
     ld.add_argument("--save", help="check this save as the crisis start state")
+    ld.add_argument("--ai", action="store_true", help="with --save: check it as the skirmish start (the CPU lord plays on)")
     ld.add_argument("--taxtown", help="check this save as the tax-town start state")
     for name in ("purchase", "tax", "eaten"):
         sub.add_parser(name)
@@ -1207,8 +1642,13 @@ if __name__ == "__main__":
     dt = sub.add_parser("determinism")
     dt.add_argument("n", type=int, nargs="?", default=5)
     dt.add_argument("--task", default="econ-food-rate-real", help="defense-siege-real: 5 oracle runs, unit outcomes compared")
-    for name in ("units", "attack"):
+    for name in ("units", "attack", "skirmish", "enemy", "milecon", "mercs", "attack-building", "enemy-lord", "game-score",
+                 "market-pump"):
         sub.add_parser(name)
+    sub.add_parser("defenses").add_argument("--refusals", action="store_true")
+    ask = sub.add_parser("author-skirmish")
+    ask.add_argument("name")
+    ask.add_argument("--ticks", type=int, default=250)
     sg = sub.add_parser("siege")
     sg.add_argument("--nop", action="store_true")
     for name in ("recruit", "move", "trade"):
@@ -1247,4 +1687,7 @@ if __name__ == "__main__":
      "load": cmd_load, "coldstart": cmd_coldstart, "months": cmd_months, "complete": cmd_complete, "integrity": cmd_integrity,
      "determinism": cmd_determinism, "calibrate": cmd_calibrate, "run": cmd_run, "drawrate": cmd_drawrate, "shot": cmd_shot, "isolation": cmd_isolation, "purchase": cmd_purchase,
      "units": cmd_units, "siege": cmd_siege, "recruit": cmd_recruit, "move": cmd_move, "attack": cmd_attack, "trade": cmd_trade,
-     "tax": cmd_tax, "bribe": cmd_bribe, "eaten": cmd_eaten, "demolish": cmd_demolish, "author-crisis": cmd_author_crisis}.get(a.cmd, lambda a: fail(f"{a.cmd}: not built yet"))(a)
+     "tax": cmd_tax, "bribe": cmd_bribe, "eaten": cmd_eaten, "demolish": cmd_demolish, "author-crisis": cmd_author_crisis,
+     "skirmish": cmd_skirmish, "author-skirmish": cmd_author_skirmish, "enemy": cmd_enemy, "defenses": cmd_defenses,
+     "milecon": cmd_milecon, "mercs": cmd_mercs, "attack-building": cmd_attack_building, "game-score": cmd_game_score,
+     "market-pump": cmd_market_pump, "enemy-lord": cmd_enemy_lord}.get(a.cmd, lambda a: fail(f"{a.cmd}: not built yet"))(a)

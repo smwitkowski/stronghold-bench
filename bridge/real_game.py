@@ -55,13 +55,19 @@ L_LAND, L_BUILDING, L_TREES, L_FARMLAND = 0x8000, 0x400, 0x3000, 0x4
 L_BLOCKED = 0x1 | 0x30 | 0x100000 | 0x200000 | 0x10000400 | 0xF000000 | L_FARMLAND | L_TREES
 FARMABLE = 0x80 | 0x10  # Logic2 bits farms need: game accepted farms on 128 and 16, refused 0 and 2 (2026-10-28)
 FARMS = {"wheat_farm", "hops_farm", "apple_orchard", "dairy_farm"}
+L_IRON = 0x80000  # iron ore: the only tiles an iron mine was accepted on (live, G6; the AI's iron heat map counts them)
+L_WALL, L_STAIRS = 0x100, 0x800  # wall and stair tiles (GCT_PLACE_WALL sets 0x100, stairs 0x900; live, G6)
+WALL_OWNER = 0x2C6E50  # TileMapState.WallOwnerLayer (byte): owner - 1 in the low 3 bits on wall tiles
 
 # Buildings (OpenSHC BuildingsState 0x00F98520): record i at BUILDINGS_BASE + i*0x32C
 BUILDINGS_BASE, BUILDING_SIZE = 0x00F98534, 0x32C
-B_TYPE, B_OWNER, B_UID = 0xD2, 0xD6, 0xD8
-BT_NAMES = {1: "hovel", 3: "woodcutter", 7: "hunters_post", 9: "barracks", 10: "stockpile", 11: "armory", 17: "bakery",
+B_TYPE, B_OWNER, B_UID, B_HP = 0xD2, 0xD6, 0xD8, 0x10C  # B_HP: currentHealth, maxHealth (shorts)
+BT_NAMES = {1: "hovel", 3: "woodcutter", 5: "iron_mine", 7: "hunters_post", 8: "mercenary_post", 9: "barracks", 10: "stockpile",
+            11: "armory", 12: "fletcher", 13: "blacksmith", 14: "poleturner", 15: "armourer", 16: "tanner", 17: "bakery",
             18: "brewery", 19: "granary", 20: "quarry", 22: "inn", 26: "market", 27: "well", 30: "wheat_farm",
-            31: "hops_farm", 32: "apple_orchard", 33: "dairy_farm", 34: "mill", 36: "chapel", 37: "church"}
+            31: "hops_farm", 32: "apple_orchard", 33: "dairy_farm", 34: "mill", 36: "chapel", 37: "church",
+            45: "large_gatehouse", 46: "gatehouse", 74: "lookout_tower", 75: "perimeter_tower", 76: "defense_turret",
+            77: "square_tower", 78: "round_tower"}
 BARRACKS_ID, MARKET_ID = PLAYER + 0x15C, PLAYER + 0x1AC  # the player's barracks / marketplace building id (0 = none)
 
 # Units (OpenSHC UnitsState 0x01387F38; unit i at UNITS + i*UNIT_SIZE, slots 1..[UNITS_STATE]-1)
@@ -79,6 +85,15 @@ PEASANT = 1  # an idle peasant at the campfire; recruiting turns one into a sold
 RECRUITABLE = ("archer", "crossbowman", "spearman", "pikeman", "maceman", "swordsman", "knight")
 RECRUIT_GOLD, RECRUIT_GOODS = 0x00AB9114, 0x00B55260
 LORD_ID, LORD_UID = PLAYER + 0x21F8, PLAYER + 0x21FC
+GAME_OVER = 0x0117D500  # MapAndTimeState.gameOver: set when a skirmish ends (a lord died; live, G6)
+# Mercenaries come from the mercenary post for gold and an idle peasant only (UnitsState::nonEuroRecruit 0x52EC10, whose
+# prices are immediates in its code; re-findings §4): Arabian units 70..76.
+MERCENARIES = {"arabian_archer": 75, "slave": 5, "slinger": 12, "assassin": 60, "horse_archer": 80,
+               "arabian_swordsman": 80, "fire_thrower": 100}
+MERC_POST_ID = PLAYER + 0x24C
+STRIDE = 0x39F4  # player records
+HALF_STONE = PLAYER + 0x2150  # 1 when the player owes half a stone (walls cost half a stone per tile; 0x457E80)
+WALL_KINDS = {"wall": 25, "stairs": 27}  # GCT_PLACE_WALL (25) p4: high stone wall / stairs (live, G6)
 # Market (MapAndTimeState 0x0117C78C): price per lot of 5 (buy, sell) at +0x848 + res*8; tradeable flags at +0x9D8
 PRICES, TRADEABLE = 0x0117CFD4, 0x0117D164
 # Scenario invasions (MapPropertiesState 0x01653858): events at +0x5B0, 0xE4 each, count at +0x5AC; an event of type 1
@@ -88,7 +103,7 @@ INVASION_SLOT = {"archer": 0, "crossbowman": 1, "spearman": 2, "pikeman": 3, "ma
 
 # Commands (OpenSHC Commands/GameCommandType.hpp)
 PLACE_BUILDING, DESTROY_BUILDING, CHANGE_TAXES, CHANGE_RATIONS, BUY_OR_SELL, SAVE = 28, 29, 34, 35, 38, 39
-MOVE, RECRUIT, ATTACK = 17, 31, 36  # GCT_UNITS_MOVE, GCT_RECRUIT_UNIT, GCT_DISBAND_AND_ATTACK_UNITS
+MOVE, RECRUIT, ATTACK, PLACE_WALL = 17, 31, 36, 25  # GCT_UNITS_MOVE, GCT_RECRUIT_UNIT, GCT_DISBAND_AND_ATTACK_UNITS, GCT_PLACE_WALL
 DEMOLISH_REFUND = 50  # percent of the cost refunded, as the game's map demolish tool sends (asm 0x438AD3)
 # In single player the save writer (0x495800 -> 0x4950B0) takes the file name from slot 2 of the save
 # dialog's text box at 0x01652740 (it selects slot 2 at 0x495102, then reads box + 0x150 + 0xFA * slot).
@@ -102,10 +117,15 @@ BUILDINGS = {
     "mill": (74, 3), "bakery": (75, 4), "brewery": (76, 4), "market": (77, 5), "hunters_post": (78, 3),
     "granary": (80, 4), "armory": (81, 4), "barracks": (87, 4), "inn": (92, 5), "chapel": (95, 6), "church": (96, 9),
     "well": (330, 3),
+    # G6: military economy and defenses (mappers: OpenSHC MappersEnum; sides: the exe's size table)
+    "fletcher": (50, 4), "poleturner": (82, 4), "blacksmith": (83, 4), "armourer": (84, 4), "tanner": (85, 4),
+    "mercenary_post": (86, 4), "iron_mine": (90, 4),
+    "lookout_tower": (110, 3), "perimeter_tower": (111, 4), "defense_turret": (112, 5), "square_tower": (113, 6),
+    "round_tower": (114, 6), "gatehouse": (144, 5), "large_gatehouse": (146, 7),
 }
 # The game refused barracks in tight spots that the footprint check accepts, and placed them with a 2-tile clear border
 # (live, G5; the exact rule is not known).
-MARGIN = {"barracks": 2}
+MARGIN = {"barracks": 2, "mercenary_post": 2}
 MAP_CHARS = {"hovel": "h", "woodcutter": "w", "market": "m", "chapel": "c", "apple_orchard": "a", "dairy_farm": "d",
              "hunters_post": "p", "wheat_farm": "f", "mill": "n", "bakery": "k", "granary": "g", "stockpile": "s",
              "quarry": "q", "brewery": "b", "inn": "i", "well": "o", "hops_farm": "j", "church": "c", "keep": "K"}
@@ -204,6 +224,52 @@ def start_match(speed=1000, timeout=180):
         if nxt is not None and i32(pid, MENU) != nxt:
             raise RealGameError(f"expected menu {nxt} after {screen}, got {i32(pid, MENU)}")
     wait_for(lambda: i32(pid, MENU) == MENU_IN_GAME and i32(pid, PAUSED) == 1, timeout, "match to start, paused")
+    write_i32(pid, SPEED, speed)
+    return pid
+
+
+# Skirmish setup (main menu "Crusader" -> skirmish -> setup screen, menu view 20). The lobby lives in
+# GameSynchronyState (0x0191D768): currentAIArray int[9] at +0x714 (0 = no AI; 1 = the Rat ... in the AI picker's
+# portrait order). The map list shows ResourceManager names in LOAD_ORDER order, like the Load dialog; its scroll
+# offset and selected row are at 0x01A24A64 / 0x01A24A6C (SkirmishLobbySetupStructure::commitSkirmishSettings
+# 0x486C40 copies them), the selected map's name at 0x01A22F9C.
+MENU_CRUSADER, MENU_SKIRMISH = 55, 20
+AI_SLOTS = 0x0191D768 + 0x714
+SK_SCROLL, SK_SELECTED, SK_MAP_NAME = 0x01A24A64, 0x01A24A6C, 0x01A22F9C
+SK_ROWS, SK_ROW0_Y, SK_ROW_H = 8, 465, 20
+AI_PORTRAITS = {"rat": (172, 345)}  # first portrait of the picker; the lord gets AI number 1
+AI_PICKER_OPEN = 0x01FE7D08  # 1 while the lord picker is up (seen live: 0 -> 1 -> 0 around open/close)
+
+
+def _cstr(pid, addr, n=80):
+    with open(f"/proc/{pid}/mem", "rb") as mem:
+        mem.seek(addr)
+        return mem.read(n).split(b"\0")[0].decode("latin-1")
+
+
+def start_skirmish(map_name="Inches Apart", ai="rat", speed=1000, timeout=180):
+    """From a freshly started game, start a skirmish on `map_name` against one CPU lord (`ai`) through the game's
+    own setup screen, checking every step against game state; the match pauses on its first tick."""
+    wait_for(lambda: mailbox_address(game_pid()) and i32(game_pid(), MENU) == MENU_ENTER_NAME, timeout, "title screen")
+    pid = game_pid()
+    _click_until(pid, (509, 357), lambda: i32(pid, MENU) == MENU_MAIN, "main menu")
+    _click_until(pid, (430, 227), lambda: i32(pid, MENU) == MENU_CRUSADER, "Crusader game types")
+    _click_until(pid, (650, 380), lambda: i32(pid, MENU) == MENU_SKIRMISH, "skirmish setup")
+    _click_until(pid, (612, 140), lambda: i32(pid, AI_PICKER_OPEN) == 1, "AI picker")
+    _click_until(pid, AI_PORTRAITS[ai], lambda: i32(pid, AI_SLOTS + 8) == 1, f"{ai} in slot 2")
+    _click_until(pid, (731, 620), lambda: i32(pid, AI_PICKER_OPEN) == 0, "AI picker to close")
+    if [i32(pid, AI_SLOTS + 4 * i) for i in range(9)] != [0, 0, 1, 0, 0, 0, 0, 0, 0]:
+        raise RealGameError("expected exactly one AI lord, in slot 2")
+    names = save_names(pid)
+    if names.count(map_name) != 1:
+        raise RealGameError(f"map {map_name!r} is not in the skirmish list exactly once")
+    row = names.index(map_name)
+    write_i32(pid, SK_SCROLL, row)  # scroll the list so the map is the top visible row (UI state only)
+    _click_until(pid, (760, SK_ROW0_Y), lambda: _cstr(pid, SK_MAP_NAME) == map_name, f"map {map_name!r} selected")
+    if i32(pid, SK_SCROLL) + i32(pid, SK_SELECTED) != row:
+        raise RealGameError("the selected map row is not the one asked for")
+    _click_until(pid, (820, 655), lambda: i32(pid, MENU) == MENU_IN_GAME, "skirmish to start", tries=3)
+    wait_for(lambda: i32(pid, PAUSED) == 1, timeout, "match to start, paused")
     write_i32(pid, SPEED, speed)
     return pid
 
@@ -311,7 +377,7 @@ class Terrain:
 
     def free(self, i):
         lg = self.logic[i]
-        return bool(lg & L_LAND) and not lg & L_BLOCKED and self.building[i] == 0 and self.unit[i] == 0
+        return bool(lg & L_LAND) and not lg & (L_BLOCKED | L_WALL) and self.building[i] == 0 and self.unit[i] == 0
 
     def char(self, x, y, names):
         i = self.tile(x, y)
@@ -324,7 +390,7 @@ class Terrain:
             return "~"
         if lg & L_FARMLAND:
             return "f"
-        if lg & L_BLOCKED:
+        if lg & (L_BLOCKED | L_WALL):
             return "^"
         return "," if self.logic2[i] & FARMABLE else "."
 
@@ -338,6 +404,8 @@ class Terrain:
                     return "off the map"
                 if not self.free(i):
                     return f"tile ({x + dx},{y + dy}) is not free"
+                if building == "iron_mine" and not self.logic[i] & L_IRON:
+                    return f"tile ({x + dx},{y + dy}) is not iron ore"
                 if building in FARMS and not self.logic2[i] & FARMABLE:
                     return f"tile ({x + dx},{y + dy}) is not farmable grass"
                 h = self.height[i] if h is None else h
@@ -349,6 +417,7 @@ class Terrain:
         m = MARGIN.get(building, 0)  # search with a clear border around the footprint, return the footprint's corner
         size = BUILDINGS[building][1] + 2 * m
         need_grass = building in FARMS
+        need_iron = building == "iron_mine"
         logic, logic2, bld, unit = self.logic, self.logic2, self.building, self.unit
         # Each row as one big int, one byte per tile (1 = usable), so "size tiles in a row are usable" is size
         # shifted ANDs and "size rows" is size ANDs: whole rows at a time instead of tile by tile.
@@ -358,7 +427,8 @@ class Terrain:
             lo, hi = max(self.row_lo[y], start), min(self.row_hi[y], start + MAP_SIDE)
             ok = bytearray(MAP_SIDE)
             ok[lo - start:hi - start] = bytes(
-                1 if lg & L_LAND and not lg & L_BLOCKED and b == 0 and u == 0 and (g & FARMABLE or not need_grass) else 0
+                1 if lg & L_LAND and not lg & (L_BLOCKED | L_WALL) and b == 0 and u == 0 and (g & FARMABLE or not need_grass)
+                and (lg & L_IRON or not need_iron) else 0
                 for lg, b, u, g in zip(logic[lo:hi], bld[lo:hi], unit[lo:hi], logic2[lo:hi]))
             r = h = int.from_bytes(ok, "little")
             for k in range(1, size):
@@ -400,7 +470,9 @@ def buildings(pid, terrain):
             kind, _, owner, uid = struct.unpack("<hhhi", mem.read(10))
             name = "keep" if 40 <= kind <= 44 else BT_NAMES.get(kind)
             if name:  # skip keep doors, signposts, the campfire and other map furniture
-                out.append({"id": b, "type": name, "x": x, "y": y, "owner": owner, "uid": uid})
+                mem.seek(BUILDINGS_BASE + b * BUILDING_SIZE + B_HP)
+                hp, max_hp = struct.unpack("<hh", mem.read(4))
+                out.append({"id": b, "type": name, "x": x, "y": y, "owner": owner, "uid": uid, "hp": hp, "max_hp": max_hp})
     return out
 
 
@@ -489,11 +561,82 @@ def units(pid):
     return out
 
 
-def lord_alive(pid, uid, live=None):
+def idle_peasants(pid, player=1):
+    """Peasants the game would turn into a recruit (UnitsState::euroRecruit's search, asm 0x52EAA7..0x52EAF3): type 1 of the
+    player, alive (+0x8C == 2), +0x2A0 == 0, state +0x2C0 not 4, 5, 0x6A or 0x6D, and when the state is 0, +0x372 == 0.
+    Peasants still walking in from the map edge do not qualify."""
+    n = i32(pid, UNITS_STATE)
+    with open(f"/proc/{pid}/mem", "rb") as mem:
+        mem.seek(UNITS)
+        blob = mem.read(n * UNIT_SIZE)
+    count = 0
+    for i in range(1, n):
+        b = i * UNIT_SIZE
+        state, kind = struct.unpack_from("<hh", blob, b + U_STATE)
+        if kind != PEASANT or state != 2 or struct.unpack_from("<h", blob, b + U_OWNER)[0] != player:
+            continue
+        busy, = struct.unpack_from("<h", blob, b + 0x2A0)
+        task, = struct.unpack_from("<H", blob, b + 0x2C0)
+        if busy == 0 and task not in (4, 5, 0x6A, 0x6D) and (task != 0 or struct.unpack_from("<h", blob, b + 0x372)[0] == 0):
+            count += 1
+    return count
+
+
+# The game's own skirmish score (ComputeSkMasterScore 0x004D5780, shown on its end screen): per player, gold earned (tax
+# and market sales, 0x01A27060), points for enemy buildings destroyed (0x01A27360, x100; 1..20 per building type, table
+# 0x5BBAC8), the troop value of enemy units killed (0x01A2733C), a byte counting lord kills (0x01A272E9: +1/4 each), and
+# the months from the start date (0x01A27438 year, 0x01A2743C month) to the current one (0x01A27440, 0x01A27444).
+SK_GOLD_EARNED, SK_BUILDING_POINTS, SK_KILL_POINTS, SK_LORD_KILLS = 0x01A27060, 0x01A27360, 0x01A2733C, 0x01A272E9
+SK_DATES = 0x01A27438
+
+
+def _cdiv(a, b):
+    """C integer division (truncates toward zero), as the exe's idiv/sar sequences do."""
+    q = abs(a) // abs(b)
+    return q if (a >= 0) == (b > 0) else -q
+
+
+def sk_formula(earned, bpts, kills, lords, months):
+    """ComputeSkMasterScore's arithmetic, step for step: (earned/10 + 100*buildings + kills) * (1 + lord kills/4) * 200 /
+    (200 + months), months clamped to >= 1 (verifier/score.py has the same function)."""
+    base = _cdiv(earned, 10) + 100 * bpts + kills
+    base += _cdiv(lords * base, 4)
+    return _cdiv(base * 200, max(1, months) + 200)
+
+
+def market_sales(pid, player=1):
+    """Gold the player got for market sales since the game started (bench-bridge hook on ProcessBuyOrSell)."""
+    return _counter_row(pid, "market sales", 0, 9)[player]
+
+
+def game_computed_score(pid):
+    """The game's own ComputeSkMasterScore for the local player, called by bench-bridge on the next frame (probe command
+    0x7F000001; it queues nothing). For checks of skirmish_score's re-done formula."""
+    queue_command(0x7F000001, pid=pid)
+    return i32(pid, int(re.findall(r"game score at 0x([0-9A-F]+)", _ucp_log(pid))[-1], 16))
+
+
+def skirmish_score(pid, player=1):
+    """The game's skirmish score from the same memory ComputeSkMasterScore reads ("game_score"), its inputs, and the
+    bench's score: the same formula with market sales taken out of the gold earned ("score"), because buying and
+    reselling goods would otherwise raise it without playing."""
+    earned, bpts, kills = (i32(pid, a + 4 * player) for a in (SK_GOLD_EARNED, SK_BUILDING_POINTS, SK_KILL_POINTS))
+    with open(f"/proc/{pid}/mem", "rb") as mem:
+        mem.seek(SK_LORD_KILLS + player)
+        lords = struct.unpack("<b", mem.read(1))[0]
+        mem.seek(SK_DATES)
+        y0, m0, y1, m1 = struct.unpack("<4i", mem.read(16))
+    months, sold = max(1, (y1 - y0) * 12 - m0 + m1), market_sales(pid, player)
+    return {"score": sk_formula(earned - sold, bpts, kills, lords, months), "game_score": sk_formula(earned, bpts, kills, lords, months),
+            "gold_earned": earned, "market_sales": sold, "building_points": bpts, "kill_points": kills, "lord_kills": lords,
+            "months": months}
+
+
+def lord_alive(pid, uid, live=None, player=1):
     """The lord whose uid is `uid` is still a live unit with hp left (the game's own check compares
     units[lordID].uid with lordUID; Castle Builder respawns a dead lord as a new unit with a new uid)."""
-    lid = i32(pid, LORD_ID)
-    if lid <= 0 or i32(pid, LORD_UID) != uid:
+    lid = i32(pid, LORD_ID + STRIDE * (player - 1))
+    if lid <= 0 or i32(pid, LORD_UID + STRIDE * (player - 1)) != uid:
         return False
     u = next((u for u in (live if live is not None else units(pid)) if u["id"] == lid), None)
     return u is not None and u["uid"] == uid and u["hp"] > 0
@@ -600,6 +743,14 @@ class Game:
         self.siege = scenario.get("siege")
         self.siege_state = None  # None -> "arrived" -> "defeated"
         self.check_every = scenario.get("check_every")  # watch the lord and the siege on this tick grid
+        # Skirmish: every other player with a lord at the start is an enemy (a CPU lord); their starting lords are tracked
+        # like ours. Only skirmish scenarios add the enemy fields to month_end, so earlier tasks' records do not change.
+        self.skirmish = bool(scenario.get("skirmish"))
+        self.enemy_lords = {p: i32(self.pid, LORD_UID + STRIDE * (p - 1)) for p in range(2, 9)
+                            if self.skirmish and i32(self.pid, LORD_ID + STRIDE * (p - 1)) > 0}
+        self.enemy_lords_died = set()
+        self._pending_walls = []  # (kind, tiles) queued but not yet seen on the map
+        self.match_over = False  # skirmish: the game ended the match (its "Greatest Lord" screen); time stops there
         if self.siege:
             self._author_invasion(self.siege)
 
@@ -730,8 +881,11 @@ class Game:
         soldier appears when the peasant has walked to the barracks (~20-40 ticks, seen live), but it does not check for a
         barracks (re-findings §4); the bridge checks everything the game checks first, so queued recruits happen."""
         self._check_budget()
-        self._check(unit in RECRUITABLE, f"unknown unit {unit!r}; one of {list(RECRUITABLE)}")
+        self._check(unit in RECRUITABLE or unit in MERCENARIES,
+                    f"unknown unit {unit!r}; one of {list(RECRUITABLE) + list(MERCENARIES)}")
         self._check(type(count) is int and 1 <= count <= 50, "count must be 1..50")
+        if unit in MERCENARIES:
+            return self._recruit_mercenary(unit, count)
         barracks = i32(self.pid, BARRACKS_ID)
         self._check(barracks > 0, "you need a barracks to recruit")
         t = UNIT_TYPE[unit]
@@ -744,8 +898,7 @@ class Game:
         for r in goods:
             have = stock[names[r]] - res.get(names[r], 0)
             self._check(have >= count, f"each {unit} needs one {names[r]}; you have {have} not yet used")
-        live = units(self.pid)
-        idle = sum(1 for u in live if u["owner"] == 1 and u["type"] == PEASANT) - res.get("peasants", 0)
+        idle = idle_peasants(self.pid) - res.get("peasants", 0)
         self._check(idle >= count, f"each recruit needs an idle peasant at the campfire; you have {idle} not yet used")
         for _ in range(count):
             queue_command(RECRUIT, t, barracks, pid=self.pid)
@@ -753,6 +906,56 @@ class Game:
             res[k] = res.get(k, 0) + v
         return {"queued": unit, "count": count, "gold": -count * gold,
                 "note": "paid when game time next moves; each soldier appears at the barracks ~40 ticks later"}
+
+    def _recruit_mercenary(self, unit, count):
+        """Arabian mercenaries: the same command (31) from the mercenary post, for gold and an idle peasant only."""
+        post = i32(self.pid, MERC_POST_ID)
+        self._check(post > 0, "you need a mercenary post to hire mercenaries")
+        gold, res = MERCENARIES[unit] * count, self._reserved
+        have = self._stock()["gold"] - res.get("gold", 0)
+        self._check(have >= gold, f"{count} {unit} cost {gold} gold; you have {have} not yet spent")
+        idle = idle_peasants(self.pid) - res.get("peasants", 0)
+        self._check(idle >= count, f"each recruit needs an idle peasant at the campfire; you have {idle} not yet used")
+        for _ in range(count):
+            queue_command(RECRUIT, UNIT_TYPE[unit], post, pid=self.pid)
+        res["gold"], res["peasants"] = res.get("gold", 0) + gold, res.get("peasants", 0) + count
+        return {"queued": unit, "count": count, "gold": -gold,
+                "note": "paid when game time next moves; each mercenary appears at the post shortly after"}
+
+    def build_wall(self, x1, y1, x2, y2, kind="wall"):
+        """GCT_PLACE_WALL (25), as the castle menu's drag does: a straight horizontal or vertical line of stone wall, or of
+        stairs leading off an own wall. Half a stone per tile; the game stops a line where the stone runs out, so the
+        bridge asks for all of it up front. Unlike buildings, the game builds the line (and takes the stone) as soon as
+        the command is queued, even while paused, so the stock already shows earlier lines of this pause."""
+        self._check_budget()
+        self._check(kind in WALL_KINDS, f"kind must be one of {list(WALL_KINDS)}")
+        self._check(all(type(v) is int for v in (x1, y1, x2, y2)), "x1, y1, x2, y2 must be integers")
+        self._check(x1 == x2 or y1 == y2, "a wall runs straight: x1 == x2 or y1 == y2")
+        n = max(abs(x2 - x1), abs(y2 - y1)) + 1
+        self._check(n <= (12 if kind == "stairs" else 100), f"a {kind} line is at most {12 if kind == 'stairs' else 100} tiles")
+        dx, dy = (x2 > x1) - (x2 < x1), (y2 > y1) - (y2 < y1)
+        line = [(x1 + k * dx, y1 + k * dy) for k in range(n)]
+        t = Terrain(self.pid)
+        busy = {p for _, tiles in self._pending_walls for p in tiles}
+        for x, y in line:
+            i = t.tile(x, y)
+            self._check(i is not None, f"({x},{y}) is off the map")
+            self._check(t.free(i) and not t.logic[i] & L_WALL and (x, y) not in busy, f"tile ({x},{y}) is not free")
+        if kind == "stairs":
+            x, y = line[0]
+            near = [t.tile(x + a, y + b) for a, b in ((1, 0), (-1, 0), (0, 1), (0, -1))]
+            self._check(any(i is not None and t.logic[i] & L_WALL and not t.logic[i] & L_STAIRS and self._wall_owner(i) == 1
+                            for i in near), f"stairs must start next to one of your walls; ({x},{y}) is not")
+        half = 2 * self._stock()["stone"] - (1 if i32(self.pid, HALF_STONE) else 0)
+        self._check(half >= n, f"{n} tiles of {kind} cost {n / 2:g} stone; you have {half / 2:g}")
+        queue_command(PLACE_WALL, x1, y1, x2, y2, WALL_KINDS[kind], min(half, 250), pid=self.pid)
+        self._pending_walls.append((kind, line))
+        return {"queued": kind, "tiles": n, "stone": -n / 2, "note": "built when game time next moves"}
+
+    def _wall_owner(self, i):
+        with open(f"/proc/{self.pid}/mem", "rb") as mem:
+            mem.seek(TMS + WALL_OWNER + i)
+            return (mem.read(1)[0] & 7) + 1
 
     def _own_army(self, unit_ids):
         self._check(isinstance(unit_ids, list) and 1 <= len(unit_ids) <= 500 and all(type(i) is int for i in unit_ids)
@@ -772,10 +975,20 @@ class Game:
         queue_command(MOVE, select(unit_ids, self.pid), x, y, 0, 1, pid=self.pid)
         return {"queued": "move", "units": len(unit_ids), "x": x, "y": y, "note": "they set off when game time next moves"}
 
-    def attack(self, unit_ids, target_id):
-        """Select these soldiers into a tribe and order it to attack an enemy unit (commands 15, 16, 36 with instruction 4)."""
+    def attack(self, unit_ids, target_id=None, building_id=None):
+        """Select these soldiers into a tribe and order it to attack an enemy unit (commands 15, 16, 36 with instruction 4)
+        or an enemy building (instruction 9, as the AI and the UI do: building id and uid)."""
         self._check_budget()
         live = self._own_army(unit_ids)
+        self._check((target_id is None) != (building_id is None), "give exactly one of target_id or building_id")
+        if building_id is not None:
+            b = next((b for b in buildings(self.pid, Terrain(self.pid)) if b["id"] == building_id), None) \
+                if type(building_id) is int else None
+            self._check(b is not None and b["owner"] not in (0, 1),
+                        f"building {building_id} is not an enemy building; see state()['enemy']['buildings']")
+            queue_command(ATTACK, select(unit_ids, self.pid), 9, building_id, b["uid"], 0, pid=self.pid)
+            return {"queued": "attack", "units": len(unit_ids), "building_id": building_id,
+                    "note": "they attack when game time next moves"}
         t = live.get(target_id) if type(target_id) is int else None
         self._check(t is not None and t["owner"] not in (0, 1) and t["type"] in UNIT_NAMES,
                     f"unit {target_id} is not a live enemy soldier; see state()['units']")
@@ -792,10 +1005,11 @@ class Game:
         return {"tick": self.tick, "ticks_left": self.budget - self.tick, "game_over": self.game_over}
 
     def finish(self):
-        """End of the run (the task's collect hook): play out the rest of the budget with no commands,
-        then refuse every command. Returns the end record."""
+        """End of the run (the task's collect hook): play out the rest of the budget with no commands (unless the game
+        already ended the match), then refuse every command. Returns the end record."""
         if not self.finished:
-            self._run(self.budget - self.tick)
+            if not self.match_over:
+                self._run(self.budget - self.tick)
             self._resolve_pending()
             self.finished = True
         return {"tick": self.tick, "months": self._months_done, "game_tick": i32(self.pid, TICK),
@@ -817,10 +1031,14 @@ class Game:
                 first = False
                 if i32(self.pid, seed_slot_address(self.pid)) != 0:
                     raise RealGameError("the RNG seed was not applied on the first tick")
-            if self.check_every and self.tick % self.check_every == 0:
+            # bench-bridge pauses on the first tick decision after the game ends a skirmish: watch there too
+            over = self.skirmish and i32(self.pid, GAME_OVER)
+            if over or (self.check_every and self.tick % self.check_every == 0):
                 self._watch()
             if self.tick == boundary:
                 self._close_month()
+            if self.match_over:
+                break
 
     def _armies(self, live):
         mine = [u for u in live if u["owner"] == 1 and u["type"] in UNIT_NAMES and u["type"] != UNIT_TYPE["lord"]]
@@ -834,6 +1052,18 @@ class Game:
         if not self.lord_died and not lord_alive(self.pid, self.lord_uid, live):
             self.lord_died = True
             self._emit("lord_died")
+        for p, uid in self.enemy_lords.items():
+            if p not in self.enemy_lords_died and not lord_alive(self.pid, uid, live, player=p):
+                self.enemy_lords_died.add(p)
+                self._emit("enemy_lord_died", player=p)
+        if self.skirmish and not self.match_over and i32(self.pid, GAME_OVER):
+            # A skirmish ends when a lord dies: the game sets gameOver and shows its end screen, after which it only
+            # crawls on (~13 ticks/s, nothing left to play). The run ends here, at a tick on the check grid.
+            self.match_over = True
+            won = not self.lord_died and len(self.enemy_lords_died) == len(self.enemy_lords)
+            self.game_over = "match won" if won else "match lost"
+            self._emit("match_end", winner=1 if won else sorted(set(self.enemy_lords) - self.enemy_lords_died) or None,
+                       result="won" if won else "lost", game_score=skirmish_score(self.pid))
         if self.siege:
             _, enemy = self._armies(live)
             if self.siege_state is None and enemy:
@@ -861,16 +1091,29 @@ class Game:
                    population=st["population"], food_stock=float(sum(st["stock"][f] for f in FOODS)),
                    rations=RATION_NAMES[st["rations"]] if 0 <= st["rations"] <= 4 else st["rations"],
                    tax=st["tax"] - 3, game_tick=st["tick"], army=len(mine), enemy_army=len(enemy),
-                   lord_alive=not self.lord_died)
+                   lord_alive=not self.lord_died, **self._enemy_month(live))
         if not self.game_over and st["population"] == 0 and self._months_done >= 3:
             self.game_over = "town abandoned"
             self._emit("game_over", reason=self.game_over)
 
+    def _enemy_month(self, live):
+        """Skirmish month fields: the enemy's live soldiers and buildings, and whether every enemy starting lord lives."""
+        if not self.skirmish:
+            return {}
+        enemy_b = [b for b in buildings(self.pid, Terrain(self.pid)) if b["owner"] in self.enemy_lords]
+        return {"enemy_buildings": len(enemy_b), "enemy_lords_alive": len(self.enemy_lords) - len(self.enemy_lords_died),
+                "game_score": skirmish_score(self.pid)}
+
     def _resolve_pending(self):
         self._reserved = {}
-        if not self._pending and not self._pending_demolish:
+        if not self._pending and not self._pending_demolish and not self._pending_walls:
             return
         t = Terrain(self.pid)
+        for kind, line in self._pending_walls:
+            built = sum(1 for x, y in line if t.logic[t.tile(x, y)] & L_WALL)
+            if built < len(line):
+                self._emit("build_refused", building=kind, x=line[0][0], y=line[0][1], tiles=len(line), built=built)
+        self._pending_walls = []
         for building, x, y in self._pending:
             i = t.tile(x, y)
             if i is None or t.building[i] <= 0:
@@ -895,11 +1138,24 @@ class Game:
             "rations": RATION_NAMES[st["rations"]] if 0 <= st["rations"] <= 4 else st["rations"],
             "stock": st["stock"], "date": {"month": st["month"], "year": st["year"]},
             "buildings": [{k: b[k] for k in ("id", "type", "x", "y")} for b in buildings(self.pid, t) if b["owner"] == 1],
-            "idle_peasants": sum(1 for u in live if u["owner"] == 1 and u["type"] == PEASANT),
+            "idle_peasants": idle_peasants(self.pid),
             "units": [{"id": u["id"], "type": UNIT_NAMES[u["type"]], "owner": u["owner"], "x": u["x"], "y": u["y"], "hp": u["hp"]}
                       for u in live if u["type"] in UNIT_NAMES],
             "lord_alive": not self.lord_died,
+            **({"enemy": self._enemy_state(t, live), "game_score": skirmish_score(self.pid)} if self.skirmish else {}),
         }
+
+    def _enemy_state(self, t, live):
+        """What the player can see of the CPU lords (skirmish shows the whole map): each enemy's lord and buildings."""
+        out = {"lords": [], "buildings": []}
+        for p, uid in self.enemy_lords.items():
+            lid = i32(self.pid, LORD_ID + STRIDE * (p - 1))
+            u = next((u for u in live if u["id"] == lid and u["uid"] == uid), None)
+            alive = p not in self.enemy_lords_died and u is not None and u["hp"] > 0
+            out["lords"].append({"owner": p, "alive": alive, **({k: u[k] for k in ("id", "x", "y", "hp")} if alive else {})})
+        out["buildings"] = [{k: b[k] for k in ("id", "type", "x", "y", "owner", "hp")}
+                            for b in buildings(self.pid, t) if b["owner"] in self.enemy_lords]
+        return out
 
     def ascii_map(self):
         return ascii_map(self.pid)

@@ -4,6 +4,13 @@ Usage: score.py <expected.json> <log.jsonl> <reward.json> [<log key file>]
 Trusts nothing but the log: checks the HMAC chain, the scenario hash and every pinned start-record field
 (exe, UCP3, module, save), requires a complete run when the task sets "months" (a signed end entry at
 tick == budget after exactly that many month_end events), then recomputes the task metric.
+
+For the real tasks (expected.json "reward": "raw") the reward is the metric itself, in the game's own units (food a
+month, gold a month, months left, skirmish points): no nop subtraction, no ceiling, no oracle in the formula
+(docs/program.md, "Scoring decision"); a run that fails its gate scores 0. The dev simulator tasks keep
+(raw - baseline) / (oracle - baseline). Diagnostics (raw value, gate, validity, completeness, the difference from the nop fixture and,
+where the task has one, the fraction of a theoretical bound) go to details.json next to reward.json; Harbor averages
+every key of reward.json, so it holds only the reward.
 """
 import hashlib
 import hmac
@@ -91,6 +98,41 @@ def siege_defense(months, events, start, p):
     return (start["tick_budget"] - won["tick"]) / p.get("ticks_per_month", 800), True
 
 
+def skirmish_win(months, events, start, p):
+    """Real skirmish: months of the horizon left when the CPU lord's starting lord died (enemy_lord_died, read from the unit
+    array on a fixed tick grid), if your own starting lord never died. A CPU lord still alive at the horizon, or your lord
+    dying at any point, scores 0."""
+    won = events.get("enemy_lord_died")
+    if events.get("lord_died") or not won:
+        return 0.0, False
+    return (start["tick_budget"] - won["tick"]) / p.get("ticks_per_month", 800), True
+
+
+def sk_formula(earned, bpts, kills, lords, months):
+    """ComputeSkMasterScore's arithmetic (0x004D5780), as bridge/real_game.py's sk_formula: (earned/10 + 100*buildings
+    + kills) * (1 + lord kills/4) * 200 / (200 + months), with C integer division."""
+    def cdiv(a, b):
+        q = abs(a) // abs(b)
+        return q if (a >= 0) == (b > 0) else -q
+    base = cdiv(earned, 10) + 100 * bpts + kills
+    base += cdiv(lords * base, 4)
+    return cdiv(base * 200, max(1, months) + 200)
+
+
+def skirmish_score(months, events, start, p):
+    """Real skirmish: the game's own skirmish score (its end-screen ranking, ComputeSkMasterScore) with market sales taken
+    out of the gold earned, recomputed from the inputs the bridge logged: at the match end if the game ended the match,
+    else at the horizon's last month. 0 if your starting lord died at any point."""
+    if events.get("lord_died"):
+        return 0.0, False
+    end = events.get("match_end")
+    sc = end["game_score"] if end else months[-1]["game_score"] if months else None
+    if sc is None:
+        return 0.0, False
+    return float(sk_formula(sc["gold_earned"] - sc["market_sales"], sc["building_points"], sc["kill_points"],
+                            sc["lord_kills"], sc["months"])), True
+
+
 def defense(months, events, start, p):
     won = events.get("siege_defeated")
     if not won or events.get("lord_died"):
@@ -99,16 +141,22 @@ def defense(months, events, start, p):
 
 
 METRICS = {f.__name__: f for f in (peak_food, mean_food_13_36, peak_tax_floor, crisis_stable, crisis_months_stable,
-                                    net_tax_floor, siege_defense, defense)}
+                                    net_tax_floor, siege_defense, skirmish_win, skirmish_score, defense)}
 
 
 def check_complete(entries, start, n_months, ticks_per_month):
     """The run went to the horizon: month k closed at tick k*ticks_per_month for k = 1..n_months, and the
-    last entry is the signed end record at tick == budget."""
+    last entry is the signed end record at tick == budget. A skirmish the game itself ended (a lord died: the bridge
+    logged match_end and stopped the clock) is complete at the match_end tick, with every month before it closed."""
     end = entries[-1]
     if end["kind"] != "end":
         raise ValueError("incomplete run: no end entry")
-    if end["tick"] != start["tick_budget"] or end["months"] != n_months:
+    ended = [e for e in entries if e["kind"] == "event" and e["type"] == "match_end"]
+    if ended and end.get("game_over") in ("match won", "match lost") and end["tick"] == ended[0]["tick"] < start["tick_budget"]:
+        n_months = end["tick"] // ticks_per_month
+        if end["months"] != n_months:
+            raise ValueError(f"incomplete run: match ended at tick {end['tick']} with {end['months']} months")
+    elif end["tick"] != start["tick_budget"] or end["months"] != n_months:
         raise ValueError(f"incomplete run: ended at tick {end['tick']} with {end['months']} months")
     months = [e for e in entries if e["kind"] == "event" and e["type"] == "month_end"]
     if [(m["month"], m["tick"]) for m in months] != [(k, k * ticks_per_month) for k in range(1, n_months + 1)]:
@@ -131,17 +179,23 @@ def score(expected, log_path, key):
     for e in evs:
         firsts.setdefault(e["type"], e)
     raw, gate = METRICS[expected["metric"]](months, firsts, start, expected.get("params", {}))
-    base, best = expected["baseline"], expected["oracle"]
-    # No cap at 1: the oracle is the 1.0 reference, and a reward above 1 means the agent beat it.
-    reward = max(0.0, (raw - base) / (best - base)) if gate else 0.0
+    if expected.get("reward") == "raw":  # real tasks: game units; net tax losses earn nothing
+        reward = max(0.0, raw) if gate else 0.0
+    else:  # the dev simulator track keeps its oracle-normalized reward (the oracle's worst seed is 1.0)
+        base, best = expected["baseline"], expected["oracle"]
+        reward = max(0.0, (raw - base) / (best - base)) if gate else 0.0
     out = {"reward": round(reward, 4), "raw": round(raw, 4), "gate": int(gate), "months": len(months),
-           "rejected_commands": sum(1 for e in entries if e["kind"] == "command" and not e["ok"])}
+           "rejected_commands": sum(1 for e in entries if e["kind"] == "command" and not e["ok"]),
+           "delta_vs_nop": round(reward - expected["baseline"], 4)}  # the idle (nop) fixture's raw value
+    if "bound" in expected:  # a theoretical upper bound, not an attainable optimum
+        out["fraction_of_bound"] = round(reward / expected["bound"], 4)
     if "months" in expected:
         out["complete"] = 1
     return out
 
 
 if __name__ == "__main__":
+    import os
     exp_path, log_path, out_path = sys.argv[1:4]
     expected = json.load(open(exp_path))
     try:
@@ -149,6 +203,7 @@ if __name__ == "__main__":
         result = {**score(expected, log_path, key.encode()), "valid": 1}
     except Exception as e:  # missing or tampered log scores zero
         print(f"invalid run: {e!r}", file=sys.stderr)
-        result = {"reward": 0.0, "valid": 0}
-    json.dump(result, open(out_path, "w"))
+        result = {"reward": 0.0, "valid": 0, "error": repr(e)[:300]}
+    json.dump({"reward": result["reward"]}, open(out_path, "w"))
+    json.dump(result, open(os.path.join(os.path.dirname(os.path.abspath(out_path)), "details.json"), "w"))
     print(json.dumps(result))

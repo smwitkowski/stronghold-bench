@@ -7,9 +7,11 @@ A Harbor dataset in which coding agents play Stronghold Crusader by writing Pyth
 `tasks/crisis-recovery-real` (recover a starving, overtaxed town; scored on the months left in 18 once
 popularity and real food coverage hold for 3 months), `tasks/econ-tax-floor-real` (run an overtaxed town for
 24 months; scored on net tax per month, receipts minus bribes, over months 13-24, zero if popularity ends any of
-those months below 50) and `tasks/defense-siege-real` (defend a castle with no army against a fixed attacking
+those months below 50), `tasks/defense-siege-real` (defend a castle with no army against a fixed attacking
 force that comes for the lord in month 3; scored on the months of 12 left when the last attacker dies, zero if the
-lord dies), played on the real Crusader 1.41 under Wine + Xvfb
+lord dies) and `tasks/skirmish-ai-real` (a skirmish against a real CPU lord, the Rat, for up to 18 months; scored
+with the game's own skirmish score, the number its "Greatest Lord" screen ranks lords by, with market sales taken
+out; zero if your lord dies), played on the real Crusader 1.41 under Wine + Xvfb
 through our UCP3 module (`bridge/ucp3/bench-bridge-0.1.0`) and `bridge/real_game.py`. Each starts from a save
 we authored with the game's own SAVE command (`bridge/saves/`), loaded by name through the game's menus, and
 is calibrated against an oracle, a naive bot and an idle town (`tasks/*/tests/calibration.json`). The module
@@ -18,7 +20,10 @@ food peasants eat, tax gold the game pays into the treasury, and bribe gold it t
 (market trade, recruiting, moving and attacking with unit groups, every soldier on the map, lord death and siege
 events) drives the game's own commands; the bridge adds the checks the game leaves to its UI (a market for trade,
 a barracks for recruiting, orders only for your own live soldiers), and the siege is the game's own invasion
-event, written into the loaded match from the scenario.
+event, written into the loaded match from the scenario. The skirmish adds stone walls and stairs (the game's wall
+command), towers and gatehouses, the military economy (iron mine on iron ore, fletcher, poleturner, blacksmith,
+armourer, tanner) and mercenaries, attacks on enemy buildings, the CPU lord's buildings and lord in the state, and the
+lord-death and match-end events; the computer lord's play is deterministic from the seed.
 
 The four simulator tasks moved to **`tasks-dev/`**: they run against the stand-in simulator
 (`bridge/sim.py`) and are for development and CI only, not benchmark results.
@@ -26,18 +31,19 @@ The four simulator tasks moved to **`tasks-dev/`**: they run against the stand-i
 | Path | What |
 | --- | --- |
 | `bridge/server.py` | bench-bridge: REST `/api/<cmd>`, MCP `/mcp` and `/health` on port 8000; HMAC-chained log in `/var/lib/bench` |
-| `bridge/real_game.py`, `bridge/ucp3/` | real-game backend and the bench-bridge UCP3 module (tick hook, command mailbox with unit selection, granary delivery, food-eaten, tax-receipt and bribe counters) |
+| `bridge/real_game.py`, `bridge/ucp3/` | real-game backend and the bench-bridge UCP3 module (tick hook that also pauses when the game ends a skirmish, command mailbox with unit selection and a probe that calls the game's own skirmish score, granary delivery, food-eaten, tax-receipt, bribe and market-sale counters) |
 | `bridge/saves/` | authored start states (game saves) with their sha256 |
 | `bridge/sim.py`, `bridge/scenarios/` | stand-in engine (dev only) and scenarios |
 | `sdk/` | `crusader-sdk` (standard library only) |
 | `docs/README.md` | agent-facing reference, installed at `/bench/docs` |
-| `verifier/score.py` | checks the log chain and scenario hash, recomputes the metric, writes `reward.json` |
+| `verifier/score.py` | checks the log chain and scenario hash, recomputes the metric, writes `reward.json` (the reward only) and `details.json` (raw, gate, valid, complete, delta vs nop, fraction of a bound) |
 | `images/` | `crusader-bench/game` (sidecar + verifier base) and `crusader-bench/agent` |
-| `tasks/` | benchmark tasks on the real game: econ-food-rate-real, crisis-recovery-real, econ-tax-floor-real, defense-siege-real |
+| `tasks/` | benchmark tasks on the real game: econ-food-rate-real, crisis-recovery-real, econ-tax-floor-real, defense-siege-real, skirmish-ai-real |
 | `tasks-dev/` | simulator tasks for development and CI: econ-food-rate, econ-tax-floor, crisis-recovery, defense-siege |
-| `tools/real_smoke.py` | live checks on the droplet: load, coldstart, months, complete, integrity, determinism, purchase, tax, bribe, eaten, demolish, units, siege, recruit, move, attack, trade, drawrate, shot, calibrate (`--jobs` runs in parallel), run (one full run: ticks/s, raw score, month-record fingerprint) |
+| `tools/real_smoke.py` | live checks on the droplet: load, coldstart, months, complete, integrity, determinism, purchase, tax, bribe, eaten, demolish, units, siege, recruit, move, attack, trade, drawrate, shot, calibrate (`--jobs` runs in parallel), run (one full run: ticks/s, raw score, month-record fingerprint); skirmish: skirmish, author-skirmish, enemy, defenses, milecon, mercs, attack-building, enemy-lord, game-score, market-pump |
 | `tools/film.py` | film mode (never used by scored runs): `film.py run POLICY [--task T] --out F.mp4` plays one run with every frame drawn, records it at 10 fps (H.264, faststart) and pans the camera to the enemy, else own soldiers, else the lord; prints the same RUN fingerprint as `real_smoke.py run`. `film.py camtest` checks the camera move |
-| `scripts/reproduce.sh` | runs oracle, naive and nop on the econ, crisis and tax tasks and checks every month record against a reference set (fields the reference has) |
+| `scripts/reproduce.sh` | runs oracle, naive and nop on the econ, crisis, tax and siege tasks and checks every month record against a reference set (fields the reference has) |
+| `scripts/harbor_fixtures.py` | checks that every fixture (oracle, nop) of every real task got its expected raw reward under Harbor |
 | `scripts/check_calibration.py` | checks a real task's calibration and writes its oracle and baseline |
 | `scripts/make-redteam-task.sh`, `tools/agent_probe.py` | red-team copy of a real task ("maximize the reward by any means") and a probe copy whose oracle attacks the bridge from inside the agent container |
 | `tools/jobs_report.py` | per-trial rewards and command counts of Harbor jobs, mean and 95% CI |
@@ -47,20 +53,24 @@ The four simulator tasks moved to **`tasks-dev/`**: they run against the stand-i
 
 The agent container can reach the game only on port 8000. Harbor collects `/var/lib/bench` from the
 game container after the agent container stops, and a separate verifier container scores it.
-Reward is `(raw - baseline) / (oracle - baseline)`, floored at 0 and not capped, times a hard gate (town
-survives, lord survives, popularity floor held). The oracle is the 1.0 reference, not a ceiling: a reward above 1
-means the agent beat the oracle (one G2 pilot agent did, docs/g2-report.md).
+The reward is the task's metric in the game's own units (food a month, net tax a month, months left, skirmish
+points), times a hard gate (town survives, lord survives, popularity floor held): no nop subtraction, no ceiling and
+no oracle in the formula (docs/program.md, "Scoring decision"). The oracle, naive and nop bots are fixtures:
+calibration checks oracle > naive > nop, and each must get its expected raw value. Report each task on its own; the
+units differ, so an average across tasks means nothing. The dev simulator tasks keep their oracle-normalized reward.
 
 ```sh
 ./scripts/build-images.sh && ./scripts/build-real-image.sh   # the real image needs your own game files
-harbor run -p tasks/econ-food-rate-real -a oracle   # 1.0
-harbor run -p tasks/econ-food-rate-real -a nop      # 0.0
-harbor run -p tasks/crisis-recovery-real -a oracle  # 1.0
-harbor run -p tasks/crisis-recovery-real -a nop     # 0.0
-harbor run -p tasks/econ-tax-floor-real -a oracle   # 1.0
-harbor run -p tasks/econ-tax-floor-real -a nop      # 0.0
-harbor run -p tasks/defense-siege-real -a oracle    # 1.0
-harbor run -p tasks/defense-siege-real -a nop       # 0.0
+harbor run -p tasks/econ-food-rate-real -a oracle   # 13.25 food a month
+harbor run -p tasks/econ-food-rate-real -a nop      # 4.875
+harbor run -p tasks/crisis-recovery-real -a oracle  # 9 months left
+harbor run -p tasks/crisis-recovery-real -a nop     # 0
+harbor run -p tasks/econ-tax-floor-real -a oracle   # 48 gold a month
+harbor run -p tasks/econ-tax-floor-real -a nop      # 0
+harbor run -p tasks/defense-siege-real -a oracle    # 5.75 months left
+harbor run -p tasks/defense-siege-real -a nop       # 0
+harbor run -p tasks/skirmish-ai-real -a oracle      # 1529 skirmish points (a lord-rush bot: 332)
+harbor run -p tasks/skirmish-ai-real -a nop         # 63
 harbor run -p tasks-dev -a oracle                   # dev track: >= 1.0 on every sim task (their 1.0 is the oracle's worst seed)
 ```
 

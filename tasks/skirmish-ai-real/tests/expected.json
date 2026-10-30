@@ -1,0 +1,17 @@
+{
+ "scenario": "skirmish-ai-real",
+ "scenario_sha256": "ed978176e87a52c1c014f631ac7092cc7f1d40428888eb78dd6eae59d8569294",
+ "metric": "skirmish_score",
+ "params": {},
+ "months": 18,
+ "ticks_per_month": 800,
+ "pins": {
+  "exe_sha256": "3bb0a8c1e72331b3a30a5aa93ed94beca0081b476b04c1960e26d5b45387ac5a",
+  "ucp3_version": "3.0.7-77c6accf14a55fb95434fe6ffd96516e005568b5",
+  "module_sha256": "27665d94af9489154e2d382ca1d30fe45929a8cc22f0194138ea75b39f45cbac:9700b8db512156c1492337fcdcaf3059bab4483188901a18dcf107526861e1d9",
+  "save_sha256": "d4875dbc9e97b67b85e73680b922b476bca85f1c4ce8e246a0ce3e6e25433b4a"
+ },
+ "baseline": 63.0,
+ "oracle": 1529.0,
+ "reward": "raw"
+}

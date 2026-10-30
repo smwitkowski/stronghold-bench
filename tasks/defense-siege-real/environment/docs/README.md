@@ -77,8 +77,8 @@ dead).
 
 ## Score
 
-Your raw score (see the task instruction) is normalized so that the reference solution scores 1 and an
-idle town 0. A reward above 1 means you beat the reference solution.
+Your reward is the score the task instruction describes, in the game's own units, as it is: no scaling, no
+ceiling, and no reference solution in the formula. A run that breaks the task's rule (its gate) scores 0.
 
 ## Map legend
 

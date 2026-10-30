@@ -145,7 +145,8 @@ def trade(good: str, qty: int) -> dict:
 
 @command()
 def recruit(unit: str, count: int = 1) -> dict:
-    """Recruit soldiers at your barracks for gold, one weapon (and armour) each and an idle peasant each."""
+    """Recruit soldiers at your barracks for gold, one weapon (and armour) each and an idle peasant each, or Arabian
+    mercenaries at your mercenary post for gold and an idle peasant each."""
     return game.recruit(unit, count)
 
 
@@ -159,6 +160,19 @@ def move(unit_ids: list[int], x: int, y: int) -> dict:
 def attack(unit_ids: list[int], target_id: int) -> dict:
     """Order these of your soldiers to attack one enemy soldier (its id from state()['units'])."""
     return game.attack(unit_ids, target_id)
+
+
+@command()
+def attack_building(unit_ids: list[int], building_id: int) -> dict:
+    """Order these of your soldiers to attack one enemy building (its id from state()['enemy']['buildings'])."""
+    return game.attack(unit_ids, building_id=building_id)
+
+
+@command()
+def build_wall(x1: int, y1: int, x2: int, y2: int, kind: str = "wall") -> dict:
+    """Build a straight horizontal or vertical line of stone wall (kind "wall") or of stairs leading up onto one of your
+    walls (kind "stairs", starting next to the wall) from (x1, y1) to (x2, y2). Half a stone per tile."""
+    return game.build_wall(x1, y1, x2, y2, kind)
 
 
 @command()

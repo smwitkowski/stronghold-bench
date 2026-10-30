@@ -369,6 +369,35 @@ Builds on G5's recruit, move, attack and unit observations.
    game memory over a fixed horizon; run-out with no commands after the agent stops; calibrate oracle,
    naive and nop as in G1; Harbor oracle 1.0, nop 0.0; red-team probe; isolation.
 
+G6 result (2026-10-29, .ultragoal/goals/archive/skirmish-ai-real.md):
+- New task `tasks/skirmish-ai-real`: a skirmish on "Inches Apart" against the Rat (save bench-skirmish-v1, authored at
+  tick 252 of a fresh skirmish started from the game's own setup screen by `real_game.start_skirmish`; lords spawn at
+  ~tick 100, armies ~210). Up to 18 months; the match ends when the game ends it (a lord died), else at the horizon.
+  Raw = the game's own skirmish score (ComputeSkMasterScore 0x004D5780, the number its "Greatest Lord" screen ranks
+  lords by) with market sales taken out of the gold earned; 0 if your starting lord dies. Fixtures: oracle 1529
+  (razes buildings nearest-first with hired Arabian swordsmen, then kills the lord), naive 332 (merc rush on the lord),
+  nop 63; all CV 0. Under the Scoring decision every real task's reward is now its raw metric (reward.json holds only
+  the reward; details.json has raw, gate, valid, complete, delta vs nop and, for crisis 15 / siege 9.5, the fraction of
+  the bound); the dev sim tasks keep the normalized reward.
+- Game score: (goldEarned/10 + 100 x buildingPoints + killPoints) x (1 + lordKills/4) x 200/(200 + months). Verified
+  live by calling the game's own function from the bench-bridge mailbox (probe 0x7F000001): equal to the bench's
+  re-done formula at 7 points incl. 1529 at a won match. Red team: market sales count as gold earned in the game's own
+  score, so a buy-and-resell bot lifts it 0 -> 193 with no play; the bench's score does not move (new market-sales hook).
+  Building points dominate (granary/armory 10 each, x100), so razing beats rushing the lord; the 1.25 lord bonus and the
+  time divisor are small. "Months left at the win" was tried first and dropped: the rush tied the oracle.
+- Surface for agents: build_wall (stone wall / stairs via GCT_PLACE_WALL 25), towers 110-114 and gatehouses 144/146,
+  iron mine (iron ore = logic bit 0x80000), fletcher, poleturner, blacksmith, armourer, tanner, mercenary post and
+  Arabian mercenaries (gold only), attack_building (36 / instruction 9), state()["enemy"] (lord, buildings with hp),
+  state()["game_score"], events enemy_lord_died and match_end. idle_peasants now follows the game's recruit search.
+- bench-bridge changes (module re-pinned on all five tasks): the pause hook also pauses once gameOver (0x0117D500) is set
+  (after a lord dies the game ends the match and its end screen stops the ticks, which hung a run-out), a market-sales
+  counter at 0x465EF0, and the score probe. Guard: all 12 records of the four earlier tasks identical on every game field
+  (seq moved for the siege bots, which now send fewer recruit orders the game used to drop); determinism 5/5 for econ,
+  siege and skirmish.
+- Open for the manager: one of 24 skirmish nop runs (a calibration run) had a different month-record fingerprint with the
+  same raw 63; 19 later runs and 12 step traces showed identical game state. The oracle stalls for months on buildings it
+  cannot reach, so agents have headroom (more gold from tax, better targeting).
+
 ## Why these cuts
 
 - G1 holds the risky unknowns (authoring and loading saves, completeness, determinism); its findings

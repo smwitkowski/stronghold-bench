@@ -69,14 +69,20 @@ return {
     -- simulation (updateBuildings, updateTrees, units... from 0x45CF56) when it finds the pause flag set
     -- at 0x45CF01, so a pause set at the tick increment cut every advance's last tick short. Instead, at
     -- the start of the next tick decision (0x45CE24: cmp dword [PAUSED], 0) we pause once tick >= target.
+    -- It also pauses once the game has ended a skirmish (MapAndTimeState.gameOver 0x0117D500, set a little after a lord
+    -- dies; the end screen that follows stops the ticks), so a run ends on the first tick decision after the match
+    -- ended rather than waiting for ticks that never come. Castle Builder never sets it.
     local DECIDE = 0x0045CE24  -- cmp dword [0x01FEA054], 0 (7 bytes)
+    local GAME_OVER = 0x0117D500
     local pstub = core.allocateCode(48)
     local pcode = bytes(
       0x50,                                     -- push eax
       0xA1, le32(TICK),                         -- mov eax, [TICK]
       0x3B, 0x05, le32(target),                 -- cmp eax, [target]
-      0x7C, 0x0A,                               -- jl +10
-      0xC7, 0x05, le32(PAUSED), le32(1),        -- mov dword [PAUSED], 1
+      0x7D, 0x09,                               -- jge +9 (pause)
+      0x83, 0x3D, le32(GAME_OVER), 0x00,        -- cmp dword [GAME_OVER], 0
+      0x74, 0x0A,                               -- je +10 (no pause)
+      0xC7, 0x05, le32(PAUSED), le32(1),        -- pause: mov dword [PAUSED], 1
       0x58,                                     -- pop eax
       0x83, 0x3D, le32(PAUSED), 0x00)           -- cmp dword [PAUSED], 0 (the instruction we replaced)
     pcode = bytes(pcode, 0xE9, le32((DECIDE + 7) - (pstub + #pcode + 5)))
@@ -206,7 +212,21 @@ return {
     fcode = bytes(fcode, call(0x0047EEB0))      -- call computeSomeHashOnUnitArray
     fcode = bytes(fcode,
       0xA3, le32(PARAMS + 4),                   -- mov [PARAMS + 4], eax
-      0x58,                                     -- pop eax
+      0x58)                                     -- pop eax
+    -- Bench probe 0x7F000001 (not a game command): call the game's own skirmish score, ComputeSkMasterScore 0x004D5780
+    -- (cdecl, the player), for the local player and leave the result in `score`; nothing is queued. It only reads game
+    -- state, so the bench can check its re-done formula against the game's at any paused frame.
+    local score = core.allocate(4)
+    core.writeInteger(score, 0)
+    fcode = bytes(fcode,
+      0x3D, le32(0x7F000001),                   -- cmp eax, 0x7F000001
+      0x75, 21,                                 -- jne +21 (a game command)
+      0xFF, 0x35, le32(0x01A275DC))             -- push dword [localPlayer]
+    fcode = bytes(fcode, call(0x004D5780))      -- call ComputeSkMasterScore
+    fcode = bytes(fcode,
+      0x83, 0xC4, 0x04,                         -- add esp, 4
+      0xA3, le32(score),                        -- mov [score], eax
+      0xEB, 11,                                 -- jmp +11 (past queueCommand)
       0x50,                                     -- push eax (commandType)
       0xB9, le32(SYNC_STATE))                   -- mov ecx, GameSynchronyState
     fcode = bytes(fcode, call(QUEUE_COMMAND))   -- call queueCommand (thiscall, pops its arg)
@@ -229,6 +249,7 @@ return {
     core.writeCode(fstub, fcode)
     core.writeCode(FRAME_HOOK, bytes(0xE9, le32(fstub - (FRAME_HOOK + 5))))
     log(INFO, string.format("[bench-bridge]: command mailbox at 0x%X", mailbox))
+    log(INFO, string.format("[bench-bridge]: game score at 0x%X", score))
 
     -- Delivery counters: int[9 players][32 resources]. BuildingsState::addResourceToStockpile
     -- (0x0041BB30: this, buildingID, uid, resourceType, amount, max, apply) is where every good lands in
@@ -339,6 +360,23 @@ return {
     core.writeCode(estub, ecode)
     core.writeCode(EAT, bytes(0xE9, le32(estub - (EAT + 5)), 0x90))
     log(INFO, string.format("[bench-bridge]: food eaten at 0x%X", eaten))
+
+    -- Market sales: int[9 players]. Actions::ProcessBuyOrSell adds a sale's gold to the player's "gold earned" statistic
+    -- at 0x00465EF0 (add [esi*4+0x01A27060], eax: esi = player, eax = gold), which the game's skirmish score reads. We add
+    -- eax to sales[esi], then replay the instruction, so the bench can take market sales back out of that score.
+    local sales = core.allocate(9 * 4)
+    for i = 0, 8 do core.writeInteger(sales + 4 * i, 0) end
+    local SOLD = 0x00465EF0
+    local sstub = core.allocateCode(32)
+    local scode = bytes(
+      0x83, 0xFE, 0x09,                         -- cmp esi, 9
+      0x73, 7,                                  -- jae +7
+      0x01, 0x04, 0xB5, le32(sales),            -- add [esi*4+sales], eax
+      0x01, 0x04, 0xB5, le32(0x01A27060))       -- add [esi*4+0x01A27060], eax (the instruction we replaced)
+    scode = bytes(scode, 0xE9, le32((SOLD + 7) - (sstub + #scode + 5)))
+    core.writeCode(sstub, scode)
+    core.writeCode(SOLD, bytes(0xE9, le32(sstub - (SOLD + 5)), 0x90, 0x90))
+    log(INFO, string.format("[bench-bridge]: market sales at 0x%X", sales))
   end,
   disable = function(self, config) end,
 }
