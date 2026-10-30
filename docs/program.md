@@ -394,8 +394,11 @@ G6 result (2026-10-29, .ultragoal/goals/archive/skirmish-ai-real.md):
   counter at 0x465EF0, and the score probe. Guard: all 12 records of the four earlier tasks identical on every game field
   (seq moved for the siege bots, which now send fewer recruit orders the game used to drop); determinism 5/5 for econ,
   siege and skirmish.
-- Open for the manager: one of 24 skirmish nop runs (a calibration run) had a different month-record fingerprint with the
-  same raw 63; 19 later runs and 12 step traces showed identical game state. The oracle stalls for months on buildings it
+- Determinism fix #5: idle skirmish runs diverged now and then (3 of ~57; one scored 25 instead of 63, its records split
+  in a raid). The bridge cleared the pause flag from outside the game at an arbitrary moment, and a frame reads it three
+  times, so an unpause could land after the tick decision had skipped the tick and the frame then ran the second half
+  of a tick without one. bench-bridge's tick decision now pauses and unpauses itself from the target; the bridge only
+  writes the target. (Drawing and the second RNG index were ruled out first.) The oracle stalls for months on buildings it
   cannot reach, so agents have headroom (more gold from tax, better targeting).
 
 ## Why these cuts

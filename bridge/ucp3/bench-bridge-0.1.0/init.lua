@@ -69,19 +69,25 @@ return {
     -- simulation (updateBuildings, updateTrees, units... from 0x45CF56) when it finds the pause flag set
     -- at 0x45CF01, so a pause set at the tick increment cut every advance's last tick short. Instead, at
     -- the start of the next tick decision (0x45CE24: cmp dword [PAUSED], 0) we pause once tick >= target.
-    -- It also pauses once the game has ended a skirmish (MapAndTimeState.gameOver 0x0117D500, set a little after a lord
-    -- dies; the end screen that follows stops the ticks), so a run ends on the first tick decision after the match
-    -- ended rather than waiting for ticks that never come. Castle Builder never sets it.
+    -- The same stub also unpauses (tick < target): the bridge only writes the target. A frame reads the pause flag
+    -- three times (the decision, the mailbox stub's early return, 0x45CF01), and an unpause written by the bridge at an
+    -- arbitrary moment could land after the decision had skipped the tick, so that frame ran the map upkeep and the
+    -- second half of a tick with no tick (G6: about one idle skirmish run in ten fought a raid differently). Set here,
+    -- the flag is the same for the whole frame. It also pauses once the game has ended a skirmish
+    -- (MapAndTimeState.gameOver 0x0117D500, set a little after a lord dies; the end screen that follows stops the
+    -- ticks), so a run ends on the first tick decision after the match ended. Castle Builder never sets it.
     local DECIDE = 0x0045CE24  -- cmp dword [0x01FEA054], 0 (7 bytes)
     local GAME_OVER = 0x0117D500
-    local pstub = core.allocateCode(48)
+    local pstub = core.allocateCode(64)
     local pcode = bytes(
       0x50,                                     -- push eax
       0xA1, le32(TICK),                         -- mov eax, [TICK]
       0x3B, 0x05, le32(target),                 -- cmp eax, [target]
-      0x7D, 0x09,                               -- jge +9 (pause)
+      0x7D, 21,                                 -- jge +21 (pause)
       0x83, 0x3D, le32(GAME_OVER), 0x00,        -- cmp dword [GAME_OVER], 0
-      0x74, 0x0A,                               -- je +10 (no pause)
+      0x75, 12,                                 -- jne +12 (pause)
+      0xC7, 0x05, le32(PAUSED), le32(0),        -- mov dword [PAUSED], 0 (run this frame's tick)
+      0xEB, 10,                                 -- jmp +10
       0xC7, 0x05, le32(PAUSED), le32(1),        -- pause: mov dword [PAUSED], 1
       0x58,                                     -- pop eax
       0x83, 0x3D, le32(PAUSED), 0x00)           -- cmp dword [PAUSED], 0 (the instruction we replaced)

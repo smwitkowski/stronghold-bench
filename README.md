@@ -31,7 +31,7 @@ The four simulator tasks moved to **`tasks-dev/`**: they run against the stand-i
 | Path | What |
 | --- | --- |
 | `bridge/server.py` | bench-bridge: REST `/api/<cmd>`, MCP `/mcp` and `/health` on port 8000; HMAC-chained log in `/var/lib/bench` |
-| `bridge/real_game.py`, `bridge/ucp3/` | real-game backend and the bench-bridge UCP3 module (tick hook that also pauses when the game ends a skirmish, command mailbox with unit selection and a probe that calls the game's own skirmish score, granary delivery, food-eaten, tax-receipt, bribe and market-sale counters) |
+| `bridge/real_game.py`, `bridge/ucp3/` | real-game backend and the bench-bridge UCP3 module (tick hook that pauses and unpauses the game itself from a target the backend writes, also pausing when the game ends a skirmish, command mailbox with unit selection and a probe that calls the game's own skirmish score, granary delivery, food-eaten, tax-receipt, bribe and market-sale counters) |
 | `bridge/saves/` | authored start states (game saves) with their sha256 |
 | `bridge/sim.py`, `bridge/scenarios/` | stand-in engine (dev only) and scenarios |
 | `sdk/` | `crusader-sdk` (standard library only) |

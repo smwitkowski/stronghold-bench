@@ -671,12 +671,15 @@ def set_rations(level, pid=None):
 
 
 def advance(ticks, pid=None, timeout=600):
-    """Run exactly `ticks` game ticks. The game must be in a match and paused by the hook."""
+    """Run exactly `ticks` game ticks. The game must be in a match and paused by the hook. Only the target is written:
+    bench-bridge's tick decision unpauses and pauses the game itself, once per frame (a pause flag cleared from here at
+    an arbitrary moment could split a frame). Done when the target is reached (or the game ended a skirmish) and the
+    game is paused again; the tick is read before the flag, which is still clear right after the last tick runs."""
     pid = pid or game_pid()
     start = i32(pid, TICK)
     write_i32(pid, target_address(pid), start + ticks)
-    write_i32(pid, PAUSED, 0)
-    wait_for(lambda: i32(pid, PAUSED) == 1, timeout, f"tick {start + ticks}", every=0.001)  # ~1 ms of ticks
+    wait_for(lambda: (i32(pid, TICK) >= start + ticks or i32(pid, GAME_OVER)) and i32(pid, PAUSED) == 1, timeout,
+             f"tick {start + ticks}", every=0.001)  # ~1 ms of ticks
     return i32(pid, TICK)
 
 
