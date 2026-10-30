@@ -36,14 +36,38 @@ def report(trial):
     month = lambda t: 1 + (t or 0) // 800  # noqa: E731  (command ticks count from the start save, 800 per month)
     out = [f"Ending: {det.get('outcome')} at month {det.get('end_month')} (tick {det.get('end_tick')}); score {det.get('reward')}; gold at the end {months[-1]['gold'] if months else '?'}, "
            f"highest gold {max((m['gold'] for m in months), default=0)}."]
-    out.append("Month records (month: gold, popularity, population, tax level, tax received that month):")
-    out.append("  " + "; ".join(f"{m['month']}: {m['gold']:g}g pop {m['popularity']:g} people {m['population']} "
-                                  f"tax {m['tax']} +{m['tax_receipts']:g}" for m in months))
+    out.append("Month records (month: gold, popularity, people, tax level, tax received; your army vs enemy army; "
+               "enemy lords' hp by player where the task tracks them):")
+    out.append("  " + "; ".join(
+        f"{m['month']}: {m['gold']:g}g pop {m['popularity']:g} people {m['population']} tax {m['tax']} +{m['tax_receipts']:g}"
+        + (f" army {m['army']} vs {m['enemy_army']}" if "army" in m else "")
+        + (" lord hp " + ",".join(f"p{p}={hp}" for p, hp in m["enemy_lord_hp"].items()) if m.get("enemy_lord_hp") else "")
+        for m in months))
     builds = collections.Counter(e["args"].get("type", e["args"].get("building")) for e in cmds if e["cmd"] == "build" and e["ok"])
-    out.append("Buildings placed: " + ", ".join(f"{k} x{v}" for k, v in builds.most_common()) if builds else "Buildings placed: none")
-    key = [e for e in cmds if e["ok"] and e["cmd"] in ("set_tax", "set_rations", "attack", "trade", "demolish", "recruit")]
-    out.append("Other commands (month: command args): " + "; ".join(
-        f"{month(e.get('tick'))}: {e['cmd']} {json.dumps({k: v for k, v in e['args'].items() if k != 'unit_ids'})}" for e in key))
+    refused = collections.Counter(e["building"] for e in ev if e.get("type") == "build_refused")
+    out.append("Buildings ordered (accepted by the bridge): " + (", ".join(f"{k} x{v}" for k, v in builds.most_common()) or "none")
+               + ("; then refused by the game: " + ", ".join(f"{k} x{v}" for k, v in refused.items()) if refused else ""))
+    key = [e for e in cmds if e["ok"] and e["cmd"] in ("set_tax", "set_rations", "attack", "move", "trade", "demolish", "recruit")]
+    lines = [f"{month(e.get('tick'))}: {e['cmd']}" + (f" {len(e['args']['unit_ids'])} soldiers" if "unit_ids" in e["args"] else "")
+             + f" {json.dumps({k: v for k, v in e['args'].items() if k != 'unit_ids'})}" for e in key]
+    runs = []  # the same order repeated back to back in one month: one entry with a count
+    for line in lines:
+        if runs and runs[-1][0] == line:
+            runs[-1][1] += 1
+        else:
+            runs.append([line, 1])
+    out.append("Other commands (month: command, with how many soldiers for move/attack): "
+               + "; ".join(line + (f" x{n}" if n > 1 else "") for line, n in runs))
+    stalled = [e for e in ev if e.get("type") == "order_stalled"]
+    if stalled:
+        out.append("Orders the game dropped (soldiers neither moved nor fought): " + "; ".join(
+            f"{month(e['ordered_at'])}: {e['cmd']} {e['units']} soldiers"
+            + "".join(f" {k} {e[k]}" for k in ("x", "y", "target_id", "building_id") if k in e) + f", still at {e['at']}"
+            for e in stalled))
+    deaths = [e for e in ev if e.get("type") in ("enemy_lord_died", "lord_died")]
+    if deaths:
+        out.append("Lord deaths: " + "; ".join(f"{month(e['tick'])}: {e['type']}" + (f" player {e['player']}" if "player" in e else "")
+                                             for e in deaths))
     errs = collections.Counter(f"{e['cmd']}: {e.get('error', '')[:90]}" for e in cmds if not e["ok"])
     if errs:
         out.append("Refused commands: " + "; ".join(f"{k} (x{v})" for k, v in errs.most_common(8)))

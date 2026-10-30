@@ -808,9 +808,15 @@ class Game:
         # Built-in missions (trail-1, campaign-1): the game decides the end; the bridge reports it (match_end).
         self.mission = scenario.get("mission")
         self.vs_ai = self.skirmish or bool(self.mission)
-        self.enemy_lords = {p: i32(self.pid, LORD_UID + STRIDE * (p - 1)) for p in range(2, 9)
-                            if self.vs_ai and i32(self.pid, LORD_ID + STRIDE * (p - 1)) > 0
-                            and lord_alive(self.pid, i32(self.pid, LORD_UID + STRIDE * (p - 1)), player=p)}
+        # A mission's allied computer lords (scenario "allies", e.g. trail-3's Lionheart) are on our side: they are left
+        # out of the enemy lords, army and buildings, listed under state()["allies"], and cannot be attacked.
+        self.allies = set(scenario.get("allies", []))
+        lords = {p: i32(self.pid, LORD_UID + STRIDE * (p - 1)) for p in range(2, 9)
+                 if self.vs_ai and i32(self.pid, LORD_ID + STRIDE * (p - 1)) > 0
+                 and lord_alive(self.pid, i32(self.pid, LORD_UID + STRIDE * (p - 1)), player=p)}
+        self.enemy_lords = {p: uid for p, uid in lords.items() if p not in self.allies}
+        self.ally_lords = {p: uid for p, uid in lords.items() if p in self.allies}
+        self._orders = []  # missions: open move/attack orders, checked for ones the game dropped (_check_orders)
         self.enemy_lords_died = set()
         self._pending_walls = []  # (kind, tiles) queued but not yet seen on the map
         self.match_over = False  # skirmish: the game ended the match (its "Greatest Lord" screen); time stops there
@@ -1036,6 +1042,7 @@ class Game:
         self._own_army(unit_ids)
         self._check(type(x) is int and type(y) is int and Terrain(self.pid).tile(x, y) is not None, f"({x},{y}) is off the map")
         queue_command(MOVE, select(unit_ids, self.pid), x, y, 0, 1, pid=self.pid)
+        self._note_order("move", {"x": x, "y": y}, unit_ids)
         return {"queued": "move", "units": len(unit_ids), "x": x, "y": y, "note": "they set off when game time next moves"}
 
     def attack(self, unit_ids, target_id=None, building_id=None):
@@ -1047,15 +1054,18 @@ class Game:
         if building_id is not None:
             b = next((b for b in buildings(self.pid, Terrain(self.pid)) if b["id"] == building_id), None) \
                 if type(building_id) is int else None
-            self._check(b is not None and b["owner"] not in (0, 1),
+            self._check(b is not None and b["owner"] not in (0, 1) and b["owner"] not in self.allies,
                         f"building {building_id} is not an enemy building; see state()['enemy']['buildings']")
             queue_command(ATTACK, select(unit_ids, self.pid), 9, building_id, b["uid"], 0, pid=self.pid)
+            self._note_order("attack", {"building_id": building_id}, unit_ids, target_hp=b["hp"])
             return {"queued": "attack", "units": len(unit_ids), "building_id": building_id,
                     "note": "they attack when game time next moves"}
         t = live.get(target_id) if type(target_id) is int else None
         self._check(t is not None and t["owner"] not in (0, 1) and t["type"] in UNIT_NAMES,
                     f"unit {target_id} is not a live enemy soldier; see state()['units']")
+        self._check(t["owner"] not in self.allies, f"unit {target_id} belongs to your ally (player {t['owner']})")
         queue_command(ATTACK, select(unit_ids, self.pid), 4, target_id, t["uid"], 0, pid=self.pid)
+        self._note_order("attack", {"target_id": target_id}, unit_ids, target_hp=t["hp"])
         return {"queued": "attack", "units": len(unit_ids), "target_id": target_id,
                 "note": "they attack when game time next moves"}
 
@@ -1105,13 +1115,67 @@ class Game:
 
     def _armies(self, live):
         mine = [u for u in live if u["owner"] == 1 and u["type"] in UNIT_NAMES and u["type"] != UNIT_TYPE["lord"]]
-        enemy = [u for u in live if u["owner"] >= 2 and u["type"] in UNIT_NAMES]
+        enemy = [u for u in live if u["owner"] >= 2 and u["owner"] not in self.allies and u["type"] in UNIT_NAMES]
         return mine, enemy
+
+    STALL_TICKS = 200  # missions: soldiers standing still this long, short of the order and not fighting -> order_stalled
+
+    def _note_order(self, cmd, target, unit_ids, target_hp=None):
+        if self.mission:
+            live = {u["id"]: u for u in units(self.pid)}
+            pos = {i: (live[i]["x"], live[i]["y"], live[i]["hp"]) for i in unit_ids if i in live}
+            # an order replaces any earlier order for the same soldiers
+            self._orders = [o for o in self._orders if not set(o["last"]) & set(pos)]
+            self._orders.append({"tick": self.tick, "cmd": cmd, "target": target, "units": len(pos), "last": pos,
+                                 "still_since": self.tick, "target_hp": target_hp})
+
+    def _target_hp(self, target, live):
+        if "target_id" in target:
+            u = live.get(target["target_id"])
+            return u["hp"] if u else 0
+        b = next((b for b in buildings(self.pid, Terrain(self.pid)) if b["id"] == target["building_id"]), None)
+        return b["hp"] if b else 0
+
+    def _check_orders(self, live):
+        """Missions, every check_every ticks: an order whose soldiers have all stood still for STALL_TICKS, without losing
+        hp or hurting the target, and (a move) more than 4 tiles from where they were sent, was dropped by the game
+        (an unreachable tile, a blocked path): an order_stalled event says so, once. An order is done when its soldiers
+        arrive, its target dies, or they all die."""
+        live = {u["id"]: u for u in live}
+        keep = []
+        for o in self._orders:
+            alive = [i for i in o["last"] if i in live]
+            if not alive:
+                continue
+            t = o["target"]
+            if "x" in t and all(abs(live[i]["x"] - t["x"]) + abs(live[i]["y"] - t["y"]) <= 4 for i in alive):
+                continue  # arrived
+            thp = self._target_hp(t, live) if o["target_hp"] is not None else None
+            if thp == 0:
+                continue  # the target is dead or gone
+            busy = any(abs(live[i]["x"] - o["last"][i][0]) + abs(live[i]["y"] - o["last"][i][1]) >= 1
+                       or live[i]["hp"] < o["last"][i][2] for i in alive) or len(alive) < len(o["last"]) \
+                or (thp is not None and thp < o["target_hp"])
+            o["last"] = {i: (live[i]["x"], live[i]["y"], live[i]["hp"]) for i in alive}
+            if thp is not None:
+                o["target_hp"] = thp
+            if busy:
+                o["still_since"] = self.tick
+            elif self.tick - o["still_since"] >= self.STALL_TICKS:
+                self._emit("order_stalled", cmd=o["cmd"], ordered_at=o["tick"], units=o["units"], **t,
+                           at=[live[alive[0]]["x"], live[alive[0]]["y"]],
+                           note="these soldiers stopped short and are not fighting; the game dropped the order "
+                                "(unreachable tile or blocked path?)")
+                continue
+            keep.append(o)
+        self._orders = keep
 
     def _watch(self, live=None):
         """Lord and siege events, read from the unit array: lord_died the first time the run's lord is no longer a live
         unit with hp; siege_arrived when the attackers first exist; siege_defeated when none is left alive."""
         live = live if live is not None else units(self.pid)
+        if self._orders:
+            self._check_orders(live)
         if self.lord_uid and not self.lord_died and not lord_alive(self.pid, self.lord_uid, live):  # campaign-1 has no lord
             self.lord_died = True
             self._emit("lord_died")
@@ -1179,8 +1243,11 @@ class Game:
         if not self.vs_ai:
             return {}
         enemy_b = [b for b in buildings(self.pid, Terrain(self.pid)) if b["owner"] in self.enemy_lords]
-        return {"enemy_buildings": len(enemy_b), "enemy_lords_alive": len(self.enemy_lords) - len(self.enemy_lords_died),
-                "game_score": skirmish_score(self.pid)}
+        out = {"enemy_buildings": len(enemy_b), "enemy_lords_alive": len(self.enemy_lords) - len(self.enemy_lords_died),
+               "game_score": skirmish_score(self.pid)}
+        if self.mission:  # missions only, so the scored skirmish's month records do not change
+            out["enemy_lord_hp"] = {str(l["owner"]): l.get("hp", 0) for l in self._lords(self.enemy_lords, live)}
+        return out
 
     def _resolve_pending(self):
         self._reserved = {}
@@ -1222,16 +1289,21 @@ class Game:
             "lord_alive": not self.lord_died,
             **({"enemy": self._enemy_state(t, live), "game_score": skirmish_score(self.pid)} if self.vs_ai else {}),
             **({"mission": self.mission} if self.mission else {}),
+            **({"allies": {"players": sorted(self.allies), "lords": self._lords(self.ally_lords, live)}} if self.allies else {}),
         }
 
-    def _enemy_state(self, t, live):
-        """What the player can see of the CPU lords (skirmish shows the whole map): each enemy's lord and buildings."""
-        out = {"lords": [], "buildings": []}
-        for p, uid in self.enemy_lords.items():
+    def _lords(self, lords, live):
+        out = []
+        for p, uid in lords.items():
             lid = i32(self.pid, LORD_ID + STRIDE * (p - 1))
             u = next((u for u in live if u["id"] == lid and u["uid"] == uid), None)
             alive = p not in self.enemy_lords_died and u is not None and u["hp"] > 0
-            out["lords"].append({"owner": p, "alive": alive, **({k: u[k] for k in ("id", "x", "y", "hp")} if alive else {})})
+            out.append({"owner": p, "alive": alive, **({k: u[k] for k in ("id", "x", "y", "hp")} if alive else {})})
+        return out
+
+    def _enemy_state(self, t, live):
+        """What the player can see of the CPU lords (skirmish shows the whole map): each enemy's lord and buildings."""
+        out = {"lords": self._lords(self.enemy_lords, live), "buildings": []}
         out["buildings"] = [{k: b[k] for k in ("id", "type", "x", "y", "owner", "hp")}
                             for b in buildings(self.pid, t) if b["owner"] in self.enemy_lords]
         return out

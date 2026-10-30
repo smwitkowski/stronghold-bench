@@ -86,7 +86,15 @@ actually ate that month) and `eaten` (by type), `tax_receipts` (tax gold the gam
 treasury that month) and `bribes_paid` (bribe gold the game took out of your treasury that
 month; negative tax levels are bribes), plus `population`, `popularity`, `gold`, `food_stock`, `tax` and `rations` read
 from the game at that tick, and `army` (your live soldiers), `enemy_army` (live attackers) and `lord_alive`.
-In this task month_end also carries `enemy_buildings`, `enemy_lords_alive` and `game_score` (as in state()).
+In this task month_end also carries `enemy_buildings`, `enemy_lords_alive` and `game_score` (as in state()). It also carries
+`enemy_lord_hp` (each enemy lord's hp by player number; 0 once dead).
+Allies: computer lords on your side are listed under `state()["allies"]` (`players`, and `lords` like
+`state()["enemy"]["lords"]`). They are not in `enemy`, not counted in `enemy_army` or `enemy_lords_alive`, and an
+attack on an ally's soldier or building is refused.
+`order_stalled` (`cmd`, `ordered_at`, `units`, the order's target, `at` = where one of the soldiers stands) comes once
+for a `move` or `attack` whose soldiers have all stood still for 200 ticks, not fighting and (a move) still more than
+4 tiles from where you sent them: the game dropped the order, usually because the target tile cannot be reached
+(inside walls or a keep) or the path is blocked.
 `build_refused` / `demolish_refused` mean the game itself refused a build or demolish you queued (for a wall line:
 `tiles` asked, `built` placed); a unit standing on the spot when the game places it is the usual reason.
 

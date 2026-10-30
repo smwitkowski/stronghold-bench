@@ -5,5 +5,8 @@
  "speed": 1000,
  "seed": 1,
  "check_every": 50,
- "mission": "trail-3"
+ "mission": "trail-3",
+ "allies": [
+  2
+ ]
 }

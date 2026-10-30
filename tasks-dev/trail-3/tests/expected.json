@@ -1,6 +1,6 @@
 {
  "scenario": "trail-3",
- "scenario_sha256": "58765d82c05de09625f3cb17fbf6b8847375dd2ab2fab89cbb1cca07fb75a2d9",
+ "scenario_sha256": "a3cb1a134c4ad6d9d599bf005dbade44135380da43dda62c8c3c5b261eb88c09",
  "metric": "mission_months_left",
  "params": {
   "ticks_per_month": 800
