@@ -87,9 +87,19 @@ class Film:
              "-framerate", "10", "-video_size", "1024x768", "-i", ":99", "-c:v", "libx264", "-preset", "veryfast",
              "-crf", "30", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-threads", "1", self.out],
             stdin=subprocess.PIPE)
+        self.t0, self.clock = time.time(), []
+        threading.Thread(target=self._clock, daemon=True).start()
         self.thread = threading.Thread(target=self._pan, daemon=True)
         if self.camera:
             self.thread.start()
+
+    def _clock(self):  # (seconds into the video, game tick) every 0.25 s, so a viewer can sync the video to the logs
+        while not self.stop.is_set():
+            try:
+                self.clock.append((round(time.time() - self.t0, 2), g.i32(self.pid, g.TICK)))
+            except OSError:
+                pass
+            time.sleep(0.25)
 
     def _pan(self):
         aimed, target = -10**9, None
@@ -111,6 +121,10 @@ class Film:
         if self.camera:
             self.thread.join()
         self.rec.communicate(b"q")  # ffmpeg finalises the file (faststart rewrite) on q
+
+    def save_clock(self, slow):
+        import json
+        Path(self.out + ".ticks.json").write_text(json.dumps([(round(t * slow, 2), k) for t, k in self.clock]))
 
 
 def cmd_run(a):
@@ -139,6 +153,7 @@ def cmd_run(a):
                             "-c:v", "libx264", "-preset", "veryfast", "-crf", "30", "-pix_fmt", "yuv420p",
                             "-movflags", "+faststart", tmp], check=True)
             os.replace(tmp, a.out)
+        film.save_clock(max(a.slow, 1))
     rs.fresh_bridge, rs.finish_run = fresh_bridge, finish_run
     rs.cmd_run(argparse.Namespace(task=a.task, policy=a.policy, seed=None, out=a.records))
 

@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Crusader Replay</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<style>
+:root {
+  --bg: #f4f1ea; --panel: #fffdf8; --ink: #24211c; --muted: #7a7266; --line: #e2dccf; --hi: #f3e7c9;
+  --gold: #b7791f; --pop: #2f6f9f; --people: #4f8a4b; --think: #7a6fa0; --runs: #2f6f9f; --game: #a35d1c; --bad: #b3362b;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #17150f; --panel: #211e17; --ink: #ece6d8; --muted: #9c9383; --line: #39342a; --hi: #3a3220;
+    --gold: #e0a84a; --pop: #6aa6d6; --people: #7fbf78; --think: #b2a7d4; --runs: #6aa6d6; --game: #e09a5a; --bad: #e0675c;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #17150f; --panel: #211e17; --ink: #ece6d8; --muted: #9c9383; --line: #39342a; --hi: #3a3220;
+  --gold: #e0a84a; --pop: #6aa6d6; --people: #7fbf78; --think: #b2a7d4; --runs: #6aa6d6; --game: #e09a5a; --bad: #e0675c;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 ui-sans-serif, system-ui, -apple-system, sans-serif; }
+header { display: flex; flex-wrap: wrap; gap: 10px 24px; align-items: baseline; padding: 14px 16px; border-bottom: 1px solid var(--line); }
+h1 { font: 600 17px/1.2 Georgia, serif; margin: 0; }
+#sub { color: var(--muted); font-size: 13px; }
+select { font: inherit; background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; }
+.tiles { display: flex; gap: 18px; margin-left: auto; flex-wrap: wrap; }
+.tile b { display: block; font-size: 20px; font-variant-numeric: tabular-nums; }
+.tile span { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
+main { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(320px, 0.85fr); gap: 16px; padding: 16px; }
+@media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
+.panel h2 { margin: 0 0 8px; font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+video { width: 100%; aspect-ratio: 4/3; background: #000; border-radius: 4px; display: block; }
+.charts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 16px; }
+@media (max-width: 600px) { .charts { grid-template-columns: 1fr; } }
+.chart { position: relative; height: 190px; }
+#log { height: calc(100vh - 130px); min-height: 420px; overflow-y: auto; font-size: 13px; }
+.e { padding: 6px 4px; border-bottom: 1px solid var(--line); cursor: pointer; opacity: .38; }
+.e.past { opacity: 1; }
+.e.now { background: var(--hi); border-radius: 4px; }
+.tag { display: inline-block; min-width: 56px; font: 600 10px/1.8 ui-monospace, monospace; letter-spacing: .05em; }
+.SAYS .body { font-weight: 500; }
+.THINKS .tag, .THINKS .body { color: var(--think); } .THINKS .body { font-style: italic; }
+.RUNS .tag { color: var(--runs); } .GAME .tag { color: var(--game); }
+.ORDER .tag, .MONTH .tag { color: var(--muted); } .MONTH .body { color: var(--muted); }
+.bad .tag, .bad .body { color: var(--bad); }
+.body { white-space: pre-wrap; word-break: break-word; }
+.RUNS .body, .GAME .body { font: 12px/1.4 ui-monospace, monospace; }
+details pre { max-height: 240px; overflow: auto; margin: 4px 0 0; padding: 6px; background: var(--bg); border-radius: 4px; white-space: pre-wrap; font: 12px/1.4 ui-monospace, monospace; }
+summary { color: var(--muted); font-size: 12px; }
+.when { color: var(--muted); font: 11px ui-monospace, monospace; margin-right: 6px; }
+.note { color: var(--muted); font-size: 12px; margin-top: 6px; }
+label { color: var(--muted); font-size: 12px; font-weight: normal; text-transform: none; letter-spacing: 0; margin-left: 8px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Crusader Replay</h1>
+  <select id="pick" aria-label="Trial"></select>
+  <span id="sub"></span>
+  <div class="tiles">
+    <div class="tile"><b id="t-month">–</b><span>game month</span></div>
+    <div class="tile"><b id="t-gold">–</b><span>gold</span></div>
+    <div class="tile"><b id="t-pop">–</b><span>popularity</span></div>
+    <div class="tile"><b id="t-people">–</b><span>people</span></div>
+  </div>
+</header>
+<main>
+  <section>
+    <div class="panel">
+      <h2>Game</h2>
+      <video id="video" controls playsinline></video>
+      <div class="note" id="vnote"></div>
+    </div>
+    <div class="charts">
+      <div class="panel"><h2>Gold</h2><div class="chart"><canvas id="c-gold"></canvas></div></div>
+      <div class="panel"><h2>Popularity and people</h2><div class="chart"><canvas id="c-pop"></canvas></div></div>
+    </div>
+  </section>
+  <section class="panel">
+    <h2>Agent steps <label><input type="checkbox" id="follow" checked> follow video</label>
+      <label><input type="checkbox" id="orders" checked> game orders</label></h2>
+    <div id="log"></div>
+  </section>
+</main>
+<script>
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const $ = id => document.getElementById(id);
+const TPM = 800;
+let D, rows = [], gold, pop, lastNow = -1;
+
+const cursor = { id: 'cursor', afterDatasetsDraw(c) {
+  const x = c.scales.x.getPixelForValue(c.$month || 0), { top, bottom } = c.chartArea, g = c.ctx;
+  g.save(); g.strokeStyle = css('--muted'); g.setLineDash([3, 3]); g.beginPath(); g.moveTo(x, top); g.lineTo(x, bottom); g.stroke(); g.restore();
+} };
+function mk(id, sets, y2, max) {
+  return new Chart($(id), { type: 'line', plugins: [cursor],
+    data: { datasets: sets.map(([label, color, data, axis]) => ({ label, data, borderColor: color, backgroundColor: color,
+      pointRadius: 2, borderWidth: 2, yAxisID: axis || 'y' })) },
+    options: { animation: false, maintainAspectRatio: false, parsing: false,
+      onClick: (e, _, c) => seekTick(c.scales.x.getValueForPixel(e.x) * TPM),
+      plugins: { legend: { display: sets.length > 1, labels: { color: css('--muted'), boxWidth: 10 } },
+                 tooltip: { callbacks: { title: i => `month ${i[0].parsed.x}` } } },
+      scales: { x: { type: 'linear', min: 0, max: 24, title: { display: true, text: 'game month', color: css('--muted') },
+                     ticks: { color: css('--muted'), stepSize: 4 }, grid: { color: css('--line') } },
+                y: { beginAtZero: true, max, ticks: { color: css('--muted') }, grid: { color: css('--line') } },
+                ...(y2 ? { y2: { position: 'right', beginAtZero: true, ticks: { color: css('--muted') }, grid: { display: false } } } : {}) } } });
+}
+// video seconds <-> trial tick, from the film's clock samples
+function tickAt(t) {
+  const c = D.clock; if (!c.length) return 0;
+  let lo = 0, hi = c.length - 1;
+  if (t <= c[0][0]) return c[0][1];
+  if (t >= c[hi][0]) return c[hi][1];
+  while (hi - lo > 1) { const m = (lo + hi) >> 1; (c[m][0] <= t ? lo = m : hi = m); }
+  return c[lo][1];
+}
+function timeAt(tick) { const s = D.clock.find(([, k]) => k >= tick); return s ? s[0] : (D.clock.at(-1) || [0])[0]; }
+function seekTick(tick) { $('video').currentTime = timeAt(Math.max(0, tick)); }
+
+function build() {
+  const log = $('log'); log.innerHTML = ''; rows = [];
+  const items = [
+    ...D.steps.map((s, i) => ({ ...s, ord: 1, i })),
+    ...(($('orders').checked) ? D.orders.map((o, i) => ({ kind: o.ok ? 'ORDER' : 'REFUSED', tick: o.tick, ord: 0, i,
+        text: `${o.cmd} ${Object.entries(o.args || {}).filter(([k]) => k !== 'unit_ids').map(([k, v]) => `${k} ${v}`).join(', ')}${o.ok ? '' : ' — ' + (o.error || '')}` })) : []),
+    ...D.months.map((m, i) => ({ kind: 'MONTH', tick: m.tick, ord: 2, i,
+        text: `month ${m.month} ended: ${m.gold} gold, popularity ${m.popularity}, ${m.population} people, tax ${m.tax}, +${m.tax_receipts} tax` })),
+  ];
+  // steps keep their own order; orders and month ends slot in by tick
+  const steps = items.filter(x => x.ord === 1), rest = items.filter(x => x.ord !== 1).sort((a, b) => a.tick - b.tick || a.ord - b.ord);
+  const merged = []; let j = 0;
+  for (const s of steps) { while (j < rest.length && rest[j].tick < s.tick) merged.push(rest[j++]); merged.push(s); }
+  while (j < rest.length) merged.push(rest[j++]);
+  for (const x of merged) {
+    const e = document.createElement('div');
+    e.className = `e ${x.kind === 'REFUSED' ? 'ORDER bad' : x.kind}`;
+    e.innerHTML = `<span class="when">m${(x.tick / TPM).toFixed(2)}</span><span class="tag">${x.kind}</span><span class="body"></span>`;
+    e.querySelector('.body').textContent = x.text;
+    if (x.out) { const d = document.createElement('details'); d.innerHTML = '<summary>output</summary><pre></pre>';
+                 d.querySelector('pre').textContent = x.out; d.onclick = ev => ev.stopPropagation(); e.appendChild(d); }
+    e.onclick = () => seekTick(x.tick);
+    log.appendChild(e); rows.push({ el: e, tick: x.tick });
+  }
+  lastNow = -1;
+}
+function update() {
+  const tick = tickAt($('video').currentTime), month = tick / TPM;
+  $('t-month').textContent = month.toFixed(2);
+  const m = [...D.months].reverse().find(x => x.tick <= tick);
+  $('t-gold').textContent = m ? m.gold : 0; $('t-pop').textContent = m ? m.popularity : '–'; $('t-people').textContent = m ? m.population : 0;
+  gold.$month = pop.$month = month; gold.draw(); pop.draw();
+  let now = -1;
+  rows.forEach((r, i) => { const past = r.tick <= tick; r.el.classList.toggle('past', past); if (past) now = i; });
+  if (now !== lastNow) {
+    rows[lastNow]?.el.classList.remove('now'); rows[now]?.el.classList.add('now'); lastNow = now;
+    if ($('follow').checked && now >= 0) rows[now].el.scrollIntoView({ block: 'center' });
+  }
+}
+async function load(name) {
+  D = await (await fetch(`/replays/${name}/data.json`)).json();
+  const end = D.outcome === 'won' ? `won in month ${D.end_month}` : D.outcome === 'lost' ? `lost in month ${D.end_month}` : 'unfinished at month 24';
+  $('sub').textContent = `${D.title} · ${end} · ${D.steps.length} agent steps, ${D.orders.length} game orders`;
+  $('video').src = `/replays/${name}/film.mp4`;
+  $('vnote').textContent = 'The film is a replay of the trial’s logged commands. Click a step or a chart to jump there.';
+  gold && gold.destroy(); pop && pop.destroy();
+  const pts = k => D.months.map(m => ({ x: m.month, y: m[k] }));
+  gold = mk('c-gold', [['gold', css('--gold'), pts('gold')]]);
+  pop = mk('c-pop', [['popularity', css('--pop'), pts('popularity')], ['people', css('--people'), pts('population'), 'y2']], true, 100);
+  build(); update();
+}
+$('video').ontimeupdate = update;
+$('video').onseeked = update;
+$('orders').onchange = () => { build(); update(); };
+(async () => {
+  const list = await (await fetch('/replays/index.json')).json();
+  for (const r of list) { const o = document.createElement('option'); o.value = r.name; o.textContent = r.title; $('pick').appendChild(o); }
+  const want = new URLSearchParams(location.search).get('r') || list[0]?.name;
+  $('pick').value = want; $('pick').onchange = () => { history.replaceState(null, '', '?r=' + $('pick').value); load($('pick').value); };
+  if (want) load(want);
+})();
+</script>
+</body>
+</html>
