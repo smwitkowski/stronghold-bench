@@ -274,6 +274,61 @@ def start_skirmish(map_name="Inches Apart", ai="rat", speed=1000, timeout=180):
     return pid
 
 
+# Built-in missions (live, builtin-missions goal). Crusader Trail: main menu "Crusader" (menu 55) -> the upper map tile
+# (menu 57, the trail map; TRAIL_SELECT 0 = the Crusader Trail, 1 = the Warchest trail whose first mission is "51. First
+# Step") -> right hand (menu 56, the mission card) -> right hand: the match starts in game mode 3. Historical campaigns:
+# main menu (menu 42) -> "The Call to Arms" (menu 38, mission list) -> row 1 -> right hand -> two briefing book pages
+# (menus 52, 50, 51) -> objectives (menu 28) -> right hand: the match starts in game mode 0. A mission's scenario events
+# live in MapPropertiesState (EVENTS); event 0 of campaign mission 1 is its "Acquire Gold: 450" goal (short at +0x2C).
+GAME_MODE = 0x01FE7D78  # 2 Castle Builder, 3 Crusader Trail / skirmish-style mission, 0 historical campaign
+TRAIL_SELECT = 0x01FE9CAC
+MENU_TRAIL, MENU_TRAIL_CARD, MENU_CAMPAIGNS, MENU_CAMPAIGN_LIST = 57, 56, 42, 38
+MENU_BOOK, MENU_OBJECTIVES = (52, 50, 51), 28
+MENU_NEXT_MISSION = 50  # a won campaign mission goes straight to the next mission's book page (live: mission 2 card)
+WINNERS = 0x0117EF40  # short per player (index = player): 1 for the winners when the game ends a match (0x486600)
+MISSIONS = {
+    # name: the game state start_mission checks once the match has started
+    "trail-1": {"mode": 3, "date": (0, 1100), "ai_slots": [0, 0, 7, 0, 0, 0, 0, 0, 0]},
+    "campaign-1": {"mode": 0, "date": (3, 1094), "goal_gold": 450},
+}
+
+
+def start_mission(name, speed=1000, timeout=180):
+    """From a freshly started game, start built-in mission `name` (trail-1 or campaign-1) through the game's own menus,
+    checking every step against game state; the match pauses on its first tick. Returns pid."""
+    m = MISSIONS[name]
+    wait_for(lambda: mailbox_address(game_pid()) and i32(game_pid(), MENU) == MENU_ENTER_NAME, timeout, "title screen")
+    pid = game_pid()
+    menu = lambda v: (lambda: i32(pid, MENU) == v)
+    _click_until(pid, (509, 357), menu(MENU_MAIN), "main menu")
+    if name == "trail-1":
+        _click_until(pid, (430, 227), menu(MENU_CRUSADER), "Crusader game types")
+        _click_until(pid, (315, 350), menu(MENU_TRAIL), "Crusader Trail map")
+        if i32(pid, TRAIL_SELECT) != 0:
+            raise RealGameError("the trail map is not the Crusader Trail")
+        _click_until(pid, (828, 640), menu(MENU_TRAIL_CARD), "mission card")
+        _click_until(pid, (828, 640), menu(MENU_IN_GAME), "mission to start", tries=3)
+    else:
+        _click_until(pid, (430, 297), menu(MENU_CAMPAIGNS), "historical campaigns")
+        _click_until(pid, (430, 227), menu(MENU_CAMPAIGN_LIST), "The Call to Arms missions")
+        click(500, 283)  # row 1 "Nicaea, Arrival in The Holy Land" (the only row before the campaign is played)
+        _click_until(pid, (828, 645), lambda: i32(pid, MENU) in MENU_BOOK, "mission book")
+        _click_until(pid, (600, 650), menu(MENU_OBJECTIVES), "objectives", tries=20)
+        _click_until(pid, (828, 600), menu(MENU_IN_GAME), "mission to start", tries=3)
+    wait_for(lambda: i32(pid, PAUSED) == 1, timeout, "match to start, paused")
+    got = {"mode": i32(pid, GAME_MODE), "date": (i32(pid, MONTH), i32(pid, YEAR))}
+    if "ai_slots" in m:
+        got["ai_slots"] = [i32(pid, AI_SLOTS + 4 * i) for i in range(9)]
+    if "goal_gold" in m:
+        with open(f"/proc/{pid}/mem", "rb") as mem:
+            mem.seek(EVENTS + 0x2C)
+            got["goal_gold"] = int.from_bytes(mem.read(2), "little")
+    if got != m:
+        raise RealGameError(f"{name}: expected {m}, the game has {got}")
+    write_i32(pid, SPEED, speed)
+    return pid
+
+
 # Load dialog (main menu key icon -> Game Options -> Load). The modal id says which dialog is up; the list
 # shows ResourceManager file names in the order of LOAD_ORDER (row -> file index), and a click on a row
 # sets LOAD_SEL_INDEX (+ the scroll offset LOAD_SEL_OFFSET).
@@ -678,7 +733,8 @@ def advance(ticks, pid=None, timeout=600):
     pid = pid or game_pid()
     start = i32(pid, TICK)
     write_i32(pid, target_address(pid), start + ticks)
-    wait_for(lambda: (i32(pid, TICK) >= start + ticks or i32(pid, GAME_OVER)) and i32(pid, PAUSED) == 1, timeout,
+    wait_for(lambda: (i32(pid, TICK) >= start + ticks or i32(pid, GAME_OVER)) and i32(pid, PAUSED) == 1
+             or i32(pid, MENU) != MENU_IN_GAME, timeout,  # a campaign mission the game ended leaves the match
              f"tick {start + ticks}", every=0.001)  # ~1 ms of ticks
     return i32(pid, TICK)
 
@@ -749,8 +805,12 @@ class Game:
         # Skirmish: every other player with a lord at the start is an enemy (a CPU lord); their starting lords are tracked
         # like ours. Only skirmish scenarios add the enemy fields to month_end, so earlier tasks' records do not change.
         self.skirmish = bool(scenario.get("skirmish"))
+        # Built-in missions (trail-1, campaign-1): the game decides the end; the bridge reports it (match_end).
+        self.mission = scenario.get("mission")
+        self.vs_ai = self.skirmish or bool(self.mission)
         self.enemy_lords = {p: i32(self.pid, LORD_UID + STRIDE * (p - 1)) for p in range(2, 9)
-                            if self.skirmish and i32(self.pid, LORD_ID + STRIDE * (p - 1)) > 0}
+                            if self.vs_ai and i32(self.pid, LORD_ID + STRIDE * (p - 1)) > 0
+                            and lord_alive(self.pid, i32(self.pid, LORD_UID + STRIDE * (p - 1)), player=p)}
         self.enemy_lords_died = set()
         self._pending_walls = []  # (kind, tiles) queued but not yet seen on the map
         self.match_over = False  # skirmish: the game ended the match (its "Greatest Lord" screen); time stops there
@@ -1035,7 +1095,7 @@ class Game:
                 if i32(self.pid, seed_slot_address(self.pid)) != 0:
                     raise RealGameError("the RNG seed was not applied on the first tick")
             # bench-bridge pauses on the first tick decision after the game ends a skirmish: watch there too
-            over = self.skirmish and i32(self.pid, GAME_OVER)
+            over = self.vs_ai and (i32(self.pid, GAME_OVER) or i32(self.pid, MENU) != MENU_IN_GAME)
             if over or (self.check_every and self.tick % self.check_every == 0):
                 self._watch()
             if self.tick == boundary:
@@ -1052,13 +1112,28 @@ class Game:
         """Lord and siege events, read from the unit array: lord_died the first time the run's lord is no longer a live
         unit with hp; siege_arrived when the attackers first exist; siege_defeated when none is left alive."""
         live = live if live is not None else units(self.pid)
-        if not self.lord_died and not lord_alive(self.pid, self.lord_uid, live):
+        if self.lord_uid and not self.lord_died and not lord_alive(self.pid, self.lord_uid, live):  # campaign-1 has no lord
             self.lord_died = True
             self._emit("lord_died")
         for p, uid in self.enemy_lords.items():
             if p not in self.enemy_lords_died and not lord_alive(self.pid, uid, live, player=p):
                 self.enemy_lords_died.add(p)
                 self._emit("enemy_lord_died", player=p)
+        if self.mission and not self.match_over and (i32(self.pid, GAME_OVER) or i32(self.pid, MENU) != MENU_IN_GAME):
+            # The game ended the mission. Trail missions end like a skirmish (gameOver; the game's winner check 0x486600
+            # marks the winners in WINNERS); a won campaign mission leaves the match for the next mission's book page.
+            self.match_over = True
+            if not i32(self.pid, GAME_OVER):  # a campaign mission: the stats screen (menu 29) comes first, then the next page
+                try:
+                    wait_for(lambda: i32(self.pid, MENU) not in (MENU_IN_GAME, 29), 60, "the game to leave the stats screen")
+                except RealGameError:
+                    pass
+            menu = i32(self.pid, MENU)
+            won = (i32(self.pid, WINNERS + 2) & 0xFFFF) == 1 if i32(self.pid, GAME_OVER) else menu == MENU_NEXT_MISSION
+            self.game_over = "match won" if won else "match lost"
+            self._emit("match_end", result="won" if won else "lost", game_over_flag=i32(self.pid, GAME_OVER), menu=menu,
+                       winners=[i32(self.pid, WINNERS + 2 * p) & 0xFFFF for p in range(1, 9)],
+                       game_score=skirmish_score(self.pid))
         if self.skirmish and not self.match_over and i32(self.pid, GAME_OVER):
             # A skirmish ends when a lord dies: the game sets gameOver and shows its end screen, after which it only
             # crawls on (~13 ticks/s, nothing left to play). The run ends here, at a tick on the check grid.
@@ -1095,13 +1170,13 @@ class Game:
                    rations=RATION_NAMES[st["rations"]] if 0 <= st["rations"] <= 4 else st["rations"],
                    tax=st["tax"] - 3, game_tick=st["tick"], army=len(mine), enemy_army=len(enemy),
                    lord_alive=not self.lord_died, **self._enemy_month(live))
-        if not self.game_over and st["population"] == 0 and self._months_done >= 3:
+        if not self.game_over and not self.mission and st["population"] == 0 and self._months_done >= 3:  # no town in campaign-1
             self.game_over = "town abandoned"
             self._emit("game_over", reason=self.game_over)
 
     def _enemy_month(self, live):
         """Skirmish month fields: the enemy's live soldiers and buildings, and whether every enemy starting lord lives."""
-        if not self.skirmish:
+        if not self.vs_ai:
             return {}
         enemy_b = [b for b in buildings(self.pid, Terrain(self.pid)) if b["owner"] in self.enemy_lords]
         return {"enemy_buildings": len(enemy_b), "enemy_lords_alive": len(self.enemy_lords) - len(self.enemy_lords_died),
@@ -1145,7 +1220,8 @@ class Game:
             "units": [{"id": u["id"], "type": UNIT_NAMES[u["type"]], "owner": u["owner"], "x": u["x"], "y": u["y"], "hp": u["hp"]}
                       for u in live if u["type"] in UNIT_NAMES],
             "lord_alive": not self.lord_died,
-            **({"enemy": self._enemy_state(t, live), "game_score": skirmish_score(self.pid)} if self.skirmish else {}),
+            **({"enemy": self._enemy_state(t, live), "game_score": skirmish_score(self.pid)} if self.vs_ai else {}),
+            **({"mission": self.mission} if self.mission else {}),
         }
 
     def _enemy_state(self, t, live):

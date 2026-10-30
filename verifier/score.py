@@ -133,6 +133,22 @@ def skirmish_score(months, events, start, p):
                             sc["lord_kills"], sc["months"])), True
 
 
+def mission_outcome(months, events, start, p):
+    """Built-in mission demo (tasks-dev/trail-1, campaign-1): 1 if the game itself ended the mission as won (the bridge's
+    match_end), else 0. Not calibrated; mission_details() reports the outcome, end month and the game's score inputs."""
+    end = events.get("match_end")
+    return (1.0 if end and end["result"] == "won" else 0.0), True
+
+
+def mission_details(months, events, start):
+    end = events.get("match_end")
+    sc = end["game_score"] if end else months[-1].get("game_score") if months else None
+    return {"outcome": end["result"] if end else "unfinished",
+            "end_month": (end["tick"] // 800 + 1) if end else len(months), "end_tick": end["tick"] if end else start["tick_budget"],
+            "game_score": sk_formula(sc["gold_earned"], sc["building_points"], sc["kill_points"], sc["lord_kills"], sc["months"])
+            if sc else None, "game_score_inputs": sc}
+
+
 def defense(months, events, start, p):
     won = events.get("siege_defeated")
     if not won or events.get("lord_died"):
@@ -141,7 +157,7 @@ def defense(months, events, start, p):
 
 
 METRICS = {f.__name__: f for f in (peak_food, mean_food_13_36, peak_tax_floor, crisis_stable, crisis_months_stable,
-                                    net_tax_floor, siege_defense, skirmish_win, skirmish_score, defense)}
+                                    net_tax_floor, siege_defense, skirmish_win, skirmish_score, mission_outcome, defense)}
 
 
 def check_complete(entries, start, n_months, ticks_per_month):
@@ -191,6 +207,8 @@ def score(expected, log_path, key):
         out["fraction_of_bound"] = round(reward / expected["bound"], 4)
     if "months" in expected:
         out["complete"] = 1
+    if expected["metric"] == "mission_outcome":
+        out.update(mission_details(months, firsts, start))
     return out
 
 

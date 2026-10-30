@@ -325,6 +325,23 @@ def test_skirmish_score_zero_if_your_lord_died():
     assert r["reward"] == 0.0 and r["gate"] == 0 and r["complete"] == 1, r
 
 
+MISSION = {**SKS, "metric": "mission_outcome", "months": 18}
+
+
+def test_mission_won_when_the_game_ends_it_as_won():
+    r = score(MISSION, sks_run([("match_end", 542, {"result": "won", "game_score": sc()})], months=0, end_tick=542,
+                               game_over="match won"), KEY)
+    assert r["reward"] == 1.0 and r["outcome"] == "won" and r["end_month"] == 1 and r["end_tick"] == 542, r
+
+
+def test_mission_lost_or_unfinished_scores_zero():
+    lost = score(MISSION, sks_run([("match_end", 4000, {"result": "lost", "game_score": sc()})], months=5, end_tick=4000,
+                                  game_over="match lost"), KEY)
+    open_ = score(MISSION, sks_run([]), KEY)
+    assert lost["reward"] == 0.0 and lost["outcome"] == "lost" and lost["end_month"] == 6, lost
+    assert open_["reward"] == 0.0 and open_["outcome"] == "unfinished" and open_["end_month"] == 18, open_
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:

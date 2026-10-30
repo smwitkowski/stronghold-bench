@@ -421,6 +421,24 @@ Not a scored benchmark task: a demo of an AI agent playing the game's own preloa
 Guards: the five real tasks stay byte-identical (`scripts/reproduce.sh`); never git reset main; no droplet resize;
 never touch /root/saves/user; leave /root/capture.sh running if it is.
 
+Built-in missions result (2026-10-30, .ultragoal/goals/archive/builtin-missions.md; report docs/builtin-missions.md):
+- Both missions start through the game's own menus (`real_game.start_mission`, `real_smoke.py mission trail-1|campaign-1`):
+  Crusader Trail 1 "Arrival" (vs Sultan Abdul, game mode 3) and The Call to Arms 1 "Nicaea, Arrival in The Holy Land"
+  (game mode 0, objective "Acquire Gold: 450"). Saves bench-trail1-v1 / bench-campaign1-v1 authored at tick 252 of fresh
+  mission matches. Win/loss: trail = the game's winner check (0x486600; gameOver + winner flags at 0x0117EF40 + 2p);
+  campaign = holding 450 gold, after which the game leaves the match for the stats screen and mission 2's book page.
+  The bridge (scenario flag `mission`) logs match_end won/lost from that; `real_smoke.py mission-end` saw won, lost
+  and the campaign win live. Player 1 has no lord in campaign-1.
+- Dev tasks tasks-dev/trail-1 and tasks-dev/campaign-1 (24 months, metric mission_outcome: reward 1 for a win;
+  details.json outcome / end_month / game score). Harbor nop: unfinished on both.
+- terminus-2 + deepseek-v4-flash-0731 (what `-latest` resolves to): both unfinished at month 24. Trail: mercenary
+  army sent at the lord 29 times, 306 kill points, lord survived ($0.18). Campaign: market, stockpiles, quarries, tax +8
+  crashed popularity, gold never near 450 ($0.47). Goal spend 0.65 USD.
+- Films logs/film/{trail-1,campaign-1}-deepseek.mp4 replay the logged commands (`film.py run replay`, REPLAY-SAME 2/2).
+  In campaign mode every-frame drawing and camera moves change the game (popularity from month 5), so that film uses
+  the bridge's draw rate and one fixed view. No bench-bridge change; scripts/reproduce.sh now covers all five real
+  tasks (15 runs).
+
 ## Why these cuts
 
 - G1 holds the risky unknowns (authoring and loading saves, completeness, determinism); its findings

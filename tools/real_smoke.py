@@ -25,6 +25,9 @@
   python3 tools/real_smoke.py drawrate           bench-bridge draws every Nth running frame (N = 1 and 10)
   python3 tools/real_smoke.py shot [--out P]     screenshots of a paused match show the live game
   python3 tools/real_smoke.py run POLICY [--task T] [--out F]  one full run: ticks/s, raw score, month-record fingerprint
+                                                 (POLICY replay: re-issue the commands of the log in $BENCH_REPLAY)
+  python3 tools/real_smoke.py mission trail-1|campaign-1  a built-in mission started through the game's own menus
+  python3 tools/real_smoke.py mission-end        the game ends trail-1 won / lost and campaign-1 won; the bridge reports it
 
 Each prints one decisive line (PASS/FAIL-style) and exits non-zero on failure.
 """
@@ -725,18 +728,27 @@ def cmd_determinism(a):
 SIEGE_LOG = []  # the last play()'s lord and siege events
 
 
+def task_dir(task):
+    """A real task under tasks/, or a dev task under tasks-dev/ (the built-in mission demos)."""
+    return ROOT / "tasks" / task if (ROOT / "tasks" / task).exists() else ROOT / "tasks-dev" / task
+
+
 def play(task, policy, seed=None):
     """One complete run of policy on a real task: (ticks/s over the scored budget, start record, month_end events,
     raw, gate). The clock runs from the loaded, paused save (bridge health) to the signed end record."""
     import json
     sys.path.insert(0, str(ROOT / "verifier"))
     from score import METRICS
-    exp = json.loads((ROOT / "tasks" / task / "tests/expected.json").read_text())
-    script = {"oracle": "solve.py", "naive": "naive.py", "nop": None}[policy]
-    fresh_bridge(exp["scenario"], seed=seed)
+    exp = json.loads((task_dir(task) / "tests/expected.json").read_text())
+    script = {"oracle": "solve.py", "naive": "naive.py", "nop": None, "replay": None}[policy]
+    sdk = fresh_bridge(exp["scenario"], seed=seed)
     t0 = time.time()
+    if policy == "replay":  # every command a logged run had accepted (advances too), in order: BENCH_REPLAY=log.jsonl
+        for e in map(json.loads, open(os.environ["BENCH_REPLAY"])):
+            if e["kind"] == "command" and e["ok"]:
+                sdk._call(e["cmd"], **e["args"])
     if script:
-        r = subprocess.run([sys.executable, str(ROOT / "tasks" / task / "solution" / script)], capture_output=True,
+        r = subprocess.run([sys.executable, str(task_dir(task) / "solution" / script)], capture_output=True,
                            text=True, env={"PYTHONPATH": str(ROOT / "sdk"), "CRUSADER_URL": URL})
         if r.returncode:
             fail(f"{policy} failed: {r.stderr[-500:]}")
@@ -765,12 +777,14 @@ def cmd_run(a):
     t0 = time.time()
     rate, start, months, raw, gate = play(a.task, a.policy, a.seed)
     import json as _j
-    p = _j.loads((ROOT / "tasks" / a.task / "tests/expected.json").read_text()).get("params", {})
+    p = _j.loads((task_dir(a.task) / "tests/expected.json").read_text()).get("params", {})
     window = [m["popularity"] for m in months if p.get("first", 1) <= m["month"] <= p.get("last", len(months))]
     records = [{k: v for k, v in m.items() if k not in ("prev", "mac")} for m in months]
     blob = json.dumps(records, sort_keys=True)
     if a.out:
         Path(a.out).write_text(blob + "\n")
+        if SIEGE_LOG:  # the run's lord / siege / match events, for replay comparisons
+            Path(a.out + ".events").write_text(json.dumps(SIEGE_LOG) + "\n")
     print(f"RUN {a.task} {a.policy} ticks/s {rate:.1f} wall {time.time() - t0:.0f}s raw {raw} gate {gate} "
           f"months {len(months)} minpop {min(window, default=None)} sha {hashlib.sha256(blob.encode()).hexdigest()[:16]}"
           + (f" events {[(e['type'], e['tick']) for e in SIEGE_LOG]} army {[(m['army'], m['enemy_army']) for m in months]}"
@@ -1597,6 +1611,71 @@ def cmd_enemy_lord(a):
     sys.exit(0 if ok else 1)
 
 
+def cmd_mission(a):
+    """A built-in mission started through the game's own menus (real_game.start_mission checks every menu step and, in
+    the match, game mode, start date and the mission's AI slots or goal); the match then runs: 400 ticks go by."""
+    cold_container()
+    pid = g.start_mission(a.name)
+    t0 = g.i32(pid, g.TICK)
+    g.advance(400, pid)
+    lords = [(p, g.i32(pid, g.LORD_ID + g.STRIDE * (p - 1))) for p in range(1, 9)]
+    ok = g.i32(pid, g.TICK) == t0 + 400 and g.i32(pid, g.MENU) == g.MENU_IN_GAME
+    print(f"MISSION {'PASS' if ok else 'FAIL'} {a.name}: mode {g.i32(pid, g.GAME_MODE)} date "
+          f"{g.i32(pid, g.MONTH) + 1}/{g.i32(pid, g.YEAR)} tick {t0} -> {g.i32(pid, g.TICK)} lord ids {lords} "
+          f"expected {g.MISSIONS[a.name]}")
+    sys.exit(0 if ok else 1)
+
+
+def mission_log():
+    finish_run()
+    log = side_log()
+    ev = {e["type"]: e for e in log if e["kind"] == "event" and e["type"] in ("match_end", "lord_died", "enemy_lord_died")}
+    return ev, log[-1]
+
+
+def cmd_mission_end(a):
+    """The game ends trail-1 and the bridge reports it: (1) hired Arabian swordsmen sent at the enemy lord (tasks-dev/trail-1/solution/solve.py)
+    -> enemy_lord_died, then match_end won with the game's winner flag for player 1; (2) our lord sent at the enemy lord
+    every 50 ticks -> lord_died, then match_end lost. (3) campaign-1: gold held at 600 in the treasury -> the game itself
+    declares the "Acquire Gold: 450" mission won and leaves for mission 2's book page -> match_end won."""
+    from crusader import CrusaderError
+    out = []
+    sdk = fresh_bridge("trail-1")
+    r = subprocess.run([sys.executable, str(ROOT / "tasks-dev/trail-1/solution/solve.py")], capture_output=True,
+                       text=True, env={"PYTHONPATH": str(ROOT / "sdk"), "CRUSADER_URL": URL})
+    ev, end = mission_log()
+    me = ev.get("match_end", {})
+    out.append(("won", me.get("result") == "won" and me.get("winners", [0])[0] == 1 and "enemy_lord_died" in ev
+                and end.get("game_over") == "match won", me.get("tick"), me.get("winners")))
+    sdk = fresh_bridge("trail-1")
+    while not (s := sdk.state())["game_over"] and s["ticks_left"] > 0:
+        lord = next((u for u in s["units"] if u["owner"] == 1 and u["type"] == "lord"), None)
+        foe = next((l for l in s["enemy"]["lords"] if l["alive"]), None)
+        if lord and foe:
+            try:
+                sdk.attack([lord["id"]], foe["id"])
+            except CrusaderError:
+                pass
+        sdk.advance(50)
+    ev, end = mission_log()
+    me = ev.get("match_end", {})
+    out.append(("lost", me.get("result") == "lost" and "lord_died" in ev and end.get("game_over") == "match lost",
+                me.get("tick"), me.get("winners")))
+    sdk = fresh_bridge("campaign-1")
+    pid = g.game_pid()
+    while not (s := sdk.state())["game_over"] and s["ticks_left"] > 0:
+        g.write_i32(pid, g.STOCK + 4 * g.GOODS["gold"], 600)  # smoke only: the treasury the goal asks for
+        sdk.advance(100)
+    ev, end = mission_log()
+    me = ev.get("match_end", {})
+    out.append(("campaign won", me.get("result") == "won" and me.get("menu") == g.MENU_NEXT_MISSION
+                and end.get("game_over") == "match won", me.get("tick"), me.get("menu")))
+    ok = all(o[1] for o in out)
+    print(f"MISSION-END {'PASS' if ok else 'FAIL'} " + "; ".join(f"{n}: {'ok' if k else 'FAIL'} at tick {t} ({x})"
+                                                          for n, k, t, x in out))
+    sys.exit(0 if ok else 1)
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -1649,6 +1728,8 @@ if __name__ == "__main__":
     ask = sub.add_parser("author-skirmish")
     ask.add_argument("name")
     ask.add_argument("--ticks", type=int, default=250)
+    sub.add_parser("mission").add_argument("name", choices=sorted(g.MISSIONS))
+    sub.add_parser("mission-end")
     sg = sub.add_parser("siege")
     sg.add_argument("--nop", action="store_true")
     for name in ("recruit", "move", "trade"):
@@ -1663,7 +1744,7 @@ if __name__ == "__main__":
     sh = sub.add_parser("shot")
     sh.add_argument("--out", default="/root/fast-ticks/shot.png")
     rn = sub.add_parser("run")
-    rn.add_argument("policy", choices=["oracle", "naive", "nop"])
+    rn.add_argument("policy", choices=["oracle", "naive", "nop", "replay"])
     rn.add_argument("--task", default="econ-food-rate-real")
     rn.add_argument("--seed", type=int)
     rn.add_argument("--out", help="write the month records (JSON) here")
@@ -1690,4 +1771,5 @@ if __name__ == "__main__":
      "tax": cmd_tax, "bribe": cmd_bribe, "eaten": cmd_eaten, "demolish": cmd_demolish, "author-crisis": cmd_author_crisis,
      "skirmish": cmd_skirmish, "author-skirmish": cmd_author_skirmish, "enemy": cmd_enemy, "defenses": cmd_defenses,
      "milecon": cmd_milecon, "mercs": cmd_mercs, "attack-building": cmd_attack_building, "game-score": cmd_game_score,
-     "market-pump": cmd_market_pump, "enemy-lord": cmd_enemy_lord}.get(a.cmd, lambda a: fail(f"{a.cmd}: not built yet"))(a)
+     "market-pump": cmd_market_pump, "enemy-lord": cmd_enemy_lord,
+     "mission": cmd_mission, "mission-end": cmd_mission_end}.get(a.cmd, lambda a: fail(f"{a.cmd}: not built yet"))(a)

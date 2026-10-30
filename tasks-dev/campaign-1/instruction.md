@@ -1,0 +1,5 @@
+A Stronghold Crusader game is paused and waiting for you. Control it with the `crusader` Python package (`from crusader import Game`) or the `crusader` MCP server; the reference is in /bench/docs. Game time moves only when you advance it.
+
+This is the game's own historical campaign "The Call to Arms", mission 1, "Nicaea, Arrival in The Holy Land" (April 1094). You start with a knight and a band of soldiers, 40 wood and 20 fruit, and no keep. The game's objectives screen says: "Acquire Gold: 450. Take control of the city of Nicaea with help from the Greek allies. The Turks will be unprepared for the attack so the battle should prove simple. The journey to Jerusalem will need financing if the crusade is to succeed so raise gold by whatever means necessary." The game itself decides when the mission is won and ends it. Other lords on the map may be allies.
+
+Play this mission and try to win it. You have at most 24 in-game months (800 ticks each); whatever you leave unplayed is run out with no commands. The result reported is the game's own outcome (won, lost, or unfinished at the end of month 24) and the month it ended.

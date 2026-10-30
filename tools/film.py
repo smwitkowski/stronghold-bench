@@ -2,6 +2,8 @@
 scored runs, the bridge and the task files never use it. Run on the droplet as root, from the repo root:
 
   python3 tools/film.py run POLICY [--task T] --out F.mp4   filmed run of oracle|naive|nop; prints real_smoke's RUN line
+                                                            (replay: the logged commands of $BENCH_REPLAY, e.g. an agent run)
+  python3 tools/film.py compare LOG REC [LOG REC..]          replayed runs equal the logged runs they replay
   python3 tools/film.py camtest                             a host-side write of the view position moves the camera
 
 The run is tools/real_smoke.play (same sidecar, solution script, run-out and scoring) with BENCH_DRAW_EVERY=1, plus
@@ -73,8 +75,8 @@ def action_point(live):
 
 
 class Film:
-    def __init__(self, out):
-        self.out, self.stop = out, threading.Event()
+    def __init__(self, out, camera=True):
+        self.out, self.stop, self.camera = out, threading.Event(), camera
 
     def start(self):
         self.pid = g.game_pid()
@@ -85,7 +87,8 @@ class Film:
              "-crf", "30", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-threads", "1", self.out],
             stdin=subprocess.PIPE)
         self.thread = threading.Thread(target=self._pan, daemon=True)
-        self.thread.start()
+        if self.camera:
+            self.thread.start()
 
     def _pan(self):
         aimed, target = -10**9, None
@@ -104,27 +107,67 @@ class Film:
 
     def finish(self):
         self.stop.set()
-        self.thread.join()
+        if self.camera:
+            self.thread.join()
         self.rec.communicate(b"q")  # ffmpeg finalises the file (faststart rewrite) on q
 
 
 def cmd_run(a):
-    os.environ["BENCH_DRAW_EVERY"] = "1"
+    if a.draw_every:
+        os.environ["BENCH_DRAW_EVERY"] = str(a.draw_every)
+    else:  # the bridge's own rate: the game draws only around its pauses (every check_every ticks), as in scored runs
+        os.environ.pop("BENCH_DRAW_EVERY", None)
     os.environ.setdefault("BENCH_SIDE", f"film-{a.policy}")
     rs.SIDE = os.environ["BENCH_SIDE"]
-    film = Film(a.out)
+    film = Film(a.out, camera=not a.no_camera)
     fresh, finish = rs.fresh_bridge, rs.finish_run
 
     def fresh_bridge(*args, **kw):
         sdk = fresh(*args, **kw)
         film.start()
+        if a.view:  # one fixed view, written while the loaded match is still paused before its first tick
+            film.cam.set_view(*film.cam.view_for(*map(int, a.view.split(","))))
         return sdk
 
     def finish_run(*args, **kw):
         finish(*args, **kw)  # the run-out with no commands is filmed too
         film.finish()
+        if a.slow > 1:  # slow motion after the fact (the run itself is untouched)
+            tmp = a.out + ".tmp.mp4"
+            subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", a.out, "-vf", f"setpts={a.slow}*PTS", "-r", "10",
+                            "-c:v", "libx264", "-preset", "veryfast", "-crf", "30", "-pix_fmt", "yuv420p",
+                            "-movflags", "+faststart", tmp], check=True)
+            os.replace(tmp, a.out)
     rs.fresh_bridge, rs.finish_run = fresh_bridge, finish_run
-    rs.cmd_run(argparse.Namespace(task=a.task, policy=a.policy, seed=None, out=None))
+    rs.cmd_run(argparse.Namespace(task=a.task, policy=a.policy, seed=None, out=a.records))
+
+
+def records_sha(months):
+    """Fingerprint of month records without the log-chain fields (seq counts commands, and a replay skips the commands
+    the bridge refused)."""
+    import hashlib
+    import json
+    blob = json.dumps([{k: v for k, v in m.items() if k not in ("prev", "mac", "seq")} for m in months], sort_keys=True)
+    return hashlib.sha256(blob.encode()).hexdigest()[:16]
+
+
+def cmd_compare(a):
+    """A replayed (filmed) run equals the logged run it replays: same match_end result and tick, same month records."""
+    import json
+    ok = 0
+    for log, records in zip(a.logs[::2], a.logs[1::2]):
+        ev = [json.loads(line) for line in open(log)]
+        orig = [e for e in ev if e["kind"] == "event" and e["type"] == "month_end"]
+        end = next(((e["result"], e["tick"]) for e in ev if e["kind"] == "event" and e["type"] == "match_end"), None)
+        rep = json.load(open(records))
+        rep_end = next(((e["result"], e["tick"]) for e in json.load(open(records + ".events"))
+                        if e["type"] == "match_end"), None) if Path(records + ".events").exists() else None
+        same = records_sha(orig) == records_sha(rep) and end == rep_end
+        ok += same
+        print(f"{log}: harbor {records_sha(orig)} end {end} | replay {records_sha(rep)} end {rep_end} -> {'same' if same else 'DIFFERS'}")
+    n = len(a.logs) // 2
+    print(f"REPLAY-SAME {'PASS' if ok == n else 'FAIL'} {ok}/{n}")
+    sys.exit(0 if ok == n else 1)
 
 
 def changed(p, q):
@@ -166,10 +209,19 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run")
-    r.add_argument("policy", choices=["oracle", "naive", "nop"])
+    r.add_argument("policy", choices=["oracle", "naive", "nop", "replay"])
     r.add_argument("--task", default=rs.SIEGE_TASK)
     r.add_argument("--out", required=True)
+    r.add_argument("--draw-every", type=int, default=1, help="1 = every frame (default); 0 = the bridge's rate. Full "
+                   "drawing changes campaign-1's game (its clock and popularity drift from month 5), so campaign films use 0")
+    r.add_argument("--no-camera", action="store_true", help="no camera tracking: moving the view during campaign-1 "
+                   "changes its game (popularity from month 5), so its film keeps one view")
+    r.add_argument("--view", help="X,Y: with --no-camera, centre this tile once before the first tick")
+    r.add_argument("--slow", type=float, default=1, help="slow the finished video down by this factor")
+    r.add_argument("--records", help="write the month records (JSON) here, and the run's events to RECORDS.events")
+    cp = sub.add_parser("compare")
+    cp.add_argument("logs", nargs="+", help="pairs: HARBOR_LOG.jsonl REPLAY_RECORDS.json")
     c = sub.add_parser("camtest")
     c.add_argument("--out", default="/root/film/camtest.png")
     a = p.parse_args()
-    {"run": cmd_run, "camtest": cmd_camtest}[a.cmd](a)
+    {"run": cmd_run, "camtest": cmd_camtest, "compare": cmd_compare}[a.cmd](a)
