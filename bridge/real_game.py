@@ -787,7 +787,9 @@ class Game:
         self.pid = load_save(self.save, speed=scenario.get("speed", 1000), seed=seed)
         self.budget = scenario["tick_budget"]
         self.realtime = scenario.get("realtime")  # {"speed": game speed}: time runs on its own (rt_begin / rt_step)
-        self.rt_stop = False  # the agent is done: the clock stops and finish() fast-forwards the rest
+        self.rt_stop = False  # the clock stops here and finish() fast-forwards the rest
+        self.rt_runout = False  # the agent is done: commands are refused, the clock keeps real speed while things change
+        self._rt_quiet = []  # run-out months: (army, enemy army, enemy lords' hp) at each month end
         self.events, self.game_over, self.finished = [], None, False
         self.start_tick = i32(self.pid, TICK)
         self.gold = self._stock()["gold"]
@@ -854,7 +856,7 @@ class Game:
         return read_state(self.pid)["stock"]
 
     def _check(self, cond, msg):
-        if self.finished:
+        if self.finished or self.rt_runout:
             raise RealGameError("the run is over")
         if self.game_over:
             raise RealGameError(f"game over: {self.game_over}")
@@ -1089,6 +1091,8 @@ class Game:
         draw every frame, set the game speed."""
         with open(f"/proc/{self.pid}/mem", "r+b") as mem:
             mem.seek(self.TICKS_DUE_STORE)
+            self._tick_cap = mem.read(len(self.TICKS_DUE_ORIGINAL))  # bench-bridge's cap, put back by finish()
+            mem.seek(self.TICKS_DUE_STORE)
             mem.write(self.TICKS_DUE_ORIGINAL)
         write_i32(self.pid, int(re.findall(r"draw every at 0x([0-9A-F]+)", _ucp_log(self.pid))[-1], 16), 1)
         write_i32(self.pid, SPEED, self.realtime["speed"])
@@ -1123,10 +1127,26 @@ class Game:
                     if self.tick < boundary:
                         return
         with lock:
-            if self.tick == boundary and not self.match_over:
+            if self.tick == boundary:  # as in _run: a match that ends on the boundary tick still closes its month
                 self._close_month()
+                if self.rt_runout and not self.match_over:
+                    self._rt_settle()
             flush()
 
+    RUNOUT_MONTHS = 12  # ponytail: at most 12 months (~4 min) at real speed after the agent stops, then fast
+
+    def _rt_settle(self):
+        """Run-out after the agent stopped: keep real speed while anything changes (soldiers alive on either side,
+        enemy lords' hp), so fights already under way end as they would have; stop the clock (finish() plays the
+        rest fast) after two unchanged months or RUNOUT_MONTHS."""
+        live = self._watch()
+        mine, enemy = self._armies(live)
+        hp = tuple(sorted((l["owner"], l.get("hp", 0)) for l in self._lords(self.enemy_lords, live)))
+        self._rt_quiet.append((len(mine), len(enemy), hp))
+        q = self._rt_quiet
+        if len(q) >= self.RUNOUT_MONTHS or (len(q) >= 3 and q[-1] == q[-2] == q[-3]):
+            self.rt_stop = True
+            self._emit("runout_fast", months_real=len(q))
     def _rt_resolve(self):
         """Real time: report refused builds and demolitions only for orders already pending at the previous check, so
         the game has had a few frames to act on them; promised gold and peasants are free again."""
@@ -1152,9 +1172,13 @@ class Game:
     def finish(self):
         """End of the run (the task's collect hook): play out the rest of the budget with no commands (unless the game
         already ended the match), then refuse every command. Returns the end record. In real time the clock has been
-        stopped first; the rest is played fast (no agent is left to think), as in paused runs."""
+        stopped first, once the run-out at real speed settled (_rt_settle); the rest is played fast."""
         if self.realtime and not self.finished:
             self.check_every = TICKS_PER_MONTH  # no agent left to react: watch once a month (the game still stops at its end)
+            if getattr(self, "_tick_cap", None):  # one tick per frame again, so the fast rest plays as in paused runs
+                with open(f"/proc/{self.pid}/mem", "r+b") as mem:
+                    mem.seek(self.TICKS_DUE_STORE)
+                    mem.write(self._tick_cap)
             write_i32(self.pid, SPEED, 1000)
             write_i32(self.pid, int(re.findall(r"draw every at 0x([0-9A-F]+)", _ucp_log(self.pid))[-1], 16), 1000)
         if not self.finished:

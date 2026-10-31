@@ -90,13 +90,15 @@ def command(mutates=True):
                 start_clock()
                 if fn.__name__ == "advance":  # waits for the clock, so it must not hold the lock the clock needs
                     try:
-                        out = fn(**kw)
+                        out, err = fn(**kw), None
                     except GameError as e:
-                        with lock:
-                            log.write("command", tick=game.tick, cmd="advance", args=kw, ok=False, error=str(e))
-                        raise ToolError(str(e)) from None
+                        out, err = None, str(e)
                     with lock:
-                        log.write("command", tick=game.tick, cmd="advance", args=kw, ok=True)
+                        if game.finished:  # the run ended while this call waited: the log is sealed
+                            raise ToolError("the run is over")
+                        log.write("command", tick=game.tick, cmd="advance", args=kw, ok=err is None, error=err)
+                    if err:
+                        raise ToolError(err)
                     return out
             with lock:
                 if getattr(game, "finished", False):  # after the end entry the log is closed
@@ -235,9 +237,9 @@ async def finish(request: Request):
         return JSONResponse({"error": "forbidden"}, status_code=403)
     if not hasattr(game, "finish"):
         return JSONResponse({"error": "this backend has no finish"}, status_code=404)
-    if REALTIME:  # the agent is done: stop the clock where it is; finish() plays the rest fast, with no commands
-        start_clock()
-        game.rt_stop = True
+    if REALTIME:  # the agent is done: no more commands; the clock runs on until the run-out settles, then finish()
+        start_clock()  # plays the rest fast
+        game.rt_runout = True
         await asyncio.to_thread(clock["thread"].join)
     with lock:
         if game.finished:
