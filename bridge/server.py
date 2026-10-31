@@ -12,6 +12,7 @@ import json
 import os
 import random
 import threading
+import time
 import uuid
 from pathlib import Path
 
@@ -56,6 +57,8 @@ log.write("start", scenario=SCENARIO, scenario_sha256=hashlib.sha256(raw).hexdig
           run_id=uuid.uuid4().hex, bridge_sha256=BRIDGE_SHA,
           tick_budget=game.budget, gold=game.gold, **(game.pins() if hasattr(game, "pins") else {}))
 lock = threading.Lock()
+calls = open(DATA_DIR / "calls.jsonl", "a")  # unsigned: every API call, reads too, for studying agents (never scored)
+calls_lock = threading.Lock()
 REALTIME = bool(scenario.get("realtime"))
 mcp = MCPServer("crusader", instructions="Stronghold Crusader. " + (
     "The game runs on its own at a fixed speed from your first call; advance(ticks) only waits." if REALTIME else
@@ -90,6 +93,21 @@ def command(mutates=True):
     def deco(fn):
         @functools.wraps(fn)
         def wrapped(**kw):
+            t0, out, err = time.time(), None, None
+            try:
+                out = run(**kw)
+                return out
+            except Exception as e:
+                err = str(e)
+                raise
+            finally:
+                with calls_lock:
+                    calls.write(json.dumps({"t": round(t0, 3), "ms": round(1000 * (time.time() - t0)), "cmd": fn.__name__,
+                                            "args": kw, "tick": game.tick, "ok": err is None, "error": err and err[:300],
+                                            "bytes": len(json.dumps(out, default=str))}, default=str) + "\n")
+                    calls.flush()
+
+        def run(**kw):
             if ALLOWED is not None and mutates and fn.__name__ not in (*ALLOWED, "advance"):  # what the task docs offer
                 raise ToolError(f"{fn.__name__} is not available in this task; available: {', '.join(ALLOWED)}")
             if REALTIME:

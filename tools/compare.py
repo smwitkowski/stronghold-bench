@@ -6,15 +6,27 @@ interval, invalid trials (no reward), wall time and cost. Never averages across 
 Run on the droplet with the OpenRouter key (scripts/with-or-key.sh):
   python3 tools/compare.py run --models openrouter/deepseek/deepseek-v4-flash-0731 openrouter/... --k 20 --out /root/compare
   python3 tools/compare.py report /root/compare
+Codex on the ChatGPT plan (login from $CODEX_AUTH_JSON_PATH), one setup per model and thinking level:
+  python3 tools/compare.py run --agent codex --models gpt-6.1-sol gpt-6-luna --efforts low medium high --k 3 --out /root/sweep/r1
+  python3 tools/compare.py labels /root/sweep/r1      failure labels per trial (timeouts, refusals, gaps, docs read, ...)
+Every run writes DIR/manifest.json (versions, digests, checksums) and samples droplet load into DIR/load.jsonl.
 """
 import argparse
+import collections
 import glob
 import json
 import math
 import os
 import statistics
 import subprocess
+import sys
+import threading
+import time
+from datetime import datetime
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from climb import CODEX  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 HARBOR = os.path.expanduser("~/.local/bin/harbor")
@@ -36,18 +48,60 @@ def t_ci(xs):
     return t * statistics.stdev(xs) / math.sqrt(len(xs))
 
 
+def sh(cmd):
+    return subprocess.run(cmd, shell=True, capture_output=True, text=True).stdout.strip()
+
+
+def manifest(a):
+    tasks = {t: sh(f"cd {ROOT} && find tasks/{t} -type f | sort | xargs sha256sum | sha256sum | cut -c1-16") for t in a.tasks}
+    return {"started": datetime.now().isoformat(), "argv": sys.argv, "git": sh(f"cd {ROOT} && git rev-parse HEAD 2>/dev/null"),
+            "git_dirty": sh(f"cd {ROOT} && git status --porcelain 2>/dev/null"), "harbor": sh(f"{HARBOR} --version"),
+            "codex_auth_present": bool(os.environ.get("CODEX_AUTH_JSON_PATH")), "task_checksums": tasks,
+            "bridge_sha256": sh(f"cd {ROOT} && cat $(ls bridge/*.py | sort) | sha256sum | cut -d' ' -f1"),
+            "images": sh("docker images --digests --format '{{.Repository}}:{{.Tag}} {{.ID}} {{.CreatedAt}}' | grep -i -e bench -e crusader")}
+
+
+def sample_load(path, stop):
+    """CPU steal and load every 10 s, so trials on a busy droplet can be flagged afterwards."""
+    prev = None
+    with open(path, "a") as f:
+        while not stop.wait(10):
+            cpu = [int(x) for x in open("/proc/stat").readline().split()[1:]]
+            if prev:
+                d = [c - p for c, p in zip(cpu, prev)]
+                tot = sum(d) or 1
+                f.write(json.dumps({"t": round(time.time()), "steal": round(100 * d[7] / tot, 1), "idle": round(100 * d[3] / tot, 1),
+                                    "load1": float(open("/proc/loadavg").read().split()[0])}) + "\n")
+                f.flush()
+            prev = cpu
+
+
+def setups(a):
+    if a.agent == "codex":
+        return [(f"{m}@{e}", ["-a", "codex", "-m", f"openai/{m}", *[x.replace("reasoning_effort=medium", f"reasoning_effort={e}") for x in CODEX[4:]]]) for m in a.models for e in a.efforts]
+    return [(m.replace("/", "_"), ["-a", "terminus-2", "-m", m]) for m in a.models]
+
+
 def run(a):
-    for model in a.models:
-        for task in a.tasks:
-            job = Path(a.out) / model.replace("/", "_") / task
-            if job.exists():
-                print("skip (exists)", job, flush=True)
-                continue
-            job.parent.mkdir(parents=True, exist_ok=True)
-            cmd = [HARBOR, "run", "-p", str(ROOT / "tasks" / task), "-a", "terminus-2", "-m", model,
-                   "-k", str(a.k), "-n", str(a.concurrent), "-o", str(job)]
-            print(" ".join(cmd), flush=True)
-            subprocess.run(cmd)
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / f"manifest-{int(time.time())}.json").write_text(json.dumps(manifest(a), indent=1))
+    stop = threading.Event()
+    threading.Thread(target=sample_load, args=(out / "load.jsonl", stop), daemon=True).start()
+    try:
+        for task in a.tasks:  # task-major, so a round cut short still has every setup on the first task
+            for i, (name, agent) in enumerate(setups(a)):
+                job = out / name / task
+                if job.exists():
+                    print("skip (exists)", job, flush=True)
+                    continue
+                job.parent.mkdir(parents=True, exist_ok=True)
+                cmd = [HARBOR, "run", "-p", str(ROOT / "tasks" / task), *agent, "-k", str(a.k), "-n", str(a.concurrent), "-o", str(job),
+                       *(["--force-build"] if i == 0 else [])]  # the first job per task rebuilds: no stale cached image (old bridge or key)
+                print(datetime.now().strftime("%H:%M"), " ".join(cmd), flush=True)
+                subprocess.run(cmd)
+    finally:
+        stop.set()
 
 
 def report(a):
@@ -77,18 +131,86 @@ def report(a):
             print("\n".join(rows))
 
 
+def ts(iso):
+    return datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp() if iso else None
+
+
+def jsonl(path):
+    if not path.exists():
+        return []
+    out = []
+    for line in open(path):
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            pass
+    return out
+
+
+def label(t, load):
+    """One trial's failure labels, from Harbor's result, the bridge's call log and signed log, and the Codex trace."""
+    res = json.loads((t / "result.json").read_text())
+    exc = res.get("exception_info") or {}
+    ag = res.get("agent_execution") or {}
+    t0, t1 = ts(ag.get("started_at")), ts(ag.get("finished_at"))
+    det = t / "verifier/details.json"
+    calls = jsonl(t / "artifacts/var/lib/bench/calls.jsonl")
+    log = jsonl(t / "artifacts/var/lib/bench/log.jsonl")
+    trace = [d.get("item") or {} for d in jsonl(t / "agent/codex.txt") if d.get("type") == "item.completed"]
+    shell = [i for i in trace if i.get("type") == "command_execution"]
+    refused = collections.Counter(f"{c['cmd']}: {(c['error'] or '')[:60]}" for c in calls if not c["ok"])
+    gaps = [b["t"] - a["t"] - a["ms"] / 1000 for a, b in zip(calls, calls[1:])]
+    steal = [x["steal"] for x in load if t0 and t1 and t0 <= x["t"] <= t1]
+    ar = res.get("agent_result") or {}
+    return {"trial": t.name, "reward": ((res.get("verifier_result") or {}).get("rewards") or {}).get("reward"),
+            "raw": json.loads(det.read_text()).get("raw") if det.exists() else None,
+            "error": exc.get("exception_type"), "timeout": exc.get("exception_type") == "AgentTimeoutError",
+            "agent_s": round(t1 - t0) if t0 and t1 else None, "tokens_in": ar.get("n_input_tokens"), "tokens_out": ar.get("n_output_tokens"),
+            "cost": ar.get("cost_usd"), "calls": len(calls), "commands": collections.Counter(c["cmd"] for c in calls).most_common(),
+            "refused": refused.most_common(), "build_refused": sum(1 for e in log if e.get("type") == "build_refused"),
+            "max_gap_s": round(max(gaps, default=0)), "gaps_over_120s": sum(1 for g in gaps if g > 120),
+            "read_docs": any("/bench/docs" in str(i.get("command", "")) for i in shell),
+            "shell_cmds": len(shell), "shell_errors": sum(1 for i in shell if str(i.get("exit_code")) not in ("0", "None")),
+            "mcp_calls": sum(1 for i in trace if i.get("type") == "mcp_tool_call"),
+            "steal_mean": round(statistics.mean(steal), 1) if steal else None, "steal_max": max(steal, default=None)}
+
+
+def labels(a):
+    out = Path(a.out)
+    load = jsonl(out / "load.jsonl")
+    rows = []
+    for rj in sorted(glob.glob(f"{out}/*/*/*/*/result.json")):
+        t = Path(rj).parent
+        setup, task = t.parts[-4], t.parts[-3]
+        rows.append({"setup": setup, "task": task, **label(t, load)})
+    (out / "labels.json").write_text(json.dumps(rows, indent=1))
+    print("setup task trial: reward raw | error | agent_s | calls refused build_refused | max_gap gaps>120 | docs shell_err | steal")
+    for r in rows:
+        print(f"{r['setup']} {r['task']} {r['trial']}: {r['reward']} {r['raw']} | {r['error'] or '-'} | {r['agent_s']} | {r['calls']} "
+              f"{sum(n for _, n in r['refused'])} {r['build_refused']} | {r['max_gap_s']} {r['gaps_over_120s']} | "
+              f"{'docs' if r['read_docs'] else 'NO-DOCS'} {r['shell_errors']}/{r['shell_cmds']} | {r['steal_mean']}/{r['steal_max']}")
+    top = collections.Counter()
+    for r in rows:
+        top.update(dict(r["refused"]))
+    if top:
+        print("most refused across the round:", "; ".join(f"{k} x{v}" for k, v in top.most_common(10)))
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run")
     r.add_argument("--models", nargs="+", required=True)
+    r.add_argument("--agent", choices=["terminus-2", "codex"], default="terminus-2")
+    r.add_argument("--efforts", nargs="+", default=["medium"], help="codex thinking levels")
     r.add_argument("--tasks", nargs="+", default=TASKS)
     r.add_argument("--k", type=int, default=20)
     r.add_argument("--concurrent", type=int, default=2)
     r.add_argument("--out", required=True)
-    rp = sub.add_parser("report")
-    rp.add_argument("out")
+    for name in ("report", "labels"):
+        sub.add_parser(name).add_argument("out")
     a = ap.parse_args()
-    (run if a.cmd == "run" else report)(a)
+    {"run": run, "report": report, "labels": labels}[a.cmd](a)
     if a.cmd == "run":
         report(a)
+        labels(a)

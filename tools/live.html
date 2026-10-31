@@ -65,6 +65,7 @@ label { color: var(--muted); font-size: 12px; font-weight: normal; text-transfor
   <select id="pick" aria-label="Trial"></select>
   <button id="golive" title="Jump to now">Live</button>
   <div class="tiles">
+    <div class="tile"><b id="t-state">–</b><span>game clock</span></div>
     <div class="tile"><b id="t-month">–</b><span>game month</span></div>
     <div class="tile"><b id="t-gold">–</b><span>gold</span></div>
     <div class="tile"><b id="t-pop">–</b><span>popularity</span></div>
@@ -140,7 +141,7 @@ function handle(e) {
   else if (e.k === 'live') {
     if (t0 === null) return;
     const tick = Math.max(0, e.tick - t0);
-    samples.push({ ts: e.ts, tick, gold: e.gold, popularity: e.popularity, population: e.population });
+    samples.push({ ts: e.ts, tick, gold: e.gold, popularity: e.popularity, population: e.population, paused: e.paused });
     const x = +(tick / TPM).toFixed(3);
     point(gold, 0, x, e.gold); point(pop, 0, x, e.popularity); point(pop, 1, x, e.population);
   } else if (e.k === 'bench' && e.kind === 'start') t0 = e.start_game_tick;
@@ -156,7 +157,10 @@ function handle(e) {
 function update() {
   if (!gold) return;
   const at = shownAt();
-  let s = null; for (const x of samples) { if (x.ts <= at) s = x; else break; }
+  let s = null, ran = null; for (const x of samples) { if (x.ts > at) break; s = x; if (!x.paused) ran = x.ts; }
+  const since = Math.round(at - (ran ?? samples[0]?.ts ?? at));  // paused this long (the feed samples every 2 s)
+  $('t-state').textContent = !s ? '–' : s.paused ? `paused ${since < 90 ? since + 's' : Math.round(since / 60) + 'm'}` : 'running';
+  $('t-state').style.color = s && !s.paused ? 'var(--ok, #6cc28f)' : '';
   $('t-month').textContent = s ? (s.tick / TPM).toFixed(2) : '–';
   $('t-gold').textContent = s ? s.gold : '–'; $('t-pop').textContent = s ? s.popularity : '–'; $('t-people').textContent = s ? s.population : '–';
   gold.$month = pop.$month = s ? s.tick / TPM : null; gold.update('none'); pop.update('none');
