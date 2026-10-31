@@ -8,6 +8,7 @@ import time
 from crusader import Game, CrusaderError
 
 UNIT, LAUNCH, REINFORCE, RETREAT = "assassin", 50, 8, 0.3  # fall back when under 30% of the launch size are left
+ARCHER_EVERY = 4  # every 4th recruit an Arabian archer (75 gold), to shoot the fire throwers that stopped the assassins
 g = Game.connect()
 s = g.state()
 kx, ky = next((b["x"], b["y"]) for b in s["buildings"] if b["type"] == "keep")
@@ -31,13 +32,18 @@ build("hovel", (kx - 8, ky + 8), 10)
 launched, last_hp, sent, full_hp = 0, None, set(), None
 while (s := g.state())["ticks_left"] > 0 and not s["game_over"]:
     if s["idle_peasants"] and s["gold"] >= 60 and any(b["type"] == "mercenary_post" for b in s["buildings"]):
+        hired = sum(1 for u in s["units"] if u["owner"] == 1 and u["type"] != "lord")
+        unit, cost = ("arabian_archer", 75) if hired % ARCHER_EVERY == ARCHER_EVERY - 1 else (UNIT, 60)
         try:
-            g.recruit(UNIT, min(s["idle_peasants"], s["gold"] // 60))
+            g.recruit(unit, 1 if unit == "arabian_archer" else min(s["idle_peasants"], s["gold"] // cost, ARCHER_EVERY - 1 - hired % ARCHER_EVERY))
         except CrusaderError:
             pass
     army = [u["id"] for u in s["units"] if u["owner"] == 1 and u["type"] != "lord"]
     lord = next((l for l in s["enemy"]["lords"] if l["alive"]), None)
     stuck = s["gold"] < 60 and not s["idle_peasants"]  # the army can grow no more
+    if launched and not army and s["gold"] < 60:  # nothing left to fight with: stop (the run-out plays the rest)
+        say("no army and no gold left; stopping")
+        break
     try:
         if not launched and lord and (len(army) >= LAUNCH or (stuck and len(army) >= 10)):
             launched = len(army)
@@ -66,5 +72,9 @@ while (s := g.state())["ticks_left"] > 0 and not s["game_over"]:
     if lord and lord.get("hp") != last_hp:
         last_hp = lord.get("hp")
         say(f"Sultan hp {last_hp}, army {len(army)}")
-    g.advance(min(100, s["ticks_left"]))
-say("done:", s["game_over"])
+    try:
+        g.advance(min(100, s["ticks_left"]))
+    except CrusaderError as e:  # the game ended the mission while we waited
+        say("advance:", e)
+        break
+say("done:", g.state()["game_over"])
