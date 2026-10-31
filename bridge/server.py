@@ -12,6 +12,7 @@ import json
 import os
 import random
 import threading
+import uuid
 from pathlib import Path
 
 from mcp.server.mcpserver import MCPServer
@@ -43,13 +44,16 @@ class Log:
 
 raw = (SCENARIO_DIR / f"{SCENARIO}.json").read_bytes()
 scenario = json.loads(raw)
+ALLOWED = scenario.get("commands")  # the game-changing commands this task offers (None: all); reads and advance always work
 seed = int(os.environ.get("SEED") or scenario.get("seed") or random.SystemRandom().randrange(2**31))
 if scenario.get("backend") == "real":  # the actual game, under Wine in this container
     from real_game import Game
 game = Game(scenario, seed)
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 log = Log(DATA_DIR / "log.jsonl")
+BRIDGE_SHA = hashlib.sha256(b"".join(f.read_bytes() for f in sorted(Path(__file__).parent.glob("*.py")))).hexdigest()
 log.write("start", scenario=SCENARIO, scenario_sha256=hashlib.sha256(raw).hexdigest(), seed=seed,
+          run_id=uuid.uuid4().hex, bridge_sha256=BRIDGE_SHA,
           tick_budget=game.budget, gold=game.gold, **(game.pins() if hasattr(game, "pins") else {}))
 lock = threading.Lock()
 REALTIME = bool(scenario.get("realtime"))
@@ -86,6 +90,8 @@ def command(mutates=True):
     def deco(fn):
         @functools.wraps(fn)
         def wrapped(**kw):
+            if ALLOWED is not None and mutates and fn.__name__ not in (*ALLOWED, "advance"):  # what the task docs offer
+                raise ToolError(f"{fn.__name__} is not available in this task; available: {', '.join(ALLOWED)}")
             if REALTIME:
                 start_clock()
                 if fn.__name__ == "advance":  # waits for the clock, so it must not hold the lock the clock needs

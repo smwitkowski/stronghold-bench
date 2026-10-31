@@ -63,15 +63,19 @@ def crisis_stable(months, events, start, p):
 
 def crisis_months_stable(months, events, start, p):
     """Real crisis recovery: months of the horizon left once the town was stable `hold` months in a row.
-    A month is stable when popularity >= 50 and the stores are not empty and hold at least the food actually
-    eaten that month (bench-bridge eat counter). Never stable scores 0."""
+    A month is stable when popularity >= 50, the town is fed (rations not "none") and the stores are not empty and
+    hold at least the food actually eaten that month (bench-bridge eat counter). The recovery must last: a later
+    month with popularity under 50 or empty stores fails the gate (a town that starves after its streak has not
+    recovered). Never stable scores 0."""
     p = {"hold": 3, "popularity": 50, **p}
     streak = 0
-    for m in months:
-        ok = m["popularity"] >= p["popularity"] and m["food_stock"] >= max(m["food_eaten"], 1)
+    for i, m in enumerate(months):
+        ok = (m["popularity"] >= p["popularity"] and m.get("rations") != "none"
+              and m["food_stock"] >= max(m["food_eaten"], 1))
         streak = streak + 1 if ok else 0
         if streak == p["hold"]:
-            return float(p["months"] - m["month"]), not events.get("game_over")
+            lasts = all(n["popularity"] >= p["popularity"] and n["food_stock"] > 0 for n in months[i + 1:])
+            return float(p["months"] - m["month"]), lasts and not events.get("game_over")
     return 0.0, not events.get("game_over")
 
 
@@ -136,15 +140,16 @@ def skirmish_score(months, events, start, p):
 def mission_outcome(months, events, start, p):
     """Built-in mission demo (tasks-dev/trail-1, campaign-1): 1 if the game itself ended the mission as won (the bridge's
     match_end), else 0. Not calibrated; mission_details() reports the outcome, end month and the game's score inputs."""
-    end = events.get("match_end")
-    return (1.0 if end and end["result"] == "won" else 0.0), True
+    end = events.get("match_end")  # in a team mission (trail-3) the game plays on after your lord dies: that scores 0 here
+    return (1.0 if end and end["result"] == "won" and not events.get("lord_died") else 0.0), True
 
 
 def mission_months_left(months, events, start, p):
     """Built-in mission, faster wins score higher: game months left of the tick budget when the game itself ended the
-    mission as won ((budget - win tick) / 800, so a win at tick 5844 of 19200 scores 16.695); 0 if lost or unfinished."""
+    mission as won ((budget - win tick) / 800, so a win at tick 5844 of 19200 scores 16.695); 0 if lost or unfinished,
+    or if your lord died (in a team mission the game plays on and your ally may still win)."""
     end = events.get("match_end")
-    if not end or end["result"] != "won":
+    if not end or end["result"] != "won" or events.get("lord_died"):
         return 0.0, False
     return (start["tick_budget"] - end["tick"]) / p.get("ticks_per_month", 800), True
 
@@ -194,6 +199,8 @@ def score(expected, log_path, key):
     start = entries[0]
     if start["kind"] != "start" or start["scenario_sha256"] != expected["scenario_sha256"]:
         raise ValueError("wrong scenario loaded")
+    if "seed" in expected and start.get("seed") != expected["seed"]:  # SEED can override the scenario's seed
+        raise ValueError(f"start record seed is {start.get('seed')!r}, expected {expected['seed']!r}")
     for k, v in expected.get("pins", {}).items():
         if start.get(k) != v:
             raise ValueError(f"start record {k} is {start.get(k)!r}, expected {v!r}")
@@ -212,13 +219,19 @@ def score(expected, log_path, key):
         reward = max(0.0, (raw - base) / (best - base)) if gate else 0.0
     out = {"reward": round(reward, 4), "raw": round(raw, 4), "gate": int(gate), "months": len(months),
            "rejected_commands": sum(1 for e in entries if e["kind"] == "command" and not e["ok"]),
-           "delta_vs_nop": round(reward - expected["baseline"], 4)}  # the idle (nop) fixture's raw value
+           "delta_vs_nop": round(reward - expected["baseline"], 4),  # the idle (nop) fixture's raw value
+           "seed": start.get("seed"), "run_id": start.get("run_id"), "bridge_sha256": start.get("bridge_sha256")}
     if "bound" in expected:  # a theoretical upper bound, not an attainable optimum
         out["fraction_of_bound"] = round(reward / expected["bound"], 4)
     if "months" in expected:
         out["complete"] = 1
     if expected["metric"] in ("mission_outcome", "mission_months_left"):
         out.update(mission_details(months, firsts, start))
+    if expected["metric"] == "skirmish_score":  # report the win apart: points alone can reward razing over winning
+        end = firsts.get("match_end")
+        out["won"] = int(bool(end) and end.get("winner") == 1)
+        sc = end["game_score"] if end else months[-1].get("game_score") if months else None
+        out["building_points"] = sc and sc["building_points"]
     return out
 
 

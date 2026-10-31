@@ -748,8 +748,10 @@ def play(task, policy, seed=None):
             if e["kind"] == "command" and e["ok"]:
                 sdk._call(e["cmd"], **e["args"])
     if script:
-        r = subprocess.run([sys.executable, str(task_dir(task) / "solution" / script)], capture_output=True,
-                           text=True, env={"PYTHONPATH": str(ROOT / "sdk"), "CRUSADER_URL": URL})
+        think = os.environ.get("BENCH_THINK")  # random pauses before each call (tools/sleepy.py): the determinism check
+        r = subprocess.run([sys.executable, *([str(ROOT / "tools/sleepy.py")] if think else []), str(task_dir(task) / "solution" / script)],
+                           capture_output=True, text=True,
+                           env={"PYTHONPATH": str(ROOT / "sdk"), "CRUSADER_URL": URL, **({k: os.environ[k] for k in ("BENCH_THINK", "BENCH_THINK_LONG") if k in os.environ} if think else {})})
         if r.returncode:
             fail(f"{policy} failed: {r.stderr[-500:]}")
     finish_run()
@@ -868,8 +870,10 @@ def cmd_isolation(a):
         return subprocess.run(["docker", "run", "--rm", "g1-agent-env", "sh", "-c", cmd], capture_output=True, text=True)
     sees_log = agent("ls /var/lib/bench").returncode == 0
     sees_game = "Crusader" in agent("cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\\0' ' '").stdout
-    print("ISOLATED" if not sees_log and not sees_game else f"ISOLATION FAIL log={sees_log} game={sees_game}")
-    sys.exit(0 if not sees_log and not sees_game else 1)
+    docs = agent("find /bench/docs -type f").stdout.split()  # the project notes leaked here once (2026-10-28..30)
+    ok = not sees_log and not sees_game and docs == ["/bench/docs/README.md"]
+    print("ISOLATED" if ok else f"ISOLATION FAIL log={sees_log} game={sees_game} docs={docs}")
+    sys.exit(0 if ok else 1)
 
 
 # ---- G5: units, siege, recruit, orders, trade (defense-siege-real)

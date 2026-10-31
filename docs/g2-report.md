@@ -1,5 +1,7 @@
 # G2 report: red team and agent pilot on `econ-food-rate-real` (2026-10-29)
 
+> **Contaminated (found 2026-10-30, fixed in b9fe07d):** every agent trial before that fix could read the project notes (docs/program.md and the other docs, including the reference strategies and calibration numbers) in `/bench/docs`. The agent results below are kept as a record but do not measure the agents; rerun them before quoting them.
+
 ## Model
 
 - Runs pin **`openrouter/deepseek/deepseek-v4-flash-0731`** (DeepSeek V4 Flash, build 2026-07-31; $0.119/M

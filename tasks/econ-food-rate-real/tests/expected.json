@@ -1,6 +1,6 @@
 {
  "scenario": "econ-food-rate-real",
- "scenario_sha256": "744a8798df5cffd286241f4ebd9ead57cdf676a20cc58ece6b4c3617a6d1f0d5",
+ "scenario_sha256": "fee9b45885030eea4414b5fa3f7bcb0db70fe571eacb525e225568c526cc61e2",
  "metric": "mean_food_13_36",
  "params": {
   "first": 13,
@@ -16,5 +16,6 @@
  },
  "baseline": 4.875,
  "oracle": 13.25,
- "reward": "raw"
+ "reward": "raw",
+ "seed": 1
 }

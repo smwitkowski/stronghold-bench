@@ -1,6 +1,6 @@
 {
  "scenario": "econ-tax-floor-real",
- "scenario_sha256": "378c4af7c59ae9255f8af74b57344bdb2b1053e7568c1eb10d76f876cf966724",
+ "scenario_sha256": "91820061f820bf28593c168b2252fad9de9d65bcfee16171f43cba73d0edd767",
  "metric": "net_tax_floor",
  "params": {
   "first": 13,
@@ -17,5 +17,6 @@
  },
  "baseline": 0.0,
  "oracle": 48.0,
- "reward": "raw"
+ "reward": "raw",
+ "seed": 1
 }

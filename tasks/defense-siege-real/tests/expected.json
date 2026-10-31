@@ -14,5 +14,6 @@
  "baseline": 0.0,
  "oracle": 5.75,
  "bound": 9.5,
- "reward": "raw"
+ "reward": "raw",
+ "seed": 1
 }

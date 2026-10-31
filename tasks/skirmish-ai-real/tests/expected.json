@@ -13,5 +13,6 @@
  },
  "baseline": 63.0,
  "oracle": 1529.0,
- "reward": "raw"
+ "reward": "raw",
+ "seed": 1
 }

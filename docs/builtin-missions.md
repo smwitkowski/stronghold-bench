@@ -1,5 +1,7 @@
 # Built-in missions demo (2026-10-30)
 
+> **Contaminated (found 2026-10-30, fixed in b9fe07d):** every agent trial before that fix could read the project notes (docs/program.md and the other docs, including the reference strategies and calibration numbers) in `/bench/docs`. The agent results below are kept as a record but do not measure the agents; rerun them before quoting them.
+
 A demo, not a scored benchmark task: an AI agent (Harbor terminus-2 with OpenRouter DeepSeek V4 Flash) plays two of the
 game's own preloaded missions on the real Stronghold Crusader 1.41, and each run is filmed. Goal `builtin-missions` in
 docs/program.md.

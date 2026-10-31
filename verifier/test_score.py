@@ -79,17 +79,23 @@ def test_pinned_hashes_checked():
         rejects(run(start={k: "tampered"}), k)
 
 
+def test_seed_checked():
+    seeded = {**EXPECTED, "seed": 1}
+    score(seeded, run(start={"seed": 1}), KEY)
+    rejects(run(start={"seed": 999}), "seed", seeded)
+
+
 CRISIS = {**EXPECTED, "metric": "crisis_months_stable", "params": {"hold": 3, "months": 18}, "months": 18,
           "baseline": 0.0, "oracle": 12.0}
 
 
-def crisis_run(month, events=()):
+def crisis_run(month, events=(), rations=lambda k: "normal"):
     """18 months; month(k) gives (popularity, food_stock, food_eaten)."""
     entries = [{"kind": "start", "scenario_sha256": "abc", "tick_budget": 14400, **PINS}]
     for k in range(1, 19):
         pop, stock, ate = month(k)
         entries.append({"kind": "event", "type": "month_end", "month": k, "tick": 800 * k, "popularity": pop,
-                        "food_stock": stock, "food_eaten": ate})
+                        "food_stock": stock, "food_eaten": ate, "rations": rations(k)})
     entries += [{"kind": "event", "type": t, "tick": 800 * 5} for t in events]
     entries.append({"kind": "end", "tick": 14400, "months": 18})
     return write_log(entries)
@@ -107,6 +113,16 @@ def test_crisis_food_coverage_uses_real_eaten():
     assert r["raw"] == 18 - 9, r  # months 7, 8, 9
     # a tiny town that ate nothing in a month is still stable if food is in store
     assert score(CRISIS, crisis_run(lambda k: (80, 3, 0)), KEY)["raw"] == 15
+
+
+def test_crisis_recovery_must_last_and_feed_the_town():
+    # Astra's loophole: stable months 1-3 on one unit of food, then 15 starving months: no longer the full 15
+    starve = score(CRISIS, crisis_run(lambda k: (60, 1, 0) if k <= 3 else (60, 0, 0)), KEY)
+    assert starve["reward"] == 0.0 and starve["gate"] == 0, starve
+    assert score(CRISIS, crisis_run(lambda k: (60, 1, 0) if k <= 3 else (40, 5, 1)), KEY)["reward"] == 0.0
+    # rations "none" never counts as stable: months 1-6 unfed, stable from 7: 18 - 9
+    r = score(CRISIS, crisis_run(lambda k: (60, 10, 0), rations=lambda k: "none" if k <= 6 else "normal"), KEY)
+    assert r["raw"] == 9.0 and r["gate"] == 1, r
 
 
 def test_crisis_never_stable_scores_zero():
@@ -360,6 +376,15 @@ def test_mission_speed_zero_unless_won():
     open_ = score(SPEED, sks_run([], months=24, end_tick=19200, budget=19200), KEY)
     assert lost["reward"] == 0.0 and lost["gate"] == 0, lost
     assert open_["reward"] == 0.0 and open_["outcome"] == "unfinished", open_
+
+
+def test_mission_win_after_your_lord_died_scores_zero():
+    # trail-3 (a team mission): the game played on 3+ months after our lord died (tools/lord_death_check.py), so a team
+    # win later must not count
+    died = [("lord_died", 3000, {}), ("match_end", 5844, {"result": "won", "game_score": sc()})]
+    speed = score(SPEED, sks_run(died, months=7, end_tick=5844, game_over="match won", budget=19200), KEY)
+    outcome = score(MISSION, sks_run(died, months=7, end_tick=5844, game_over="match won"), KEY)
+    assert speed["reward"] == 0.0 and outcome["reward"] == 0.0, (speed, outcome)
 
 
 if __name__ == "__main__":
