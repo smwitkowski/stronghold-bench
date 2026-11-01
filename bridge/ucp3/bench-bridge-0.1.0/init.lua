@@ -171,7 +171,7 @@ return {
     -- The bridge writes p0..p5 first and commandType last.
     local mailbox = core.allocate(28)
     for i = 0, 6 do core.writeInteger(mailbox + 4 * i, 0) end
-    local fstub = core.allocateCode(256)
+    local fstub = core.allocateCode(512)
     local fcode = bytes(
       0x60,                                     -- pushad
       0xA1, le32(mailbox),                      -- mov eax, [mailbox]
@@ -219,6 +219,32 @@ return {
     fcode = bytes(fcode,
       0xA3, le32(PARAMS + 4),                   -- mov [PARAMS + 4], eax
       0x58)                                     -- pop eax
+    -- Bench probe 0x7F000002 (not a game command): the game's own building placement check, as placeBuilding (0x5162D0)
+    -- runs it before it places anything: TileMapState::checkPlacement 0x5037B0 (thiscall on 0x01A93208; player, x, y,
+    -- mapper, size; ret 0x14) with p0..p3 = x, y, mapper, size. It leaves refused (TileMapState +0x554934, nonzero =
+    -- the game drops the build) and the reason code (+0x554938, the index of the UI's message in cr.tex group 77; 0 = none
+    -- given) in `place`; nothing is queued.
+    local place = core.allocate(8)
+    core.writeInteger(place, 0)
+    core.writeInteger(place + 4, 0)
+    fcode = bytes(fcode,
+      0x3D, le32(0x7F000002),                   -- cmp eax, 0x7F000002
+      0x75, 75,                                 -- jne +75 (not this probe)
+      0xC7, 0x05, le32(0x01A93208 + 0x554938), le32(0),  -- mov dword [reason], 0 (the check sets it only on some paths)
+      0xFF, 0x35, le32(mailbox + 16),           -- push dword [p3] size
+      0xFF, 0x35, le32(mailbox + 12),           -- push dword [p2] mapper
+      0xFF, 0x35, le32(mailbox + 8),            -- push dword [p1] y
+      0xFF, 0x35, le32(mailbox + 4),            -- push dword [p0] x
+      0xFF, 0x35, le32(0x01A275DC),             -- push dword [localPlayer]
+      0xB9, le32(0x01A93208))                   -- mov ecx, TileMapState
+    fcode = bytes(fcode, call(0x005037B0))      -- call checkPlacement
+    fcode = bytes(fcode,
+      0xA1, le32(0x01A93208 + 0x554934),        -- mov eax, [refused]
+      0xA3, le32(place),                        -- mov [place], eax
+      0xA1, le32(0x01A93208 + 0x554938),        -- mov eax, [reason]
+      0xA3, le32(place + 4),                    -- mov [place + 4], eax
+      0xE9, 0, 0, 0, 0)                         -- jmp past queueCommand (patched below)
+    local place_jmp = #fcode
     -- Bench probe 0x7F000001 (not a game command): call the game's own skirmish score, ComputeSkMasterScore 0x004D5780
     -- (cdecl, the player), for the local player and leave the result in `score`; nothing is queued. It only reads game
     -- state, so the bench can check its re-done formula against the game's at any paused frame.
@@ -236,6 +262,8 @@ return {
       0x50,                                     -- push eax (commandType)
       0xB9, le32(SYNC_STATE))                   -- mov ecx, GameSynchronyState
     fcode = bytes(fcode, call(QUEUE_COMMAND))   -- call queueCommand (thiscall, pops its arg)
+    local rel3 = le32(#fcode - place_jmp)       -- the placement probe jumps to the mailbox clear below
+    for i = 1, 4 do fcode[place_jmp - 4 + i] = rel3[i] end
     fcode = bytes(fcode, 0xC7, 0x05, le32(mailbox), le32(0))  -- mov dword [mailbox], 0
     local rel = le32(#fcode - jz_end)
     for i = 1, 4 do fcode[jz_end - 4 + i] = rel[i] end
@@ -256,6 +284,7 @@ return {
     core.writeCode(FRAME_HOOK, bytes(0xE9, le32(fstub - (FRAME_HOOK + 5))))
     log(INFO, string.format("[bench-bridge]: command mailbox at 0x%X", mailbox))
     log(INFO, string.format("[bench-bridge]: game score at 0x%X", score))
+    log(INFO, string.format("[bench-bridge]: placement check at 0x%X", place))
 
     -- Delivery counters: int[9 players][32 resources]. BuildingsState::addResourceToStockpile
     -- (0x0041BB30: this, buildingID, uid, resourceType, amount, max, apply) is where every good lands in

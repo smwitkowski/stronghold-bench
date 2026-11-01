@@ -34,6 +34,7 @@ FINISH_TOKEN = hmac.new(KEY, b"finish", hashlib.sha256).hexdigest()
 class Log:
     def __init__(self, path):
         self.f, self.prev, self.seq = open(path, "a"), "", 0
+        self.events = []  # the game events written so far, as events() returns them
 
     def write(self, kind, **data):
         entry = {"seq": self.seq, "prev": self.prev, "kind": kind, **data}
@@ -41,6 +42,8 @@ class Log:
         self.f.write(json.dumps(entry, sort_keys=True) + "\n")
         self.f.flush()
         self.seq += 1
+        if kind == "event":
+            self.events.append({k: v for k, v in entry.items() if k not in ("prev", "mac", "kind")})
 
 
 raw = (SCENARIO_DIR / f"{SCENARIO}.json").read_bytes()
@@ -108,6 +111,13 @@ def command(mutates=True):
                     calls.flush()
 
         def run(**kw):
+            if fn.__name__ == "advance":  # advance returns the events it crossed and where events(since=) goes on
+                seq0 = log.seq
+                out = run_cmd(**kw)
+                return {**out, "events": [e for e in log.events[-200:] if e["seq"] >= seq0], "next_since": log.seq}
+            return run_cmd(**kw)
+
+        def run_cmd(**kw):
             if ALLOWED is not None and mutates and fn.__name__ not in (*ALLOWED, "advance"):  # what the task docs offer
                 raise ToolError(f"{fn.__name__} is not available in this task; available: {', '.join(ALLOWED)}")
             if REALTIME:
@@ -153,28 +163,25 @@ def state() -> dict:
 
 
 @command(mutates=False)
-def ascii_map() -> str:
-    """Tile map, one character per tile, row 0 at the top. Legend in /bench/docs."""
-    return game.ascii_map()
+def ascii_map(x0: int = 0, y0: int = 0, x1: int = 399, y1: int = 399) -> str:
+    """Tile map, one character per tile, row 0 at the top; optionally only tiles x0..x1, y0..y1. Legend in /bench/docs."""
+    rows = game.ascii_map().split("\n")
+    return "\n".join(r[max(0, x0):x1 + 1] for r in rows[max(0, y0):y1 + 1])
 
 
 @command(mutates=False)
 def find_sites(building: str, limit: int = 5, near_x: int | None = None, near_y: int | None = None) -> list:
-    """Legal top-left positions for a building, closest to (near_x, near_y) or the keep."""
+    """Top-left positions where the game itself would place this building now, nearest to (near_x, near_y) or the keep
+    first, none overlapping each other or a build you queued."""
     near = (near_x, near_y) if near_x is not None and near_y is not None else None
     return game.find_sites(building, limit, near)
 
 
 @command(mutates=False)
 def events(since: int = 0) -> list:
-    """Game events (month_end, starvation, siege_arrived, ...) with seq >= since."""
-    out = []
-    with open(DATA_DIR / "log.jsonl") as f:
-        for line in f:
-            e = json.loads(line)
-            if e["kind"] == "event" and e["seq"] >= since:
-                out.append({k: v for k, v in e.items() if k not in ("prev", "mac", "kind")})
-    return out
+    """Game events (month_end, build_refused, ...) whose seq >= since. seq numbers the bridge's log, not ticks;
+    advance() returns the events it crossed and next_since, the value to pass next time."""
+    return [e for e in log.events if e["seq"] >= since]
 
 
 @command()
@@ -244,7 +251,8 @@ def advance(ticks: int) -> dict:
 
 
 advance.__doc__ = ("Wait until the game clock, which runs on its own, has moved this many ticks (1..3000). It does not "
-                   "move time." if REALTIME else "Run the game for this many ticks (1..3000). The only way time moves.")
+                   "move time." if REALTIME else "Run the game for this many ticks (1..3000). The only way time moves.") + \
+    " Returns the tick, ticks_left, the events of those ticks and next_since for events(since=)."
 command()(advance)
 
 

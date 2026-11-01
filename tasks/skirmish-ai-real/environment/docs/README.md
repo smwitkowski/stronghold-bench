@@ -15,7 +15,9 @@ g = Game.connect()                     # http://game:8000, or $CRUSADER_URL
 s = g.state()                          # tick, month, ticks_left, gold, popularity, population, housing,
                                        #   tax, rations, stock {good: count}, date, buildings [{id,type,x,y}]
 rows = g.map().splitlines()            # 400 rows x 400 chars; rows[y][x] is tile (x, y); legend below
-g.find_sites("wheat_farm", limit=5, near=(235, 230))  # legal top-left corners, nearest first
+part = g.map(200, 200, 260, 250)       # only tiles x 200..260, y 200..250 (row 0 is y 200, column 0 is x 200)
+g.find_sites("wheat_farm", limit=5, near=(235, 230))  # spots the game accepts now: [{x, y}], nearest
+                                       #   first, none overlapping each other or a build you queued
 g.build("wheat_farm", x=218, y=231)   # (x, y) is the footprint's top-left tile
 g.set_tax(0)                           # -3..8: negative = bribe, 0 = no tax, 1..8 = heavier taxes
 g.set_rations("normal")                # none, half, normal, extra, double
@@ -29,19 +31,24 @@ g.attack(mine, target_id=812)          # order them to attack one enemy soldier 
 g.attack_building(mine, building_id=40)  # ... or one enemy building
 g.build_wall(230, 210, 240, 210)       # a straight line of stone wall, top-left to bottom-right tile
 g.build_wall(235, 211, 235, 214, kind="stairs")  # stairs leading up onto one of your walls
-g.advance(800)                         # 1..3000 ticks per call
+r = g.advance(800)                     # 1..3000 ticks per call; r["events"] are the events of those ticks
 g.events(since=0)                      # month_end, enemy_lord_died, lord_died, match_end, ... (below)
 ```
 
 `state()["units"]` lists every soldier and lord on the map: `{"id", "type", "owner", "x", "y", "hp"}`, where
-owner 1 is you and owner 2 the Rat; `x, y` is the tile. `state()["enemy"]` shows what you can see of the Rat
+owner 1 is you and owner 2 the Rat; `x, y` is the tile. Your own lord is in this list (type "lord", owner 1),
+so leave him out of attack orders unless you mean it; a unit with hp 0 is dying. `state()["enemy"]` shows what you can see of the Rat
 (a skirmish shows the whole map): `"lords"` `[{"owner", "alive", "id", "x", "y", "hp"}]` and `"buildings"`
-`[{"id", "type", "x", "y", "owner", "hp"}]`. `state()["lord_alive"]` is False once your lord has died. Unit ids can
+`[{"id", "type", "x", "y", "owner", "hp", "max_hp"}]`; keeps have hp and max_hp 0: they cannot be damaged, so the
+Rat is beaten by killing his lord. `state()["lord_alive"]` is False once your lord has died. Unit ids can
 be reused after a unit dies, so read them fresh before giving orders. `state()["idle_peasants"]` is how many peasants
 wait at the campfire and could be recruited now (peasants still walking in do not count). `state()["game_score"]` is
 your score so far and its parts (`score`, the game's own `game_score` that also counts market sales, `gold_earned`,
 `market_sales`, `building_points`, `kill_points`, `lord_kills`, `months`). `state()["game_over"]` becomes
 "match won" or "match lost" when the game ends the match; after that every command is refused.
+
+`events(since)` takes an event's `seq` number, not a tick: `advance()` returns `next_since`, the value that gets
+only newer events, and `since=0` gets them all.
 
 Every illegal command raises `CrusaderError` with the reason. The same commands are tools on the
 `crusader` MCP server (`ascii_map` is `g.map()`).
@@ -73,8 +80,11 @@ Every illegal command raises `CrusaderError` with the reason. The same commands 
   the granary, weapons and armour to the armory, the rest to the stockpile); when there is no room the game buys
   nothing and keeps your gold.
 
-A build is checked against the map and your stock when you call it, then placed by the game itself
-when time next moves. If the game still refuses it, a `build_refused` event appears after `advance`.
+A build is checked when you call it against the map, your stock, the builds you queued in this pause and the
+game's own placement rules (the check the game itself makes before it places a building; the error gives the
+game's reason, for example that a new granary must touch an existing granary). The game places it when time
+next moves. If the spot is no longer free by then (a peasant walked onto it), a `build_refused` event with a
+`reason` appears in what `advance` returns.
 A demolish is removed by the game when time next moves; the game refunds half of the building's cost,
 as its own demolish tool does.
 
@@ -87,7 +97,7 @@ treasury that month) and `bribes_paid` (bribe gold the game took out of your tre
 month; negative tax levels are bribes), plus `population`, `popularity`, `gold`, `food_stock`, `tax` and `rations` read
 from the game at that tick, and `army` (your live soldiers), `enemy_army` (live attackers) and `lord_alive`.
 In this task month_end also carries `enemy_buildings`, `enemy_lords_alive` and `game_score` (as in state()).
-`build_refused` / `demolish_refused` mean the game itself refused a build or demolish you queued (for a wall line:
+`build_refused` / `demolish_refused` mean the game itself refused a build (`reason` says why) or demolish you queued (for a wall line:
 `tiles` asked, `built` placed); a unit standing on the spot when the game places it is the usual reason.
 
 Lords are checked every 50 ticks from the unit array: `lord_died` (your lord is dead) and `enemy_lord_died`
@@ -156,7 +166,8 @@ popularity is high and there is housing.
 | gatehouse | 5 | 10 stone |
 | large_gatehouse | 7 | 20 stone |
 
-Barracks and the mercenary post need two clear tiles around them (find_sites accounts for it).
+Nothing can be built too close to enemy soldiers or buildings. find_sites only offers spots that pass the
+game's own placement check.
 
 ## Taxes
 
@@ -170,3 +181,11 @@ Peasants eat apples, cheese, meat and bread from the granary. Rations above norm
 types raise popularity; empty granaries and taxes lower it. Wheat must be milled into flour and baked
 into bread before anyone can eat it. "Food produced" in a month counts food delivered to the granary;
 eating does not reduce it.
+
+- Food counts only once a worker delivers it to a granary, so food needs a granary. A new granary must touch an
+  existing one (the game refuses it elsewhere).
+- When your granaries are full, workers stop delivering (the game's "granary is now full" message) and food
+  produced stalls; another granary gives room.
+- Buildings packed around the keep, the granary or the stockpile can block the workers' paths and stop
+  deliveries; leave room to walk.
+- Farms deliver in batches, so a month with little or no food from a new farm is normal.

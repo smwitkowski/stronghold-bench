@@ -34,14 +34,16 @@ class Game:
     def state(self):
         return self._call("state")
 
-    def map(self):
-        return self._call("ascii_map")
+    def map(self, x0=0, y0=0, x1=399, y1=399):
+        """The tile map as text; only tiles x0..x1, y0..y1 if given (rows still start at x0)."""
+        return self._call("ascii_map", x0=x0, y0=y0, x1=x1, y1=y1)
 
     def find_sites(self, building, limit=5, near=None):
         near = near or (None, None)
         return self._call("find_sites", building=building, limit=limit, near_x=near[0], near_y=near[1])
 
     def events(self, since=0):
+        """Events whose seq >= since (seq numbers the log, not ticks); advance() returns next_since."""
         return self._call("events", since=since)
 
     def build(self, building, x, y):

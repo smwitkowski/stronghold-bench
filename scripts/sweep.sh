@@ -14,6 +14,7 @@ for lane in "$@"; do
   # shellcheck disable=SC2086  # lane args are words without spaces (model names, tasks, numbers)
   CODEX_AUTH_JSON_PATH=/root/.codex-bench/auth.json python3 tools/compare.py run --agent codex --tasks econ-food-rate-real --out "$out" $lane \
     > "$out/sweep-$i.log" 2>&1 &
+  [ $# -gt $i ] && sleep 120  # lanes started in the same second timed out agent setup (round 1)
 done
 wait
 rm -rf /root/.codex-bench

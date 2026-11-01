@@ -123,9 +123,6 @@ BUILDINGS = {
     "lookout_tower": (110, 3), "perimeter_tower": (111, 4), "defense_turret": (112, 5), "square_tower": (113, 6),
     "round_tower": (114, 6), "gatehouse": (144, 5), "large_gatehouse": (146, 7),
 }
-# The game refused barracks in tight spots that the footprint check accepts, and placed them with a 2-tile clear border
-# (live, G5; the exact rule is not known).
-MARGIN = {"barracks": 2, "mercenary_post": 2}
 MAP_CHARS = {"hovel": "h", "woodcutter": "w", "market": "m", "chapel": "c", "apple_orchard": "a", "dairy_farm": "d",
              "hunters_post": "p", "wheat_farm": "f", "mill": "n", "bakery": "k", "granary": "g", "stockpile": "s",
              "quarry": "q", "brewery": "b", "inn": "i", "well": "o", "hops_farm": "j", "church": "c", "keep": "K"}
@@ -434,6 +431,13 @@ class Terrain:
         lg = self.logic[i]
         return bool(lg & L_LAND) and not lg & (L_BLOCKED | L_WALL) and self.building[i] == 0 and self.unit[i] == 0
 
+    def blocker(self, i):
+        """What stops a building on tile i (None: nothing the map shows)."""
+        lg = self.logic[i]
+        return ("a building" if self.building[i] else "a unit" if self.unit[i] else "water or off-limits ground"
+                if not lg & L_LAND else "a wall" if lg & L_WALL else "farmland" if lg & L_FARMLAND else
+                "trees" if lg & L_TREES else "rock or another obstacle" if lg & L_BLOCKED else None)
+
     def char(self, x, y, names):
         i = self.tile(x, y)
         if i is None:
@@ -449,7 +453,9 @@ class Terrain:
             return "^"
         return "," if self.logic2[i] & FARMABLE else "."
 
-    def site_error(self, building, x, y):
+    def site_error(self, building, x, y, taken=None):
+        """None if the map allows `building` at (x, y), else why not. taken: {(x, y): what} for tiles of builds queued
+        but not yet on the map."""
         kind, size = BUILDINGS[building]
         h = None
         for dy in range(size):
@@ -457,8 +463,10 @@ class Terrain:
                 i = self.tile(x + dx, y + dy)
                 if i is None:
                     return "off the map"
+                if taken and (x + dx, y + dy) in taken:
+                    return f"tile ({x + dx},{y + dy}) is taken by {taken[(x + dx, y + dy)]}"
                 if not self.free(i):
-                    return f"tile ({x + dx},{y + dy}) is not free"
+                    return f"tile ({x + dx},{y + dy}) is not free: {self.blocker(i)}"
                 if building == "iron_mine" and not self.logic[i] & L_IRON:
                     return f"tile ({x + dx},{y + dy}) is not iron ore"
                 if building in FARMS and not self.logic2[i] & FARMABLE:
@@ -468,9 +476,11 @@ class Terrain:
                     return f"ground is not flat at ({x + dx},{y + dy})"
         return None
 
-    def find_sites(self, building, limit=5, near=(235, 230)):
-        m = MARGIN.get(building, 0)  # search with a clear border around the footprint, return the footprint's corner
-        size = BUILDINGS[building][1] + 2 * m
+    def find_sites(self, building, limit=5, near=(235, 230), taken=None, accept=None):
+        """Up to `limit` top-left corners where the map allows `building`, nearest to `near` first, no two overlapping.
+        taken: tiles of queued builds (as site_error). accept(x, y): a further check (the game's own), tried on at most
+        10 * limit candidates."""
+        size = side = BUILDINGS[building][1]
         need_grass = building in FARMS
         need_iron = building == "iron_mine"
         logic, logic2, bld, unit = self.logic, self.logic2, self.building, self.unit
@@ -485,6 +495,9 @@ class Terrain:
                 1 if lg & L_LAND and not lg & (L_BLOCKED | L_WALL) and b == 0 and u == 0 and (g & FARMABLE or not need_grass)
                 and (lg & L_IRON or not need_iron) else 0
                 for lg, b, u, g in zip(logic[lo:hi], bld[lo:hi], unit[lo:hi], logic2[lo:hi]))
+            for tx, ty in (taken or ()):
+                if ty == y and 0 <= tx < MAP_SIDE:
+                    ok[tx] = 0
             r = h = int.from_bytes(ok, "little")
             for k in range(1, size):
                 h &= r >> (8 * k)
@@ -500,11 +513,17 @@ class Terrain:
                 spots += [((m.start() - cx) ** 2 + dy2, m.start(), y)
                           for m in re.finditer(b"\x01", v.to_bytes(MAP_SIDE, "little"))]
         heapq.heapify(spots)  # same order as sorting them, popped only as far as needed
-        out = []
-        while spots and len(out) < limit:  # flatness is rare to fail; check it only on candidates
+        out, tries = [], 10 * limit
+        while spots and len(out) < limit and tries:  # flatness is rare to fail; check it only on candidates
             _, x, y = heapq.heappop(spots)
-            if self.site_error(building, x + m, y + m) is None:
-                out.append({"x": x + m, "y": y + m})
+            if any(abs(x - o["x"]) < side and abs(y - o["y"]) < side for o in out):
+                continue
+            if self.site_error(building, x, y) is None:
+                if accept:
+                    tries -= 1
+                    if not accept(x, y):
+                        continue
+                out.append({"x": x, "y": y})
         return out
 
 
@@ -577,12 +596,42 @@ def queue_command(command_type, *params, pid=None, timeout=5):
     for i, v in enumerate((list(params) + [0] * 6)[:6]):
         write_i32(pid, box + 4 + 4 * i, v)
     write_i32(pid, box, command_type)
-    wait_for(lambda: i32(pid, box) == 0, timeout, "the game to pick up the command")
+    wait_for(lambda: i32(pid, box) == 0, timeout, "the game to pick up the command", every=0.002)
 
 
 def build(name, x, y, pid=None):
     kind, size = BUILDINGS[name]
     queue_command(PLACE_BUILDING, x, y, kind, size, 15, 0, pid=pid)
+
+
+_PLACE_SLOT = {}
+# checkPlacement's reason codes: the index of the message the game's UI shows for it (cr.tex, text group 77)
+PLACE_REASONS = {
+    0: "the game refuses the spot without giving a reason", 2: "workshops must be placed against the castle wall",
+    3: "needs to be placed adjacent to the stockpile", 4: "needs to be placed adjacent to the armory",
+    5: "iron mine must be built on iron ore", 7: "needs to be placed adjacent to the granary",
+    8: "needs to be placed adjacent to the barracks", 9: "this area is too close to the enemy to build on",
+    13: "farms must be placed on the valley floor", 14: "this land is inaccessible", 15: "too far from your castle to build",
+    16: "you must build adjacent to your castle walls", 17: "too close to enemy units or buildings to build",
+    18: "too far from your castle to build", 19: "must be placed next to an existing wall",
+    21: "too close to a signpost to build", 22: "farms must be placed on an oasis", 23: "this land is not fertile enough"}
+
+
+def place_reason(code):
+    return PLACE_REASONS.get(code, f"game reason code {code}")
+
+
+def game_refuses(name, x, y, pid=None):
+    """The game's own placement check, the one placeBuilding runs before it places anything (bench-bridge probe
+    0x7F000002, on the next frame; nothing is queued): None if the game would place `name` at (x, y) now, else the
+    game's reason code (PLACE_REASONS)."""
+    pid = pid or game_pid()
+    if pid not in _PLACE_SLOT:
+        _PLACE_SLOT[pid] = int(re.findall(r"placement check at 0x([0-9A-F]+)", _ucp_log(pid))[-1], 16)
+    kind, size = BUILDINGS[name]
+    queue_command(0x7F000002, x, y, kind, size, pid=pid)
+    slot = _PLACE_SLOT[pid]
+    return i32(pid, slot + 4) if i32(pid, slot) else None
 
 
 def save_game(name, pid=None):
@@ -876,8 +925,10 @@ class Game:
         self._check(building in BUILDINGS and building != "keep",
                     f"unknown building {building!r}; one of {sorted(b for b in BUILDINGS if b != 'keep')}")
         self._check(type(x) is int and type(y) is int, "x and y must be integers")
-        err = Terrain(self.pid).site_error(building, x, y)
+        err = Terrain(self.pid).site_error(building, x, y, self._taken())
         self._check(err is None, f"cannot place {building} at ({x},{y}): {err}")
+        reason = game_refuses(building, x, y, self.pid)
+        self._check(reason is None, f"cannot place {building} at ({x},{y}): the game refuses it ({place_reason(reason)})")
         with open(f"/proc/{self.pid}/mem", "rb") as mem:
             mem.seek(COSTS + BT_OF[building] * 20)
             wood, stone, _, _, gold = struct.unpack("<5i", mem.read(20))
@@ -914,7 +965,19 @@ class Game:
 
     def find_sites(self, building, limit=5, near=None):
         self._check(building in BUILDINGS, f"unknown building {building!r}")
-        return Terrain(self.pid).find_sites(building, limit, near or (235, 230))
+        self._check(type(limit) is int and 1 <= limit <= 50, "limit must be 1..50")
+        return Terrain(self.pid).find_sites(building, limit, near or (235, 230), self._taken(),
+                                            lambda x, y: game_refuses(building, x, y, self.pid) is None)
+
+    def _taken(self):
+        """Tiles of the builds and walls queued in this pause, which the map does not show until time moves."""
+        out = {}
+        for b, x, y in self._pending:
+            n = BUILDINGS[b][1]
+            out.update({(x + dx, y + dy): f"a queued {b}" for dy in range(n) for dx in range(n)})
+        for kind, line in self._pending_walls:
+            out.update({p: f"a queued {kind}" for p in line})
+        return out
 
     def trade(self, good, qty):
         """GCT_BUY_OR_SELL (38): the game buys in lots of 5 and sells 5/10/20/50 at a time depending on stock, and checks
@@ -1363,7 +1426,9 @@ class Game:
         for building, x, y in self._pending:
             i = t.tile(x, y)
             if i is None or t.building[i] <= 0:
-                self._emit("build_refused", building=building, x=x, y=y)
+                reason = game_refuses(building, x, y, self.pid)  # asked again now: usually a unit walked onto the spot
+                self._emit("build_refused", building=building, x=x, y=y,
+                           reason=place_reason(reason) if reason is not None else "the spot was not free when time moved")
         self._pending = []
         left = {(b["id"], b["uid"]) for b in buildings(self.pid, t)}
         for bid, uid, kind in self._pending_demolish:
@@ -1405,7 +1470,7 @@ class Game:
     def _enemy_state(self, t, live):
         """What the player can see of the CPU lords (skirmish shows the whole map): each enemy's lord and buildings."""
         out = {"lords": self._lords(self.enemy_lords, live), "buildings": []}
-        out["buildings"] = [{k: b[k] for k in ("id", "type", "x", "y", "owner", "hp")}
+        out["buildings"] = [{k: b[k] for k in ("id", "type", "x", "y", "owner", "hp", "max_hp")}
                             for b in buildings(self.pid, t) if b["owner"] in self.enemy_lords]
         return out
 

@@ -158,6 +158,10 @@ def label(t, load):
     log = jsonl(t / "artifacts/var/lib/bench/log.jsonl")
     trace = [d.get("item") or {} for d in jsonl(t / "agent/codex.txt") if d.get("type") == "item.completed"]
     shell = [i for i in trace if i.get("type") == "command_execution"]
+    # Codex's JavaScript exec tool calls the MCP tools (tools.mcp__crusader__*) and the shell itself: its inputs are in
+    # the session rollouts, not in codex.txt
+    js = [p.get("input", "") for f in t.glob("agent/sessions/**/rollout-*.jsonl") for p in
+          ((e.get("payload") or {}) for e in jsonl(f)) if p.get("type") == "custom_tool_call"]
     refused = collections.Counter(f"{c['cmd']}: {(c['error'] or '')[:60]}" for c in calls if not c["ok"])
     gaps = [b["t"] - a["t"] - a["ms"] / 1000 for a, b in zip(calls, calls[1:])]
     steal = [x["steal"] for x in load if t0 and t1 and t0 <= x["t"] <= t1]
@@ -169,9 +173,9 @@ def label(t, load):
             "cost": ar.get("cost_usd"), "calls": len(calls), "commands": collections.Counter(c["cmd"] for c in calls).most_common(),
             "refused": refused.most_common(), "build_refused": sum(1 for e in log if e.get("type") == "build_refused"),
             "max_gap_s": round(max(gaps, default=0)), "gaps_over_120s": sum(1 for g in gaps if g > 120),
-            "read_docs": any("/bench/docs" in str(i.get("command", "")) for i in shell),
+            "read_docs": any("/bench/docs" in str(i.get("command", "")) for i in shell) or any("/bench/docs" in x for x in js),
             "shell_cmds": len(shell), "shell_errors": sum(1 for i in shell if str(i.get("exit_code")) not in ("0", "None")),
-            "mcp_calls": sum(1 for i in trace if i.get("type") == "mcp_tool_call"),
+            "mcp_calls": sum(1 for i in trace if i.get("type") == "mcp_tool_call") + sum(x.count("mcp__crusader__") for x in js),
             "steal_mean": round(statistics.mean(steal), 1) if steal else None, "steal_max": max(steal, default=None)}
 
 
