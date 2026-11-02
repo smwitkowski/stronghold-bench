@@ -105,7 +105,7 @@ def run(a):
 
 
 def report(a):
-    for task in TASKS:
+    for task in sorted({p.parent.parent.name for p in Path(a.out).glob("*/*/*/result.json")}):
         rows = []
         for model_dir in sorted(Path(a.out).iterdir()):
             trials = []

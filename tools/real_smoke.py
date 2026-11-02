@@ -183,7 +183,7 @@ def fresh_bridge(scenario="econ-food-rate-real", key="smoke-key", seed=None):
     global URL
     subprocess.run(["docker", "rm", "-f", SIDE, *([CONTAINER] if SIDE == "rg" else [])], capture_output=True)
     cid = subprocess.run(["docker", "run", "-d", "--name", SIDE, "-p", "127.0.0.1::8000", "-e", f"SCENARIO={scenario}",
-                          "-e", f"BENCH_LOG_KEY={key}", *(["-e", f"SEED={seed}"] if seed else []), "-e", "BENCH_DRAW_EVERY",
+                          "-e", f"BENCH_LOG_KEY={key}", *(["-e", f"SEED={seed}"] if seed else []), "-e", "BENCH_DRAW_EVERY", "-e", "BENCH_NO_CHARGE",
                           "crusader-base:1.41"],
                          check=True, capture_output=True, text=True).stdout.strip()
     os.environ["BENCH_CONTAINER_ID"] = cid  # host-side memory reads (g.game_pid) see only this sidecar's game

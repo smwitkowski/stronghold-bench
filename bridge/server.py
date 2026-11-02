@@ -52,6 +52,13 @@ ALLOWED = scenario.get("commands")  # the game-changing commands this task offer
 seed = int(os.environ.get("SEED") or scenario.get("seed") or random.SystemRandom().randrange(2**31))
 if scenario.get("backend") == "real":  # the actual game, under Wine in this container
     from real_game import Game
+PARITY = scenario.get("parity")  # human-parity view (parity.py) and game-time costs per call (cost())
+VIEW = bool(PARITY) and PARITY.get("view", True)  # "view": false keeps only the costs (an ablation)
+if VIEW:
+    from parity import ParityGame as Game
+# A replay re-issues the logged charges as advances, so its bridge must not charge again (tools/real_smoke.py replay).
+CHARGING = bool(PARITY) and not os.environ.get("BENCH_NO_CHARGE")
+READS = {"state", "events", "look", "ascii_map", "find_sites"}  # looking; everything else but advance is clicking
 game = Game(scenario, seed)
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 log = Log(DATA_DIR / "log.jsonl")
@@ -68,6 +75,36 @@ mcp = MCPServer("crusader", instructions="Stronghold Crusader. " + (
     "Game time moves only when you call advance(ticks)."))
 API = {}
 clock = {"thread": None}
+cursor = [0]  # advance() returns the events from here on
+
+
+def agent_events(evs):
+    """The events as the agent sees them (parity: what a player would see); the signed log keeps them whole."""
+    return evs if not VIEW else [v for v in map(Game.agent_event, evs) if v is not None]
+
+
+def cost(cmd, kw):
+    """Parity: the ticks a call costs. Looking costs read_cost, a command tick_cost, plus per_item for each extra
+    thing it does (a find_sites candidate, a recruit, a lot of 5 traded), as each is one more click for a player."""
+    try:
+        n = {"find_sites": int(kw.get("limit", 5)), "recruit": int(kw.get("count", 1)),
+             "trade": abs(int(kw.get("qty", 0))) // 5}.get(cmd, 0)
+    except (TypeError, ValueError):
+        n = 0
+    return PARITY["read_cost" if cmd in READS else "tick_cost"] + PARITY.get("per_item", 0) * max(0, min(n, 100))
+
+
+def charge(cmd, kw):
+    """Parity: run a call's cost in game time before it answers (caller holds the lock), logged as an advance so the
+    log replays."""
+    if game.game_over or game.match_over or game.tick >= game.budget:
+        return
+    n = min(cost(cmd, kw), game.budget - game.tick)
+    if n <= 0:  # a costless ablation
+        return
+    game.advance(n)
+    log.write("command", tick=game.tick, cmd="advance", args={"ticks": n}, ok=True, charged=cmd)
+    flush()
 
 
 def flush():
@@ -111,14 +148,16 @@ def command(mutates=True):
                     calls.flush()
 
         def run(**kw):
-            if fn.__name__ == "advance":  # advance returns the events it crossed and where events(since=) goes on
-                seq0 = log.seq
+            if fn.__name__ == "advance":  # the events since the last advance (charged ticks too); events(since=) goes on
                 out = run_cmd(**kw)
-                return {**out, "events": [e for e in log.events[-200:] if e["seq"] >= seq0], "next_since": log.seq}
+                with lock:
+                    new = [e for e in log.events[-200:] if e["seq"] >= cursor[0]]
+                    cursor[0] = log.seq
+                return {**out, "events": agent_events(new), "next_since": cursor[0]}
             return run_cmd(**kw)
 
         def run_cmd(**kw):
-            if ALLOWED is not None and mutates and fn.__name__ not in (*ALLOWED, "advance"):  # what the task docs offer
+            if ALLOWED is not None and mutates and fn.__name__ not in (*ALLOWED, "advance", "look"):  # what the task docs offer
                 raise ToolError(f"{fn.__name__} is not available in this task; available: {', '.join(ALLOWED)}")
             if REALTIME:
                 start_clock()
@@ -138,6 +177,8 @@ def command(mutates=True):
                 if getattr(game, "finished", False):  # after the end entry the log is closed
                     raise ToolError("the run is over")
                 try:
+                    if CHARGING and fn.__name__ != "advance":
+                        charge(fn.__name__, kw)
                     out = fn(**kw)
                 except GameError as e:
                     if mutates:
@@ -181,7 +222,7 @@ def find_sites(building: str, limit: int = 5, near_x: int | None = None, near_y:
 def events(since: int = 0) -> list:
     """Game events (month_end, build_refused, ...) whose seq >= since. seq numbers the bridge's log, not ticks;
     advance() returns the events it crossed and next_since, the value to pass next time."""
-    return [e for e in log.events if e["seq"] >= since]
+    return agent_events([e for e in log.events if e["seq"] >= since])
 
 
 @command()
@@ -222,19 +263,19 @@ def recruit(unit: str, count: int = 1) -> dict:
 
 
 @command()
-def move(unit_ids: list[int], x: int, y: int) -> dict:
+def move(unit_ids: list[int] | None, x: int, y: int) -> dict:
     """Send these of your soldiers (ids from state()['units']) to tile (x, y) as one group."""
     return game.move(unit_ids, x, y)
 
 
 @command()
-def attack(unit_ids: list[int], target_id: int) -> dict:
+def attack(unit_ids: list[int] | None, target_id: int) -> dict:
     """Order these of your soldiers to attack one enemy soldier (its id from state()['units'])."""
     return game.attack(unit_ids, target_id)
 
 
 @command()
-def attack_building(unit_ids: list[int], building_id: int) -> dict:
+def attack_building(unit_ids: list[int] | None, building_id: int) -> dict:
     """Order these of your soldiers to attack one enemy building (its id from state()['enemy']['buildings'])."""
     return game.attack(unit_ids, building_id=building_id)
 
@@ -244,6 +285,20 @@ def build_wall(x1: int, y1: int, x2: int, y2: int, kind: str = "wall") -> dict:
     """Build a straight horizontal or vertical line of stone wall (kind "wall") or of stairs leading up onto one of your
     walls (kind "stairs", starting next to the wall) from (x1, y1) to (x2, y2). Half a stone per tile."""
     return game.build_wall(x1, y1, x2, y2, kind)
+
+
+if VIEW:  # logged like commands (they change what later commands may do), so a replay repeats them
+    @command()
+    def look(x: int, y: int) -> dict:
+        """Move the camera so tile (x, y) is in the middle of the screen. Returns the view: its centre and, per map row y
+        in view, the first and last tile x ([y, x0, x1])."""
+        return game.look(x, y)
+
+    @command()
+    def select(unit_ids: list[int]) -> dict:
+        """Select these of your soldiers on screen; the selection stays while the camera moves, and move/attack with
+        unit_ids null order it."""
+        return game.select(unit_ids)
 
 
 def advance(ticks: int) -> dict:

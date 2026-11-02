@@ -476,10 +476,10 @@ class Terrain:
                     return f"ground is not flat at ({x + dx},{y + dy})"
         return None
 
-    def find_sites(self, building, limit=5, near=(235, 230), taken=None, accept=None):
+    def find_sites(self, building, limit=5, near=(235, 230), taken=None, accept=None, region=None):
         """Up to `limit` top-left corners where the map allows `building`, nearest to `near` first, no two overlapping.
         taken: tiles of queued builds (as site_error). accept(x, y): a further check (the game's own), tried on at most
-        10 * limit candidates."""
+        10 * limit candidates. region {y: (x0, x1)}: the whole footprint inside these tiles."""
         size = side = BUILDINGS[building][1]
         need_grass = building in FARMS
         need_iron = building == "iron_mine"
@@ -498,6 +498,10 @@ class Terrain:
             for tx, ty in (taken or ()):
                 if ty == y and 0 <= tx < MAP_SIDE:
                     ok[tx] = 0
+            if region is not None:  # only tiles x0..x1 of each row y in region (the parity camera view)
+                a, b = region.get(y, (MAP_SIDE, MAP_SIDE - 1))
+                ok[:a] = bytes(min(a, MAP_SIDE))
+                ok[b + 1:] = bytes(max(MAP_SIDE - b - 1, 0))
             r = h = int.from_bytes(ok, "little")
             for k in range(1, size):
                 h &= r >> (8 * k)

@@ -1,0 +1,28 @@
+{
+ "oracle": [
+  14.375,
+  14.375,
+  14.375,
+  14.375,
+  14.375
+ ],
+ "naive": [
+  6.25,
+  6.25,
+  6.25,
+  6.25,
+  6.25
+ ],
+ "nop": [
+  4.875,
+  4.875,
+  4.875,
+  4.875,
+  4.875
+ ],
+ "strong_reference": {
+  "raw": 32.75,
+  "source": "p2 gpt-6-astra@high econ-food-rate-parity__SMVFQb3",
+  "note": "best agent run so far, replayed with BENCH_NO_CHARGE=1 to the same score"
+ }
+}

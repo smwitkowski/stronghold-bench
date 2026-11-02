@@ -42,6 +42,14 @@ class Game:
         near = near or (None, None)
         return self._call("find_sites", building=building, limit=limit, near_x=near[0], near_y=near[1])
 
+    def look(self, x, y):
+        """Parity tasks: centre the camera on tile (x, y); returns the view (centre, [y, x0, x1] per row)."""
+        return self._call("look", x=x, y=y)
+
+    def select(self, unit_ids):
+        """Parity tasks: select these of your soldiers on screen; move/attack with unit_ids None then order them."""
+        return self._call("select", unit_ids=list(unit_ids))
+
     def events(self, since=0):
         """Events whose seq >= since (seq numbers the log, not ticks); advance() returns next_since."""
         return self._call("events", since=since)
@@ -65,13 +73,13 @@ class Game:
         return self._call("recruit", unit=unit, count=count)
 
     def move(self, unit_ids, x, y):
-        return self._call("move", unit_ids=list(unit_ids), x=x, y=y)
+        return self._call("move", unit_ids=None if unit_ids is None else list(unit_ids), x=x, y=y)
 
     def attack(self, unit_ids, target_id):
-        return self._call("attack", unit_ids=list(unit_ids), target_id=target_id)
+        return self._call("attack", unit_ids=None if unit_ids is None else list(unit_ids), target_id=target_id)
 
     def attack_building(self, unit_ids, building_id):
-        return self._call("attack_building", unit_ids=list(unit_ids), building_id=building_id)
+        return self._call("attack_building", unit_ids=None if unit_ids is None else list(unit_ids), building_id=building_id)
 
     def build_wall(self, x1, y1, x2, y2, kind="wall"):
         return self._call("build_wall", x1=x1, y1=y1, x2=x2, y2=y2, kind=kind)

@@ -1,0 +1,28 @@
+{
+ "oracle": [
+  1126.0,
+  1126.0,
+  1126.0,
+  1126.0,
+  1126.0
+ ],
+ "naive": [
+  325.0,
+  325.0,
+  325.0,
+  325.0,
+  325.0
+ ],
+ "nop": [
+  63.0,
+  63.0,
+  63.0,
+  63.0,
+  63.0
+ ],
+ "strong_reference": {
+  "raw": 6839.0,
+  "source": "p2 gpt-6.1-sol@high skirmish-ai-parity__ErLFit9",
+  "note": "best agent run so far, replayed with BENCH_NO_CHARGE=1 to the same score"
+ }
+}
