@@ -387,6 +387,33 @@ def test_mission_win_after_your_lord_died_scores_zero():
     assert speed["reward"] == 0.0 and outcome["reward"] == 0.0, (speed, outcome)
 
 
+PARTIAL = {**SKS, "metric": "mission_partial", "months": 24, "reward": "raw"}
+
+
+def partial_run(events=(), kills=300, enemy_hp=150000, **kw):
+    score_at = lambda k: sc(earned=0, kills=kills, lords=0, months=k)
+    log = sks_run(events, months=kw.pop("months", 24), score_at=score_at, budget=19200, end_tick=kw.pop("end_tick", 19200), **kw)
+    entries = [json.loads(line) for line in open(log)]
+    for e in entries:  # the bridge's month_end carries each enemy lord's hp
+        if e.get("type") == "month_end":
+            e["enemy_lord_hp"] = {"2": enemy_hp}
+    return write_log([{k: v for k, v in e.items() if k not in ("mac", "seq", "prev")} for e in entries])
+
+
+def test_mission_partial_counts_kills_and_lord_damage():
+    assert score(PARTIAL, partial_run(kills=300), KEY)["raw"] == 3.0
+    assert score(PARTIAL, partial_run(kills=300, enemy_hp=75000), KEY)["raw"] == 15.0
+    assert score(PARTIAL, partial_run(kills=10 ** 6, enemy_hp=1), KEY)["raw"] < 48  # never as much as a win
+
+
+def test_mission_partial_win_beats_every_non_win_and_loss_is_zero():
+    won = [("match_end", 18400, {"result": "won", "game_score": sc()})]
+    r = score(PARTIAL, partial_run(won, months=23, end_tick=18400, game_over="match won"), KEY)
+    assert r["raw"] == 49.0 and r["outcome"] == "won", r
+    died = [("lord_died", 3000, {}), ("match_end", 3200, {"result": "lost", "game_score": sc()})]
+    assert score(PARTIAL, partial_run(died, months=4, end_tick=3200, game_over="match lost"), KEY)["reward"] == 0.0
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:

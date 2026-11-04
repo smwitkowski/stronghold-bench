@@ -4,7 +4,7 @@ artifacts = [{ source = "/var/lib/bench", service = "game" }]
 [task]
 name = "crusader-bench/trail-22"
 version = "0.1.0"
-description = "Win Crusader Trail mission 22 (Red Beak: 2000 gold against Caliph 'The Scorpion' with 8000) on the real Stronghold Crusader 1.41 as fast as you can; scored in game months left at the win. A demo, not a scored benchmark."
+description = "Win Crusader Trail mission 22 (Red Beak: 2000 gold against Caliph 'The Scorpion' with 8000) on the real Stronghold Crusader 1.41 as fast as you can; a win scores 48 + game months left, a run that survives without one gets partial credit (kill points and damage to the enemy lord). A demo, not a scored benchmark."
 keywords = ["stronghold", "rts", "mission", "built-in", "real-game", "demo"]
 
 [metadata]

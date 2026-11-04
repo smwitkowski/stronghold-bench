@@ -1,9 +1,11 @@
 {
  "scenario": "trail-22",
  "scenario_sha256": "18eb3e04aac9da0d3cd6ef7c8eb41ee3958b2a281ac63e23694fb616799dc5c6",
- "metric": "mission_months_left",
+ "metric": "mission_partial",
  "params": {
-  "ticks_per_month": 800
+  "ticks_per_month": 800,
+  "lord_hp": 150000,
+  "kills_per_point": 100
  },
  "months": 48,
  "ticks_per_month": 800,

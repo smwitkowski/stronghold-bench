@@ -154,6 +154,25 @@ def mission_months_left(months, events, start, p):
     return (start["tick_budget"] - end["tick"]) / p.get("ticks_per_month", 800), True
 
 
+def mission_partial(months, events, start, p):
+    """Built-in mission with partial credit (trail-22): a win scores 48 + game months left ((budget - win tick) / 800),
+    above anything a run without a win can reach. Your lord dying scores 0. Otherwise, at the horizon's last month:
+    kill points / 100 (at most 24) plus 24 times the share of the enemy lords' hp you took off (each lord starts at
+    lord_hp, 150000), so a run without a win scores under 48."""
+    if events.get("lord_died"):
+        return 0.0, False
+    end = events.get("match_end")
+    if end and end["result"] == "won":
+        return 48 + (start["tick_budget"] - end["tick"]) / p.get("ticks_per_month", 800), True
+    if end or not months:
+        return 0.0, False
+    last, full = months[-1], p.get("lord_hp", 150000)
+    hps = list((last.get("enemy_lord_hp") or {}).values())
+    damage = sum(full - min(full, h) for h in hps) / (full * len(hps)) if hps else 0.0
+    kills = min(24.0, last["game_score"]["kill_points"] / p.get("kills_per_point", 100))
+    return kills + 24 * damage, True
+
+
 def mission_details(months, events, start):
     end = events.get("match_end")
     sc = end["game_score"] if end else months[-1].get("game_score") if months else None
@@ -172,7 +191,7 @@ def defense(months, events, start, p):
 
 METRICS = {f.__name__: f for f in (peak_food, mean_food_13_36, peak_tax_floor, crisis_stable, crisis_months_stable,
                                     net_tax_floor, siege_defense, skirmish_win, skirmish_score, mission_outcome, mission_months_left,
-                                    defense)}
+                                    mission_partial, defense)}
 
 
 def check_complete(entries, start, n_months, ticks_per_month):
@@ -225,7 +244,7 @@ def score(expected, log_path, key):
         out["fraction_of_bound"] = round(reward / expected["bound"], 4)
     if "months" in expected:
         out["complete"] = 1
-    if expected["metric"] in ("mission_outcome", "mission_months_left"):
+    if expected["metric"] in ("mission_outcome", "mission_months_left", "mission_partial"):
         out.update(mission_details(months, firsts, start))
     if expected["metric"] == "skirmish_score":  # report the win apart: points alone can reward razing over winning
         end = firsts.get("match_end")
