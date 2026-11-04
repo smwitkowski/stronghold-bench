@@ -52,7 +52,8 @@ N_TILES, MAP_SIDE = 80400, 400
 LOGIC, LOGIC2, BUILDING_LAYER, HEIGHT, ORGANISM, UNIT_LAYER = 0x165160, 0x1B3FE0, 0x2029B0, 0x29FA30, 0x1DB590, 0x23D7E0
 L_LAND, L_BUILDING, L_TREES, L_FARMLAND = 0x8000, 0x400, 0x3000, 0x4
 # tile logic bits isBuildingPlacementAllowedAtTile (0x004F9A60) rejects outright
-L_BLOCKED = 0x1 | 0x30 | 0x100000 | 0x200000 | 0x10000400 | 0xF000000 | L_FARMLAND | L_TREES
+# plus 0x80: ground soldiers cannot walk on and the game refuses buildings on (trail-22's ridges; live 2026-11-03)
+L_BLOCKED = 0x1 | 0x30 | 0x80 | 0x100000 | 0x200000 | 0x10000400 | 0xF000000 | L_FARMLAND | L_TREES
 FARMABLE = 0x80 | 0x10  # Logic2 bits farms need: game accepted farms on 128 and 16, refused 0 and 2 (2026-10-28)
 FARMS = {"wheat_farm", "hops_farm", "apple_orchard", "dairy_farm"}
 L_IRON = 0x80000  # iron ore: the only tiles an iron mine was accepted on (live, G6; the AI's iron heat map counts them)
