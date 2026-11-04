@@ -15,7 +15,7 @@ g = Game.connect()                     # http://game:8000, or $CRUSADER_URL
 s = g.state()                          # tick, month, ticks_left, gold, popularity, population, housing,
                                        #   tax, rations, stock {good: count}, date, buildings [{id,type,x,y}]
 rows = g.map().splitlines()            # 400 rows x 400 chars; rows[y][x] is tile (x, y); legend below
-g.find_sites("wheat_farm", limit=5, near=(235, 230))  # legal top-left corners, nearest first
+g.find_sites("wheat_farm", limit=5, near=(235, 230))  # legal top-left corners, nearest first (default near: your keep)
 g.build("wheat_farm", x=218, y=231)   # (x, y) is the footprint's top-left tile
 g.set_tax(0)                           # -3..8: negative = bribe, 0 = no tax, 1..8 = heavier taxes
 g.set_rations("normal")                # none, half, normal, extra, double
@@ -30,10 +30,11 @@ g.attack_building(mine, building_id=40)  # ... or one enemy building
 g.build_wall(230, 210, 240, 210)       # a straight line of stone wall, top-left to bottom-right tile
 g.build_wall(235, 211, 235, 214, kind="stairs")  # stairs leading up onto one of your walls
 g.advance(800)                         # 1..3000 ticks per call
-g.events(since=0)                      # month_end, enemy_lord_died, lord_died, match_end, ... (below)
+g.events(since=0)                      # month_end, enemy_lord_died, lord_died, match_end, ... (below); since is an
+                                       #   event seq (advance() returns next_since), not a tick
 ```
 
-`state()["units"]` lists every soldier and lord on the map: `{"id", "type", "owner", "x", "y", "hp"}`, where
+`state()["units"]` lists every live soldier and lord on the map (units with hp left; a dying unit at hp 0 is left out): `{"id", "type", "owner", "x", "y", "hp"}`, where
 owner 1 is you and owners 2-8 the computer lords; `x, y` is the tile. `state()["enemy"]` shows what you can see of the computer
 lords (the whole map): `"lords"` `[{"owner", "alive", "id", "x", "y", "hp"}]` and `"buildings"`
 `[{"id", "type", "x", "y", "owner", "hp"}]`. `state()["lord_alive"]` is False once your lord has died. Unit ids can
@@ -43,7 +44,7 @@ your score so far and its parts (`score`, the game's own `game_score` that also 
 `market_sales`, `building_points`, `kill_points`, `lord_kills`, `months`). `state()["game_over"]` becomes
 "match won" or "match lost" when the game ends the match; after that every command is refused.
 
-Every illegal command raises `CrusaderError` with the reason. The same commands are tools on the
+Every illegal command raises `CrusaderError` with the reason. There is no reset or restart: one game per task. The same commands are tools on the
 `crusader` MCP server (`ascii_map` is `g.map()`).
 
 ## Army and market
@@ -60,7 +61,8 @@ Every illegal command raises `CrusaderError` with the reason. The same commands 
   (wood), a blacksmith maces (iron), an armourer metal armour (iron), a tanner leather armour (from dairy cows). An iron
   mine must stand on iron ore. Workshops take their worker's peasant like any building; the weapons go to the armory.
 - `move(unit_ids, x, y)`, `attack(unit_ids, target_id)` and `attack_building(unit_ids, building_id)`: the ids must be
-  your own live soldiers (or your lord); the target must be a live enemy soldier or lord, or an enemy building. Orders
+  your own live soldiers, never your lord: his death loses the mission, so the bridge refuses any order that includes
+  him (he stays where he is and fights enemies that reach him). The target must be a live enemy soldier or lord, or an enemy building. Orders
   take effect when time next moves. Soldiers also fight enemies that come near them on their own.
 - `build_wall(x1, y1, x2, y2, kind)`: a straight horizontal or vertical line (`x1 == x2` or `y1 == y2`) of up to 100
   tiles of stone wall (kind "wall"), or up to 12 tiles of stairs (kind "stairs") whose first tile is next to one of
@@ -86,7 +88,7 @@ actually ate that month) and `eaten` (by type), `tax_receipts` (tax gold the gam
 treasury that month) and `bribes_paid` (bribe gold the game took out of your treasury that
 month; negative tax levels are bribes), plus `population`, `popularity`, `gold`, `food_stock`, `tax` and `rations` read
 from the game at that tick, and `army` (your live soldiers), `enemy_army` (live attackers) and `lord_alive`.
-In this task month_end also carries `enemy_buildings`, `enemy_lords_alive` and `game_score` (as in state()).
+In this task month_end also carries `enemy_buildings`, `enemy_lords_alive` and `game_score` (as in state()), `enemy_lord_hp` (each enemy lord's hp by player number; 0 once dead) and `lord_hp` (your lord's hp; 0 once dead).
 `build_refused` / `demolish_refused` mean the game itself refused a build or demolish you queued (for a wall line:
 `tiles` asked, `built` placed); a unit standing on the spot when the game places it is the usual reason.
 
@@ -166,7 +168,9 @@ week; bribes cost gold and raise it. When popularity falls below 50, peasants st
 
 ## Food
 
-Peasants eat apples, cheese, meat and bread from the granary. Rations above normal and more food
+Peasants eat apples, cheese, meat and bread from the granary. The mission's starting food is delivered only once you
+have a granary, wood and stone only to a stockpile; a second granary or stockpile must touch an existing one (the game
+refuses it otherwise). Rations above normal and more food
 types raise popularity; empty granaries and taxes lower it. Wheat must be milled into flour and baked
 into bread before anyone can eat it. "Food produced" in a month counts food delivered to the granary;
 eating does not reduce it.

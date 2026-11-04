@@ -52,8 +52,13 @@ def sh(cmd):
     return subprocess.run(cmd, shell=True, capture_output=True, text=True).stdout.strip()
 
 
+def task_dir(t):
+    """A task under tasks/, or a built-in mission demo under tasks-dev/."""
+    return ROOT / "tasks" / t if (ROOT / "tasks" / t).exists() else ROOT / "tasks-dev" / t
+
+
 def manifest(a):
-    tasks = {t: sh(f"cd {ROOT} && find tasks/{t} -type f | sort | xargs sha256sum | sha256sum | cut -c1-16") for t in a.tasks}
+    tasks = {t: sh(f"cd {ROOT} && find {task_dir(t).relative_to(ROOT)} -type f | sort | xargs sha256sum | sha256sum | cut -c1-16") for t in a.tasks}
     return {"started": datetime.now().isoformat(), "argv": sys.argv, "git": sh(f"cd {ROOT} && git rev-parse HEAD 2>/dev/null"),
             "git_dirty": sh(f"cd {ROOT} && git status --porcelain 2>/dev/null"), "harbor": sh(f"{HARBOR} --version"),
             "codex_auth_present": bool(os.environ.get("CODEX_AUTH_JSON_PATH")), "task_checksums": tasks,
@@ -96,7 +101,7 @@ def run(a):
                     print("skip (exists)", job, flush=True)
                     continue
                 job.parent.mkdir(parents=True, exist_ok=True)
-                cmd = [HARBOR, "run", "-p", str(ROOT / "tasks" / task), *agent, "-k", str(a.k), "-n", str(a.concurrent), "-o", str(job),
+                cmd = [HARBOR, "run", "-p", str(task_dir(task)), *agent, "-k", str(a.k), "-n", str(a.concurrent), "-o", str(job),
                        *(["--force-build"] if i == 0 else [])]  # the first job per task rebuilds: no stale cached image (old bridge or key)
                 print(datetime.now().strftime("%H:%M"), " ".join(cmd), flush=True)
                 subprocess.run(cmd)

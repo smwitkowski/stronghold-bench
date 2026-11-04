@@ -122,8 +122,8 @@ class Director:
 
 
 class Film:
-    def __init__(self, out, camera=True):
-        self.out, self.stop, self.camera = out, threading.Event(), camera
+    def __init__(self, out, camera=True, follow=False):
+        self.out, self.stop, self.camera, self.follow = out, threading.Event(), camera and not follow, follow
         self.director, self.pending = Director(), []
 
     def start(self):
@@ -177,7 +177,12 @@ class Film:
             time.sleep(0.1)
 
     def note(self, cmd, args):
-        """Called with every replayed order, so the director can look where it points."""
+        """Called with every replayed order, so the director can look where it points. With --follow-look the view
+        instead jumps to each replayed look(x, y): the film shows what a parity agent had on screen."""
+        if self.follow:
+            if cmd == "look":
+                self.cam.set_view(*self.cam.view_for(args["x"], args["y"]))
+            return
         self.pending.append((cmd, args))
 
     def finish(self):
@@ -198,7 +203,7 @@ def cmd_run(a):
         os.environ.pop("BENCH_DRAW_EVERY", None)
     os.environ.setdefault("BENCH_SIDE", f"film-{a.policy}")
     rs.SIDE = os.environ["BENCH_SIDE"]
-    film = Film(a.out, camera=not a.no_camera)
+    film = Film(a.out, camera=not a.no_camera, follow=a.follow_look)
     fresh, finish = rs.fresh_bridge, rs.finish_run
 
     def fresh_bridge(*args, **kw):
@@ -336,6 +341,8 @@ if __name__ == "__main__":
                    "drawing changes campaign-1's game (its clock and popularity drift from month 5), so campaign films use 0")
     r.add_argument("--no-camera", action="store_true", help="no camera tracking: moving the view during campaign-1 "
                    "changes its game (popularity from month 5), so its film keeps one view")
+    r.add_argument("--follow-look", action="store_true", help="parity replays: the view follows the agent's look() "
+                   "calls instead of the director (replay with BENCH_NO_CHARGE=1, as the log holds the charged ticks)")
     r.add_argument("--view", help="X,Y: with --no-camera, centre this tile once before the first tick")
     r.add_argument("--slow", type=float, default=1, help="slow the finished video down by this factor")
     r.add_argument("--records", help="write the month records (JSON) here, and the run's events to RECORDS.events")

@@ -1,0 +1,21 @@
+{
+ "scenario": "econ-food-rate-parity-nocost",
+ "scenario_sha256": "f5de9dd6dd030901a640735d03f34914b3c0d975d14bc3d2a34196cfb7d05215",
+ "metric": "mean_food_13_36",
+ "params": {
+  "first": 13,
+  "last": 36
+ },
+ "months": 36,
+ "ticks_per_month": 800,
+ "pins": {
+  "exe_sha256": "3bb0a8c1e72331b3a30a5aa93ed94beca0081b476b04c1960e26d5b45387ac5a",
+  "ucp3_version": "3.0.7-77c6accf14a55fb95434fe6ffd96516e005568b5",
+  "module_sha256": "f0e7db93c1033089da94eac498c742346ee231b53b0e7bc0683ab10ffdbc9e71:9700b8db512156c1492337fcdcaf3059bab4483188901a18dcf107526861e1d9",
+  "save_sha256": "e3d6c7985c270d642c2b1e2c0e740e479e61bced421546240a0fd1490740754f"
+ },
+ "baseline": 4.875,
+ "oracle": 14.375,
+ "reward": "raw",
+ "seed": 1
+}

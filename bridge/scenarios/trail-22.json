@@ -1,0 +1,9 @@
+{
+ "backend": "real",
+ "save": "bench-trail22-v2",
+ "tick_budget": 38400,
+ "speed": 1000,
+ "seed": 1,
+ "check_every": 50,
+ "mission": "trail-22"
+}

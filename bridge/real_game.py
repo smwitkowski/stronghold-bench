@@ -970,8 +970,16 @@ class Game:
     def find_sites(self, building, limit=5, near=None):
         self._check(building in BUILDINGS, f"unknown building {building!r}")
         self._check(type(limit) is int and 1 <= limit <= 50, "limit must be 1..50")
-        return Terrain(self.pid).find_sites(building, limit, near or (235, 230), self._taken(),
+        return Terrain(self.pid).find_sites(building, limit, near or self._home(), self._taken(),
                                             lambda x, y: game_refuses(building, x, y, self.pid) is None)
+
+    def _home(self):
+        """find_sites' default centre: your keep in missions (their maps put it anywhere), else the econ maps' (235,230)."""
+        if self.mission:
+            keep = next((b for b in buildings(self.pid, Terrain(self.pid)) if b["owner"] == 1 and b["type"] == "keep"), None)
+            if keep:
+                return keep["x"], keep["y"]
+        return 235, 230
 
     def _taken(self):
         """Tiles of the builds and walls queued in this pause, which the map does not show until time moves."""
@@ -1103,8 +1111,11 @@ class Game:
         live = {u["id"]: u for u in units(self.pid)}
         for i in unit_ids:
             u = live.get(i)
-            self._check(u is not None and u["owner"] == 1 and u["type"] in UNIT_NAMES,
+            self._check(u is not None and u["owner"] == 1 and u["type"] in UNIT_NAMES and (u["hp"] > 0 or not self.mission),
                         f"unit {i} is not one of your live soldiers; see state()['units'] (owner 1)")
+            # Missions: your lord's death loses the match, so he takes no orders (he defends where he stands).
+            self._check(not (self.mission and u["type"] == UNIT_TYPE["lord"]),
+                        f"unit {i} is your lord: his death loses the mission, so he cannot be ordered; order soldiers")
         return live
 
     def move(self, unit_ids, x, y):
@@ -1132,7 +1143,7 @@ class Game:
             return {"queued": "attack", "units": len(unit_ids), "building_id": building_id,
                     "note": "they attack when game time next moves"}
         t = live.get(target_id) if type(target_id) is int else None
-        self._check(t is not None and t["owner"] not in (0, 1) and t["type"] in UNIT_NAMES,
+        self._check(t is not None and t["owner"] not in (0, 1) and t["type"] in UNIT_NAMES and (t["hp"] > 0 or not self.mission),
                     f"unit {target_id} is not a live enemy soldier; see state()['units']")
         self._check(t["owner"] not in self.allies, f"unit {target_id} belongs to your ally (player {t['owner']})")
         queue_command(ATTACK, select(unit_ids, self.pid), 4, target_id, t["uid"], 0, pid=self.pid)
@@ -1309,7 +1320,7 @@ class Game:
         hp or hurting the target, and (a move) more than 4 tiles from where they were sent, was dropped by the game
         (an unreachable tile, a blocked path): an order_stalled event says so, once. An order is done when its soldiers
         arrive, its target dies, or they all die."""
-        live = {u["id"]: u for u in live}
+        live = {u["id"]: u for u in live if u["hp"] > 0}  # a dying soldier (hp 0) is not standing still
         keep = []
         for o in self._orders:
             alive = [i for i in o["last"] if i in live]
@@ -1415,6 +1426,8 @@ class Game:
                "game_score": skirmish_score(self.pid)}
         if self.mission:  # missions only, so the scored skirmish's month records do not change
             out["enemy_lord_hp"] = {str(l["owner"]): l.get("hp", 0) for l in self._lords(self.enemy_lords, live)}
+            lord = next((u for u in live if u["uid"] == self.lord_uid), None) if self.lord_uid else None
+            out["lord_hp"] = lord["hp"] if lord and not self.lord_died else 0
         return out
 
     def _resolve_pending(self):
@@ -1455,7 +1468,8 @@ class Game:
             "buildings": [{k: b[k] for k in ("id", "type", "x", "y")} for b in buildings(self.pid, t) if b["owner"] == 1],
             "idle_peasants": idle_peasants(self.pid),
             "units": [{"id": u["id"], "type": UNIT_NAMES[u["type"]], "owner": u["owner"], "x": u["x"], "y": u["y"], "hp": u["hp"]}
-                      for u in live if u["type"] in UNIT_NAMES],
+                      for u in live if u["type"] in UNIT_NAMES and (u["hp"] > 0 or not self.mission)],
+            # missions leave out dying units (hp 0, gone in a few ticks); the scored tasks keep listing them, unchanged
             "lord_alive": not self.lord_died,
             **({"enemy": self._enemy_state(t, live), "game_score": skirmish_score(self.pid)} if self.vs_ai else {}),
             **({"mission": self.mission} if self.mission else {}),

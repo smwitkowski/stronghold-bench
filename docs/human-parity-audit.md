@@ -156,7 +156,7 @@ Mean skirmish score, with match wins (normal is round r2a, 3 trials; the rest ha
 | gpt-5.6-luna@medium | 463 (0/3) | 51 (0/5) | 80 (0/5) | 139 (1/5) |
 
 - Every parity version scores below the normal task, but **no single factor stands out**. The spread inside each
-  cell is large (sd 1,000-2,300 for astra and sol), so none of the differences between the three parity versions
+  cell is large (95% intervals of ±1,000-2,300 for astra and sol), so none of the differences between the three parity versions
   is significant at n=5 (astra cost only vs camera only: Welch t ≈ 1.5).
 - Wins barely move: the strong models win about as often under every version. The score loss comes from razing
   fewer buildings before the win, not from losing.
@@ -164,3 +164,44 @@ Mean skirmish score, with match wins (normal is round r2a, 3 trials; the rest ha
   9-34. Free calls also cost more money (astra $12.32 vs $8.42 for cost only).
 - Luna stays near nop in every version.
 - Sizing a real effect would need about 15-20 trials per cell.
+
+## Pooled ablations, rounds p4 and p5 (2026-11-02)
+
+Round p4 added 10 trials per model to each skirmish version (normal, full parity, cost only, camera only). Round p5
+ran the two food ablations, `econ-food-rate-parity-nocam` (cost only) and `econ-food-rate-parity-nocost` (camera
+only), with 5 trials per model. Food calibration passed:
+- Cost only: reference 13.375, naive 7.875, nop 4.875.
+- Camera only: reference 14.375, naive 6.25, nop 4.875.
+
+The reproduce guard stayed 15/15 identical after the image rebuild.
+
+- p4's first food lanes failed their health check before any agent ran, at no model cost. The image had been built
+  before the two food scenarios existed. Calibration uses the repo's bridge, so it did not catch this; a new
+  scenario needs an image rebuild. The food trials were rerun as p5.
+- Agent setup timed out in one full-parity trial per model in p4, when five lanes started together, so those cells
+  have 14 trials.
+
+Pooled with r2a, p2 and p3: mean score and sd, with match wins (skirmish n = 13-15 per cell; food normal n = 3,
+the rest 5):
+
+| Setup | Normal | Camera + cost | Cost only | Camera only |
+|---|---|---|---|---|
+| astra skirmish | 4,969 ± 913 (8/13) | 3,884 ± 1,515 (11/14) | 4,567 ± 1,204 (12/15) | 3,678 ± 1,499 (11/15) |
+| sol skirmish | 4,524 ± 1,720 (8/13) | 3,563 ± 1,517 (8/14) | 3,948 ± 1,125 (9/15) | 4,127 ± 1,640 (12/15) |
+| luna skirmish | 213 ± 327 (0/13) | 143 ± 251 (1/14) | 127 ± 217 (0/15) | 90 ± 74 (1/15) |
+| astra food | 32.9 ± 2.8 | 29.9 ± 3.0 | 32.5 ± 3.5 | 30.5 ± 3.5 |
+| sol food | 28.3 ± 4.7 | 27.6 ± 2.3 | 33.3 ± 3.1 | 29.3 ± 3.2 |
+| luna food | 16.2 ± 2.1 | 10.3 ± 2.5 | 17.7 ± 3.7 | 10.9 ± 2.2 |
+
+What the ablations show (Welch t):
+- **Call costs at 10-20 ticks a call change nothing measurable.** Cost only is within noise of normal in every row
+  (|t| ≤ 1.65).
+- **The camera is the cost of parity, where there is one.**
+  - Luna's food score drops by a third with the camera, whether or not calls cost time (normal vs camera only
+    t = 3.4; cost only vs camera only t = 3.5).
+  - Astra's skirmish score drops about 1,300 with the camera (normal vs camera only t = 2.8; cost only vs camera
+    only t = 1.8).
+  - Sol shows no clear effect on either task.
+- **Winning is not harder under parity.** Astra and sol win 8/13 normal skirmish matches, and 8-12 of 14-15 in each
+  parity version. The lost points are razed buildings and tax gold before the win.
+- **Ranking is unchanged:** astra ≈ sol ≫ luna in every version.
