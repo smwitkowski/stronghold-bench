@@ -1258,6 +1258,7 @@ def cmd_skirmish_picker(a):
         ok = slot == n and ai_type == n + 1 and keep and lord  # aiType = AI number + 1 (rat 2, live 2026-11-05)
         res.append((ai, ok))
         print(f"  {ai}: AI {n} slot {slot} p2 aiType {ai_type} keep {keep} lord alive {lord} {'ok' if ok else 'FAIL'}", flush=True)
+    subprocess.run(["docker", "rm", "-f", CONTAINER], capture_output=True)
     good = [ai for ai, ok in res if ok]
     print(f"PICKER {'PASS' if len(good) == len(res) else 'FAIL'} {len(good)}/{len(res)} lords: {', '.join(good)}")
     sys.exit(0 if len(good) == len(res) else 1)

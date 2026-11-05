@@ -101,6 +101,33 @@ separate "can execute a rush" from "cannot" but not finer skill; the Wolf (cross
 and the Caliph (17 Arabian archers and fire throwers by tick 1600) are where a scripted reference stops winning, and
 they become rungs only once some bot wins them reliably. The Snake and the Caliph start east of you, the others west.
 
+## Learning experiment
+
+Can the `skirmish_win` reward be learned, and does it transfer to seeds never trained on? A 10-parameter scripted bot
+(`tools/rl_bot.py --params`: attack timing, muster size, order interval, unit mix, hovels, home guard, gold reserve,
+lord joins, tax) was tuned on skirmish-saladin-real (the rung where the reference rush loses one of seeds 1-5) by a
+simple evolution strategy (`tools/rl_search.py search`: 13 generations x 8 candidates x 2 fresh training seeds; the
+elite is the best quarter among candidates that scored). Every episode is a full live game scored by the verifier's
+own `score()`; training seeds are drawn from 1000..2^31 and never overlap the held-out `TEST_SEEDS` (1..100).
+Then the starting parameters and the final mean were each played on the same 20 TEST_SEEDS
+(`tools/rl_search.py eval`, report: `tools/rl_report.py DIR`).
+
+- Training: 208 episodes on 26 seeds, 0 errors, about 1h50 of wall time with 3 games in parallel (3.5 h of game time).
+  Win rate per generation, which is noisy because each generation plays only 2 seeds: 44%, 31%, 31%, 44%, 69%, 69%,
+  44%, 81%, 50%, 88%, 56%, 56%, 75%.
+- What was learned: attack later and in bigger groups (`go` 400 -> 1086 ticks, `muster` 1 -> 2), re-issue orders
+  more often (`every` 200 -> 142), keep 2 soldiers home and 27 gold back, build 2 hovels instead of 4. The unit mix
+  stayed swordsmen.
+- Held-out:
+
+  `HELDOUT initial 5.30±6.02 best 9.27±3.18 diff 3.97 [0.37, 7.56] on 20 TEST_SEEDS (wins 9/20 -> 18/20); 40 eval rows`
+
+Verdict: a positive but modest result. The tuned bot wins twice as often on unseen seeds, and the paired 95% interval
+on the gain excludes 0. All of the gain is reliability. When the initial rush wins, it wins faster (median 11.875
+months left, against 10.25 for the tuned bot): the search traded speed for not losing. So the reward is learnable
+from training seeds and transfers, even with a crude optimiser and about 200 games. The interval is wide, though, and
+20 seeds cannot resolve differences much below about half a month.
+
 ## Bring your own game files
 
 The game is not in this repo or in any image we publish, and it never will be. To build the real image
