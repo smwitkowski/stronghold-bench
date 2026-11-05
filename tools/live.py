@@ -83,6 +83,17 @@ def feed():
         time.sleep(5)
 
 
+def auto_film():
+    """Every 2 minutes: film any newly finished trial on the droplet with every frame drawn (tools/auto_film.py), then
+    copy the bundles into logs/replays so they show up on /replay."""
+    while True:
+        subprocess.run(["ssh", "crusader-bench", "cd crusader-bench && python3 tools/auto_film.py"],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(["rsync", "-a", "--exclude", ".*", "crusader-bench:/root/film/auto/", str(REPLAYS) + "/"],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(120)
+
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -188,5 +199,6 @@ if __name__ == "__main__":
     a.add_argument("--port", type=int, default=8765)
     port = a.parse_args().port
     threading.Thread(target=feed, daemon=True).start()
+    threading.Thread(target=auto_film, daemon=True).start()
     print(f"live viewer on http://localhost:{port}", flush=True)
     ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
