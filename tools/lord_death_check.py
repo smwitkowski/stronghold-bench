@@ -1,8 +1,8 @@
 """What does the game do in trail-3 (a team mission) when our lord dies? Sends our lord alone at the Scorpion, waits for
 lord_died (the lord attacks the nearest enemy soldier each step; the Scorpion himself sits behind walls), then plays 3 more months and reports whether the game ended the match (and how). Paused mode.
 python3 tools/lord_death_check.py
-Historical: since 2026-11-03 the bridge refuses orders to your lord in missions, so this no longer kills him (every
-attack is refused), and without orders the trail-3 lord lives all 24 months. Its result (lord died at tick 11900, no
+Historical: from 2026-11-03 to 2026-11-05 the bridge refused orders to your lord in missions (removed for parity); without
+orders the trail-3 lord lives all 24 months. Its result (lord died at tick 11900, no
 match end 3 months later) predates that rule and is kept in verifier/test_score.py."""
 import subprocess
 import sys

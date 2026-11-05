@@ -235,7 +235,11 @@ MENU_CRUSADER, MENU_SKIRMISH = 55, 20
 AI_SLOTS = 0x0191D768 + 0x714
 SK_SCROLL, SK_SELECTED, SK_MAP_NAME = 0x01A24A64, 0x01A24A6C, 0x01A22F9C
 SK_ROWS, SK_ROW0_Y, SK_ROW_H = 8, 465, 20
-AI_PORTRAITS = {"rat": (172, 345)}  # first portrait of the picker; the lord gets AI number 1
+# The picker shows 16 portraits in two rows of 8 (screenshot 2026-11-05); portrait i (0-based, row-major) puts AI number
+# i + 1 in the slot, which start_skirmish checks from game state. Names in the game's own order.
+AI_ORDER = ["rat", "snake", "pig", "wolf", "saladin", "caliph", "sultan", "richard", "frederick", "philip", "wazir",
+            "emir", "nizar", "sheriff", "marshal", "abbot"]
+AI_PORTRAITS = {n: (172 + round(76.2 * (i % 8)), 345 + 77 * (i // 8)) for i, n in enumerate(AI_ORDER)}
 AI_PICKER_OPEN = 0x01FE7D08  # 1 while the lord picker is up (seen live: 0 -> 1 -> 0 around open/close)
 
 
@@ -254,9 +258,10 @@ def start_skirmish(map_name="Inches Apart", ai="rat", speed=1000, timeout=180):
     _click_until(pid, (430, 227), lambda: i32(pid, MENU) == MENU_CRUSADER, "Crusader game types")
     _click_until(pid, (650, 380), lambda: i32(pid, MENU) == MENU_SKIRMISH, "skirmish setup")
     _click_until(pid, (612, 140), lambda: i32(pid, AI_PICKER_OPEN) == 1, "AI picker")
-    _click_until(pid, AI_PORTRAITS[ai], lambda: i32(pid, AI_SLOTS + 8) == 1, f"{ai} in slot 2")
+    n = AI_ORDER.index(ai) + 1
+    _click_until(pid, AI_PORTRAITS[ai], lambda: i32(pid, AI_SLOTS + 8) == n, f"{ai} (AI {n}) in slot 2")
     _click_until(pid, (731, 620), lambda: i32(pid, AI_PICKER_OPEN) == 0, "AI picker to close")
-    if [i32(pid, AI_SLOTS + 4 * i) for i in range(9)] != [0, 0, 1, 0, 0, 0, 0, 0, 0]:
+    if [i32(pid, AI_SLOTS + 4 * i) for i in range(9)] != [0, 0, n, 0, 0, 0, 0, 0, 0]:
         raise RealGameError("expected exactly one AI lord, in slot 2")
     names = save_names(pid)
     if names.count(map_name) != 1:
@@ -1114,9 +1119,6 @@ class Game:
             u = live.get(i)
             self._check(u is not None and u["owner"] == 1 and u["type"] in UNIT_NAMES and (u["hp"] > 0 or not self.mission),
                         f"unit {i} is not one of your live soldiers; see state()['units'] (owner 1)")
-            # Missions: your lord's death loses the match, so he takes no orders (he defends where he stands).
-            self._check(not (self.mission and u["type"] == UNIT_TYPE["lord"]),
-                        f"unit {i} is your lord: his death loses the mission, so he cannot be ordered; order soldiers")
         return live
 
     def move(self, unit_ids, x, y):

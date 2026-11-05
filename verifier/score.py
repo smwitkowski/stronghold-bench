@@ -64,17 +64,17 @@ def crisis_stable(months, events, start, p):
 def crisis_months_stable(months, events, start, p):
     """Real crisis recovery: months of the horizon left once the town was stable `hold` months in a row.
     A month is stable when popularity >= 50, the town is fed (rations not "none") and the stores are not empty and
-    hold at least the food actually eaten that month (bench-bridge eat counter). The recovery must last: a later
-    month with popularity under 50 or empty stores fails the gate (a town that starves after its streak has not
-    recovered). Never stable scores 0."""
+    hold at least the food actually eaten that month (bench-bridge eat counter). The recovery must last: every later
+    month must be stable too (a town that stops feeding or starves after its streak has not recovered; Astra review
+    2026-11-05). Never stable scores 0."""
     p = {"hold": 3, "popularity": 50, **p}
+    stable = lambda m: (m["popularity"] >= p["popularity"] and m.get("rations") != "none"
+                        and m["food_stock"] >= max(m["food_eaten"], 1))
     streak = 0
     for i, m in enumerate(months):
-        ok = (m["popularity"] >= p["popularity"] and m.get("rations") != "none"
-              and m["food_stock"] >= max(m["food_eaten"], 1))
-        streak = streak + 1 if ok else 0
+        streak = streak + 1 if stable(m) else 0
         if streak == p["hold"]:
-            lasts = all(n["popularity"] >= p["popularity"] and n["food_stock"] > 0 for n in months[i + 1:])
+            lasts = all(stable(n) for n in months[i + 1:])
             return float(p["months"] - m["month"]), lasts and not events.get("game_over")
     return 0.0, not events.get("game_over")
 
@@ -246,11 +246,12 @@ def score(expected, log_path, key):
         out["complete"] = 1
     if expected["metric"] in ("mission_outcome", "mission_months_left", "mission_partial"):
         out.update(mission_details(months, firsts, start))
-    if expected["metric"] == "skirmish_score":  # report the win apart: points alone can reward razing over winning
+    if expected["metric"] in ("skirmish_score", "skirmish_win"):  # the win and the game's own score, side by side
         end = firsts.get("match_end")
         out["won"] = int(bool(end) and end.get("winner") == 1)
-        sc = end["game_score"] if end else months[-1].get("game_score") if months else None
+        sc = end.get("game_score") if end else months[-1].get("game_score") if months else None
         out["building_points"] = sc and sc["building_points"]
+        out["game_score"] = sc and skirmish_score(months, firsts, start, {})[0]
     return out
 
 

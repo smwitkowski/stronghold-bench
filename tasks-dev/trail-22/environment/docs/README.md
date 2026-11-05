@@ -61,8 +61,8 @@ Every illegal command raises `CrusaderError` with the reason. There is no reset 
   (wood), a blacksmith maces (iron), an armourer metal armour (iron), a tanner leather armour (from dairy cows). An iron
   mine must stand on iron ore. Workshops take their worker's peasant like any building; the weapons go to the armory.
 - `move(unit_ids, x, y)`, `attack(unit_ids, target_id)` and `attack_building(unit_ids, building_id)`: the ids must be
-  your own live soldiers, never your lord: his death loses the mission, so the bridge refuses any order that includes
-  him (he stays where he is and fights enemies that reach him). The target must be a live enemy soldier or lord, or an enemy building. Orders
+  your own live soldiers or your lord. Your lord's death loses the mission, so order him with care: left alone he
+  stays where he is and fights enemies that reach him. The target must be a live enemy soldier or lord, or an enemy building. Orders
   take effect when time next moves. Soldiers also fight enemies that come near them on their own.
 - `build_wall(x1, y1, x2, y2, kind)`: a straight horizontal or vertical line (`x1 == x2` or `y1 == y2`) of up to 100
   tiles of stone wall (kind "wall"), or up to 12 tiles of stairs (kind "stairs") whose first tile is next to one of

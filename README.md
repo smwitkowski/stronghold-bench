@@ -10,8 +10,8 @@ popularity and real food coverage hold for 3 months), `tasks/econ-tax-floor-real
 those months below 50), `tasks/defense-siege-real` (defend a castle with no army against a fixed attacking
 force that comes for the lord in month 3; scored on the months of 12 left when the last attacker dies, zero if the
 lord dies) and `tasks/skirmish-ai-real` (a skirmish against a real CPU lord, the Rat, for up to 18 months; scored
-with the game's own skirmish score, the number its "Greatest Lord" screen ranks lords by, with market sales taken
-out; zero if your lord dies), played on the real Crusader 1.41 under Wine + Xvfb
+on how fast you win, the months left when the enemy lord dies, zero without a win or if your lord dies; the game's
+own skirmish score is reported alongside), played on the real Crusader 1.41 under Wine + Xvfb
 through our UCP3 module (`bridge/ucp3/bench-bridge-0.1.0`) and `bridge/real_game.py`. Each starts from a save
 we authored with the game's own SAVE command (`bridge/saves/`), loaded by name through the game's menus, and
 is calibrated against an oracle, a naive bot and an idle town (`tasks/*/tests/calibration.json`). The module
@@ -39,7 +39,7 @@ The four simulator tasks moved to **`tasks-dev/`**: they run against the stand-i
 | `verifier/score.py` | checks the log chain and scenario hash, recomputes the metric, writes `reward.json` (the reward only) and `details.json` (raw, gate, valid, complete, delta vs nop, fraction of a bound) |
 | `images/` | `crusader-bench/game` (sidecar + verifier base) and `crusader-bench/agent` |
 | `tasks/` | benchmark tasks on the real game: econ-food-rate-real, crisis-recovery-real, econ-tax-floor-real, defense-siege-real, skirmish-ai-real |
-| `tasks-dev/` | simulator tasks for development and CI: econ-food-rate, econ-tax-floor, crisis-recovery, defense-siege |
+| `tasks-dev/` | simulator tasks for development and CI: econ-food-rate, econ-tax-floor, crisis-recovery, defense-siege; built-in mission demos campaign-1, trail-1, trail-1-rt, trail-2, trail-3 and trail-22 (dev, unscored: no scripted bot has won it, so its partial-credit score does not rank models) |
 | `tools/real_smoke.py` | live checks on the droplet: load, coldstart, months, complete, integrity, determinism, purchase, tax, bribe, eaten, demolish, units, siege, recruit, move, attack, trade, drawrate, shot, calibrate (`--jobs` runs in parallel), run (one full run: ticks/s, raw score, month-record fingerprint); skirmish: skirmish, author-skirmish, enemy, defenses, milecon, mercs, attack-building, enemy-lord, game-score, market-pump |
 | `tools/film.py` | film mode (never used by scored runs): `film.py run POLICY [--task T] --out F.mp4` plays one run with every frame drawn, records it at 10 fps (H.264, faststart) and pans the camera to the enemy, else own soldiers, else the lord; prints the same RUN fingerprint as `real_smoke.py run`. `film.py camtest` checks the camera move. `film.py run replay` (with `BENCH_REPLAY=log.jsonl`) films the commands of a logged run, e.g. an agent's Harbor trial, and `film.py compare` checks the replay equals that run; for campaign-1 use `--draw-every 0 --no-camera --view X,Y` (docs/builtin-missions.md) |
 | `scripts/reproduce.sh` | runs oracle, naive and nop on the econ, crisis, tax and siege tasks and checks every month record against a reference set (fields the reference has) |

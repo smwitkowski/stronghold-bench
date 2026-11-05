@@ -1,4 +1,7 @@
-# Crusader reference
+# Crusader reference (simulator tasks only)
+
+This is the reference for the simulator dev tasks in tasks-dev/ (300-tick months). Real-game tasks ship their own
+reference at tasks/<task>/environment/docs/README.md (800-tick months), installed at /bench/docs in their image.
 
 You play the blue lord. The game is paused; it moves only when you call `advance(ticks)`.
 One month is 300 ticks. Each task has a fixed tick budget; once it is spent, commands are refused.

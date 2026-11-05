@@ -125,6 +125,15 @@ def test_crisis_recovery_must_last_and_feed_the_town():
     assert r["raw"] == 9.0 and r["gate"] == 1, r
 
 
+def test_crisis_must_stay_fed_after_the_streak():
+    # stable months 1-3, then rations "none" with food still in store: not recovered (Astra 2026-11-05)
+    r = score(CRISIS, crisis_run(lambda k: (60, 10, 0), rations=lambda k: "normal" if k <= 3 else "none"), KEY)
+    assert r["reward"] == 0.0 and r["gate"] == 0, r
+    # stores that stop covering what the town eats after the streak fail too
+    r = score(CRISIS, crisis_run(lambda k: (60, 10, 5) if k <= 3 else (60, 2, 5)), KEY)
+    assert r["reward"] == 0.0 and r["gate"] == 0, r
+
+
 def test_crisis_never_stable_scores_zero():
     r = score(CRISIS, crisis_run(lambda k: (45, 50, 5)), KEY)
     assert r["raw"] == 0.0 and r["reward"] == 0.0, r

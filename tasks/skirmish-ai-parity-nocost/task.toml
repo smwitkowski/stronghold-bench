@@ -4,7 +4,7 @@ artifacts = [{ source = "/var/lib/bench", service = "game" }]
 [task]
 name = "crusader-bench/skirmish-ai-parity-nocost"
 version = "0.1.0"
-description = "Play a skirmish against a real CPU lord (the Rat) for up to 18 months; scored with the game's own skirmish score (razed buildings, kills, a lord kill), zero if your lord dies, on the real Stronghold Crusader 1.41."
+description = "Play a skirmish against a real CPU lord (the Rat) for up to 18 months; scored on how fast you win (months left when the enemy lord dies), zero without a win or if your lord dies, on the real Stronghold Crusader 1.41."
 keywords = ["stronghold", "rts", "military", "skirmish", "ai-opponent", "real-game"]
 
 [metadata]

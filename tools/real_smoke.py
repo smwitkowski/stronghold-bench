@@ -751,7 +751,9 @@ def play(task, policy, seed=None):
         think = os.environ.get("BENCH_THINK")  # random pauses before each call (tools/sleepy.py): the determinism check
         r = subprocess.run([sys.executable, *([str(ROOT / "tools/sleepy.py")] if think else []), str(task_dir(task) / "solution" / script)],
                            capture_output=True, text=True,
-                           env={"PYTHONPATH": str(ROOT / "sdk"), "CRUSADER_URL": URL, **({k: os.environ[k] for k in ("BENCH_THINK", "BENCH_THINK_LONG") if k in os.environ} if think else {})})
+                           env={"PYTHONPATH": str(ROOT / "sdk"), "CRUSADER_URL": URL,
+                                **{k: v for k, v in os.environ.items() if k.startswith("BOT_")},  # bot parameters (tuning)
+                                **({k: os.environ[k] for k in ("BENCH_THINK", "BENCH_THINK_LONG") if k in os.environ} if think else {})})
         if r.returncode:
             fail(f"{policy} failed: {r.stderr[-500:]}")
     finish_run()
@@ -1222,6 +1224,45 @@ def p_rec(pid, p):
     return g.PLAYER + (p - 1) * g.STRIDE
 
 
+def cmd_lord_order(a):
+    """Missions accept orders for your own lord (the 2026-11-03 refusal was removed 2026-11-05 for parity: a player can
+    move the lord): on trail-1 a move order for the lord is accepted and he walks toward the target."""
+    sdk = fresh_bridge("trail-1")
+    lord = lambda: next(u for u in sdk.state()["units"] if u["owner"] == 1 and u["type"] == "lord")
+    l0 = lord()
+    tx, ty = l0["x"] + 8, l0["y"]
+    r = sdk.move([l0["id"]], tx, ty)
+    sdk.advance(400)
+    l1 = lord()
+    d0, d1 = abs(l0["x"] - tx) + abs(l0["y"] - ty), abs(l1["x"] - tx) + abs(l1["y"] - ty)
+    ok = d1 < d0
+    print(f"LORD-ORDER {'PASS' if ok else 'FAIL'} lord {l0['id']} order {r} at ({l0['x']},{l0['y']}) -> ({l1['x']},{l1['y']}) "
+          f"target ({tx},{ty}) distance {d0} -> {d1}")
+    subprocess.run(["docker", "rm", "-f", SIDE], capture_output=True)
+    sys.exit(0 if ok else 1)
+
+
+def cmd_skirmish_picker(a):
+    """Each AI lord in a.ai starts from the game's own skirmish setup: slot 2 holds that lord's AI number (checked inside
+    start_skirmish), player 2's aiType is read back, and he has a keep and a live lord once the lords spawn."""
+    res = []
+    for ai in a.ai.split(","):
+        cold_container()
+        pid = g.start_skirmish(ai=ai)
+        g.advance(250, pid)
+        n = g.AI_ORDER.index(ai) + 1
+        slot = g.i32(pid, g.AI_SLOTS + 8)
+        ai_type = g.i32(pid, p_rec(pid, 2) + 0x2300)
+        keep = any(b["owner"] == 2 and b["type"] == "keep" for b in g.buildings(pid, g.Terrain(pid)))
+        lord = g.lord_alive(pid, g.i32(pid, g.LORD_UID + g.STRIDE), player=2)
+        ok = slot == n and ai_type == n + 1 and keep and lord  # aiType = AI number + 1 (rat 2, live 2026-11-05)
+        res.append((ai, ok))
+        print(f"  {ai}: AI {n} slot {slot} p2 aiType {ai_type} keep {keep} lord alive {lord} {'ok' if ok else 'FAIL'}", flush=True)
+    good = [ai for ai, ok in res if ok]
+    print(f"PICKER {'PASS' if len(good) == len(res) else 'FAIL'} {len(good)}/{len(res)} lords: {', '.join(good)}")
+    sys.exit(0 if len(good) == len(res) else 1)
+
+
 def cmd_skirmish(a):
     """A fresh skirmish against the Rat from the game's own setup screen: player 2 has a keep, a live lord and an AI that
     builds (more player-2 buildings two months later)."""
@@ -1246,7 +1287,7 @@ def cmd_skirmish(a):
 def cmd_author_skirmish(a):
     """Author the skirmish start state in a FRESH skirmish match: run a.ticks ticks (lords and armies spawned), SAVE."""
     cold_container()
-    pid = g.start_skirmish()
+    pid = g.start_skirmish(ai=a.ai)
     g.advance(a.ticks, pid)
     g.save_game(a.name, pid)
     g.advance(1, pid)
@@ -1726,11 +1767,13 @@ if __name__ == "__main__":
     dt.add_argument("n", type=int, nargs="?", default=5)
     dt.add_argument("--task", default="econ-food-rate-real", help="defense-siege-real: 5 oracle runs, unit outcomes compared")
     for name in ("units", "attack", "skirmish", "enemy", "milecon", "mercs", "attack-building", "enemy-lord", "game-score",
-                 "market-pump"):
+                 "market-pump", "lord-order"):
         sub.add_parser(name)
     sub.add_parser("defenses").add_argument("--refusals", action="store_true")
+    sub.add_parser("skirmish-picker").add_argument("--ai", default="rat,snake,pig,wolf,saladin,caliph")
     ask = sub.add_parser("author-skirmish")
     ask.add_argument("name")
+    ask.add_argument("--ai", default="rat")
     ask.add_argument("--ticks", type=int, default=250)
     sub.add_parser("mission").add_argument("name", choices=sorted(g.MISSIONS))
     sub.add_parser("mission-end")
@@ -1776,4 +1819,4 @@ if __name__ == "__main__":
      "skirmish": cmd_skirmish, "author-skirmish": cmd_author_skirmish, "enemy": cmd_enemy, "defenses": cmd_defenses,
      "milecon": cmd_milecon, "mercs": cmd_mercs, "attack-building": cmd_attack_building, "game-score": cmd_game_score,
      "market-pump": cmd_market_pump, "enemy-lord": cmd_enemy_lord,
-     "mission": cmd_mission, "mission-end": cmd_mission_end}.get(a.cmd, lambda a: fail(f"{a.cmd}: not built yet"))(a)
+     "mission": cmd_mission, "mission-end": cmd_mission_end, "lord-order": cmd_lord_order, "skirmish-picker": cmd_skirmish_picker}.get(a.cmd, lambda a: fail(f"{a.cmd}: not built yet"))(a)
