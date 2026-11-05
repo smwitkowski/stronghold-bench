@@ -94,7 +94,7 @@ and on at least 4 of seeds 1-5, and a naive bot scores below it. Opponents were 
 | skirmish-snake-real | admitted | the Snake | 11.875, 11.8125, 12.125, 12.375, 12.125 | 5/5 | 0 | 0 | swordsman rush |
 | skirmish-saladin-real | admitted | Saladin | 11.9375, 12.0, 11.9375, 12.0, 0 | 4/5 | 9.375 | 0 | swordsman rush |
 | tasks-dev/skirmish-wolf-real | not admitted | the Wolf | 14.0, 0, 0, 0, 0 | 1/5 | 0 | 0 | assassin rush; wins seed 1 only, 6 variants lose seed 2 |
-| tasks-dev/skirmish-caliph-real | not admitted | the Caliph | 0 (9 bot variants on seed 1) | 0/5 | - | - | none found: rush, assassins, lord joins, gathered counter-attacks all lose |
+| tasks-dev/skirmish-caliph-real | not admitted | the Caliph | 0 (9 bot variants on seed 1) | 0/1 tried | - | - | none found: rush, assassins, lord joins, gathered counter-attacks all lose |
 
 What this says: the first four lords fall to the same mercenary rush in about 4,300-4,900 ticks, so these rungs
 separate "can execute a rush" from "cannot" but not finer skill; the Wolf (crossbowmen and armoured swordsmen early)
