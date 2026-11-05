@@ -4,10 +4,13 @@
 # the reference has), and each run's raw score (which also counts lord / siege / match events) with the task's
 # calibration.json. Exits nonzero unless all 15 runs finished and matched.
 out=/root/fast-ticks/$1
+LADDER="skirmish-snake-real skirmish-pig-real skirmish-saladin-real"
+n=$((15 + 3 * $(echo $LADDER | wc -w)))
 [ -e $out ] && { echo "GUARD FAIL $out already exists"; exit 2; }
 mkdir -p $out; cd /root/crusader-bench
 run() { BENCH_SIDE=rg-$1-$2 python3 tools/real_smoke.py run $2 --task $1 --out $out/$1-$2.json > $out/$1-$2.log 2>&1 || echo "RUN FAILED $1 $2"; }
-for t in econ-food-rate-real crisis-recovery-real econ-tax-floor-real defense-siege-real skirmish-ai-real; do
+# The skirmish ladder rungs (goal ladder-and-learning) joined the guard on 2026-11-05.
+for t in econ-food-rate-real crisis-recovery-real econ-tax-floor-real defense-siege-real skirmish-ai-real $LADDER; do
   run $t oracle & run $t naive & run $t nop & wait
 done
 # Fields added after the reference (G4: bribes_paid; G5: army, enemy_army, lord_alive) are left out: every field the reference has must match,
@@ -20,5 +23,5 @@ for f in /root/fast-ticks/base/*-real-*.json; do
      python3 -c 'import json,re,sys; raw=float(re.search(r"^RUN .* raw (\S+)", open(sys.argv[1]).read(), re.M).group(1)); sys.exit(raw != json.load(open(sys.argv[2]))[sys.argv[3]][0])' $out/$name.log tasks/$task/tests/calibration.json $policy 2>/dev/null
   then same=$((same+1)); else echo "DIFFERS $name"; fi
 done
-[ $same = 15 ] && { echo "GUARD PASS 15/15 identical"; exit 0; }
-echo "GUARD FAIL $same/15 identical"; exit 1
+[ $same = $n ] && { echo "GUARD PASS $same/$n identical"; exit 0; }
+echo "GUARD FAIL $same/$n identical"; exit 1

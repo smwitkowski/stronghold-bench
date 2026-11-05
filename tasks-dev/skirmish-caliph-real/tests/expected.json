@@ -1,0 +1,20 @@
+{
+ "scenario": "skirmish-caliph-real",
+ "scenario_sha256": "6552ba49bf00b9e11eca408779c8a83f0d2c36ccafb8f54391eb39baf6fbc451",
+ "metric": "skirmish_win",
+ "params": {
+  "ticks_per_month": 800
+ },
+ "months": 18,
+ "ticks_per_month": 800,
+ "pins": {
+  "exe_sha256": "3bb0a8c1e72331b3a30a5aa93ed94beca0081b476b04c1960e26d5b45387ac5a",
+  "ucp3_version": "3.0.7-77c6accf14a55fb95434fe6ffd96516e005568b5",
+  "module_sha256": "f0e7db93c1033089da94eac498c742346ee231b53b0e7bc0683ab10ffdbc9e71:9700b8db512156c1492337fcdcaf3059bab4483188901a18dcf107526861e1d9",
+  "save_sha256": "3e32ef4481bd6f3c3cb6031a8c6928240cb38efbb8834a0ff735ae5483d28c1e"
+ },
+ "baseline": 0.0,
+ "oracle": 0.0,
+ "reward": "raw",
+ "seed": 1
+}

@@ -1,0 +1,20 @@
+{
+ "scenario": "skirmish-snake-real",
+ "scenario_sha256": "a00fc36c3a7e27fe27aeba77d9375e8f465d315b8f9ea15a1dcadea57b176a53",
+ "metric": "skirmish_win",
+ "params": {
+  "ticks_per_month": 800
+ },
+ "months": 18,
+ "ticks_per_month": 800,
+ "pins": {
+  "exe_sha256": "3bb0a8c1e72331b3a30a5aa93ed94beca0081b476b04c1960e26d5b45387ac5a",
+  "ucp3_version": "3.0.7-77c6accf14a55fb95434fe6ffd96516e005568b5",
+  "module_sha256": "f0e7db93c1033089da94eac498c742346ee231b53b0e7bc0683ab10ffdbc9e71:9700b8db512156c1492337fcdcaf3059bab4483188901a18dcf107526861e1d9",
+  "save_sha256": "8553e62efaef1181ee5edffead3e150c109af63873dd2de36a592f2dfb387a06"
+ },
+ "baseline": 0.0,
+ "oracle": 11.875,
+ "reward": "raw",
+ "seed": 1
+}

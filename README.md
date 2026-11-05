@@ -69,8 +69,8 @@ harbor run -p tasks/econ-tax-floor-real -a oracle   # 48 gold a month
 harbor run -p tasks/econ-tax-floor-real -a nop      # 0
 harbor run -p tasks/defense-siege-real -a oracle    # 5.75 months left
 harbor run -p tasks/defense-siege-real -a nop       # 0
-harbor run -p tasks/skirmish-ai-real -a oracle      # 1529 skirmish points (a lord-rush bot: 332)
-harbor run -p tasks/skirmish-ai-real -a nop         # 63
+harbor run -p tasks/skirmish-ai-real -a oracle      # 12.375 months left (a rush wins at tick 4500)
+harbor run -p tasks/skirmish-ai-real -a nop         # 0
 harbor run -p tasks-dev -a oracle                   # dev track: >= 1.0 on every sim task (their 1.0 is the oracle's worst seed)
 ```
 
@@ -78,6 +78,28 @@ The real game draws the town in software, so bench-bridge draws only every 1000t
 redrawing a paused match after 3 frames (game results are identical; screenshots of a paused match show its
 current tick). `BENCH_DRAW_EVERY=1` draws every frame again, for watching or timelapses. A 36-month run takes
 about a minute, and two games can share the 4-vCPU droplet (`harbor run -n 2`, `calibrate --jobs 2`).
+
+## Skirmish ladder
+
+Skirmishes on "Inches Apart" against one CPU lord each, all scored on how fast you win (`skirmish_win`: months left of
+18 when the enemy lord dies; 0 without a win or if your lord dies). A rung is admitted only when, from live runs
+(`tools/ladder_check.py --all`): doing nothing scores 0 on 5 runs, a scripted bot wins on seed 1 with identical runs
+and on at least 4 of seeds 1-5, and a naive bot scores below it. Opponents were tried in the game's own picker order
+(`real_smoke.py skirmish-picker`); rungs are listed easy to hard by the bot's median months left on seeds 1-5.
+
+| Task | Status | Lord | Bot months left, seeds 1-5 | Seeds won | Naive | Nop | Bot |
+|---|---|---|---|---|---|---|---|
+| skirmish-pig-real | admitted | the Pig | 12.625, 12.5625, 12.625, 12.5, 12.625 | 5/5 | 0 | 0 | swordsman rush |
+| skirmish-ai-real | admitted | the Rat | 12.375, 12.375, 12.3125, 12.375, 12.375 | 5/5 | 1.5625 | 0 | swordsman rush |
+| skirmish-snake-real | admitted | the Snake | 11.875, 11.8125, 12.125, 12.375, 12.125 | 5/5 | 0 | 0 | swordsman rush |
+| skirmish-saladin-real | admitted | Saladin | 11.9375, 12.0, 11.9375, 12.0, 0 | 4/5 | 9.375 | 0 | swordsman rush |
+| tasks-dev/skirmish-wolf-real | not admitted | the Wolf | 14.0, 0, 0, 0, 0 | 1/5 | 0 | 0 | assassin rush; wins seed 1 only, 6 variants lose seed 2 |
+| tasks-dev/skirmish-caliph-real | not admitted | the Caliph | 0 (9 bot variants on seed 1) | 0/5 | - | - | none found: rush, assassins, lord joins, gathered counter-attacks all lose |
+
+What this says: the first four lords fall to the same mercenary rush in about 4,300-4,900 ticks, so these rungs
+separate "can execute a rush" from "cannot" but not finer skill; the Wolf (crossbowmen and armoured swordsmen early)
+and the Caliph (17 Arabian archers and fire throwers by tick 1600) are where a scripted reference stops winning, and
+they become rungs only once some bot wins them reliably. The Snake and the Caliph start east of you, the others west.
 
 ## Bring your own game files
 

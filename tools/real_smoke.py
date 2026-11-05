@@ -807,7 +807,7 @@ def cmd_calibrate(a):
 
     def one(i):
         cmd = [sys.executable, __file__, "run", a.policy, "--task", a.task, *(["--seed", str(a.seed)] if a.seed else [])]
-        r = subprocess.run(cmd, capture_output=True, text=True, env={**os.environ, "BENCH_SIDE": f"rg-cal-{i}"})
+        r = subprocess.run(cmd, capture_output=True, text=True, env={**os.environ, "BENCH_SIDE": f"{os.environ.get('BENCH_SIDE', 'rg')}-cal-{i}"})
         m = re.search(r"raw (\S+) gate (\S+)", r.stdout)
         if r.returncode or not m:
             fail(f"{a.policy} run {i + 1} failed: {(r.stdout + r.stderr)[-500:]}")
