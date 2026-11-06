@@ -2,7 +2,7 @@
 
 Live on crusader-bench, 2026-11-06, Crusader 1.41 (SHC_3BB0A8C1), skirmish save `bench-skirmish-v1` (vs the Rat).
 Proof: `python3 tools/real_smoke.py siege-spike` prints `SIEGE-SPIKE PASS` (raw commands only, with a no-order
-counterfactual). UI tuples come from bench-bridge's queueCommand ring (`ui tap at 0x...`, `real_game.ui_taps`).
+counterfactual that also moves the engine with its builders sent away). UI tuples come from bench-bridge's queueCommand ring (`ui tap at 0x...`, `real_game.ui_taps`).
 
 ## Tent command
 - A human selects engineers, presses the mallet button (bottom-middle of the unit panel), picks an engine and clicks the
@@ -33,25 +33,32 @@ counterfactual). UI tuples come from bench-bridge's queueCommand ring (`ui tap a
   Counterfactual (same seed, no order): the orchard stayed at 100 for the same 1200 ticks.
 
 ## Crew
-- The engineers who build the tent crew the engine themselves: both builders stand next to it with unit state
-  (+0x2C0) 5 from the moment it spawns. No separate crew command is needed for a fresh engine, as for a human.
-- The UI's crew order (static read, 0x437143..0x437165): with engineers selected and the cursor over an own engine
-  (cursor mode 3), GCT 36 `(tribe, 16, unit id, unit uid)` via queueDisbandAndAttackCommand4Params; the next mode
-  (0x437171..0x437199) sends `(tribe, 17, unit id, unit uid, edi)`. These match OpenSHC UIT_MAN_SIEGE_EQUIPMENT = 16 and
-  UIT_EXIT_SIEGE_EQUIPMENT = 17.
-- Open: sent raw, `(tribe, 16, catapult id, uid)` had no visible effect, both on two fresh engineers (state 105 at the
-  campfire) and on the original builders after they had been moved away (state 2). In the live UI, clicking the
-  catapult with two engineers selected selected the catapult (GCT 15, 16) instead. And with its builders moved away, an
-  ordered catapult still hit the target, only later (first hit ~900 ticks after the order instead of ~150). So what a
-  crew does, and when the game accepts a man order, is not settled. A focused probe of the instruction-16 handler
-  (relayTribeInstruction 0x5371E0 -> TribesState 0x527C80) is the first step of G3.
+- After the engine spawns, the two engineers who built the tent park next to it in unit state 5 (+0x2C0).
+- **That is not functional crewing.** On the same seed, with the builders sent away first (states 1/2, about 25 tiles
+  off), the catapult still moved 12 tiles on a raw move order (also in `siege-spike`), and it still hit an ordered
+  target (first hit ~900 ticks after the order instead of ~150; one run each, so the delay is not established). The
+  parked builders do not follow it when it moves. In these runs the engine moves and fires without any engineer near
+  it.
+- **The UI's crew order**, read statically from 0x437143..0x437165: with engineers selected and the cursor over an own
+  engine (cursor mode 3), it sends GCT 36 `(tribe, 16, unit id, unit uid)` via queueDisbandAndAttackCommand4Params. The
+  next mode (0x437171..0x437199) sends `(tribe, 17, unit id, unit uid, edi)`. These match OpenSHC
+  UIT_MAN_SIEGE_EQUIPMENT = 16 and UIT_EXIT_SIEGE_EQUIPMENT = 17.
+- **Open: sent raw, `(tribe, 16, catapult id, uid)` had no visible effect** on:
+  - fresh engineers (state 105);
+  - the moved-away builders (state 2), which did not walk back.
+
+  In the live UI, clicking the catapult with two engineers selected selected the catapult (GCT 15, 16) instead. What
+  crew does in 1.41 (fire rate? range? nothing for a catapult?) and when the game accepts a man order is not settled.
+  G3 should start with a focused spike: ring-record a UI man order where the cursor shows the man icon, and read the
+  instruction-16 handler (relayTribeInstruction 0x5371E0 -> TribesState 0x527C80).
 
 ## Verdict
 Verdict: P3 is wrapper work.
 - **Wrapper work:** the tent is PLACE_BUILDING with the engineers' tribe in p5, the price is the game's own cost
   table, the engine is a normal unit, and the existing select + GCT 36 orders drive it.
-- **One focused spike, not deeper hooking:** man/unman (instructions 16/17) and crew-size semantics. G3 should start
-  with a ring-recorded UI man order on an engine that has lost its crew.
+- **One focused spike, not deeper hooking:** crew. The engine works without engineers in these runs, so the crew may
+  not even gate firing; man/unman (instructions 16/17) and crew-size refusals need that spike before the parity rule
+  "a crew short of the needed size does not fire" can be written.
 - **Still to probe live before wrapping:** the other mappers (191-194, 358), ammo (M_MAPPER_BUY_AMMO 293), cows
   (UIT 22) and the shield/ram/tower behaviours.
 

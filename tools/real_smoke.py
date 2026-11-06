@@ -1890,6 +1890,14 @@ def _siege_run(order=True):
             r = mem.read(g.UNIT_SIZE)
         return struct.unpack_from("<h", r, 0x2C0)[0], struct.unpack_from("<hh", r, 0xC4)
     crew = [crew_state(i) for i in eng]
+    if not order:  # the counterfactual run also checks movement with no engineer near: send the builders away first
+        g.queue_command(g.MOVE, g.select(eng, pid=p), keep["x"] - 4, keep["y"] - 14, 0, 1, pid=p)
+        g.advance(300, pid=p)
+        g.queue_command(g.MOVE, g.select([cat["id"]], pid=p), cat["x"] - 12, cat["y"], 0, 1, pid=p)
+        g.advance(600, pid=p)
+        c = next(u for u in g.units(p) if u["id"] == cat["id"])
+        moved = (cat["x"] - c["x"], [crew_state(i) for i in eng])
+        cat = c
     en = [b for b in g.buildings(p, g.Terrain(p)) if b["owner"] == 2 and b["type"] != "keep" and b["hp"] > 0]
     tg = min(en, key=lambda b: abs(b["x"] - cat["x"]) + abs(b["y"] - cat["y"]))
     if order:
@@ -1899,27 +1907,30 @@ def _siege_run(order=True):
         g.advance(100, pid=p)
         b = next((b for b in g.buildings(p, g.Terrain(p)) if b["id"] == tg["id"]), None)
         hp.append(b["hp"] if b else 0)
-    return dict(tent=tent, cost=cost, gold=(gold0, gold1), cat=cat, spawn=spawn, crew=crew, target=tg, hp=hp, site=site)
+    return dict(tent=tent, cost=cost, gold=(gold0, gold1), cat=cat, spawn=spawn, crew=crew, target=tg, hp=hp, site=site,
+                moved=None if order else moved)
 
 
 def cmd_siege_spike(a):
-    """S1 (G1): one catapult built and crewed through raw commands on the skirmish save. PASS when the raw tent tuple has
-    the UI's layout (28, x, y, 190, 3, 15, tribe), the treasury drops by the siege tent's gold in the game's cost table on
-    the next tick (the catapult's row, BuildingType 80, of the game's cost table), a catapult unit (type 39) appears on the tent, the two engineers who built it stand at it crewing it
-    (state 5), and ordered at an enemy building it damages it while the same building is untouched (counterfactual: no
-    order) over the same 1200 ticks."""
+    """S1 (G1): one catapult built and operated through raw commands on the skirmish save. PASS when the raw tent tuple
+    has the UI's layout (28, x, y, 190, 3, 15, tribe), the treasury drops on the next tick by the catapult's row
+    (BuildingType 80) of the game's cost table, a catapult unit (type 39) appears on the tent, ordered at an enemy building
+    it damages it while the same building is untouched with no order over the same 1200 ticks (counterfactual), and in
+    that counterfactual run it also moves 12 tiles with its builders sent away. The builders' unit state (5 = parked at
+    the engine) is reported, not asserted: it is not functional crewing (the engine moves and fires without them)."""
     r = _siege_run(order=True)
     c = _siege_run(order=False)
     gold_ok = r["gold"][0] - r["gold"][1] == r["cost"][4] > 0
     tent_ok = r["tent"][3:6] == [190, 3, 15] and r["tent"][6] > 0
     cat_ok = r["cat"] is not None and (r["cat"]["x"], r["cat"]["y"]) == (r["site"]["x"], r["site"]["y"])
-    crew_ok = cat_ok and all(s == 5 and abs(x - r["cat"]["x"]) + abs(y - r["cat"]["y"]) <= 4 for s, (x, y) in r["crew"])
+    move_ok = c["moved"] is not None and c["moved"][0] >= 10 and all(s != 5 for s, _ in c["moved"][1])
     fire_ok = cat_ok and min(r["hp"]) < r["hp"][0] - 20 and c["cat"] is not None and min(c["hp"]) >= c["hp"][0] - 5
-    ok = gold_ok and tent_ok and cat_ok and crew_ok and fire_ok
+    ok = gold_ok and tent_ok and cat_ok and move_ok and fire_ok
     print(f"SIEGE-SPIKE {'PASS' if ok else 'FAIL'} tent tuple {tuple(r['tent'])} ok {tent_ok}; catapult cost (BT 80: wood, stone, "
           f"iron, pitch, gold) {r['cost']}, treasury {r['gold'][0]} -> {r['gold'][1]} on the next tick ok {gold_ok}; "
           f"catapult {r['cat'] and (r['cat']['id'], r['cat']['type'], r['cat']['x'], r['cat']['y'])} "
-          f"{r.get('spawn')} ticks after the tent; builders (state, tile) {r.get('crew')} crew {crew_ok}; "
+          f"{r.get('spawn')} ticks after the tent; builders (state, tile) {r.get('crew')}; with its builders sent away "
+          f"(now {c.get('moved') and c['moved'][1]}) it moved {c.get('moved') and c['moved'][0]} tiles ok {move_ok}; "
           f"ordered at {r.get('target', {}).get('type')} {r.get('target', {}).get('id')}: hp {r.get('hp')} | "
           f"no order: hp {c.get('hp')} -> fire {fire_ok}")
     sys.exit(0 if ok else 1)
