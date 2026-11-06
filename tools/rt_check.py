@@ -21,7 +21,7 @@ t5 = sdk.state()["tick"]
 r = sdk.advance(400)
 waited = time.time() - w0
 tps = r["tick"] / waited
-bot = subprocess.run([sys.executable, str(rs.ROOT / "tasks-dev/trail-1/solution/solve.py")], capture_output=True, text=True,
+bot = subprocess.run([sys.executable, str(rs.ROOT / "tasks-dev/trail-1/solution/naive.py")], capture_output=True, text=True,
                      env={"PYTHONPATH": str(rs.ROOT / "sdk"), "CRUSADER_URL": rs.URL})
 bot_done = time.time() - w0
 rs.finish_run()

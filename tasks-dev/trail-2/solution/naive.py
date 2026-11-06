@@ -1,8 +1,5 @@
-"""Oracle for skirmish-wolf-real: tools/rl_bot.py with the Wolf's winning settings (an assassin rush: assassins from every
-idle peasant, sent at the enemy lord every 100 ticks from the start; Arabian swordsmen lose to his crossbowmen and
-swordsmen). Probed live 2026-11-05: wins at tick ~3200 on seed 1; orders every 200 ticks lose.
-
-Parametric skirmish bot. Public SDK only, like an agent.
+"""trail-2 naive bot: tools/rl_bot.py with these DEFAULTS (trail ladder, 2026-11-06)."""
+"""Parametric skirmish bot for the learning experiment (goal ladder-and-learning). Public SDK only, like an agent.
 Parameters come from the BOT_PARAMS env var (JSON); missing ones take DEFAULTS. Each parameter has a range in PARAMS.
   python3 tools/rl_bot.py --params        list the parameters
   BOT_PARAMS='{"go": 400}' CRUSADER_URL=... python3 tools/rl_bot.py   play one game (as a task solution does)
@@ -16,15 +13,16 @@ import sys
 PARAMS = {  # name: (low, high, integer?)
     "go": (0, 3000, True),        # tick of the first attack
     "muster": (1, 40, True),      # soldiers needed before an attack is sent
-    "every": (100, 800, True),    # ticks between orders
+    "every": (50, 800, True),     # ticks between orders
     "archers": (0.0, 0.6, False), # share of hires that are Arabian archers
     "assassins": (0.0, 1.0, False),  # share of hires that are assassins (hidden until they strike; trail-1-rt bot)
     "hovels": (0, 6, True),       # hovels built for more peasants
     "home": (0, 10, True),        # soldiers kept at home as a guard
     "reserve": (0, 400, True),    # gold kept back from hiring
+    "lord": (0, 1, True),         # 1: your own lord joins the attacks (his death scores 0)
     "tax": (0, 4, True),          # tax level set at the start (SDK -3..8; 0 = no tax, 1..4 = light to heavy)
 }
-DEFAULTS = {"go": 0, "muster": 1, "every": 100, "archers": 0.0, "assassins": 1.0, "hovels": 4, "home": 0, "reserve": 0, "tax": 0}
+DEFAULTS = {'go': 8000, 'muster': 1, 'every': 200, 'archers': 0.0, 'assassins': 0.0, 'hovels': 4, 'home': 0, 'reserve': 0, 'lord': 0, 'tax': 0}
 
 
 def clamp(p):
@@ -71,7 +69,7 @@ def play(p):
                             pass
         army = sorted((u for u in s["units"] if u["owner"] == 1 and u["type"] != "lord" and u["hp"] > 0),
                       key=lambda u: (u["x"] - kx) ** 2 + (u["y"] - ky) ** 2)
-        attackers = army[p["home"]:]
+        attackers = army[p["home"]:] + ([u for u in s["units"] if u["owner"] == 1 and u["type"] == "lord"] if p["lord"] else [])
         lord = next((l for l in s["enemy"]["lords"] if l["alive"]), None)
         if lord and s["tick"] >= p["go"] and len(attackers) >= p["muster"]:
             try:

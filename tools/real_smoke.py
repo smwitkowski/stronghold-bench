@@ -184,7 +184,7 @@ def fresh_bridge(scenario="econ-food-rate-real", key="smoke-key", seed=None):
     subprocess.run(["docker", "rm", "-f", SIDE, *([CONTAINER] if SIDE == "rg" else [])], capture_output=True)
     cid = subprocess.run(["docker", "run", "-d", "--name", SIDE, "-p", "127.0.0.1::8000", "-e", f"SCENARIO={scenario}",
                           "-e", f"BENCH_LOG_KEY={key}", *(["-e", f"SEED={seed}"] if seed else []), "-e", "BENCH_DRAW_EVERY", "-e", "BENCH_NO_CHARGE",
-                          "crusader-base:1.41"],
+                          os.environ.get("BENCH_IMAGE", "crusader-base:1.41")],
                          check=True, capture_output=True, text=True).stdout.strip()
     os.environ["BENCH_CONTAINER_ID"] = cid  # host-side memory reads (g.game_pid) see only this sidecar's game
     port = subprocess.run(["docker", "port", SIDE, "8000"], capture_output=True, text=True, check=True).stdout.split()[0]
@@ -800,7 +800,7 @@ def cmd_calibrate(a):
     import json
     import re
     from concurrent.futures import ThreadPoolExecutor
-    task = ROOT / "tasks" / a.task
+    task = task_dir(a.task)
     # --seed: the seed sweep (scenario seed override; the task itself keeps its fixed seed)
     out = task / ("tests/seed_sweep.json" if a.seed else "tests/calibration.json")
     slot = f"{a.policy}@{a.seed}" if a.seed else a.policy
@@ -1680,14 +1680,14 @@ def mission_log():
 
 
 def cmd_mission_end(a):
-    """The game ends trail-1 and the bridge reports it: (1) hired Arabian swordsmen sent at the enemy lord (tasks-dev/trail-1/solution/solve.py)
+    """The game ends trail-1 and the bridge reports it: (1) hired Arabian swordsmen sent at the enemy lord (tasks-dev/trail-1/solution/naive.py)
     -> enemy_lord_died, then match_end won with the game's winner flag for player 1; (2) our lord sent at the enemy lord
     every 50 ticks -> lord_died, then match_end lost. (3) campaign-1: gold held at 600 in the treasury -> the game itself
     declares the "Acquire Gold: 450" mission won and leaves for mission 2's book page -> match_end won."""
     from crusader import CrusaderError
     out = []
     sdk = fresh_bridge("trail-1")
-    r = subprocess.run([sys.executable, str(ROOT / "tasks-dev/trail-1/solution/solve.py")], capture_output=True,
+    r = subprocess.run([sys.executable, str(ROOT / "tasks-dev/trail-1/solution/naive.py")], capture_output=True,
                        text=True, env={"PYTHONPATH": str(ROOT / "sdk"), "CRUSADER_URL": URL})
     ev, end = mission_log()
     me = ev.get("match_end", {})

@@ -6,7 +6,9 @@ skirmish_win (months left at the enemy lord's death). It is admitted when, from 
   - the naive bot's median is below the winning bot's                         (calibration.json "naive")
 The runs come from `real_smoke.py calibrate` (add --seed S for the sweep). The ladder passes with >= 4 admitted rungs,
 the Rat (skirmish-ai-real) among them. Rungs print easy to hard by the bot's median months left on seeds 1-5.
-  python3 tools/ladder_check.py --all     (or: tools/ladder_check.py TASK ...)"""
+  python3 tools/ladder_check.py --all     (or: tools/ladder_check.py TASK ...)
+  python3 tools/ladder_check.py --trail   the Crusader Trail ladder (tasks*/trail-N with a calibration.json; the Rat rule
+                                          does not apply); same admission rule, metric mission_months_left"""
 import json
 import statistics
 import sys
@@ -24,7 +26,7 @@ def rung(task):
     seeds = {1: statistics.median(bot) if bot else None, **{s: (sweep.get(f"oracle@{s}") or [None])[0] for s in range(2, 6)}}
     won = [s for s, v in seeds.items() if v]
     why = []
-    if exp["metric"] != "skirmish_win":
+    if exp["metric"] not in ("skirmish_win", "mission_months_left"):
         why.append(f"metric {exp['metric']}")
     if len(nop) < 5 or any(nop):
         why.append(f"nop {nop}")
@@ -38,14 +40,14 @@ def rung(task):
             "bot": seeds, "won": len(won), "median": statistics.median(v or 0 for v in seeds.values())}
 
 
-def main(tasks):
-    rows = sorted((rung(t) for t in tasks), key=lambda r: -r["median"])
+def main(tasks, in_order=False):
+    rows = [rung(t) for t in tasks] if in_order else sorted((rung(t) for t in tasks), key=lambda r: -r["median"])
     for r in rows:
         print(f"{'RUNG ADMITTED' if r['admitted'] else 'RUNG REJECTED'} {r['task']}: bot seeds 1-5 {r['bot']} "
               f"(won {r['won']}/5, median {r['median']}), naive {r['naive']}, nop {r['nop']}"
               + (f" -- {'; '.join(r['why'])}" if r["why"] else ""))
     ok = [r["task"] for r in rows if r["admitted"]]
-    good = len(ok) >= 4 and "skirmish-ai-real" in ok
+    good = len(ok) >= 4 and ("skirmish-ai-real" in ok or not any(t.startswith("skirmish") for t in tasks))
     print(f"LADDER {'PASS' if good else 'FAIL'} {len(ok)} admitted: {', '.join(ok)}")
     return 0 if good else 1
 
@@ -54,4 +56,8 @@ if __name__ == "__main__":
     args = sys.argv[1:]
     if args == ["--all"]:
         args = sorted(p.parent.parent.name for p in ROOT.glob("tasks*/skirmish-*-real/tests/expected.json"))  # tasks-dev: rejected
-    sys.exit(main(args))
+    elif args == ["--trail"]:  # the Crusader Trail ladder: missions in order, scored in months left at the win
+        args = sorted((p.parent.parent.name for p in ROOT.glob("tasks*/trail-*/tests/calibration.json")
+                       if p.parent.parent.name.split("-")[1].isdigit() and len(p.parent.parent.name.split("-")) == 2),
+                      key=lambda t: int(t.split("-")[1]))
+    sys.exit(main(args, in_order=sys.argv[1:] == ["--trail"]))

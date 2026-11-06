@@ -39,7 +39,7 @@ The four simulator tasks moved to **`tasks-dev/`**: they run against the stand-i
 | `verifier/score.py` | checks the log chain and scenario hash, recomputes the metric, writes `reward.json` (the reward only) and `details.json` (raw, gate, valid, complete, delta vs nop, fraction of a bound) |
 | `images/` | `crusader-bench/game` (sidecar + verifier base) and `crusader-bench/agent` |
 | `tasks/` | benchmark tasks on the real game: econ-food-rate-real, crisis-recovery-real, econ-tax-floor-real, defense-siege-real, skirmish-ai-real |
-| `tasks-dev/` | simulator tasks for development and CI: econ-food-rate, econ-tax-floor, crisis-recovery, defense-siege; built-in mission demos campaign-1, trail-1, trail-1-rt, trail-2, trail-3 and trail-22 (dev, unscored: no scripted bot has won it, so its partial-credit score does not rank models) |
+| `tasks-dev/` | simulator tasks for development and CI: econ-food-rate, econ-tax-floor, crisis-recovery, defense-siege; built-in mission demos campaign-1 and trail-1-rt; the trail ladder trail-1 to trail-8 (see Trail ladder); trail-22 (dev, unscored: no scripted bot has won it, so its partial-credit score does not rank models) |
 | `tools/real_smoke.py` | live checks on the droplet: load, coldstart, months, complete, integrity, determinism, purchase, tax, bribe, eaten, demolish, units, siege, recruit, move, attack, trade, drawrate, shot, calibrate (`--jobs` runs in parallel), run (one full run: ticks/s, raw score, month-record fingerprint); skirmish: skirmish, author-skirmish, enemy, defenses, milecon, mercs, attack-building, enemy-lord, game-score, market-pump |
 | `tools/film.py` | film mode (never used by scored runs): `film.py run POLICY [--task T] --out F.mp4` plays one run with every frame drawn, records it at 10 fps (H.264, faststart) and pans the camera to the enemy, else own soldiers, else the lord; prints the same RUN fingerprint as `real_smoke.py run`. `film.py camtest` checks the camera move. `film.py run replay` (with `BENCH_REPLAY=log.jsonl`) films the commands of a logged run, e.g. an agent's Harbor trial, and `film.py compare` checks the replay equals that run; for campaign-1 use `--draw-every 0 --no-camera --view X,Y` (docs/builtin-missions.md) |
 | `scripts/reproduce.sh` | runs oracle, naive and nop on the econ, crisis, tax and siege tasks and checks every month record against a reference set (fields the reference has) |
@@ -93,13 +93,39 @@ and on at least 4 of seeds 1-5, and a naive bot scores below it. Opponents were 
 | skirmish-ai-real | admitted | the Rat | 12.375, 12.375, 12.3125, 12.375, 12.375 | 5/5 | 1.5625 | 0 | swordsman rush |
 | skirmish-snake-real | admitted | the Snake | 11.875, 11.8125, 12.125, 12.375, 12.125 | 5/5 | 0 | 0 | swordsman rush |
 | skirmish-saladin-real | admitted | Saladin | 11.9375, 12.0, 11.9375, 12.0, 0 | 4/5 | 9.375 | 0 | swordsman rush |
-| tasks-dev/skirmish-wolf-real | not admitted | the Wolf | 14.0, 0, 0, 0, 0 | 1/5 | 0 | 0 | assassin rush; wins seed 1 only, 6 variants lose seed 2 |
+| skirmish-wolf-real | admitted | the Wolf | 12.1875, 11.9375, 12.0, 11.875, 11.875 | 5/5 | 0 | 0 | massed assassins from tick ~2240, found by `tools/rl_search.py` |
 | tasks-dev/skirmish-caliph-real | not admitted | the Caliph | 0 (9 bot variants on seed 1) | 0/1 tried | - | - | none found: rush, assassins, lord joins, gathered counter-attacks all lose |
 
 What this says: the first four lords fall to the same mercenary rush in about 4,300-4,900 ticks, so these rungs
-separate "can execute a rush" from "cannot" but not finer skill; the Wolf (crossbowmen and armoured swordsmen early)
-and the Caliph (17 Arabian archers and fire throwers by tick 1600) are where a scripted reference stops winning, and
-they become rungs only once some bot wins them reliably. The Snake and the Caliph start east of you, the others west.
+separate "can execute a rush" from "cannot" but not finer skill. The Wolf (crossbowmen and armoured swordsmen early)
+beats every hand-written variant; the reference bot came from the tuning search (10 generations x 24 games on training
+seeds, 2026-11-06): its averaged settings lost all of seeds 1-5, but 8 of the 10 best single candidates won all five,
+and the most consistent one is the reference. The Caliph (17 Arabian archers and fire throwers by tick 1600) is where a scripted reference stops winning, and
+it becomes a rung only once some bot wins it reliably. The Snake and the Caliph start east of you, the others west.
+
+## Trail ladder
+
+The game's own Crusader Trail missions in order, each a dev task (`tasks-dev/trail-N`) scored on how fast you win
+(`mission_months_left`: months left of 24 when the game ends the mission as won; 0 for a loss, no win, or your lord's
+death). Missions 4-8 start from saves made 251 ticks into the mission, started by its trail index
+(`/root/trail_pick.py` + `tools/trail_unlock.py`). Same admission rule as the skirmish ladder
+(`python3 tools/ladder_check.py --trail`); the reference bots are `tools/rl_bot.py` with fixed settings.
+
+| Mission | Status | Enemy | Bot months left, seeds 1-5 | Seeds won | Naive | Nop | Bot |
+|---|---|---|---|---|---|---|---|
+| trail-1 Arrival | admitted | Sultan Abdul | 16.845, 16.9575, 16.7737, 16.695, 16.5975 | 5/5 | 12.7837 | 0 | 20 assassins from tick 2000 |
+| trail-2 Setting Out | admitted | Caliph "The Scorpion" | 17.3287, 16.8337, 17.2125, 17.0063, 17.3362 | 5/5 | 14.9887 | 0 | swordsman rush |
+| trail-3 This Dusty Land | not admitted | two Caliphs (Lionheart is your ally) | 0 on seed 1 | 0/1 tried | - | - | rushes lose |
+| trail-4 An Old Friend | admitted | the Pig | 19.0275, 19.0388, 18.825, 19.1062, 19.0275 | 5/5 | 0 | 0 | assassin rush |
+| trail-5 The Arabian Adventure | not admitted | three Snakes | 0 on seed 1 | 0/1 tried | - | - | rushes and massed attacks lose |
+| trail-6 The Endless Desert | admitted | the Wolf (Lionheart is your ally) | 10.1925, 9.5062, 11.655, 10.6687, 11.7037 | 5/5 | 0 | 0 | assassin rush |
+| trail-7 Greek Fire | not admitted | two Caliphs | 0 on seed 1 | 0/1 tried | - | - | rushes and massed attacks lose |
+| trail-8 Sands of Time | not admitted | four Rats | 0 on seed 1 | 0/1 tried | - | - | rushes and massed attacks lose |
+| trail-22 Red Beak | not admitted | Caliph "The Scorpion" | - | - | - | - | partial-credit demo, no bot has won |
+
+What this says: every one-enemy mission tried so far has a reliable scripted win, and every mission with two or more
+enemy lords beats every scripted bot tried, so those are where the trail ladder gets hard; they become rungs once a bot
+wins them reliably.
 
 ## Learning experiment
 

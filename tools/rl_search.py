@@ -71,7 +71,8 @@ def _job(args):
 def run_many(task, jobs, workers):
     """Each episode in its own process (real_smoke keeps the sidecar's name and URL in module globals)."""
     with ProcessPoolExecutor(workers) as pool:
-        return list(pool.map(_job, [(task, p, s, f"rls-{i}") for i, (p, s) in enumerate(jobs)]))
+        pre = os.environ.get("RL_SIDE", "rls")  # a second search or probe at the same time needs its own prefix
+        return list(pool.map(_job, [(task, p, s, f"{pre}-{i}") for i, (p, s) in enumerate(jobs)]))
 
 
 def search(a):
@@ -79,7 +80,8 @@ def search(a):
     out.mkdir(parents=True, exist_ok=True)
     rng = random.Random(a.rng)
     st_path = out / "state.json"
-    st = json.loads(st_path.read_text()) if st_path.exists() else {"gen": 0, "mean": to_unit(rl_bot.DEFAULTS), "sigma": 0.15}
+    start = rl_bot.clamp({**rl_bot.DEFAULTS, **json.loads(a.start)})
+    st = json.loads(st_path.read_text()) if st_path.exists() else {"gen": 0, "mean": to_unit(start), "sigma": 0.15}
     while st["gen"] < a.gens:
         seeds = [rng.randrange(1000, 2**31) for _ in range(a.seeds_per_gen)]
         assert not set(seeds) & set(TEST_SEEDS)
@@ -126,6 +128,7 @@ if __name__ == "__main__":
     ap.add_argument("--seeds-per-gen", type=int, default=2)
     ap.add_argument("--workers", type=int, default=3)
     ap.add_argument("--rng", type=int, default=20261105)
+    ap.add_argument("--start", default="{}", help="search: JSON params to start from (missing ones take DEFAULTS)")
     ap.add_argument("--n", type=int, default=20)
     ap.add_argument("--seed", type=int, default=1)
     a = ap.parse_args()

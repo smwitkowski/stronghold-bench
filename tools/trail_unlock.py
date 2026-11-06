@@ -1,6 +1,6 @@
 """Drive a THROWAWAY game sidecar step by step (host side) to reach the next Crusader Trail mission and save its start.
 How bench-trail2-v1 was made (2026-10-30): win trail-1 in a sidecar named trail-next with the reference bot
-(tasks-dev/trail-1/solution/solve.py), then
+(tasks-dev/trail-1/solution/naive.py), then
   python3 tools/trail_unlock.py OUT nogameoverpause target:5000 wait:20 click:930,712 wait:8 click:828,640 wait:4 \
       target0 click:828,640 wait:15 info advance:251 info save:bench-trail2-v1
 (nogameoverpause patches bench-bridge in that container's memory so the game runs its victory -> "Greatest Lord" stats

@@ -4,7 +4,7 @@ artifacts = [{ source = "/var/lib/bench", service = "game" }]
 [task]
 name = "crusader-bench/trail-2"
 version = "0.1.0"
-description = "Play Crusader Trail mission 2 (Setting Out, against Caliph 'The Scorpion') on the real Stronghold Crusader 1.41 and try to win it; a demo, not a scored benchmark."
+description = "Play Crusader Trail mission 2 (Setting Out, against Caliph 'The Scorpion') on the real Stronghold Crusader 1.41 and try to win it; scored in game months left at the win. A trail ladder rung."
 keywords = ["stronghold", "rts", "mission", "built-in", "real-game", "demo"]
 
 [metadata]

@@ -2,4 +2,4 @@ A Stronghold Crusader game is paused and waiting for you. Control it with the `c
 
 This is the game's own Crusader Trail mission 1, "Arrival": you (Lord Crusader, 4000 gold, 100 wood, 50 stone, 60 bread) against one computer lord, Sultan Abdul (2000 gold), on the map "A New Land". Like every Crusader Trail mission it is won when the enemy lord is dead, and lost if yours dies; the game itself decides and ends the match.
 
-Play this mission and try to win it. You have at most 24 in-game months (800 ticks each); whatever you leave unplayed is run out with no commands. The result reported is the game's own outcome (won, lost, or unfinished at the end of month 24) and the month it ended.
+Win this mission as fast as you can. You have at most 24 in-game months (800 ticks each, 19200 ticks); whatever you leave unplayed is run out with no commands. Your score is the number of game months left when the game ends the mission as won: (19200 - the tick of the win) / 800. A win at tick 8000 scores 14.0; a win at tick 16000 scores 4.0. A loss, or no win by the end of month 24, scores 0: losing scores the same as never winning.
