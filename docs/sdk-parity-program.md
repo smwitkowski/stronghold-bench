@@ -1,0 +1,86 @@
+# SDK parity program
+
+Goal: an agent can do, through the SDK, everything a human player can do in Stronghold Crusader 1.41, the way a human
+does it. That means the same game command the UI sends, the same refusals, the same costs and timings, and the same
+visibility, with no extra powers. The purpose is an RL environment (see `.ultragoal/memory/project-purpose-rl-env.md`).
+The research and the full parity matrix are in `docs/sdk-parity-plan.md`; the multi-lord gaps that motivate this are in
+`logs/astra-trail-advice.md`.
+
+The program is seven headless goals, run one at a time in the main checkout. A manager goal launches each one, reads
+its archive, and rewrites the next brief from what it found.
+
+## Shared context (every goal)
+- **User decisions (2026-11-06):**
+  - UI actions for the UI-tap recorder are performed by automated xdotool clicks on the droplet, unattended. Clicks
+    need mousedown/sleep/mouseup, and UI placement refuses while paused (memory).
+  - If the game itself does not refuse something a mission's menu hides, add the check to the SDK and ship new task
+    versions with fresh calibration. Old task versions stay frozen.
+  - Lean rigor (one fresh verifier per goal). Frontier execution (each goal implements itself).
+- **Scope:** skirmish and Crusader Trail (game mode 3) first. Campaign mode (0) gets its determinism re-check in G7
+  only.
+- **Out of scope:** the map and scenario editor, menus outside a match, multiplayer and chat, speed and view controls,
+  Definitive Edition content and cheats (plan §1).
+- **Parity rules** (plan §4, apply to every new command):
+  - the UI-tap equivalence record;
+  - game costs and refusals, never bridge constants;
+  - new `state()` fields only when a panel shows them, and parity tasks filter them by camera;
+  - queued only through the mailbox. UI writes use the in-frame op, never a host write mid-frame.
+- **Each new command ships with:**
+  - an SDK method (`sdk/crusader/__init__.py`);
+  - a `Game` method (`bridge/real_game.py`) and a `ParityGame` override (`bridge/parity.py`);
+  - a `@command` in `bridge/server.py`, gated per scenario `"commands"` so existing tasks stay byte-identical;
+  - agent docs only in the tasks that offer it;
+  - a `tools/real_smoke.py <name>` check that prints `<NAME> PASS|FAIL`, with a counterfactual run.
+- **Every goal ends with:**
+  - `scripts/reproduce.sh` printing `GUARD PASS` (shipped tasks unchanged);
+  - a determinism and replay check of a run that uses its new commands (`tools/film.py compare` → REPLAY-SAME).
+- **Hard constraints:**
+  - Never commit game files, the exe, UCP3, images or secrets. Never touch /root/saves/user. Never `git reset main`.
+    `.ultragoal/` and `logs/` stay out of commits. There is no git remote.
+  - No model spend, and no droplet resize or paid service without asking the user.
+  - VNC stays off in scored runs. The game runs only on `crusader-bench` (`sh scripts/on-droplet.sh <cmd>`).
+  - Commit messages end with "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>".
+- Read `.ultragoal/memory/MEMORY.md` and the facts, patterns and failures topic files first.
+
+## Program map
+| # | Goal slug | Phases | Depth | Why it is its own goal |
+|---|---|---|---|---|
+| G1 | parity-foundations | P0: UI-tap recorder, in-frame write op, order helper, availability gate (S2), siege lifecycle spike (S1) | deep 60 | The two riskiest unknowns. Their findings rewrite G3 and maybe shipped tasks. |
+| G2 | unit-commands-recruits | P1 and P2: stances, stop, disband, patrol, waypoints, attack ground and wall; guilds, stables, cathedral, apothecary; engineers, laddermen, tunnelers, monks, knights | deep 60 | Cheapest and broadest; needs G1's recorder and order helper. |
+| G3 | siege-engines | P3: siege tents, the six engines, crews, ammo, cows, ladders, tunnels | deep 60 (split in two if S1 says deeper hooking) | Highest value and risk; its scope is set by S1. |
+| G4 | economy-upkeep | P4 and P6: ox tether, pitch rig, repair, sleep; workshop product switch, granary food bans, good and bad things | deep 60 | Economy mechanisms, checked with delivery and eaten counters. |
+| G5 | castle-defences | P5: gates, drawbridge, moat, pitch ditch and fire, killing pits, oil, dogs, mounted engines, low walls, crenellations, gatehouse orientation | deep 60 | Uses G3's engines and G2's diggers. |
+| G6 | allies-and-information | P7 and P8: ally orders, goods and answers; report panels, building info, merit | deep 60 | Its own spike (the ally handler is not decompiled) and screenshot-checked panels. |
+| G7 | parity-regression-witness | P9: refusal matrix, budget audit, red-team pass, campaign re-check, docs, an SDK-only witness using siege on trail 3 or 7 | deep 60 | Fresh eyes over the whole surface before calling parity done. |
+
+All goals are sequential. They share `bridge/real_game.py`, the bench-bridge `init.lua`, `tools/real_smoke.py` and the
+droplet's Docker daemon, so none can run in parallel.
+
+## G1 brief: parity-foundations
+Build the shared plumbing and settle the two riskiest unknowns of the SDK parity program (docs/sdk-parity-program.md;
+plan docs/sdk-parity-plan.md P0 and §6). Deliver:
+1. **A UI-tap recorder.** A bench-bridge hook copies every `queueCommand` type and p0..p5 (0x00489100) into a ring
+   buffer. `real_smoke.py uitap --action <name>` drives the action in the real UI with xdotool on a slowed match and
+   prints the queued tuple. Prove it on set_tax and one building placement: the tuple equals what the SDK already
+   queues.
+2. **An in-frame UI-write op** for writes the UI itself makes, never a host write mid-frame.
+3. **A generic order helper:** `Game._order(unit_ids, instruction, *params)`.
+4. **Spike S2, the availability gate.** Find out whether the game refuses buildings and troops a mission's menu hides.
+   Locate the per-map availability flags. If the game does not refuse them, add the refusal to build, recruit and
+   find_sites. Ship new versions of affected tasks with fresh calibration (user decision), and show `AVAILABILITY PASS`:
+   refused on a mission that hides the item, accepted where offered.
+5. **Spike S1, the siege lifecycle.** With the recorder, find:
+   - the command that places a siege tent;
+   - how gold is charged;
+   - how an engine spawns as a unit;
+   - the crew instruction parameters.
+
+   Get one catapult built and crewed through raw commands on a skirmish save. Write the findings and a verdict
+   ("P3 is wrapper work" or "P3 needs deeper hooking") to `docs/re-findings-siege.md`.
+
+End with a `GUARD PASS` from reproduce.sh, and with these facts recorded in memory.
+
+## G2-G7 briefs
+These are written by the manager after each previous goal, from that goal's archive. The starting point for each is
+the plan's phase section and its rubric rows: R3-R7 for G2, R8-R10 and R25 for G3, R11, R12 and R16-R18 for G4,
+R13-R15 for G5, R19 and R20 for G6, and R21-R25 plus the campaign re-check for G7.
