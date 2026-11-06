@@ -34,11 +34,11 @@ counterfactual that also moves the engine with its builders sent away). UI tuple
 
 ## Crew
 - After the engine spawns, the two engineers who built the tent park next to it in unit state 5 (+0x2C0).
-- **That is not functional crewing.** On the same seed, with the builders sent away first (states 1/2, about 25 tiles
-  off), the catapult still moved 12 tiles on a raw move order (also in `siege-spike`), and it still hit an ordered
-  target (first hit ~900 ticks after the order instead of ~150; one run each, so the delay is not established). The
-  parked builders do not follow it when it moves. In these runs the engine moves and fires without any engineer near
-  it.
+- **Whether that is crewing is not settled.** On the same seed, with the builders sent away first (states 1/2, about
+  25 tiles off), the catapult still moved 12 tiles on a raw move order (also in `siege-spike`), and it still hit an
+  ordered target. Its first hit came ~900 ticks after the order instead of ~150 with the builders parked beside it; one
+  run each, so that delay may be a crew effect (slower firing without crew) or noise. The parked builders did not follow
+  it when it moved.
 - **The UI's crew order**, read statically from 0x437143..0x437165: with engineers selected and the cursor over an own
   engine (cursor mode 3), it sends GCT 36 `(tribe, 16, unit id, unit uid)` via queueDisbandAndAttackCommand4Params. The
   next mode (0x437171..0x437199) sends `(tribe, 17, unit id, unit uid, edi)`. These match OpenSHC
@@ -56,8 +56,8 @@ counterfactual that also moves the engine with its builders sent away). UI tuple
 Verdict: P3 is wrapper work.
 - **Wrapper work:** the tent is PLACE_BUILDING with the engineers' tribe in p5, the price is the game's own cost
   table, the engine is a normal unit, and the existing select + GCT 36 orders drive it.
-- **One focused spike, not deeper hooking:** crew. The engine works without engineers in these runs, so the crew may
-  not even gate firing; man/unman (instructions 16/17) and crew-size refusals need that spike before the parity rule
+- **One focused spike, not deeper hooking:** crew. The engine moved and fired without engineers beside it in these
+  runs (one each), so what crew changes is unknown; man/unman (instructions 16/17) and crew-size refusals need that spike before the parity rule
   "a crew short of the needed size does not fire" can be written.
 - **Still to probe live before wrapping:** the other mappers (191-194, 358), ammo (M_MAPPER_BUY_AMMO 293), cows
   (UIT 22) and the shield/ram/tower behaviours.

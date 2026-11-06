@@ -1917,7 +1917,7 @@ def cmd_siege_spike(a):
     (BuildingType 80) of the game's cost table, a catapult unit (type 39) appears on the tent, ordered at an enemy building
     it damages it while the same building is untouched with no order over the same 1200 ticks (counterfactual), and in
     that counterfactual run it also moves 12 tiles with its builders sent away. The builders' unit state (5 = parked at
-    the engine) is reported, not asserted: it is not functional crewing (the engine moves and fires without them)."""
+    the engine) is reported, not asserted: whether it is crewing is open (docs/re-findings-siege.md, Crew)."""
     r = _siege_run(order=True)
     c = _siege_run(order=False)
     gold_ok = r["gold"][0] - r["gold"][1] == r["cost"][4] > 0
