@@ -80,7 +80,33 @@ plan docs/sdk-parity-plan.md P0 and §6). Deliver:
 
 End with a `GUARD PASS` from reproduce.sh, and with these facts recorded in memory.
 
-## G2-G7 briefs
+## G2 brief: unit-commands-recruits
+Written by the manager from G1's archive (.ultragoal/goals/archive/parity-foundations.md). Plan: docs/sdk-parity-plan.md
+P1 and P2, rubric rows R3-R7. Build on G1's tools: the UI-tap recorder (`real_smoke.py uitap`), the in-frame write op
+(0x7F000003) and `Game._order`. Deliver:
+1. **Unit commands** (P1): `set_stance`, `stop`, `disband`, `patrol`, `move(..., waypoints=)`, `attack_ground`,
+   `attack_wall`. Each one's queued tuple is recorded from the real UI with uitap first and must equal what the SDK
+   queues. Live checks STANCE, STOP, DISBAND, PATROL, ATTACK-GROUND, ATTACK-WALL as specified in the plan, each with a
+   counterfactual run.
+2. **Military buildings and recruits** (P2): engineers' guild, tunnelers' guild, stables, cathedral, apothecary; and
+   engineer, laddermen, tunneler, monk, knight. Checks GUILDS and RECRUIT2. **G1 found the game recruits engineers with
+   no engineers' guild**, so the SDK must refuse every recruit whose producing building is missing (guild, cathedral,
+   stables plus horse for knights), the way the UI greys it out. Verify each refusal in the UI first (uitap or a
+   screenshot of the greyed button) so the SDK refuses exactly what a human cannot do, no more.
+3. **The availability gate covers everything new:** new buildings and recruits go through G1's menu gate
+   (`Game.menu`, `game_refuses(..., menu=True)`), with a refusal test on a map that hides one.
+4. **The ladders move to the gated tasks:** G1 left both ladders (README "Skirmish ladder" and "Trail ladder",
+   tools/ladder_check.py) pointing at the ungated v1 tasks, where an agent can place a hunter's post a human can't.
+   Point them at the `-v2` versions. Re-admit by the existing rule; G1 showed the v2 calibrations equal v1, so reuse
+   that evidence where it applies and re-run only what changed. The GUARD set stays on v1 (it proves frozen tasks are
+   unchanged). Every task that offers a new command gets a new version; the old ones stay byte-identical.
+5. **Agent docs:** the new commands appear only in the docs of tasks that offer them.
+
+End with `GUARD PASS`, a REPLAY-SAME check of one run that uses the new commands, `ladder_check.py` and
+`ladder_check.py --trail` both PASS on the v2 ladders, the findings in memory, and the work committed. Out of scope:
+siege engines and the crew order (G3; also fix the siege smoke's no-order control there), and anything in G4-G7.
+
+## G3-G7 briefs
 These are written by the manager after each previous goal, from that goal's archive. The starting point for each is
 the plan's phase section and its rubric rows: R3-R7 for G2, R8-R10 and R25 for G3 (whose first spike is the crew order: the user deferred it from G1 on 2026-11-06; see docs/re-findings-siege.md), R11, R12 and R16-R18 for G4,
 R13-R15 for G5, R19 and R20 for G6, and R21-R25 plus the campaign re-check for G7.
