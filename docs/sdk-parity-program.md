@@ -106,7 +106,42 @@ End with `GUARD PASS`, a REPLAY-SAME check of one run that uses the new commands
 `ladder_check.py --trail` both PASS on the v2 ladders, the findings in memory, and the work committed. Out of scope:
 siege engines and the crew order (G3; also fix the siege smoke's no-order control there), and anything in G4-G7.
 
-## G3-G7 briefs
+## G3 is split in two (manager, from G1 and G2's archives)
+S1's verdict was "P3 is wrapper work", so no deeper hooking is needed. P3 still holds a crew spike, six engines and
+four mechanisms, which is more than one 60-turn goal should hold, so it runs as G3a and then G3b. Both build on G1's
+uitap recorder and order helper, and on G2's `sdk_level` gating: new siege commands exist only where a scenario sets
+`"sdk_level": 3`, so v1, v2 and v3 tasks stay byte-identical. Every new building or engine goes through G1's menu
+gate. Plan: docs/sdk-parity-plan.md P3, rows R8-R10; findings: docs/re-findings-siege.md.
+
+## G3a brief: siege-engines-core
+1. **The crew spike first** (user decision 2026-11-06, deferred from G1). Settle what crew does in 1.41 and when the
+   game accepts a man order:
+   - record a real UI man order with uitap, with engineers selected and the man cursor showing over an own engine;
+   - read the instruction-16/17 handler (around 0x527C80);
+   - measure, over >= 3 runs each, fire rate and first-hit delay for a crewed engine versus one whose builders were
+     sent away.
+
+   Write the answer into docs/re-findings-siege.md under "## Crew". If crew changes nothing measurable for some
+   engine, say so with the numbers and do not invent a refusal the game does not make. If the man order cannot be
+   made to work after 3 documented approaches, pause and report to the manager rather than rewording the rubric.
+2. **`build_siege`, `man`, `unman`**, and engine ids accepted by move, attack and attack_building. `state()` lists
+   engines with type names, but only what the UI shows.
+3. **Engines:** catapult, trebuchet and battering ram, each with a live check and a counterfactual (plan R8-R9; the
+   ram reduces a gatehouse's hp).
+4. **`buy_ammo` (the AMMO check).**
+5. **Refusals:** too little gold, an engine the map does not offer, and a short crew only if the spike shows the game
+   enforces one.
+6. **Fix the siege smoke's no-order control** so it reuses the ordered run's target (G1's verifier note).
+
+End with `GUARD PASS`, REPLAY-SAME on a run that uses siege commands, the findings in memory, and the work committed.
+
+## G3b brief: siege-engines-assault
+Written by the manager after G3a. Draft scope:
+- siege tower, portable shield and fire ballista;
+- `throw_cow`, `set_ladder` and `dig_tunnel`;
+- a gated trail-3 or trail-7 task version that offers sdk_level 3, ready for G7's SDK-only witness.
+
+## G4-G7 briefs
 These are written by the manager after each previous goal, from that goal's archive. The starting point for each is
 the plan's phase section and its rubric rows: R3-R7 for G2, R8-R10 and R25 for G3 (whose first spike is the crew order: the user deferred it from G1 on 2026-11-06; see docs/re-findings-siege.md), R11, R12 and R16-R18 for G4,
 R13-R15 for G5, R19 and R20 for G6, and R21-R25 plus the campaign re-check for G7.
