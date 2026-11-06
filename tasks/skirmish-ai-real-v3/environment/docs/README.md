@@ -36,7 +36,7 @@ g.stop(mine)                           # stop where they are
 g.disband(mine)                        # back to the campfire as peasants (nothing is refunded)
 g.patrol(mine, [[240, 210], [240, 225]])  # walk these markers in order and back, over and over (1..9 markers)
 g.move(mine, 230, 210, waypoints=[[220, 210]])  # (230, 210) first, then each waypoint in order (9 markers in all)
-g.attack_ground(archers, x=160, y=205)  # ranged soldiers shoot at whatever comes near that tile
+g.attack_ground(archers, x=160, y=205)  # ranged soldiers keep shooting at that spot
 g.attack_wall(mine, x=152, y=218)      # attack an enemy wall tile
 g.recruit("engineer", 2)               # also laddermen (engineers' guild), tunneler (tunnelers' guild), monk (cathedral)
 r = g.advance(800)                     # 1..3000 ticks per call; r["events"] are the events of those ticks
@@ -81,8 +81,9 @@ Every illegal command raises `CrusaderError` with the reason. The same commands 
   their spot; defensive; aggressive: they go after enemies that come near), `stop`, `disband` (they become peasants
   again; not your lord), `patrol(unit_ids, points)` (they walk the markers in order and back, until given another
   order) and `move(..., waypoints=[[x, y], ...])` (they walk (x, y) and then each waypoint, and stay at the last; at
-  most 9 markers in all, as in the game). `attack_ground(unit_ids, x, y)`: ranged soldiers only (archers, crossbowmen,
-  slingers, horse archers, Arabian archers, fire throwers) walk into range and shoot at whatever comes near that tile.
+  most 9 markers in all, as in the game). `attack_ground(unit_ids, x, y)` ("attack here"): ranged soldiers only (archers,
+  crossbowmen, slingers, horse archers, Arabian archers, fire throwers) keep shooting at that spot from where they stand;
+  while they do, they pay less attention to enemies elsewhere than idle archers.
   `attack_wall(unit_ids, x, y)`: the tile must be part of an enemy's wall (walls show as `^`).
 - More recruits: engineer (30 gold) and laddermen (4 gold) need an engineers' guild, tunneler (30 gold) a tunnelers'
   guild, monk (10 gold) a cathedral; each takes an idle peasant, no weapons. A knight (barracks: 40 gold, a sword and
