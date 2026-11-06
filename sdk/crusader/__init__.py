@@ -72,8 +72,32 @@ class Game:
     def recruit(self, unit, count=1):
         return self._call("recruit", unit=unit, count=count)
 
-    def move(self, unit_ids, x, y):
-        return self._call("move", unit_ids=None if unit_ids is None else list(unit_ids), x=x, y=y)
+    def move(self, unit_ids, x, y, waypoints=None):
+        """waypoints (tasks that offer them): further [x, y] markers walked in order after (x, y)."""
+        ids = None if unit_ids is None else list(unit_ids)
+        if waypoints is None:
+            return self._call("move", unit_ids=ids, x=x, y=y)
+        return self._call("move", unit_ids=ids, x=x, y=y, waypoints=[list(p) for p in waypoints])
+
+    # Tasks that offer them (their docs say so): the unit panel's buttons and orders.
+    def set_stance(self, unit_ids, stance):
+        """stance: "stand_ground", "defensive" or "aggressive"."""
+        return self._call("set_stance", unit_ids=None if unit_ids is None else list(unit_ids), stance=stance)
+
+    def stop(self, unit_ids):
+        return self._call("stop", unit_ids=None if unit_ids is None else list(unit_ids))
+
+    def disband(self, unit_ids):
+        return self._call("disband", unit_ids=None if unit_ids is None else list(unit_ids))
+
+    def patrol(self, unit_ids, points):
+        return self._call("patrol", unit_ids=None if unit_ids is None else list(unit_ids), points=[list(p) for p in points])
+
+    def attack_ground(self, unit_ids, x, y):
+        return self._call("attack_ground", unit_ids=None if unit_ids is None else list(unit_ids), x=x, y=y)
+
+    def attack_wall(self, unit_ids, x, y):
+        return self._call("attack_wall", unit_ids=None if unit_ids is None else list(unit_ids), x=x, y=y)
 
     def attack(self, unit_ids, target_id):
         return self._call("attack", unit_ids=None if unit_ids is None else list(unit_ids), target_id=target_id)

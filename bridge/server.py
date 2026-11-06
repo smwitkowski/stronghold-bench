@@ -48,6 +48,7 @@ class Log:
 
 raw = (SCENARIO_DIR / f"{SCENARIO}.json").read_bytes()
 scenario = json.loads(raw)
+LEVEL = scenario.get("sdk_level", 1)  # SDK parity level: 2 adds G2's unit commands (registered only then)
 ALLOWED = scenario.get("commands")  # the game-changing commands this task offers (None: all); reads and advance always work
 seed = int(os.environ.get("SEED") or scenario.get("seed") or random.SystemRandom().randrange(2**31))
 if scenario.get("backend") == "real":  # the actual game, under Wine in this container
@@ -262,10 +263,17 @@ def recruit(unit: str, count: int = 1) -> dict:
     return game.recruit(unit, count)
 
 
-@command()
-def move(unit_ids: list[int] | None, x: int, y: int) -> dict:
-    """Send these of your soldiers (ids from state()['units']) to tile (x, y) as one group."""
-    return game.move(unit_ids, x, y)
+if LEVEL >= 2:
+    @command()
+    def move(unit_ids: list[int] | None, x: int, y: int, waypoints: list[list[int]] | None = None) -> dict:
+        """Send these of your soldiers (ids from state()['units']) to tile (x, y) as one group; with waypoints
+        ([[x, y], ...], up to 8) they go on to each in order, as Shift+clicks do."""
+        return game.move(unit_ids, x, y, waypoints)
+else:
+    @command()
+    def move(unit_ids: list[int] | None, x: int, y: int) -> dict:
+        """Send these of your soldiers (ids from state()['units']) to tile (x, y) as one group."""
+        return game.move(unit_ids, x, y)
 
 
 @command()
@@ -285,6 +293,38 @@ def build_wall(x1: int, y1: int, x2: int, y2: int, kind: str = "wall") -> dict:
     """Build a straight horizontal or vertical line of stone wall (kind "wall") or of stairs leading up onto one of your
     walls (kind "stairs", starting next to the wall) from (x1, y1) to (x2, y2). Half a stone per tile."""
     return game.build_wall(x1, y1, x2, y2, kind)
+
+
+if LEVEL >= 2:  # G2: the unit panel's buttons and orders (docs/re-findings-units.md)
+    @command()
+    def set_stance(unit_ids: list[int] | None, stance: str) -> dict:
+        """Set these of your soldiers' stance: stand_ground, defensive or aggressive."""
+        return game.set_stance(unit_ids, stance)
+
+    @command()
+    def stop(unit_ids: list[int] | None) -> dict:
+        """Stop these of your soldiers where they are."""
+        return game.stop(unit_ids)
+
+    @command()
+    def disband(unit_ids: list[int] | None) -> dict:
+        """Send these of your soldiers back to the campfire as peasants (nothing is refunded)."""
+        return game.disband(unit_ids)
+
+    @command()
+    def patrol(unit_ids: list[int] | None, points: list[list[int]]) -> dict:
+        """Make these of your soldiers patrol the markers [[x, y], ...] (1 to 9) in order, over and over."""
+        return game.patrol(unit_ids, points)
+
+    @command()
+    def attack_ground(unit_ids: list[int] | None, x: int, y: int) -> dict:
+        """Order these of your ranged soldiers to shoot at whatever comes near tile (x, y)."""
+        return game.attack_ground(unit_ids, x, y)
+
+    @command()
+    def attack_wall(unit_ids: list[int] | None, x: int, y: int) -> dict:
+        """Order these of your soldiers to attack the enemy wall at tile (x, y)."""
+        return game.attack_wall(unit_ids, x, y)
 
 
 if VIEW:  # logged like commands (they change what later commands may do), so a replay repeats them

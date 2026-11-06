@@ -86,15 +86,19 @@ Skirmishes on "Inches Apart" against one CPU lord each, all scored on how fast y
 (`tools/ladder_check.py --all`): doing nothing scores 0 on 5 runs, a scripted bot wins on seed 1 with identical runs
 and on at least 4 of seeds 1-5, and a naive bot scores below it. Opponents were tried in the game's own picker order
 (`real_smoke.py skirmish-picker`); rungs are listed easy to hard by the bot's median months left on seeds 1-5.
+The rungs are the gated `-v2` versions (since 2026-11-06, SDK parity G2): their build menu refuses what the game's own
+menu hides (the hunter's post on every skirmish map), so an agent cannot do what a human cannot. The v1 tasks stay
+frozen for the guard. `tasks/skirmish-ai-real-v3` adds the unit commands, guilds and recruits of SDK level 2 (not a
+rung yet).
 
 | Task | Status | Lord | Bot months left, seeds 1-5 | Seeds won | Naive | Nop | Bot |
 |---|---|---|---|---|---|---|---|
-| skirmish-pig-real | admitted | the Pig | 12.625, 12.5625, 12.625, 12.5, 12.625 | 5/5 | 0 | 0 | swordsman rush |
-| skirmish-ai-real | admitted | the Rat | 12.375, 12.375, 12.3125, 12.375, 12.375 | 5/5 | 1.5625 | 0 | swordsman rush |
-| skirmish-snake-real | admitted | the Snake | 11.875, 11.8125, 12.125, 12.375, 12.125 | 5/5 | 0 | 0 | swordsman rush |
-| skirmish-saladin-real | admitted | Saladin | 11.9375, 12.0, 11.9375, 12.0, 0 | 4/5 | 9.375 | 0 | swordsman rush |
-| skirmish-wolf-real | admitted | the Wolf | 12.1875, 11.9375, 12.0, 11.875, 11.875 | 5/5 | 0 | 0 | massed assassins from tick ~2240, found by `tools/rl_search.py` |
-| tasks-dev/skirmish-caliph-real | not admitted | the Caliph | 0 (9 bot variants on seed 1) | 0/1 tried | - | - | none found: rush, assassins, lord joins, gathered counter-attacks all lose |
+| skirmish-pig-real-v2 | admitted | the Pig | 12.625, 12.5625, 12.625, 12.5, 12.625 | 5/5 | 0 | 0 | swordsman rush |
+| skirmish-ai-real-v2 | admitted | the Rat | 12.375, 12.375, 12.3125, 12.375, 12.375 | 5/5 | 1.5625 | 0 | swordsman rush |
+| skirmish-snake-real-v2 | admitted | the Snake | 11.875, 11.8125, 12.125, 12.375, 12.125 | 5/5 | 0 | 0 | swordsman rush |
+| skirmish-saladin-real-v2 | admitted | Saladin | 11.9375, 12.0, 11.9375, 12.0, 0 | 4/5 | 9.375 | 0 | swordsman rush |
+| skirmish-wolf-real-v2 | admitted | the Wolf | 12.1875, 11.9375, 12.0, 11.875, 11.875 | 5/5 | 0 | 0 | massed assassins from tick ~2240, found by `tools/rl_search.py` |
+| tasks-dev/skirmish-caliph-real-v2 | not admitted | the Caliph | 0 (9 bot variants on seed 1) | 0/1 tried | - | - | none found: rush, assassins, lord joins, gathered counter-attacks all lose |
 
 What this says: the first four lords fall to the same mercenary rush in about 4,300-4,900 ticks, so these rungs
 separate "can execute a rush" from "cannot" but not finer skill. The Wolf (crossbowmen and armoured swordsmen early)
@@ -105,7 +109,8 @@ it becomes a rung only once some bot wins it reliably. The Snake and the Caliph 
 
 ## Trail ladder
 
-The game's own Crusader Trail missions in order, each a dev task (`tasks-dev/trail-N`) scored on how fast you win
+The game's own Crusader Trail missions in order, each a dev task (`tasks-dev/trail-N-v2`, the gated version; v1 is
+frozen) scored on how fast you win
 (`mission_months_left`: months left of 24 when the game ends the mission as won; 0 for a loss, no win, or your lord's
 death). Missions 4-8 start from saves made 251 ticks into the mission, started by its trail index
 (`/root/trail_pick.py` + `tools/trail_unlock.py`). Same admission rule as the skirmish ladder
@@ -113,14 +118,14 @@ death). Missions 4-8 start from saves made 251 ticks into the mission, started b
 
 | Mission | Status | Enemy | Bot months left, seeds 1-5 | Seeds won | Naive | Nop | Bot |
 |---|---|---|---|---|---|---|---|
-| trail-1 Arrival | admitted | Sultan Abdul | 16.845, 16.9575, 16.7737, 16.695, 16.5975 | 5/5 | 12.7837 | 0 | 20 assassins from tick 2000 |
-| trail-2 Setting Out | admitted | Caliph "The Scorpion" | 17.3287, 16.8337, 17.2125, 17.0063, 17.3362 | 5/5 | 14.9887 | 0 | swordsman rush |
-| trail-3 This Dusty Land | not admitted | two Caliphs (Lionheart is your ally) | 0 on seed 1 | 0/1 tried | - | - | rushes lose |
-| trail-4 An Old Friend | admitted | the Pig | 19.0275, 19.0388, 18.825, 19.1062, 19.0275 | 5/5 | 0 | 0 | assassin rush |
-| trail-5 The Arabian Adventure | not admitted | three Snakes | 0 on seed 1 | 0/1 tried | - | - | rushes and massed attacks lose |
-| trail-6 The Endless Desert | admitted | the Wolf (Lionheart is your ally) | 10.1925, 9.5062, 11.655, 10.6687, 11.7037 | 5/5 | 0 | 0 | assassin rush |
-| trail-7 Greek Fire | not admitted | two Caliphs | 0 on seed 1 | 0/1 tried | - | - | rushes and massed attacks lose |
-| trail-8 Sands of Time | not admitted | four Rats | 0 on seed 1 | 0/1 tried | - | - | rushes and massed attacks lose |
+| trail-1-v2 Arrival | admitted | Sultan Abdul | 16.845, 16.9575, 16.7737, 16.695, 16.5975 | 5/5 | 12.7837 | 0 | 20 assassins from tick 2000 |
+| trail-2-v2 Setting Out | admitted | Caliph "The Scorpion" | 17.3287, 16.8337, 17.2125, 17.0063, 17.3362 | 5/5 | 14.9887 | 0 | swordsman rush |
+| trail-3-v2 This Dusty Land | not admitted | two Caliphs (Lionheart is your ally) | 0 on seed 1 | 0/1 tried | - | - | rushes lose |
+| trail-4-v2 An Old Friend | admitted | the Pig | 19.0275, 19.0388, 18.825, 19.1062, 19.0275 | 5/5 | 0 | 0 | assassin rush |
+| trail-5-v2 The Arabian Adventure | not admitted | three Snakes | 0 on seed 1 | 0/1 tried | - | - | rushes and massed attacks lose |
+| trail-6-v2 The Endless Desert | admitted | the Wolf (Lionheart is your ally) | 10.1925, 9.5062, 11.655, 10.6687, 11.7037 | 5/5 | 0 | 0 | assassin rush |
+| trail-7-v2 Greek Fire | not admitted | two Caliphs | 0 on seed 1 | 0/1 tried | - | - | rushes and massed attacks lose |
+| trail-8-v2 Sands of Time | not admitted | four Rats | 0 on seed 1 | 0/1 tried | - | - | rushes and massed attacks lose |
 | trail-22 Red Beak | not admitted | Caliph "The Scorpion" | - | - | - | - | partial-credit demo, no bot has won |
 
 What this says: every one-enemy mission tried so far has a reliable scripted win, and every mission with two or more

@@ -17,7 +17,7 @@
 """
 import struct
 
-from real_game import (BUILDINGS, HIDDEN, MERCENARIES, UNIT_NAMES, Game, RealGameError, Terrain, buildings, game_refuses,
+from real_game import (BASE_BUILDINGS, BUILDINGS, G2_RECRUITS, HIDDEN, MERCENARIES, UNIT_NAMES, Game, RealGameError, Terrain, buildings, game_refuses,
                        i32, units)
 
 VRS = 0x021AEBD8  # ViewportRenderState: view position +0x78/+0x7C (screen px), screen grid +0x4E5E0 (tools/film.py)
@@ -90,7 +90,7 @@ class ParityGame(Game):
 
     def _need_building(self, kinds, what):
         t = Terrain(self.pid)
-        own = [b for b in buildings(self.pid, t) if b["owner"] == 1 and b["type"] in kinds]
+        own = [b for b in buildings(self.pid, t, self.bt_names) if b["owner"] == 1 and b["type"] in kinds]
         if own:  # none at all: the base command gives its own error
             seen = self._on_screen_buildings(t)
             self._check(any(b["id"] in seen for b in own), f"{what}: your {' or '.join(sorted(kinds))} is not on screen")
@@ -167,19 +167,47 @@ class ParityGame(Game):
     def recruit(self, unit, count=1):
         if unit in MERCENARIES:
             self._need_building({"mercenary_post"}, "mercenaries are hired at the mercenary post")
+        elif self.level >= 2 and unit in G2_RECRUITS:
+            home = {"tunneler": "tunnelers_guild", "monk": "cathedral"}.get(unit, "engineers_guild")
+            self._need_building({home}, f"{unit}s are recruited at the {home.replace('_', ' ')}")
         else:
             self._need_building({"barracks"}, "soldiers are recruited at the barracks")
         try:
             return super().recruit(unit, count)
         except RealGameError as e:
             t = Terrain(self.pid)
-            keep = next((b["id"] for b in buildings(self.pid, t) if b["owner"] == 1 and b["type"] == "keep"), None)
+            keep = next((b["id"] for b in buildings(self.pid, t, self.bt_names) if b["owner"] == 1 and b["type"] == "keep"), None)
             if "idle peasant" in str(e) and keep not in self._on_screen_buildings(t):  # the campfire is off screen
                 raise RealGameError("not enough idle peasants at the campfire") from None
             raise
 
-    def move(self, unit_ids, x, y):  # the destination may be off screen (a click on the minimap)
-        return super().move(self._order_units(unit_ids), x, y)
+    def move(self, unit_ids, x, y, waypoints=None):  # the destination may be off screen (a click on the minimap)
+        return super().move(self._order_units(unit_ids), x, y, waypoints)
+
+    # G2 unit commands: the soldiers on screen or selected, as for move; markers may be off screen (the minimap)
+    def set_stance(self, unit_ids, stance):
+        return super().set_stance(self._order_units(unit_ids), stance)
+
+    def stop(self, unit_ids):
+        return super().stop(self._order_units(unit_ids))
+
+    def disband(self, unit_ids):
+        return super().disband(self._order_units(unit_ids))
+
+    def patrol(self, unit_ids, points):
+        return super().patrol(self._order_units(unit_ids), points)
+
+    def attack_ground(self, unit_ids, x, y):  # "attack here" is a click on the map, so the spot must be on screen
+        ids = self._order_units(unit_ids)
+        if type(x) is int and type(y) is int:
+            self._need_view(x, y, "the attack spot")
+        return super().attack_ground(ids, x, y)
+
+    def attack_wall(self, unit_ids, x, y):  # a click on the wall itself
+        ids = self._order_units(unit_ids)
+        if type(x) is int and type(y) is int:
+            self._need_view(x, y, "the wall")
+        return super().attack_wall(ids, x, y)
 
     def attack(self, unit_ids, target_id=None, building_id=None):
         ids = self._order_units(unit_ids)
@@ -193,7 +221,7 @@ class ParityGame(Game):
         return super().attack(ids, target_id, building_id)
 
     def find_sites(self, building, limit=5, near=None):
-        self._check(building in BUILDINGS, f"unknown building {building!r}")
+        self._check(building in BUILDINGS and (self.level >= 2 or building in BASE_BUILDINGS), f"unknown building {building!r}")
         self._check(type(limit) is int and 1 <= limit <= 50, "limit must be 1..50")
         self._check(not self.menu or game_refuses(building, 200, 200, self.pid, menu=True) != HIDDEN,
                     f"cannot build {building}: this mission's build menu does not offer it")
@@ -203,7 +231,7 @@ class ParityGame(Game):
     # observation
     def ascii_map(self):
         t = Terrain(self.pid)
-        names = {b["id"]: b["type"] for b in buildings(self.pid, t) if b["owner"] == 1}  # others show as "B"
+        names = {b["id"]: b["type"] for b in buildings(self.pid, t, self.bt_names) if b["owner"] == 1}  # others show as "B"
         return "\n".join("".join(t.char(x, y, names) for x in range(400)) for y in range(400))
 
     def state(self):

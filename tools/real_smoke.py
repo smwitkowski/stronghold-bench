@@ -38,6 +38,7 @@ Each prints one decisive line (PASS/FAIL-style) and exits non-zero on failure.
 import argparse
 import os
 import re
+import struct
 import subprocess
 import sys
 import time
@@ -1735,12 +1736,12 @@ UI_ACTIONS = {  # econ save at load, camera where the save left it (1024x768)
 }
 
 
-def ui_game(save_scenario="econ-food-rate-real"):
+def ui_game(save_scenario="econ-food-rate-real", **extra):
     """A cold container with the scenario's save loaded through the bridge's own Game (host side), every frame drawn."""
     import json
     cold_container()
     os.environ["BENCH_DRAW_EVERY"] = "1"
-    return g.Game(json.loads((ROOT / f"bridge/scenarios/{save_scenario}.json").read_text()), seed=1)
+    return g.Game({**json.loads((ROOT / f"bridge/scenarios/{save_scenario}.json").read_text()), **extra}, seed=1)
 
 
 def ui_clock(game, on, speed=40):
@@ -1785,11 +1786,133 @@ def sdk_tap(game, call):
     return [t for _, t, ret in taps if ret >= 0x00600000], out
 
 
+def _xdo(*args):
+    subprocess.run(["docker", "exec", CONTAINER, "xdotool", *map(str, args)], check=True)
+
+
+def _press(x, y, button=1):
+    """One real click (the game ignores instant ones): move, press, hold, release."""
+    _xdo("mousemove", x, y, "sleep", 0.3, "mousedown", button, "sleep", 0.25, "mouseup", button, "sleep", 0.5)
+
+
+class _View:
+    """Tile -> screen pixel under film.Camera at 1024x768 (facts.md), with the camera moved by a host write."""
+    def __init__(self, pid):
+        import film
+        self.cam = film.Camera(pid)
+
+    def center(self, x, y):
+        self.cam.set_view(*self.cam.view_for(x, y))
+        time.sleep(0.8)
+
+    def px(self, x, y):
+        vx, vy = self.cam.view()
+        r, c = self.cam.where[self.cam.row_start[y] + x]
+        return c * 32 - vx + 4, r * 8 - vy - 15
+
+
+# The unit panel (skirmish, 1024x768, soldiers selected): stances top row, then disband / stop / patrol, and "attack here"
+# bottom left (seen live, tooltips "Patrol" etc.; docs/re-findings-units.md).
+UNIT_PANEL = {"stand_ground": (135, 655), "defensive": (180, 655), "aggressive": (218, 655), "disband": (135, 703),
+              "stop": (178, 703), "patrol": (218, 703), "attack_here": (135, 742)}
+UNIT_UITAPS = ("stance", "stop", "disband", "patrol", "waypoints", "attack_ground", "attack_wall")
+WALL_TILE, WALL_PIXEL = (152, 218), (680, 400)  # the Rat's first wall on the skirmish save; this pixel hovers it (wall cursor)
+# params that carry meaning per command (p0, the tribe, differs by construction; the rest of the ring slot is stale)
+_USED = {g.STANCE: 2, g.MOVE: 5, g.MARKER: 4}
+
+
+def _used(t):
+    n = _USED.get(t[0]) or {g.I_ATTACK_GROUND: 5, g.I_ATTACK_WALL: 3}.get(t[2], 2)
+    return (t[0], *t[2:1 + n])
+
+
+def _tile_xy(t, i):
+    """The (x, y) of tile index i (Terrain.tile's inverse)."""
+    return next((i - t.row_start[y], y) for y in range(400) if t.tile(i - t.row_start[y], y) == i)
+
+
+def _unit_uitap(action):
+    """Drive one unit action in the real UI (skirmish save, slowed match) on soldiers selected with a mouse drag, then the
+    same action through the bridge's Game on soldiers of the same kind. Returns (UI tuples, SDK tuples, note)."""
+    game = ui_game("skirmish-ai-real", sdk_level=2)
+    p = game.pid
+    g.advance(300, pid=p)
+    kind = 22 if action in ("attack_ground", "disband") else 24
+    mine = lambda k: [u for u in g.units(p) if u["owner"] == 1 and u["type"] == k]
+    keep = next(b for b in g.buildings(p, g.Terrain(p)) if b["owner"] == 1 and b["type"] == "keep")
+    if kind == 22:  # the archers start on the keep's roof: bring them down where a drag can reach them
+        game.move([u["id"] for u in mine(22)], keep["x"] + 2, keep["y"] + 12)
+        g.advance(300, pid=p)
+    if action == "disband":  # the UI disbands the archers, the SDK the spearmen (same tuple, other units)
+        kind, sdk_units = 22, [u["id"] for u in mine(24)]
+    else:
+        sdk_units = None
+    sel = mine(kind)
+    view = _View(p)
+    cx, cy = sum(u["x"] for u in sel) // len(sel), sum(u["y"] for u in sel) // len(sel)
+    view.center(cx, cy)
+    pts = [view.px(u["x"], u["y"]) for u in sel]
+    n0, _ = g.ui_taps(p)
+    ui_clock(game, True)
+    time.sleep(1)
+    x0, y0, x1, y1 = min(a for a, _ in pts) - 30, min(b for _, b in pts) - 40, max(a for a, _ in pts) + 30, max(b for _, b in pts) + 25
+    _xdo("mousemove", x0, y0, "sleep", 0.3, "mousedown", 1, "sleep", 0.3, "mousemove", (x0 + x1) // 2, (y0 + y1) // 2,
+         "sleep", 0.2, "mousemove", x1, y1, "sleep", 0.3, "mouseup", 1, "sleep", 0.8)
+    marks = [(cx - 10, cy), (cx, cy - 10), (cx + 6, cy + 6)]
+    if action == "stance":
+        for b in ("stand_ground", "defensive", "aggressive"):
+            _press(*UNIT_PANEL[b])
+    elif action in ("stop", "disband"):
+        _press(*UNIT_PANEL[action])
+    elif action == "patrol":
+        _press(*UNIT_PANEL["patrol"])
+        _press(*view.px(*marks[0]))
+        _xdo("keydown", "shift")
+        for m in marks[1:]:
+            _press(*view.px(*m))
+        _xdo("keyup", "shift")
+    elif action == "waypoints":
+        _xdo("keydown", "shift")
+        for m in marks:
+            _press(*view.px(*m))
+        _xdo("keyup", "shift")
+    elif action == "attack_ground":
+        _press(*UNIT_PANEL["attack_here"])
+        _press(*view.px(cx + 3, cy - 12))
+    elif action == "attack_wall":
+        view.center(*WALL_TILE)
+        _xdo("mousemove", *WALL_PIXEL, "sleep", 0.8)
+        _press(*WALL_PIXEL)
+    time.sleep(1)
+    ui_clock(game, False)
+    _, taps = g.ui_taps(p, n0)
+    ui = [t for _, t, ret in taps if ret < 0x00600000 and t[0] in (g.STANCE, g.ATTACK, g.MOVE, g.MARKER)]
+    ids = sdk_units or [u["id"] for u in sel]
+    tiles = [(t[2], t[3]) for t in ui if t[0] in (g.MOVE, g.MARKER)]
+    t = g.Terrain(p)
+    call = {"stance": lambda: [game.set_stance(ids, s) for s in ("stand_ground", "defensive", "aggressive")],
+            "stop": lambda: game.stop(ids), "disband": lambda: game.disband(ids),
+            "patrol": lambda: game.patrol(ids, [list(xy) for xy in tiles]),
+            "waypoints": lambda: game.move(ids, *tiles[0], waypoints=[list(xy) for xy in tiles[1:]]),
+            "attack_ground": lambda: game.attack_ground(ids, *tiles[0]),
+            "attack_wall": lambda: game.attack_wall(ids, *_tile_xy(t, ui[0][3]))}[action]
+    if action in ("patrol", "waypoints", "attack_ground") and not tiles:
+        return ui, [], "the UI queued no move"
+    st, _ = sdk_tap(game, call)
+    return ui, [x for x in st if x[0] not in (15, 16)], ""
+
+
 def cmd_uitap(a):
     """UI-tap equivalence (plan §4 rule 1): do the action once in the real UI with xdotool on a slowed match, read the
     tuple the UI queued from bench-bridge's queueCommand ring, then do the same action through the SDK's Game and
     compare. set_tax: the tax arrow from no tax == set_tax(1). build: a hovel placed with the mouse == build("hovel",
     x, y) at the same tile (the UI's hovel is demolished first so the tile is free again)."""
+    if a.action in UNIT_UITAPS:
+        ui, st, note = _unit_uitap(a.action)
+        ok = bool(ui) and [_used(t) for t in ui] == [_used(t) for t in st]
+        print(f"UITAP {'PASS' if ok else 'FAIL'} {a.action}: UI {[tuple(t) for t in ui]} SDK {[tuple(t) for t in st]} "
+              f"(compared without the tribe id and stale slots: {[_used(t) for t in ui]}){note and '; ' + note}")
+        sys.exit(0 if ok else 1)
     act = UI_ACTIONS[a.action]
     game = ui_game()
     ui, taps = ui_tap(game, act["clicks"], act["type"])
@@ -1933,6 +2056,582 @@ def cmd_siege_spike(a):
           f"(now {c.get('moved') and c['moved'][1]}) it moved {c.get('moved') and c['moved'][0]} tiles ok {move_ok}; "
           f"ordered at {r.get('target', {}).get('type')} {r.get('target', {}).get('id')}: hp {r.get('hp')} | "
           f"no order: hp {c.get('hp')} -> fire {fire_ok}")
+    sys.exit(0 if ok else 1)
+
+
+# ---- G2 live checks (sdk_level 2, host-side Game on the skirmish save; each with its counterfactual run)
+TRIBES, TRIBE_SIZE, TRIBE_STANCE = 0x01667F78, 0x334, 0x2E0  # TribesState; setUnitStance 0x522C20 writes the short here
+
+
+def _g2_game(scen="skirmish-ai-real", ticks=300):
+    game = _host_game(scen, sdk_level=2)
+    g.advance(ticks, pid=game.pid)
+    return game
+
+
+def _mine(game, kind):
+    return [u for u in g.units(game.pid) if u["owner"] == 1 and u["type"] == kind]
+
+
+def _pos(game, ids):
+    live = {u["id"]: u for u in g.units(game.pid)}
+    return {i: (live[i]["x"], live[i]["y"]) if i in live else None for i in ids}
+
+
+def _dist(a, b):
+    return max(abs(a[0] - b[0]), abs(a[1] - b[1]))
+
+
+def _enemy_soldiers(game):
+    return [u for u in g.units(game.pid) if u["owner"] == 2 and u["type"] in g.UNIT_NAMES and u["type"] != 55 and u["hp"] > 0]
+
+
+def _short(pid, addr):
+    return struct.unpack("<h", struct.pack("<H", g.i32(pid, addr) & 0xFFFF))[0]
+
+
+def _stance_run(stance):
+    """Siege save (sdk_level 2): 10 recruited spearmen hold a post 20 tiles east of the keep, on the invaders' road, with
+    `stance`. From the order until an invader comes within 3 tiles of the post or one of them dies: how far did they
+    stray from the post, and what stance does their tribe hold?"""
+    game = _host_game("defense-siege-real", sdk_level=2)
+    p = game.pid
+    game.recruit("spearman", 10)
+    g.advance(1200, pid=p)
+    sp = [u["id"] for u in _mine(game, 24)]
+    keep = next(b for b in g.buildings(p, g.Terrain(p)) if b["owner"] == 1 and b["type"] == "keep")
+    post = (keep["x"] + 20, keep["y"] + 3)
+    game.move(sp, *post)
+    g.advance(500, pid=p)
+    home = _pos(game, sp)
+    game.set_stance(sp, stance)
+    tribe = g.i32(p, int(re.findall(r"selected tribe at 0x([0-9A-F]+)", g._ucp_log(p))[-1], 16))
+    g.advance(5, pid=p)
+    held, stray = _short(p, TRIBES + TRIBE_STANCE + TRIBE_SIZE * tribe), 0
+    for _ in range(200):
+        g.advance(50, pid=p)
+        now = _pos(game, sp)
+        if any(q is None for q in now.values()):
+            break
+        stray = max(stray, max(_dist(now[i], home[i]) for i in sp))
+        en = [u for u in g.units(p) if u["owner"] >= 2 and u["type"] in g.UNIT_NAMES]
+        if en and min(_dist((u["x"], u["y"]), post) for u in en) <= 3:
+            break
+    return {"post": post, "stray": stray, "tribe": tribe, "stance": held, "tick": g.i32(p, g.TICK)}
+
+
+def cmd_stance(a):
+    """STANCE (plan P1) on the siege save: the same spearmen hold the same post on the invaders' road, once aggressive and
+    once stand-ground. The aggressive ones leave their spots to go at the invaders (>= 3 tiles), the stand-ground ones
+    stay within 1 tile, and each tribe's stance short (TribesState +0x2E0) reads back 2 and 0."""
+    ag, sg = _stance_run("aggressive"), _stance_run("stand_ground")
+    ok = ag["stray"] >= 3 and sg["stray"] <= 1 and ag["stance"] == 2 and sg["stance"] == 0
+    print(f"STANCE {'PASS' if ok else 'FAIL'} aggressive {ag} | stand_ground {sg}")
+    sys.exit(0 if ok else 1)
+
+
+def _walk_run(stop):
+    game = _g2_game()
+    p = game.pid
+    sp = [u["id"] for u in _mine(game, 24)]
+    x0, y0 = _pos(game, sp)[sp[0]]
+    game.move(sp, x0 - 60, y0)
+    g.advance(150, pid=p)
+    if stop:
+        game.stop(sp)
+    g.advance(50, pid=p)
+    a = _pos(game, sp)
+    g.advance(300, pid=p)
+    b = _pos(game, sp)
+    return max(_dist(a[i], b[i]) for i in sp if a[i] and b[i]), (x0, y0), b[sp[0]]
+
+
+def cmd_stop(a):
+    """STOP (plan P1): spearmen sent 60 tiles away are stopped after 150 ticks; 50 ticks later they move <= 1 tile over the
+    next 300, while the same walk without the stop goes on (>= 5 tiles)."""
+    moved, start, end = _walk_run(True)
+    cf, _, cf_end = _walk_run(False)
+    ok = moved <= 1 and cf >= 5
+    print(f"STOP {'PASS' if ok else 'FAIL'} from {start}: after the stop they moved {moved} tiles (at {end}); "
+          f"without it {cf} tiles (at {cf_end})")
+    sys.exit(0 if ok else 1)
+
+
+def _disband_run(do):
+    game = _g2_game(ticks=700)  # past the starting gold's trickle (~400)
+    p = game.pid
+    sp = [u["id"] for u in _mine(game, 24)]
+    gold0 = g.read_state(p)["stock"]["gold"]
+    if do:
+        game.disband(sp)
+    g.advance(100, pid=p)
+    live = {u["id"]: u for u in g.units(p)}
+    return {"ids": sp, "types": [live[i]["type"] if i in live else None for i in sp], "owners": [live[i]["owner"] if i in live else None for i in sp],
+            "gold": (gold0, g.read_state(p)["stock"]["gold"]), "soldiers": len(_mine(game, 24))}
+
+
+def cmd_disband(a):
+    """DISBAND (plan P1): disbanded spearmen are the same unit ids as peasants (type 1, owner 1), no spearman is left and
+    the treasury does not grow (no refund: it equals the run without the disband); without it they stay spearmen."""
+    r, c = _disband_run(True), _disband_run(False)
+    ok = r["types"] == [g.PEASANT] * len(r["ids"]) and set(r["owners"]) == {1} and r["soldiers"] == 0 \
+        and r["gold"][1] == c["gold"][1] and c["types"] == [24] * len(c["ids"])
+    print(f"DISBAND {'PASS' if ok else 'FAIL'} ids {r['ids']}: types after {r['types']}, spearmen left {r['soldiers']}, gold "
+          f"{r['gold']} | without: types {c['types']}, gold {c['gold']}")
+    sys.exit(0 if ok else 1)
+
+
+def _patrol_run(patrol):
+    game = _g2_game()
+    p = game.pid
+    sp = [u["id"] for u in _mine(game, 24)]
+    x0, y0 = _pos(game, sp)[sp[0]]
+    A, B = (x0 - 10, y0 + 6), (x0 - 10, y0 + 22)
+    if patrol:
+        game.patrol(sp, [list(A), list(B)])
+    else:
+        game.move(sp, *A)
+    seen = []
+    for _ in range(24):
+        g.advance(50, pid=p)
+        qs = [q for q in _pos(game, sp).values() if q]
+        mark = "A" if min(_dist(q, A) for q in qs) <= 3 else "B" if min(_dist(q, B) for q in qs) <= 3 else None
+        if mark and (not seen or seen[-1] != mark):
+            seen.append(mark)
+    return "".join(seen), A, B
+
+
+def cmd_patrol(a):
+    """PATROL (plan P1): soldiers told to patrol A and B are seen at A, then B, then A again within 1,200 ticks; a plain
+    move to A stays at A."""
+    r, A, B = _patrol_run(True)
+    c, _, _ = _patrol_run(False)
+    ok = "ABA" in r and c == "A"
+    print(f"PATROL {'PASS' if ok else 'FAIL'} A {A} B {B}: patrol visits {r!r} | move to A only {c!r}")
+    sys.exit(0 if ok else 1)
+
+
+def _way_run(way):
+    game = _g2_game()
+    p = game.pid
+    sp = [u["id"] for u in _mine(game, 24)]
+    x0, y0 = _pos(game, sp)[sp[0]]
+    goal, W = (x0 - 20, y0), (x0 - 10, y0 + 12)
+    if way:
+        game.move(sp, *W, waypoints=[list(goal)])
+    else:
+        game.move(sp, *goal)
+    near_w, at_goal = None, None
+    for k in range(30):
+        g.advance(40, pid=p)
+        q = _pos(game, sp)[sp[0]]
+        if near_w is None and _dist(q, W) <= 2:
+            near_w = k
+        if at_goal is None and _dist(q, goal) <= 2:
+            at_goal = k
+    return near_w, at_goal, W, goal
+
+
+def cmd_waypoints(a):
+    """WAYPOINTS (plan P1): move(x, y, waypoints=[goal]) with (x, y) 12 tiles off the straight line passes it first and
+    then reaches the goal; a plain move to the goal never comes within 2 tiles of it."""
+    w, gl, W, goal = _way_run(True)
+    cw, cg, _, _ = _way_run(False)
+    ok = w is not None and gl is not None and w < gl and cw is None and cg is not None
+    print(f"WAYPOINTS {'PASS' if ok else 'FAIL'} marker {W} then {goal}: reached the marker at step {w}, the goal at step {gl} "
+          f"| plain move: near the marker {cw}, goal at step {cg}")
+    sys.exit(0 if ok else 1)
+
+
+def _ground_run(order):
+    """Siege save (sdk_level 2): 6 recruited archers hold (stand ground) 9 tiles east of the keep; with `order` they get
+    attack_ground at a tile 12 tiles further east, on the invaders' road. Returns (unit-state samples of the archers in
+    the 400 quiet ticks after the order, invader hp lost while inside the zone, the spearmen's refusal)."""
+    from sim import GameError
+    game = _host_game("defense-siege-real", sdk_level=2)
+    p = game.pid
+    game.recruit("archer", 6)
+    g.advance(1200, pid=p)
+    ar = [u["id"] for u in _mine(game, 22)]
+    keep = next(b for b in g.buildings(p, g.Terrain(p)) if b["owner"] == 1 and b["type"] == "keep")
+    A = (keep["x"] + 9, keep["y"] + 3)
+    T = (A[0] + 12, A[1])
+    game.move(ar, *A)
+    g.advance(400, pid=p)
+    game.set_stance(ar, "stand_ground")
+    refused = None
+    if order:
+        refused = _try(lambda: game.attack_ground([g.i32(p, g.LORD_ID)], *T))[1]
+        game.attack_ground(ar, *T)
+    states = []
+    for _ in range(20):
+        g.advance(20, pid=p)
+        states += [_short(p, g.UNITS + i * g.UNIT_SIZE + 0x2C0) for i in ar]
+    hp0, lost = {}, 0
+    for _ in range(80):
+        g.advance(50, pid=p)
+        en = {u["id"]: u for u in g.units(p) if u["owner"] >= 2 and u["type"] in g.UNIT_NAMES}
+        for i, u in en.items():
+            if _dist((u["x"], u["y"]), T) <= g.GROUND_RADIUS:
+                hp0.setdefault(i, (u["uid"], u["hp"]))
+        lost = sum(h - (en[i]["hp"] if i in en and en[i]["uid"] == uid else 0) for i, (uid, h) in hp0.items())
+    return states, lost, refused
+
+
+def cmd_attack_ground(a):
+    """ATTACK-GROUND (plan P1) on the siege save: archers told to attack the ground 12 tiles off, with no enemy anywhere
+    near, go into their shooting states (4/5) while the same archers with no order stay idle (counterfactual); when the
+    scripted invasion walks into the zone, the invaders inside it lose hp; the lord (not a ranged soldier) is refused."""
+    from collections import Counter
+    st, lost, refused = _ground_run(True)
+    cst, clost, _ = _ground_run(False)
+    shoot, cshoot = sum(1 for s in st if s in (4, 5)), sum(1 for s in cst if s in (4, 5))
+    ok = shoot > 0 and cshoot == 0 and lost > 0 and refused and "ranged" in refused
+    print(f"ATTACK-GROUND {'PASS' if ok else 'FAIL'} archer states with the order {dict(Counter(st))} (shooting samples {shoot}) "
+          f"| without {dict(Counter(cst))} ({cshoot}); invader hp lost inside the zone: order {lost}, no order {clost}; "
+          f"lord: {refused}")
+    sys.exit(0 if ok else 1)
+
+
+def _wall_tiles(game, around, r=6):
+    t = g.Terrain(game.pid)
+    return {(x, y) for y in range(around[1] - r, around[1] + r + 1) for x in range(around[0] - r, around[0] + r + 1)
+            if t.tile(x, y) is not None and t.logic[t.tile(x, y)] & g.L_WALL and game._wall_owner(t.tile(x, y)) == 2}
+
+
+def _wall_run(order):
+    """Skirmish save (sdk_level 2): a mercenary post, Arabian swordsmen from every idle peasant (gold written in: setup) and
+    the starting spearmen walk round the south of the Rat's base (a waypoint move) to stage 16 tiles from his wall; with
+    `order` they then attack its tile WALL_TILE. Returns (the Rat's wall tiles within 6 tiles of it at the order, those
+    still standing 4,800 ticks later, soldiers staged)."""
+    game = _g2_game(ticks=700)
+    p = game.pid
+    _g2_base(game, ["mercenary_post"])
+    game.recruit("arabian_swordsman", min(g.idle_peasants(p), 30))
+    g.advance(400, pid=p)
+    ids = [u["id"] for u in _mine(game, 75) + _mine(game, 24)]
+    stage = (165, 236)
+    game.move(ids, 205, 240, waypoints=[list(stage)])
+    for _ in range(40):
+        g.advance(200, pid=p)
+        here = [q for q in _pos(game, ids).values() if q]
+        if here and all(_dist(q, stage) <= 4 for q in here):
+            break
+    live = {u["id"] for u in g.units(p) if u["owner"] == 1}
+    ids = [i for i in ids if i in live]
+    before = _wall_tiles(game, WALL_TILE)
+    if order:
+        game.attack_wall(ids, *WALL_TILE)
+    g.advance(4800, pid=p)
+    return before, before & _wall_tiles(game, WALL_TILE), len(ids)
+
+
+def cmd_attack_wall(a):
+    """ATTACK-WALL (plan P1): Arabian swordsmen and spearmen staged south of the Rat's base and ordered at his wall tile
+    (152, 218) knock down wall tiles of that wall (their wall bit 0x100 clears) within 4,800 ticks; the same force staged
+    with no order leaves every one standing (counterfactual)."""
+    b, left, n = _wall_run(True)
+    cb, cleft, cn = _wall_run(False)
+    ok = len(b - left) >= 1 and cb == cleft and WALL_TILE in b
+    print(f"ATTACK-WALL {'PASS' if ok else 'FAIL'} target {WALL_TILE}: with the order ({n} soldiers) {len(b - left)} of {len(b)} "
+          f"wall tiles within 6 tiles knocked down {sorted(b - left)} | no order ({cn} soldiers): {len(cb - cleft)} of {len(cb)}")
+    sys.exit(0 if ok else 1)
+
+
+def _costs(pid, name):
+    with open(f"/proc/{pid}/mem", "rb") as mem:
+        mem.seek(g.COSTS + g.BT_OF[name] * 20)
+        return struct.unpack("<5i", mem.read(20))  # wood, stone, iron, pitch, gold
+
+
+def _place(game, name, near, gold=None):
+    """Build `name` through the bridge's Game at the first site the game accepts near `near`; returns (site, stock before,
+    stock after the placement tick, the building read back or None)."""
+    p = game.pid
+    if gold is not None:  # setup only: gold written into the stock sticks (facts.md); wood and stone do not
+        g.write_i32(p, g.STOCK + 4 * g.GOODS["gold"], gold)
+    site = game.find_sites(name, 1, near)[0]
+    st0 = g.read_state(p)["stock"]
+    game.build(name, site["x"], site["y"])
+    g.advance(2, pid=p)
+    st1 = g.read_state(p)["stock"]
+    b = next((b for b in g.buildings(p, g.Terrain(p), game.bt_names) if b["owner"] == 1 and b["type"] == name
+              and (b["x"], b["y"]) == (site["x"], site["y"])), None)
+    return site, st0, st1, b
+
+
+G2_NEW = ("engineers_guild", "tunnelers_guild", "stables", "cathedral", "apothecary")
+
+
+def cmd_guilds(a):
+    """GUILDS (plan P2): engineers' guild, tunnelers' guild, stables, cathedral and apothecary placed through the bridge on
+    the skirmish save (sdk_level 2); each appears as its building type at the site, and the stock falls by exactly its row
+    of the game's cost table (BuildingsState.buildingCosts at its BuildingType)."""
+    game = _g2_game(ticks=700)
+    p = game.pid
+    keep = next(b for b in g.buildings(p, g.Terrain(p)) if b["owner"] == 1 and b["type"] == "keep")
+    rows, ok = [], True
+    for name in G2_NEW:
+        cost = _costs(p, name)
+        site, st0, st1, b = _place(game, name, (keep["x"] + 6, keep["y"] + 14), gold=max(cost[4] + 100, 500))
+        drop = tuple(st0[k] - st1[k] for k in ("wood", "stone", "iron", "pitch", "gold"))
+        good = b is not None and all(d == c for d, c in zip(drop, cost) if c)  # goods it does not cost may arrive meanwhile
+        ok &= good
+        rows.append(f"{name} at ({site['x']},{site['y']}) placed {b is not None} cost {cost} drop {drop} {'ok' if good else 'BAD'}")
+    print(f"GUILDS {'PASS' if ok else 'FAIL'} {len(rows)} buildings: " + "; ".join(rows))
+    sys.exit(0 if ok else 1)
+
+
+def _g2_base(game, names, knights=0):
+    """Setup through the bridge's Game: build `names` near the keep (gold written into the stock first, which sticks),
+    and for knights buy their swords and metal armour at a market into an armory. Returns {name: building}."""
+    p = game.pid
+    keep = next(b for b in g.buildings(p, g.Terrain(p)) if b["owner"] == 1 and b["type"] == "keep")
+    if knights:
+        names = ["market", "armory", *names]
+    out = {}
+    for name in names:
+        site, _, _, b = _place(game, name, (keep["x"] + 6, keep["y"] + 14), gold=3000)
+        out[name] = b
+    g.write_i32(p, g.STOCK + 4 * g.GOODS["gold"], 3000)
+    if knights:
+        g.advance(20, pid=p)
+        for good in ("swords", "metal_armor"):
+            game.trade(good, 5 * ((knights + 4) // 5))
+        g.advance(5, pid=p)
+    return out
+
+
+def _try(fn):
+    from sim import GameError
+    try:
+        return "accepted", fn()
+    except GameError as e:
+        return "refused", str(e)
+
+
+def _recruit_once(game, unit, kind):
+    """recruit(unit) through the Game: the gold drop on the next tick, and the new unit of type `kind` (owner 1) within 600
+    ticks."""
+    p = game.pid
+    before = {u["id"] for u in g.units(p) if u["owner"] == 1 and u["type"] == kind}
+    gold0 = g.read_state(p)["stock"]["gold"]
+    game.recruit(unit, 1)
+    g.advance(1, pid=p)
+    drop = gold0 - g.read_state(p)["stock"]["gold"]
+    new = None
+    for _ in range(12):
+        new = next((u for u in g.units(p) if u["owner"] == 1 and u["type"] == kind and u["id"] not in before), None)
+        if new:
+            break
+        g.advance(50, pid=p)
+    return drop, new
+
+
+def cmd_recruit2(a):
+    """RECRUIT2 (plan P2) on the skirmish save (sdk_level 2): engineer, laddermen, tunneler and monk are refused while their
+    building (engineers' guild, tunnelers' guild, cathedral) is missing, then recruited for the game's gold, appearing as
+    their unit type owned by player 1; a knight with barracks, sword and metal armour is refused with no horse, then
+    recruited once stables have bred one."""
+    game = _g2_game(ticks=700)
+    p = game.pid
+    g.write_i32(p, g.STOCK + 4 * g.GOODS["gold"], 3000)
+    units = {"engineer": 30, "laddermen": 29, "tunneler": 5, "monk": 37}
+    before = {u: _try(lambda u=u: game.recruit(u, 1)) for u in units}
+    _g2_base(game, ["barracks", "engineers_guild", "tunnelers_guild", "cathedral"], knights=1)
+    rows, ok = [], all(r[0] == "refused" for r in before.values())
+    for u, kind in units.items():
+        drop, new = _recruit_once(game, u, kind)
+        good = drop == g.G2_RECRUITS[u] and new is not None
+        ok &= good
+        rows.append(f"{u}: refused before ({before[u][1][:50]}), gold -{drop}, unit {new and (new['id'], new['type'], new['owner'])} {'ok' if good else 'BAD'}")
+    no_horse = _try(lambda: game.recruit("knight", 1))
+    _g2_base(game, ["stables"])
+    for _ in range(30):
+        g.advance(100, pid=p)
+        if g.i32(p, g.HORSES) & 0xFFFF:
+            break
+    horses = g.i32(p, g.HORSES) & 0xFFFF
+    drop, new = _recruit_once(game, "knight", 28)
+    gold = g.i32(p, g.RECRUIT_GOLD + 4 * (28 - 22))
+    good = no_horse[0] == "refused" and "horse" in no_horse[1] and horses > 0 and drop == gold and new is not None
+    ok &= good
+    rows.append(f"knight: no horse {no_horse}, horses after stables {horses}, gold -{drop} (table {gold}), unit "
+                f"{new and (new['id'], new['type'], new['owner'])} {'ok' if good else 'BAD'}")
+    print(f"RECRUIT2 {'PASS' if ok else 'FAIL'} " + "; ".join(rows))
+    sys.exit(0 if ok else 1)
+
+
+def _units2_session(sdk):
+    """A skirmish-ai-real-v3 session through the HTTP bridge that uses G2's commands: stance, patrol, stop, a waypoint
+    move, an engineers' guild and an engineer, attack ground, disband."""
+    sdk.advance(300)
+    for s in sdk.find_sites("engineers_guild", 3):  # first, before soldiers walk over the spot
+        sdk.build("engineers_guild", s["x"], s["y"])
+        sdk.advance(50)
+        if any(b["type"] == "engineers_guild" for b in sdk.state()["buildings"]):
+            break
+    mine = lambda t: [u["id"] for u in sdk.state()["units"] if u["owner"] == 1 and u["type"] == t]
+    sp, ar = mine("spearman"), mine("archer")
+    st = sdk.state()
+    x, y = next((u["x"], u["y"]) for u in st["units"] if u["id"] == sp[0])
+    sdk.set_stance(sp, "aggressive")
+    sdk.patrol(sp, [[x - 4, y + 4], [x - 4, y + 16]])
+    sdk.advance(400)
+    sdk.stop(sp)
+    sdk.move(sp, x - 10, y + 12, waypoints=[[x - 20, y]])
+    sdk.recruit("engineer", 1)
+    sdk.attack_ground(ar, x + 3, y - 12)
+    sdk.advance(600)
+    sdk.disband(mine("spearman")[:2])
+    sdk.advance(800)
+
+
+def cmd_units2(a):
+    """--replay: a skirmish-ai-real-v3 run whose signed log uses G2's commands (_units2_session) replays to the same month
+    records and match end (film.py compare: REPLAY-SAME)."""
+    import json
+    if not a.replay:
+        fail("units2: use --replay")
+    sdk = fresh_bridge("skirmish-ai-real-v3", seed=1)
+    _units2_session(sdk)
+    finish_run()
+    out = subprocess.run(["docker", "exec", SIDE, "cat", "/var/lib/bench/log.jsonl"], capture_output=True, text=True,
+                         check=True).stdout
+    Path("/root/g2").mkdir(exist_ok=True)
+    Path("/root/g2/units2-log.jsonl").write_text(out)
+    used = sorted({e["cmd"] for e in map(json.loads, out.splitlines()) if e["kind"] == "command" and e["ok"]})
+    os.environ["BENCH_REPLAY"] = "/root/g2/units2-log.jsonl"
+    _, _, months, _, _ = play("skirmish-ai-real-v3", "replay", seed=1)
+    Path("/root/g2/units2-replay.json").write_text(json.dumps([{k: v for k, v in m.items() if k not in ("prev", "mac")}
+                                                               for m in months]) + "\n")
+    Path("/root/g2/units2-replay.json.events").write_text(json.dumps(SIEGE_LOG) + "\n")
+    print(f"logged run: accepted commands {used}", flush=True)
+    r = subprocess.run([sys.executable, str(ROOT / "tools/film.py"), "compare", "/root/g2/units2-log.jsonl",
+                        "/root/g2/units2-replay.json"], capture_output=True, text=True)
+    print(r.stdout.strip())
+    need = {"set_stance", "patrol", "stop", "move", "recruit", "attack_ground", "disband"}
+    sys.exit(r.returncode or (0 if need <= set(used) else 1))
+
+
+def cmd_availability2(a):
+    """The availability gate covers G2 (sdk_level 2). On campaign-1-v2 (its menu hides buildings) a G2 building the menu
+    hides is refused by build and find_sites, and an engineer cannot be recruited there (no guild can exist); the same
+    building is placed on skirmish-ai-real-v3, whose menu offers it; on campaign-1 v1 (no gate) the raw game command
+    places the hidden building (the counterfactual: the game does not check). Troops: with the knight's flag switched off
+    by the in-frame write op (smoke only), recruit refuses the knight as not offered; with it on, the refusal is another."""
+    game = _host_game("campaign-1-v2", sdk_level=2)
+    p = game.pid
+    g.advance(400, pid=p)
+    hidden = [n for n in G2_NEW if g.game_refuses(n, 200, 200, p, menu=True) == g.HIDDEN]
+    if not hidden:
+        fail("AVAILABILITY2 FAIL campaign-1 hides none of " + ", ".join(G2_NEW))
+    b = next((n for n in hidden if n != "cathedral"), hidden[0])
+    own = [u for u in g.units(p) if u["owner"] == 1]
+    near = (sum(u["x"] for u in own) // len(own), sum(u["y"] for u in own) // len(own))
+    site = g.Terrain(p).find_sites(b, 1, near, {}, lambda x, y: g.game_refuses(b, x, y, p) is None)[0]
+    v2 = {"build": _try(lambda: game.build(b, site["x"], site["y"])), "find_sites": _try(lambda: game.find_sites(b, 1)),
+          "engineer": _try(lambda: game.recruit("engineer", 1))}
+    game = _host_game("campaign-1", sdk_level=2)  # v1: no gate
+    p = game.pid
+    g.advance(400, pid=p)
+    g.build(b, site["x"], site["y"], p)
+    g.advance(20, pid=p)
+    raw = any((x["type"], x["x"], x["y"]) == (b, site["x"], site["y"]) for x in g.buildings(p, g.Terrain(p), game.bt_names))
+    game = _g2_game("skirmish-ai-real-v3", ticks=700)
+    p = game.pid
+    keep = next(x for x in g.buildings(p, g.Terrain(p)) if x["owner"] == 1 and x["type"] == "keep")
+    _, _, _, placed = _place(game, b, (keep["x"] + 6, keep["y"] + 14), gold=3000)
+    knight = g.TROOP_FLAGS + 2 * (g.UNIT_TYPE["knight"] - 22)
+    g.ui_write(knight, 0, 2, pid=p)
+    off = _try(lambda: game.recruit("knight", 1))
+    g.ui_write(knight, 1, 2, pid=p)
+    on = _try(lambda: game.recruit("knight", 1))
+    ok = (v2["build"][0] == v2["find_sites"][0] == "refused" and "does not offer" in v2["build"][1]
+          and "does not offer" in v2["find_sites"][1] and v2["engineer"][0] == "refused" and raw and placed is not None
+          and off[0] == "refused" and "does not offer knight" in off[1] and "does not offer" not in on[1])
+    print(f"AVAILABILITY2 {'PASS' if ok else 'FAIL'} campaign-1-v2 hides {hidden}: {b} build {v2['build']}, find_sites "
+          f"{v2['find_sites']}, engineer {v2['engineer']} | campaign-1 v1 raw command placed it {raw} | skirmish-ai-real-v3 "
+          f"placed it {placed is not None} | knight flag off: {off} | flag on: {on}")
+    sys.exit(0 if ok else 1)
+
+
+SELECTED_BUILDING = 0x0112655C  # the building whose panel the UI shows (recruit portraits send it as p1)
+PANEL = 0x01FE7D20  # the bottom panel the UI shows (seen live: barracks 1, engineers' guild 23, tunnelers' guild 24,
+PANELS = {"barracks": 1, "engineers_guild": 23, "tunnelers_guild": 24, "cathedral": 96}  # cathedral 96; soldiers 61)
+# Recruit portraits (1024x768): barracks row (archer, spearman, maceman, crossbowman, pikeman, swordsman, knight; tooltips), the engineers' guild, tunnelers' guild and cathedral
+# panels (screenshots, G2).
+PORTRAITS = {"spearman": (235, 660), "knight": (625, 660), "engineer": (395, 690), "laddermen": (480, 690),
+             "tunneler": (405, 690), "monk": (395, 690)}
+
+
+def _open_panel(game, view, b):
+    """Click on building b until the UI shows its panel ([SELECTED_BUILDING] == its id and [PANEL] is that building's
+    panel; the id alone can be stale when a click selected soldiers instead); time must be running. Tries
+    around its middle tile, then with the camera on its front tile (where a probe opened the tunnelers' guild)."""
+    if g.i32(game.pid, SELECTED_BUILDING) == b["id"] and g.i32(game.pid, PANEL) == PANELS[b["type"]]:
+        return True  # still open from the step before
+    n = g.BUILDINGS[b["type"]][1]
+    for tx, ty in ((b["x"] + n // 2, b["y"] + n // 2), (b["x"] + n - 1, b["y"] + n - 1)):
+        view.center(tx, ty)
+        cx, cy = view.px(tx, ty)
+        for dx, dy in ((0, -12), (0, -20), (0, -40), (32, -20), (-32, -20), (0, 0), (64, -30), (-64, -30), (0, -70)):
+            _press(cx + dx, cy + dy, 3)  # a right click first drops any soldiers a miss selected
+            _press(cx + dx, cy + dy)
+            time.sleep(0.4)
+            if g.i32(game.pid, SELECTED_BUILDING) == b["id"] and g.i32(game.pid, PANEL) == PANELS[b["type"]]:
+                return True
+    return False
+
+
+def cmd_recruit_ui(a):
+    """The SDK's recruit refusals match the UI (sdk_level 2, skirmish save): with barracks, swords, metal armour and
+    spears but no horse, a click on the barracks' knight portrait queues nothing (screenshot /root/recruit-ui-knight.png),
+    while a click on its spearman portrait queues a recruit (the clicks work). The engineers' guild (engineer, laddermen),
+    tunnelers' guild (tunneler) and cathedral (monk) portraits queue the same (31, type, building) tuples as the SDK's
+    recruit (the tunneler's carries only the type). These panels are the UI's only way to recruit those types, so with no
+    such building a human has no button: the SDK refuses (RECRUIT2)."""
+    game = ui_game("skirmish-ai-real", sdk_level=2)
+    p = game.pid
+    g.advance(700, pid=p)
+    base = _g2_base(game, ["barracks", "engineers_guild", "tunnelers_guild", "cathedral"], knights=1)
+    game.trade("spears", 5)
+    g.advance(5, pid=p)
+    view = _View(p)
+    rows, ok = [], True
+    for unit, home in (("knight", "barracks"), ("spearman", "barracks"), ("engineer", "engineers_guild"),
+                       ("laddermen", "engineers_guild"), ("tunneler", "tunnelers_guild"), ("monk", "cathedral")):
+        n0, _ = g.ui_taps(p)
+        ui_clock(game, True)
+        opened = _open_panel(game, view, base[home])
+        sel = g.i32(p, SELECTED_BUILDING)
+        if os.environ.get("RUI_DEBUG"):
+            print(unit, "panel before the portrait click", g.i32(p, 0x01FE7D20), flush=True)
+        _press(*PORTRAITS[unit])
+        time.sleep(1)
+        if os.environ.get("RUI_DEBUG"):
+            subprocess.run(["docker", "exec", CONTAINER, "import", "-window", "root", "/tmp/d.png"], check=True)
+            subprocess.run(["docker", "cp", f"{CONTAINER}:/tmp/d.png", f"/root/g2/rui-{unit}.png"], check=True)
+            print(unit, "selected", sel, "want", base[home]["id"], "panel", g.i32(p, 0x01FE7D20), flush=True)
+        if unit == "knight":
+            subprocess.run(["docker", "exec", CONTAINER, "import", "-window", "root", "/tmp/k.png"], check=True)
+            subprocess.run(["docker", "cp", f"{CONTAINER}:/tmp/k.png", "/root/recruit-ui-knight.png"], check=True)
+        ui_clock(game, False)
+        _, taps = g.ui_taps(p, n0)
+        ui = [t for _, t, ret in taps if ret < 0x00600000 and t[0] == g.RECRUIT]
+        if unit in ("spearman", "knight"):
+            good = opened and (len(ui) == 1 and ui[0][1] == 24 if unit == "spearman" else ui == [])
+            rows.append(f"{unit}: panel open {opened}, UI queued {[tuple(t[:3]) for t in ui]} {'ok' if good else 'BAD'}")
+        else:
+            st, _ = sdk_tap(game, lambda u=unit: game.recruit(u, 1))
+            st = [t for t in st if t[0] == g.RECRUIT]
+            k = 2 if unit == "tunneler" else 3  # the tunneler portrait writes p0 only (p1 stale)
+            good = opened and len(ui) == 1 and [t[:k] for t in ui] == [t[:k] for t in st]
+            rows.append(f"{unit}: panel open {opened}, UI {[tuple(t[:3]) for t in ui]} SDK {[tuple(t[:3]) for t in st]} "
+                        f"{'ok' if good else 'BAD'}")
+        ok &= good
+        g.advance(5, pid=p)
+    print(f"RECRUIT-UI {'PASS' if ok else 'FAIL'} horses {g.i32(p, g.HORSES) & 0xFFFF}: " + "; ".join(rows))
     sys.exit(0 if ok else 1)
 
 
@@ -2099,10 +2798,13 @@ if __name__ == "__main__":
     ask.add_argument("--ticks", type=int, default=250)
     sub.add_parser("mission").add_argument("name", choices=sorted(g.MISSIONS))
     sub.add_parser("mission-end")
-    sub.add_parser("uitap").add_argument("--action", choices=sorted(UI_ACTIONS), required=True)
+    sub.add_parser("uitap").add_argument("--action", choices=sorted([*UI_ACTIONS, *UNIT_UITAPS]), required=True)
     sub.add_parser("uiwrite")
     sub.add_parser("availability").add_argument("--replay", action="store_true")
+    sub.add_parser("units2").add_argument("--replay", action="store_true")
     sub.add_parser("siege-spike")
+    for name in ("stance", "stop", "disband", "patrol", "waypoints", "attack-ground", "attack-wall", "guilds", "recruit2", "availability2", "recruit-ui"):
+        sub.add_parser(name)
     sg = sub.add_parser("siege")
     sg.add_argument("--nop", action="store_true")
     for name in ("recruit", "move", "trade"):
@@ -2147,4 +2849,6 @@ if __name__ == "__main__":
      "market-pump": cmd_market_pump, "enemy-lord": cmd_enemy_lord,
      "mission": cmd_mission, "mission-end": cmd_mission_end, "lord-order": cmd_lord_order, "skirmish-picker": cmd_skirmish_picker,
      "uitap": cmd_uitap, "uiwrite": cmd_uiwrite,
-     "availability": cmd_availability, "siege-spike": cmd_siege_spike}.get(a.cmd, lambda a: fail(f"{a.cmd}: not built yet"))(a)
+     "availability": cmd_availability, "siege-spike": cmd_siege_spike,
+     "stance": cmd_stance, "stop": cmd_stop, "disband": cmd_disband, "patrol": cmd_patrol, "waypoints": cmd_waypoints,
+     "attack-ground": cmd_attack_ground, "attack-wall": cmd_attack_wall, "guilds": cmd_guilds, "recruit2": cmd_recruit2, "units2": cmd_units2, "availability2": cmd_availability2, "recruit-ui": cmd_recruit_ui}.get(a.cmd, lambda a: fail(f"{a.cmd}: not built yet"))(a)

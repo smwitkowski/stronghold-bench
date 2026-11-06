@@ -92,6 +92,12 @@ GAME_OVER = 0x0117D500  # MapAndTimeState.gameOver: set when a skirmish ends (a 
 MERCENARIES = {"arabian_archer": 75, "slave": 5, "slinger": 12, "assassin": 60, "horse_archer": 80,
                "arabian_swordsman": 80, "fire_thrower": 100}
 MERC_POST_ID = PLAYER + 0x24C
+# G2 recruits (sdk_level >= 2), also UnitsState::nonEuroRecruit: gold from its code (0x52EC10..0x52EC8B computes it per
+# type), building from the player record: engineers and laddermen at the engineers' guild (+0x1FC), tunnelers at the
+# tunnelers' guild (+0x224), monks at the cathedral the UI has selected (p1; the player record keeps no cathedral id).
+G2_RECRUITS = {"engineer": 30, "laddermen": 4, "tunneler": 30, "monk": 10}
+G2_HOME = {"engineer": PLAYER + 0x1FC, "laddermen": PLAYER + 0x1FC, "tunneler": PLAYER + 0x224}
+HORSES = PLAYER + 0x2252  # availableHorses (short): stables breed them (~1 per 400 ticks, up to 4 per stables, live)
 STRIDE = 0x39F4  # player records
 HALF_STONE = PLAYER + 0x2150  # 1 when the player owes half a stone (walls cost half a stone per tile; 0x457E80)
 WALL_KINDS = {"wall": 25, "stairs": 27}  # GCT_PLACE_WALL (25) p4: high stone wall / stairs (live, G6)
@@ -105,6 +111,18 @@ INVASION_SLOT = {"archer": 0, "crossbowman": 1, "spearman": 2, "pikeman": 3, "ma
 # Commands (OpenSHC Commands/GameCommandType.hpp)
 PLACE_BUILDING, DESTROY_BUILDING, CHANGE_TAXES, CHANGE_RATIONS, BUY_OR_SELL, SAVE = 28, 29, 34, 35, 38, 39
 MOVE, RECRUIT, ATTACK, PLACE_WALL = 17, 31, 36, 25  # GCT_UNITS_MOVE, GCT_RECRUIT_UNIT, GCT_DISBAND_AND_ATTACK_UNITS, GCT_PLACE_WALL
+# G2 (scenario "sdk_level" >= 2), every tuple recorded from the real UI (docs/re-findings-units.md):
+#   stance buttons (70, tribe, 0 stand ground | 1 defensive | 2 aggressive), queued at 0x522C0F;
+#   stop (36, tribe, 31) and disband (36, tribe, 30) from the unit panel;
+#   a map click (17, tribe, x, y, p3, 1): p3 = 1 after the patrol button, -1 when Shift is held from the first click
+#   (waypoints), else 0; each further Shift+click adds a marker (71, tribe, x, y, n), n = 2..9 (the UI keeps at most 9);
+#   attack here (17, tribe, x, y, 0, 0) then (36, tribe, 5, x, y, 15); a click on an enemy wall (36, tribe, 23, tile index).
+STANCE, MARKER = 70, 71
+STANCES = {"stand_ground": 0, "defensive": 1, "aggressive": 2}
+I_ATTACK_GROUND, I_ATTACK_WALL, I_DISBAND, I_STOP = 5, 23, 30, 31
+GROUND_RADIUS = 15  # the "attack here" order's last value as the UI sends it (0x01FE7C10, recorded live)
+MAX_MARKERS = 9  # the UI's marker count tops out at 9 (asm 0x4372CA: a 10th Shift+click replaces the 9th)
+RANGED = {22, 23, 70, 72, 74, 76}  # archer, crossbowman, Arabian archer, slinger, horse archer, fire thrower
 DEMOLISH_REFUND = 50  # percent of the cost refunded, as the game's map demolish tool sends (asm 0x438AD3)
 # In single player the save writer (0x495800 -> 0x4950B0) takes the file name from slot 2 of the save
 # dialog's text box at 0x01652740 (it selects slot 2 at 0x495102, then reads box + 0x150 + 0xFA * slot).
@@ -124,6 +142,13 @@ BUILDINGS = {
     "lookout_tower": (110, 3), "perimeter_tower": (111, 4), "defense_turret": (112, 5), "square_tower": (113, 6),
     "round_tower": (114, 6), "gatehouse": (144, 5), "large_gatehouse": (146, 7),
 }
+BASE_BUILDINGS = tuple(BUILDINGS)  # what tasks below sdk_level 2 offer (their error texts list exactly these)
+# G2 (sdk_level >= 2): mapper and side recorded from UI placements (castle menu > military: engineers' guild, stables,
+# tunnelers' guild; town menu: cathedral, apothecary), BuildingType read back from the placed building.
+G2_BUILDINGS = {"engineers_guild": (88, 5), "tunnelers_guild": (89, 5), "stables": (65, 6), "cathedral": (97, 13),
+                "apothecary": (93, 6)}
+G2_BT = {23: "apothecary", 24: "engineers_guild", 25: "tunnelers_guild", 35: "stables", 38: "cathedral"}
+BUILDINGS.update(G2_BUILDINGS)
 MAP_CHARS = {"hovel": "h", "woodcutter": "w", "market": "m", "chapel": "c", "apple_orchard": "a", "dairy_farm": "d",
              "hunters_post": "p", "wheat_farm": "f", "mill": "n", "bakery": "k", "granary": "g", "stockpile": "s",
              "quarry": "q", "brewery": "b", "inn": "i", "well": "o", "hops_farm": "j", "church": "c", "keep": "K"}
@@ -537,8 +562,9 @@ class Terrain:
         return out
 
 
-def buildings(pid, terrain):
-    """Player-1 buildings: id, type name, top-left tile."""
+def buildings(pid, terrain, names=None):
+    """Buildings with a name in `names` (BuildingType -> name; default BT_NAMES): id, type name, top-left tile."""
+    names = BT_NAMES if names is None else names
     first = {}
     for y in range(MAP_SIDE):
         for i in range(terrain.row_lo[y], terrain.row_hi[y]):
@@ -552,7 +578,7 @@ def buildings(pid, terrain):
         for b, (x, y) in sorted(first.items()):
             mem.seek(BUILDINGS_BASE + b * BUILDING_SIZE + B_TYPE)
             kind, _, owner, uid = struct.unpack("<hhhi", mem.read(10))
-            name = "keep" if 40 <= kind <= 44 else BT_NAMES.get(kind)
+            name = "keep" if 40 <= kind <= 44 else names.get(kind)
             if name:  # skip keep doors, signposts, the campfire and other map furniture
                 mem.seek(BUILDINGS_BASE + b * BUILDING_SIZE + B_HP)
                 hp, max_hp = struct.unpack("<hh", mem.read(4))
@@ -854,7 +880,7 @@ def read_state(pid=None):
 # ---- bridge backend: same interface as sim.Game, so server.py, the SDK and MCP work unchanged
 
 COSTS = 0x00F98520 + 0x18C7D4  # BuildingsState.buildingCosts: (wood, stone, iron, pitch, gold) per BuildingType
-BT_OF = {name: bt for bt, name in BT_NAMES.items()}
+BT_OF = {name: bt for bt, name in {**BT_NAMES, **G2_BT}.items()}
 RATION_NAMES = ["none", "half", "normal", "extra", "double"]
 def _sha256(path):
     import hashlib
@@ -918,6 +944,11 @@ class Game:
         # Opt-in ("availability": true) so every older task version stays frozen; its -v2 versions turn it on. Hidden on
         # shipped maps: the hunter's post on every skirmish and trail 1-8 map (an AI match), 27 buildings on campaign-1.
         self.menu = bool(scenario.get("availability"))
+        # SDK parity level (docs/sdk-parity-program.md): 2 adds G2's unit commands, guilds, stables, cathedral, apothecary
+        # and their recruits, with the UI's refusals (guild, cathedral, horse). Older tasks (no key) stay exactly as they were.
+        self.level = scenario.get("sdk_level", 1)
+        self.bt_names = {**BT_NAMES, **G2_BT} if self.level >= 2 else BT_NAMES
+        self.building_names = sorted(b for b in (BUILDINGS if self.level >= 2 else BASE_BUILDINGS) if b != "keep")
         lords = {p: i32(self.pid, LORD_UID + STRIDE * (p - 1)) for p in range(2, 9)
                  if self.vs_ai and i32(self.pid, LORD_ID + STRIDE * (p - 1)) > 0
                  and lord_alive(self.pid, i32(self.pid, LORD_UID + STRIDE * (p - 1)), player=p)}
@@ -976,8 +1007,7 @@ class Game:
     # commands
     def build(self, building, x, y):
         self._check_budget()
-        self._check(building in BUILDINGS and building != "keep",
-                    f"unknown building {building!r}; one of {sorted(b for b in BUILDINGS if b != 'keep')}")
+        self._check(building in self.building_names, f"unknown building {building!r}; one of {self.building_names}")
         self._check(type(x) is int and type(y) is int, "x and y must be integers")
         err = Terrain(self.pid).site_error(building, x, y, self._taken())
         self._check(err is None, f"cannot place {building} at ({x},{y}): {err}")
@@ -997,7 +1027,7 @@ class Game:
     def demolish(self, building_id):
         self._check_budget()
         self._check(type(building_id) is int, "building_id must be an integer")
-        own = {b["id"]: b for b in buildings(self.pid, Terrain(self.pid)) if b["owner"] == 1}
+        own = {b["id"]: b for b in buildings(self.pid, Terrain(self.pid), self.bt_names) if b["owner"] == 1}
         b = own.get(building_id)
         self._check(b is not None, f"no building of yours has id {building_id}; see state()['buildings']")
         self._check(b["type"] != "keep", "the keep cannot be demolished")
@@ -1019,7 +1049,7 @@ class Game:
         return {"rations": level}
 
     def find_sites(self, building, limit=5, near=None):
-        self._check(building in BUILDINGS, f"unknown building {building!r}")
+        self._check(building in BUILDINGS and (self.level >= 2 or building in BASE_BUILDINGS), f"unknown building {building!r}")
         self._check(type(limit) is int and 1 <= limit <= 50, "limit must be 1..50")
         self._check(not self.menu or game_refuses(building, 200, 200, self.pid, menu=True) != HIDDEN,
                     f"cannot build {building}: this mission's build menu does not offer it")
@@ -1029,7 +1059,7 @@ class Game:
     def _home(self):
         """find_sites' default centre: your keep in missions (their maps put it anywhere), else the econ maps' (235,230)."""
         if self.mission:
-            keep = next((b for b in buildings(self.pid, Terrain(self.pid)) if b["owner"] == 1 and b["type"] == "keep"), None)
+            keep = next((b for b in buildings(self.pid, Terrain(self.pid), self.bt_names) if b["owner"] == 1 and b["type"] == "keep"), None)
             if keep:
                 return keep["x"], keep["y"]
         return 235, 230
@@ -1082,12 +1112,14 @@ class Game:
         soldier appears when the peasant has walked to the barracks (~20-40 ticks, seen live), but it does not check for a
         barracks (re-findings §4); the bridge checks everything the game checks first, so queued recruits happen."""
         self._check_budget()
-        self._check(unit in RECRUITABLE or unit in MERCENARIES,
-                    f"unknown unit {unit!r}; one of {list(RECRUITABLE) + list(MERCENARIES)}")
+        offered = list(RECRUITABLE) + list(MERCENARIES) + (list(G2_RECRUITS) if self.level >= 2 else [])
+        self._check(unit in offered, f"unknown unit {unit!r}; one of {offered}")
         self._check(type(count) is int and 1 <= count <= 50, "count must be 1..50")
         self._check(not self.menu or troop_offered(unit, self.pid), f"this mission does not offer {unit}")
         if unit in MERCENARIES:
             return self._recruit_mercenary(unit, count)
+        if unit in G2_RECRUITS:
+            return self._recruit_guild(unit, count)
         barracks = i32(self.pid, BARRACKS_ID)
         self._check(barracks > 0, "you need a barracks to recruit")
         t = UNIT_TYPE[unit]
@@ -1100,6 +1132,10 @@ class Game:
         for r in goods:
             have = stock[names[r]] - res.get(names[r], 0)
             self._check(have >= count, f"each {unit} needs one {names[r]}; you have {have} not yet used")
+        if unit == "knight" and self.level >= 2:  # the barracks greys the knight out without a horse (fail reason 4)
+            horses = (i32(self.pid, HORSES) & 0xFFFF) - res.get("horses", 0)
+            self._check(horses >= count, f"each knight needs a horse from your stables; you have {horses} not yet used")
+            res["horses"] = res.get("horses", 0) + count
         idle = idle_peasants(self.pid) - res.get("peasants", 0)
         self._check(idle >= count, f"each recruit needs an idle peasant at the campfire; you have {idle} not yet used")
         for _ in range(count):
@@ -1123,6 +1159,31 @@ class Game:
         res["gold"], res["peasants"] = res.get("gold", 0) + gold, res.get("peasants", 0) + count
         return {"queued": unit, "count": count, "gold": -gold,
                 "note": "paid when game time next moves; each mercenary appears at the post shortly after"}
+
+    def _recruit_guild(self, unit, count):
+        """G2: engineers and laddermen at the engineers' guild, tunnelers at the tunnelers' guild, monks at a cathedral (the
+        same command 31; the engineers' guild and cathedral portraits put the selected building in p1 (asm 0x466E71), the
+        tunnelers' guild's sets p0 only (0x466FB1) and the game finds the guild itself). The game recruits them with no such building (G1);
+        the UI has no button without one (the guilds' and cathedral's own panels are the only queue sites, re-findings
+        §4), so the bridge refuses."""
+        if unit == "monk":
+            home = next((b["id"] for b in buildings(self.pid, Terrain(self.pid), self.bt_names)
+                         if b["owner"] == 1 and b["type"] == "cathedral"), 0)
+            self._check(home > 0, "you need a cathedral to train monks")
+        else:
+            home = i32(self.pid, G2_HOME[unit])
+            guild = "a tunnelers' guild" if unit == "tunneler" else "an engineers' guild"
+            self._check(home > 0, f"you need {guild} to recruit {unit}")
+        gold, res = G2_RECRUITS[unit] * count, self._reserved
+        have = self._stock()["gold"] - res.get("gold", 0)
+        self._check(have >= gold, f"{count} {unit} cost {gold} gold; you have {have} not yet spent")
+        idle = idle_peasants(self.pid) - res.get("peasants", 0)
+        self._check(idle >= count, f"each recruit needs an idle peasant at the campfire; you have {idle} not yet used")
+        for _ in range(count):
+            queue_command(RECRUIT, UNIT_TYPE[unit], 0 if unit == "tunneler" else home, pid=self.pid)
+        res["gold"], res["peasants"] = res.get("gold", 0) + gold, res.get("peasants", 0) + count
+        return {"queued": unit, "count": count, "gold": -gold,
+                "note": "paid when game time next moves; each recruit walks from the campfire to its building"}
 
     def build_wall(self, x1, y1, x2, y2, kind="wall"):
         """GCT_PLACE_WALL (25), as the castle menu's drag does: a straight horizontal or vertical line of stone wall, or of
@@ -1177,14 +1238,109 @@ class Game:
             raise RealGameError("an instruction takes at most 3 parameters")
         queue_command(ATTACK, select(unit_ids, self.pid), instruction, *params, pid=self.pid)
 
-    def move(self, unit_ids, x, y):
-        """Select exactly these soldiers into a tribe and send it to tile (x, y), as the UI does (commands 15, 16, 17)."""
+    def move(self, unit_ids, x, y, waypoints=None):
+        """Select exactly these soldiers into a tribe and send it to tile (x, y), as the UI does (commands 15, 16, 17).
+        G2 waypoints: Shift held from the first click, so (x, y) is the first marker (p3 = -1) and each waypoint is a
+        further marker (71) walked in order."""
         self._check_budget()
         self._own_army(unit_ids)
+        if waypoints is not None:
+            self._check(self.level >= 2, "waypoints are not available in this task")
+            pts = self._markers([(x, y), *self._points(waypoints, "waypoints")], 2)
+            tribe = select(unit_ids, self.pid)
+            queue_command(MOVE, tribe, x, y, -1, 1, pid=self.pid)
+            for n, (wx, wy) in enumerate(pts[1:], 2):
+                queue_command(MARKER, tribe, wx, wy, n, pid=self.pid)
+            self._note_order("move", {"x": pts[-1][0], "y": pts[-1][1]}, unit_ids)
+            return {"queued": "move", "units": len(unit_ids), "markers": [list(p) for p in pts],
+                    "note": "they walk the markers in order when game time next moves"}
         self._check(type(x) is int and type(y) is int and Terrain(self.pid).tile(x, y) is not None, f"({x},{y}) is off the map")
         queue_command(MOVE, select(unit_ids, self.pid), x, y, 0, 1, pid=self.pid)
         self._note_order("move", {"x": x, "y": y}, unit_ids)
         return {"queued": "move", "units": len(unit_ids), "x": x, "y": y, "note": "they set off when game time next moves"}
+
+    # G2 unit commands (sdk_level >= 2); the server offers them only then
+    def _points(self, points, what):
+        self._check(isinstance(points, list) and all(isinstance(p, (list, tuple)) and len(p) == 2 for p in points),
+                    f"{what} must be a list of [x, y] pairs")
+        return [tuple(p) for p in points]
+
+    def _markers(self, pts, least):
+        self._check(least <= len(pts) <= MAX_MARKERS, f"between {least} and {MAX_MARKERS} markers in all (the game keeps 9)")
+        t = Terrain(self.pid)
+        for x, y in pts:
+            self._check(type(x) is int and type(y) is int and t.tile(x, y) is not None, f"({x},{y}) is off the map")
+        return pts
+
+    def _drop_orders(self, unit_ids):
+        """Missions: a new instruction replaces an earlier move or attack these soldiers had (_check_orders)."""
+        self._orders = [o for o in self._orders if not set(o["last"]) & set(unit_ids)]
+
+    def set_stance(self, unit_ids, stance):
+        """The unit panel's stance buttons: command 70 (tribe, stance) for a tribe of exactly these soldiers."""
+        self._check_budget()
+        self._own_army(unit_ids)
+        self._check(stance in STANCES, f"stance must be one of {list(STANCES)}")
+        queue_command(STANCE, select(unit_ids, self.pid), STANCES[stance], pid=self.pid)
+        return {"queued": "stance", "units": len(unit_ids), "stance": stance}
+
+    def stop(self, unit_ids):
+        """The unit panel's stop button: instruction 31."""
+        self._check_budget()
+        self._own_army(unit_ids)
+        self._order(unit_ids, I_STOP)
+        self._drop_orders(unit_ids)
+        return {"queued": "stop", "units": len(unit_ids), "note": "they stop when game time next moves"}
+
+    def disband(self, unit_ids):
+        """The unit panel's disband button: instruction 30. The soldiers walk back to the campfire as peasants; the gold
+        and weapons they cost are not refunded. The lord cannot be disbanded."""
+        self._check_budget()
+        live = self._own_army(unit_ids)
+        self._check(all(live[i]["type"] != UNIT_TYPE["lord"] for i in unit_ids), "your lord cannot be disbanded")
+        self._order(unit_ids, I_DISBAND)
+        self._drop_orders(unit_ids)
+        return {"queued": "disband", "units": len(unit_ids), "note": "they turn back into peasants when game time next moves"}
+
+    def patrol(self, unit_ids, points):
+        """The patrol button, then a click per marker (the first a move with p3 = 1, the rest Shift+clicks, command 71):
+        the soldiers walk the markers in order and back, over and over."""
+        self._check_budget()
+        self._own_army(unit_ids)
+        pts = self._markers(self._points(points, "points"), 1)
+        tribe = select(unit_ids, self.pid)
+        queue_command(MOVE, tribe, pts[0][0], pts[0][1], 1, 1, pid=self.pid)
+        for n, (x, y) in enumerate(pts[1:], 2):
+            queue_command(MARKER, tribe, x, y, n, pid=self.pid)
+        self._drop_orders(unit_ids)
+        return {"queued": "patrol", "units": len(unit_ids), "points": [list(p) for p in pts]}
+
+    def attack_ground(self, unit_ids, x, y):
+        """The unit panel's "attack here" (ranged soldiers only): a move to (x, y) with p3 = p4 = 0, then instruction 5
+        (x, y, the UI's radius); they shoot at whatever comes inside it."""
+        self._check_budget()
+        live = self._own_army(unit_ids)
+        self._check(all(live[i]["type"] in RANGED for i in unit_ids), "only ranged soldiers (archers, crossbowmen, "
+                    "slingers, horse archers, Arabian archers, fire throwers) can attack the ground")
+        self._check(type(x) is int and type(y) is int and Terrain(self.pid).tile(x, y) is not None, f"({x},{y}) is off the map")
+        tribe = select(unit_ids, self.pid)
+        queue_command(MOVE, tribe, x, y, 0, 0, pid=self.pid)
+        queue_command(ATTACK, tribe, I_ATTACK_GROUND, x, y, GROUND_RADIUS, pid=self.pid)
+        self._drop_orders(unit_ids)
+        return {"queued": "attack_ground", "units": len(unit_ids), "x": x, "y": y}
+
+    def attack_wall(self, unit_ids, x, y):
+        """A click on an enemy wall tile with soldiers selected: instruction 23 with the tile's index."""
+        self._check_budget()
+        self._own_army(unit_ids)
+        t = Terrain(self.pid)
+        i = t.tile(x, y) if type(x) is int and type(y) is int else None
+        self._check(i is not None and t.logic[i] & L_WALL, f"({x},{y}) is not a wall tile")
+        owner = self._wall_owner(i)
+        self._check(owner != 1 and owner not in self.allies, f"the wall at ({x},{y}) is not an enemy's (player {owner})")
+        self._order(unit_ids, I_ATTACK_WALL, i)
+        self._drop_orders(unit_ids)
+        return {"queued": "attack_wall", "units": len(unit_ids), "x": x, "y": y}
 
     def attack(self, unit_ids, target_id=None, building_id=None):
         """Select these soldiers into a tribe and order it to attack an enemy unit (commands 15, 16, 36 with instruction 4)
@@ -1193,7 +1349,7 @@ class Game:
         live = self._own_army(unit_ids)
         self._check((target_id is None) != (building_id is None), "give exactly one of target_id or building_id")
         if building_id is not None:
-            b = next((b for b in buildings(self.pid, Terrain(self.pid)) if b["id"] == building_id), None) \
+            b = next((b for b in buildings(self.pid, Terrain(self.pid), self.bt_names) if b["id"] == building_id), None) \
                 if type(building_id) is int else None
             self._check(b is not None and b["owner"] not in (0, 1) and b["owner"] not in self.allies,
                         f"building {building_id} is not an enemy building; see state()['enemy']['buildings']")
@@ -1371,7 +1527,7 @@ class Game:
         if "target_id" in target:
             u = live.get(target["target_id"])
             return u["hp"] if u else 0
-        b = next((b for b in buildings(self.pid, Terrain(self.pid)) if b["id"] == target["building_id"]), None)
+        b = next((b for b in buildings(self.pid, Terrain(self.pid), self.bt_names) if b["id"] == target["building_id"]), None)
         return b["hp"] if b else 0
 
     def _check_orders(self, live):
@@ -1480,7 +1636,7 @@ class Game:
         """Skirmish month fields: the enemy's live soldiers and buildings, and whether every enemy starting lord lives."""
         if not self.vs_ai:
             return {}
-        enemy_b = [b for b in buildings(self.pid, Terrain(self.pid)) if b["owner"] in self.enemy_lords]
+        enemy_b = [b for b in buildings(self.pid, Terrain(self.pid), self.bt_names) if b["owner"] in self.enemy_lords]
         out = {"enemy_buildings": len(enemy_b), "enemy_lords_alive": len(self.enemy_lords) - len(self.enemy_lords_died),
                "game_score": skirmish_score(self.pid)}
         if self.mission:  # missions only, so the scored skirmish's month records do not change
@@ -1506,7 +1662,7 @@ class Game:
                 self._emit("build_refused", building=building, x=x, y=y,
                            reason=place_reason(reason) if reason is not None else "the spot was not free when time moved")
         self._pending = []
-        left = {(b["id"], b["uid"]) for b in buildings(self.pid, t)}
+        left = {(b["id"], b["uid"]) for b in buildings(self.pid, t, self.bt_names)}
         for bid, uid, kind in self._pending_demolish:
             if (bid, uid) in left:
                 self._emit("demolish_refused", building_id=bid, type=kind)
@@ -1524,7 +1680,7 @@ class Game:
             "housing": st["housing"], "tax": st["tax"] - 3,
             "rations": RATION_NAMES[st["rations"]] if 0 <= st["rations"] <= 4 else st["rations"],
             "stock": st["stock"], "date": {"month": st["month"], "year": st["year"]},
-            "buildings": [{k: b[k] for k in ("id", "type", "x", "y")} for b in buildings(self.pid, t) if b["owner"] == 1],
+            "buildings": [{k: b[k] for k in ("id", "type", "x", "y")} for b in buildings(self.pid, t, self.bt_names) if b["owner"] == 1],
             "idle_peasants": idle_peasants(self.pid),
             "units": [{"id": u["id"], "type": UNIT_NAMES[u["type"]], "owner": u["owner"], "x": u["x"], "y": u["y"], "hp": u["hp"]}
                       for u in live if u["type"] in UNIT_NAMES and (u["hp"] > 0 or not self.mission)],
@@ -1548,7 +1704,7 @@ class Game:
         """What the player can see of the CPU lords (skirmish shows the whole map): each enemy's lord and buildings."""
         out = {"lords": self._lords(self.enemy_lords, live), "buildings": []}
         out["buildings"] = [{k: b[k] for k in ("id", "type", "x", "y", "owner", "hp", "max_hp")}
-                            for b in buildings(self.pid, t) if b["owner"] in self.enemy_lords]
+                            for b in buildings(self.pid, t, self.bt_names) if b["owner"] in self.enemy_lords]
         return out
 
     def ascii_map(self):

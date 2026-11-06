@@ -1,13 +1,15 @@
-"""Skirmish ladder admission (goal ladder-and-learning, 2026-11-05). A rung is a tasks/skirmish-*-real task (candidates that failed admission live in tasks-dev/) scored with
+"""Skirmish ladder admission (goal ladder-and-learning, 2026-11-05). A rung is a tasks/skirmish-*-real-v2 task (the gated
+versions, whose build menu refuses what the game's menu hides; G2 of the SDK parity program moved both ladders there;
+candidates that failed admission live in tasks-dev/) scored with
 skirmish_win (months left at the enemy lord's death). It is admitted when, from its recorded live runs:
   - nop (no commands) scores 0 on >= 5 runs                                   (tests/calibration.json "nop")
   - the winning bot (solution/solve.py) wins on seed 1 with >= 3 identical runs (calibration.json "oracle")
   - the bot wins on >= 4 of seeds 1-5                                         (tests/seed_sweep.json "oracle@2".."oracle@5")
   - the naive bot's median is below the winning bot's                         (calibration.json "naive")
 The runs come from `real_smoke.py calibrate` (add --seed S for the sweep). The ladder passes with >= 4 admitted rungs,
-the Rat (skirmish-ai-real) among them. Rungs print easy to hard by the bot's median months left on seeds 1-5.
+the Rat (skirmish-ai-real-v2) among them. Rungs print easy to hard by the bot's median months left on seeds 1-5.
   python3 tools/ladder_check.py --all     (or: tools/ladder_check.py TASK ...)
-  python3 tools/ladder_check.py --trail   the Crusader Trail ladder (tasks*/trail-N with a calibration.json; the Rat rule
+  python3 tools/ladder_check.py --trail   the Crusader Trail ladder (tasks*/trail-N-v2 with a calibration.json; the Rat rule
                                           does not apply); same admission rule, metric mission_months_left"""
 import json
 import statistics
@@ -47,7 +49,7 @@ def main(tasks, in_order=False):
               f"(won {r['won']}/5, median {r['median']}), naive {r['naive']}, nop {r['nop']}"
               + (f" -- {'; '.join(r['why'])}" if r["why"] else ""))
     ok = [r["task"] for r in rows if r["admitted"]]
-    good = len(ok) >= 4 and ("skirmish-ai-real" in ok or not any(t.startswith("skirmish") for t in tasks))
+    good = len(ok) >= 4 and ("skirmish-ai-real-v2" in ok or not any(t.startswith("skirmish") for t in tasks))
     print(f"LADDER {'PASS' if good else 'FAIL'} {len(ok)} admitted: {', '.join(ok)}")
     return 0 if good else 1
 
@@ -55,9 +57,9 @@ def main(tasks, in_order=False):
 if __name__ == "__main__":
     args = sys.argv[1:]
     if args == ["--all"]:
-        args = sorted(p.parent.parent.name for p in ROOT.glob("tasks*/skirmish-*-real/tests/expected.json"))  # tasks-dev: rejected
+        args = sorted(p.parent.parent.name for p in ROOT.glob("tasks*/skirmish-*-real-v2/tests/expected.json"))  # tasks-dev: rejected
     elif args == ["--trail"]:  # the Crusader Trail ladder: missions in order, scored in months left at the win
-        args = sorted((p.parent.parent.name for p in ROOT.glob("tasks*/trail-*/tests/calibration.json")
-                       if p.parent.parent.name.split("-")[1].isdigit() and len(p.parent.parent.name.split("-")) == 2),
+        args = sorted((p.parent.parent.name for p in ROOT.glob("tasks*/trail-*-v2/tests/calibration.json")
+                       if p.parent.parent.name.split("-")[1].isdigit() and len(p.parent.parent.name.split("-")) == 3),
                       key=lambda t: int(t.split("-")[1]))
     sys.exit(main(args, in_order=sys.argv[1:] == ["--trail"]))
