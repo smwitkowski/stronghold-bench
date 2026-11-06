@@ -27,12 +27,17 @@
   python3 tools/real_smoke.py run POLICY [--task T] [--out F]  one full run: ticks/s, raw score, month-record fingerprint
                                                  (POLICY replay: re-issue the commands of the log in $BENCH_REPLAY)
   python3 tools/real_smoke.py mission trail-1|campaign-1  a built-in mission started through the game's own menus
+  python3 tools/real_smoke.py uitap --action A   the tuple the real UI queues for A equals the SDK's (set_tax, build)
+  python3 tools/real_smoke.py availability [--replay]  hidden buildings/troops refused, offered ones accepted
+  python3 tools/real_smoke.py siege-spike        a catapult tent, the engine and its crew through raw commands (S1)
+  python3 tools/real_smoke.py uiwrite            bench-bridge's in-frame write op lands inside the next frame
   python3 tools/real_smoke.py mission-end        the game ends trail-1 won / lost and campaign-1 won; the bridge reports it
 
 Each prints one decisive line (PASS/FAIL-style) and exits non-zero on failure.
 """
 import argparse
 import os
+import re
 import subprocess
 import sys
 import time
@@ -1722,6 +1727,311 @@ def cmd_mission_end(a):
     sys.exit(0 if ok else 1)
 
 
+# ---- UI taps (parity program P0): the tuple the game's own UI queues for an action, next to the one the SDK queues
+
+UI_ACTIONS = {  # econ save at load, camera where the save left it (1024x768)
+    "set_tax": {"clicks": [(470, 260), (562, 700)], "type": g.CHANGE_TAXES},  # the keep, then the tax arrow right (+1)
+    "build": {"clicks": [(257, 748), (158, 690), (200, 520)], "type": g.PLACE_BUILDING},  # town tab, hovel, open ground
+}
+
+
+def ui_game(save_scenario="econ-food-rate-real"):
+    """A cold container with the scenario's save loaded through the bridge's own Game (host side), every frame drawn."""
+    import json
+    cold_container()
+    os.environ["BENCH_DRAW_EVERY"] = "1"
+    return g.Game(json.loads((ROOT / f"bridge/scenarios/{save_scenario}.json").read_text()), seed=1)
+
+
+def ui_clock(game, on, speed=40):
+    """A slowed match a human can click: real-time ticks at the game's default speed 40 with every frame drawn (the
+    bridge's one-tick-per-frame cap undone, as rt_begin does), and time running (the UI refuses placements while
+    paused). Off: hold the game on the next tick decision and put the cap back."""
+    with open(f"/proc/{game.pid}/mem", "r+b") as mem:
+        if on:
+            mem.seek(game.TICKS_DUE_STORE)
+            game._tick_cap = mem.read(len(game.TICKS_DUE_ORIGINAL))
+            mem.seek(game.TICKS_DUE_STORE)
+            mem.write(game.TICKS_DUE_ORIGINAL)
+            g.write_i32(game.pid, g.SPEED, speed)
+            g.write_i32(game.pid, g.target_address(game.pid), g.i32(game.pid, g.TICK) + 10 ** 6)
+        else:
+            g.write_i32(game.pid, g.target_address(game.pid), g.i32(game.pid, g.TICK))
+            g.wait_for(lambda: g.i32(game.pid, g.PAUSED) == 1, 30, "the game to hold")
+            mem.seek(game.TICKS_DUE_STORE)
+            mem.write(game._tick_cap)
+            g.write_i32(game.pid, g.SPEED, 1000)
+
+
+def ui_tap(game, clicks, want_type, wait=1.5):
+    """Click through `clicks` with time running and return the UI's queued (type, p0..p5) of want_type, read from
+    bench-bridge's ring (queue sites in the exe; the mailbox's own calls return into bench-bridge code)."""
+    n0, _ = g.ui_taps(game.pid)
+    ui_clock(game, True)
+    for x, y in clicks:
+        g.click(x, y)
+        time.sleep(wait)
+    ui_clock(game, False)
+    _, taps = g.ui_taps(game.pid, n0)
+    ui = [(t, ret) for _, t, ret in taps if t[0] == want_type and ret < 0x00600000]
+    return ui, taps
+
+
+def sdk_tap(game, call):
+    """Run one SDK (Game) call and return the tuples it queued (mailbox calls only)."""
+    n0, _ = g.ui_taps(game.pid)
+    out = call()
+    _, taps = g.ui_taps(game.pid, n0)
+    return [t for _, t, ret in taps if ret >= 0x00600000], out
+
+
+def cmd_uitap(a):
+    """UI-tap equivalence (plan §4 rule 1): do the action once in the real UI with xdotool on a slowed match, read the
+    tuple the UI queued from bench-bridge's queueCommand ring, then do the same action through the SDK's Game and
+    compare. set_tax: the tax arrow from no tax == set_tax(1). build: a hovel placed with the mouse == build("hovel",
+    x, y) at the same tile (the UI's hovel is demolished first so the tile is free again)."""
+    act = UI_ACTIONS[a.action]
+    game = ui_game()
+    ui, taps = ui_tap(game, act["clicks"], act["type"])
+    if len(ui) != 1:
+        fail(f"UITAP FAIL {a.action}: expected one UI tuple of type {act['type']}, ring had "
+             f"{[(t, hex(r)) for _, t, r in taps]}")
+    (ut, site), extra = ui[0], ""
+    if a.action == "set_tax":
+        level = g.i32(game.pid, g.TAXES)
+        st, _ = sdk_tap(game, lambda: game.set_tax(1))
+        extra = f"; tax after the UI tap {level - 3:+d}"
+        ok = level == 4
+    else:
+        x, y = ut[1], ut[2]
+        game.advance(5)
+        hov = [b for b in g.buildings(game.pid, g.Terrain(game.pid)) if (b["x"], b["y"]) == (x, y) and b["type"] == "hovel"]
+        ok = len(hov) == 1
+        if ok:
+            game.demolish(hov[0]["id"])
+            game.advance(5)
+            st, _ = sdk_tap(game, lambda: game.build("hovel", x, y))
+            game.advance(40)
+            ok = any((b["x"], b["y"], b["type"]) == (x, y, "hovel") for b in g.buildings(game.pid, g.Terrain(game.pid)))
+            g.write_i32(game.pid, int(re.findall(r"draw every at 0x([0-9A-F]+)", g._ucp_log(game.pid))[-1], 16), 1)
+            game.advance(3)
+            subprocess.run(["docker", "exec", CONTAINER, "import", "-window", "root", "/tmp/uitap.png"], check=True)
+            subprocess.run(["docker", "cp", f"{CONTAINER}:/tmp/uitap.png", f"/root/uitap-{a.action}.png"], check=True)
+            extra = f"; UI hovel seen at ({x},{y}), SDK hovel placed there again {ok}; screenshot /root/uitap-{a.action}.png"
+        else:
+            st = []
+    ok = ok and st == [ut]
+    print(f"UITAP {'PASS' if ok else 'FAIL'} {a.action}: UI {tuple(ut)} (queued at 0x{site:X}) SDK "
+          f"{[tuple(t) for t in st]}{extra}")
+    sys.exit(0 if ok else 1)
+
+
+def cmd_uiwrite(a):
+    """In-frame UI write (bench-bridge op 0x7F000003): a write queued while paused lands at the mailbox point of the next
+    frame (no tick runs) for sizes 4, 2 and 1, touching only its own bytes. Counterfactual: the same address read over
+    the same frames without the op stays unchanged. Target: player 1's tax slot, written back to its value afterwards."""
+    game = ui_game()
+    pid, addr = game.pid, g.TAXES
+    tick0, before = g.i32(pid, g.TICK), g.i32(pid, addr)
+    time.sleep(0.5)
+    same = g.i32(pid, addr) == before
+    rows = []
+    for size, value in ((4, 0x11223305), (2, 0x7706), (1, 0x07)):
+        g.write_i32(pid, addr, 0x55555555)
+        g.ui_write(addr, value, size, pid=pid)
+        got = g.i32(pid, addr)
+        want = (0x55555555 & ~((1 << 8 * size) - 1) & 0xFFFFFFFF) | value
+        rows.append((size, hex(got & 0xFFFFFFFF), hex(want), (got & 0xFFFFFFFF) == want))
+    g.ui_write(addr, before, 4, pid=pid)
+    ok = same and all(r[3] for r in rows) and g.i32(pid, addr) == before and g.i32(pid, g.TICK) == tick0
+    print(f"UIWRITE {'PASS' if ok else 'FAIL'} counterfactual unchanged {same}; writes (size, got, want, ok) {rows}; "
+          f"restored {g.i32(pid, addr) == before}; no tick ran {g.i32(pid, g.TICK) == tick0}")
+    sys.exit(0 if ok else 1)
+
+
+def _siege_run(order=True):
+    """S1 on the skirmish save with raw commands only: 2 engineers (31), a catapult siege tent placed the way the UI does
+    (PLACE_BUILDING x, y, mapper 190, size 3, 15, the engineers' tribe), the catapult unit it spawns, and (order) the
+    catapult told to attack the nearest enemy building (GCT 36 instruction 9) from where it stands."""
+    import json
+    import struct
+    cold_container()
+    game = g.Game(json.loads((ROOT / "bridge/scenarios/skirmish-ai-real.json").read_text()), seed=1)
+    p = game.pid
+    g.advance(400, pid=p)
+    for _ in range(2):
+        g.queue_command(g.RECRUIT, 30, 0, pid=p)
+    g.advance(300, pid=p)
+    eng = [u["id"] for u in g.units(p) if u["owner"] == 1 and u["type"] == 30]
+    keep = next(b for b in g.buildings(p, g.Terrain(p)) if b["owner"] == 1 and b["type"] == "keep")
+    g.BUILDINGS.setdefault("catapult_tent", (190, 3))
+    site = g.Terrain(p).find_sites("catapult_tent", 1, (keep["x"] - 12, keep["y"] + 8), {},
+                                   lambda x, y: g.game_refuses("catapult_tent", x, y, p) is None)[0]
+    with open(f"/proc/{p}/mem", "rb") as mem:
+        mem.seek(g.COSTS + 80 * 20)  # the cost gate (0x457B80) maps mapper 190 to BuildingType 80 (catapult) via 0x409370
+        cost = struct.unpack("<5i", mem.read(20))
+    gold0 = g.read_state(p)["stock"]["gold"]
+    n0, _ = g.ui_taps(p)
+    g.queue_command(g.PLACE_BUILDING, site["x"], site["y"], 190, 3, 15, g.select(eng, pid=p), pid=p)
+    tent = next(t for _, t, ret in g.ui_taps(p, n0)[1] if t[0] == g.PLACE_BUILDING)
+    g.advance(1, pid=p)
+    gold1 = g.read_state(p)["stock"]["gold"]
+    cat, t0 = None, g.i32(p, g.TICK)
+    while not cat and g.i32(p, g.TICK) - t0 < 1500:
+        g.advance(50, pid=p)
+        cat = next((u for u in g.units(p) if u["type"] == 39 and u["owner"] == 1), None)
+    if not cat:
+        return dict(tent=tent, cost=cost, gold=(gold0, gold1), cat=None)
+    spawn = g.i32(p, g.TICK) - t0
+
+    def crew_state(i):
+        with open(f"/proc/{p}/mem", "rb") as mem:
+            mem.seek(g.UNITS + i * g.UNIT_SIZE)
+            r = mem.read(g.UNIT_SIZE)
+        return struct.unpack_from("<h", r, 0x2C0)[0], struct.unpack_from("<hh", r, 0xC4)
+    crew = [crew_state(i) for i in eng]
+    en = [b for b in g.buildings(p, g.Terrain(p)) if b["owner"] == 2 and b["type"] != "keep" and b["hp"] > 0]
+    tg = min(en, key=lambda b: abs(b["x"] - cat["x"]) + abs(b["y"] - cat["y"]))
+    if order:
+        g.queue_command(g.ATTACK, g.select([cat["id"]], pid=p), 9, tg["id"], tg["uid"], pid=p)
+    hp = [tg["hp"]]
+    for _ in range(12):
+        g.advance(100, pid=p)
+        b = next((b for b in g.buildings(p, g.Terrain(p)) if b["id"] == tg["id"]), None)
+        hp.append(b["hp"] if b else 0)
+    return dict(tent=tent, cost=cost, gold=(gold0, gold1), cat=cat, spawn=spawn, crew=crew, target=tg, hp=hp, site=site)
+
+
+def cmd_siege_spike(a):
+    """S1 (G1): one catapult built and crewed through raw commands on the skirmish save. PASS when the raw tent tuple has
+    the UI's layout (28, x, y, 190, 3, 15, tribe), the treasury drops by the siege tent's gold in the game's cost table on
+    the next tick (the catapult's row, BuildingType 80, of the game's cost table), a catapult unit (type 39) appears on the tent, the two engineers who built it stand at it crewing it
+    (state 5), and ordered at an enemy building it damages it while the same building is untouched (counterfactual: no
+    order) over the same 1200 ticks."""
+    r = _siege_run(order=True)
+    c = _siege_run(order=False)
+    gold_ok = r["gold"][0] - r["gold"][1] == r["cost"][4] > 0
+    tent_ok = r["tent"][3:6] == [190, 3, 15] and r["tent"][6] > 0
+    cat_ok = r["cat"] is not None and (r["cat"]["x"], r["cat"]["y"]) == (r["site"]["x"], r["site"]["y"])
+    crew_ok = cat_ok and all(s == 5 and abs(x - r["cat"]["x"]) + abs(y - r["cat"]["y"]) <= 4 for s, (x, y) in r["crew"])
+    fire_ok = cat_ok and min(r["hp"]) < r["hp"][0] - 20 and c["cat"] is not None and min(c["hp"]) >= c["hp"][0] - 5
+    ok = gold_ok and tent_ok and cat_ok and crew_ok and fire_ok
+    print(f"SIEGE-SPIKE {'PASS' if ok else 'FAIL'} tent tuple {tuple(r['tent'])} ok {tent_ok}; catapult cost (BT 80: wood, stone, "
+          f"iron, pitch, gold) {r['cost']}, treasury {r['gold'][0]} -> {r['gold'][1]} on the next tick ok {gold_ok}; "
+          f"catapult {r['cat'] and (r['cat']['id'], r['cat']['type'], r['cat']['x'], r['cat']['y'])} "
+          f"{r.get('spawn')} ticks after the tent; builders (state, tile) {r.get('crew')} crew {crew_ok}; "
+          f"ordered at {r.get('target', {}).get('type')} {r.get('target', {}).get('id')}: hp {r.get('hp')} | "
+          f"no order: hp {c.get('hp')} -> fire {fire_ok}")
+    sys.exit(0 if ok else 1)
+
+
+def _avail_session(sdk, hidden="mill", offered="hovel"):
+    """On a campaign-1 map: try the hidden building (build and find_sites), then build an offered one. Returns
+    (refusals, accepted build or None, the hidden build's result or error)."""
+    from crusader import CrusaderError
+    sdk.advance(400)
+    own = [u for u in g.units(g.game_pid()) if u["owner"] == 1]
+    near = [sum(u["x"] for u in own) // len(own), sum(u["y"] for u in own) // len(own)]
+    s = sdk.find_sites("stockpile", 1, near=near)[0]  # campaign-1's starting goods wait for a stockpile
+    sdk.build("stockpile", s["x"], s["y"])
+    sdk.advance(300)
+    out = {}
+    for what, call in (("build", lambda s: sdk.build(hidden, s["x"], s["y"])),
+                       ("find_sites", lambda s: sdk.find_sites(hidden, 1, near=near))):
+        try:
+            site = g.Terrain(g.game_pid()).find_sites(hidden, 1, tuple(near), {},
+                                                      lambda x, y: g.game_refuses(hidden, x, y) is None)[0]
+            out[what] = ("accepted", call(site), site)
+        except CrusaderError as e:
+            out[what] = ("refused", str(e), None)
+    s = sdk.find_sites(offered, 1, near=near)[0]
+    sdk.build(offered, s["x"], s["y"])
+    sdk.advance(50)
+    placed = {(b["type"], b["x"], b["y"]) for b in sdk.state()["buildings"]}
+    return out, (offered, s["x"], s["y"]) in placed, placed
+
+
+def _host_game(scen, **extra):
+    """The bridge's Game on a cold container, host side (no server), for checks that need a gate setting per run."""
+    import json
+    cold_container()
+    return g.Game({**json.loads((ROOT / f"bridge/scenarios/{scen}.json").read_text()), **extra}, seed=1)
+
+
+def cmd_availability(a):
+    """Availability gate (G1 S2): on campaign-1-v2 (whose menu hides 27 buildings) build and find_sites
+    refuse a hidden mill and still accept an offered hovel; the econ map offers the mill and the same build is accepted
+    and placed; on the frozen campaign-1 v1 (no gate) the game itself places the hidden mill (the counterfactual). The hunter's post,
+    hidden on every skirmish map, is refused on skirmish-ai-real-v2 and placed by the game on v1. Troops:
+    with the archer's flag switched off by the in-frame write op (smoke only; no map hides a troop), recruit refuses
+    archers and still accepts spearmen. --replay: that campaign-1-v2 session's signed log replays to the same months."""
+    import json
+    from crusader import CrusaderError
+    if a.replay:
+        sdk = fresh_bridge("campaign-1-v2", seed=1)
+        _avail_session(sdk)
+        sdk.advance(800)
+        finish_run()
+        out = subprocess.run(["docker", "exec", SIDE, "cat", "/var/lib/bench/log.jsonl"], capture_output=True, text=True,
+                             check=True).stdout
+        Path("/root/g1").mkdir(exist_ok=True)
+        Path("/root/g1/avail-log.jsonl").write_text(out)
+        refused = sum(1 for e in map(json.loads, out.splitlines()) if e["kind"] == "command" and not e["ok"])
+        os.environ["BENCH_REPLAY"] = "/root/g1/avail-log.jsonl"
+        _, _, months, _, _ = play("campaign-1-v2", "replay", seed=1)
+        Path("/root/g1/avail-replay.json").write_text(json.dumps([{k: v for k, v in m.items() if k not in ("prev", "mac")}
+                                                                  for m in months]) + "\n")
+        Path("/root/g1/avail-replay.json.events").write_text(json.dumps(SIEGE_LOG) + "\n")
+        print(f"logged run: {refused} refused calls in the signed log", flush=True)
+        r = subprocess.run([sys.executable, str(ROOT / "tools/film.py"), "compare", "/root/g1/avail-log.jsonl",
+                            "/root/g1/avail-replay.json"], capture_output=True, text=True)
+        print(r.stdout.strip())
+        sys.exit(r.returncode or (0 if refused >= 1 else 1))  # the refused build (reads like find_sites are not logged)
+    sdk = fresh_bridge("campaign-1-v2", seed=1)
+    v2, hovel_ok, _ = _avail_session(sdk)
+    sdk = fresh_bridge("campaign-1", seed=1)
+    v1, _, placed_v1 = _avail_session(sdk)
+    v1_site = v1["build"][2]
+    v1_placed = v1_site is not None and ("mill", v1_site["x"], v1_site["y"]) in placed_v1
+    sdk = fresh_bridge("econ-food-rate-real", seed=1)
+    s = sdk.find_sites("mill", 1)[0]
+    sdk.build("mill", s["x"], s["y"])
+    sdk.advance(50)
+    econ_ok = ("mill", s["x"], s["y"]) in {(b["type"], b["x"], b["y"]) for b in sdk.state()["buildings"]}
+    hunt = {}
+    for scen in ("skirmish-ai-real-v2", "skirmish-ai-real"):  # every skirmish map's menu hides the hunter's post
+        game = _host_game(scen)
+        game.advance(400)  # the skirmish start's wood arrives by ~tick 400
+        try:
+            s = g.Terrain(game.pid).find_sites("hunters_post", 1, game._home(), {},
+                                                lambda x, y: g.game_refuses("hunters_post", x, y, game.pid) is None)[0]
+            game.build("hunters_post", s["x"], s["y"])
+            game.advance(50)
+            hunt[scen] = ("placed", ("hunters_post", s["x"], s["y"]) in
+                          {(b["type"], b["x"], b["y"]) for b in g.buildings(game.pid, g.Terrain(game.pid))})
+        except g.RealGameError as e:
+            hunt[scen] = ("refused", str(e))
+    game = _host_game("defense-siege-real", availability=True)  # barracks and bows; the gate on, as a -v2 has it
+    g.ui_write(g.TROOP_FLAGS, 0, 2, pid=game.pid)  # archers off (index 22 - 22; smoke only, no map hides a troop)
+    try:
+        game.recruit("archer", 1)
+        arch = "accepted"
+    except g.RealGameError as e:
+        arch = str(e)
+    spear = game.recruit("spearman", 1).get("queued")
+    hunt_ok = (hunt["skirmish-ai-real-v2"][0] == "refused" and "does not offer" in hunt["skirmish-ai-real-v2"][1]
+               and hunt["skirmish-ai-real"] == ("placed", True))
+    ok = (v2["build"][0] == v2["find_sites"][0] == "refused" and "does not offer" in v2["build"][1]
+          and "does not offer" in v2["find_sites"][1] and hovel_ok and econ_ok and v1_placed
+          and "does not offer archer" in arch and spear == "spearman" and hunt_ok)
+    print(f"AVAILABILITY {'PASS' if ok else 'FAIL'} campaign-1-v2 (menu hides the mill): build {v2['build'][:2]}; "
+          f"find_sites {v2['find_sites'][:2]}; offered hovel placed {hovel_ok} | econ (mill offered): mill placed at "
+          f"({s['x']},{s['y']}) {econ_ok} | campaign-1 v1 without the gate: game placed the hidden mill {v1_placed} | "
+          f"troops (archer flag off): archer {arch!r}, spearman {spear} | hunter's post: skirmish-ai-real-v2 "
+          f"{hunt['skirmish-ai-real-v2']}, skirmish-ai-real v1 (no gate) {hunt['skirmish-ai-real']}")
+    sys.exit(0 if ok else 1)
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -1778,6 +2088,10 @@ if __name__ == "__main__":
     ask.add_argument("--ticks", type=int, default=250)
     sub.add_parser("mission").add_argument("name", choices=sorted(g.MISSIONS))
     sub.add_parser("mission-end")
+    sub.add_parser("uitap").add_argument("--action", choices=sorted(UI_ACTIONS), required=True)
+    sub.add_parser("uiwrite")
+    sub.add_parser("availability").add_argument("--replay", action="store_true")
+    sub.add_parser("siege-spike")
     sg = sub.add_parser("siege")
     sg.add_argument("--nop", action="store_true")
     for name in ("recruit", "move", "trade"):
@@ -1820,4 +2134,6 @@ if __name__ == "__main__":
      "skirmish": cmd_skirmish, "author-skirmish": cmd_author_skirmish, "enemy": cmd_enemy, "defenses": cmd_defenses,
      "milecon": cmd_milecon, "mercs": cmd_mercs, "attack-building": cmd_attack_building, "game-score": cmd_game_score,
      "market-pump": cmd_market_pump, "enemy-lord": cmd_enemy_lord,
-     "mission": cmd_mission, "mission-end": cmd_mission_end, "lord-order": cmd_lord_order, "skirmish-picker": cmd_skirmish_picker}.get(a.cmd, lambda a: fail(f"{a.cmd}: not built yet"))(a)
+     "mission": cmd_mission, "mission-end": cmd_mission_end, "lord-order": cmd_lord_order, "skirmish-picker": cmd_skirmish_picker,
+     "uitap": cmd_uitap, "uiwrite": cmd_uiwrite,
+     "availability": cmd_availability, "siege-spike": cmd_siege_spike}.get(a.cmd, lambda a: fail(f"{a.cmd}: not built yet"))(a)

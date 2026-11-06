@@ -171,7 +171,7 @@ return {
     -- The bridge writes p0..p5 first and commandType last.
     local mailbox = core.allocate(28)
     for i = 0, 6 do core.writeInteger(mailbox + 4 * i, 0) end
-    local fstub = core.allocateCode(512)
+    local fstub = core.allocateCode(640)
     local fcode = bytes(
       0x60,                                     -- pushad
       0xA1, le32(mailbox),                      -- mov eax, [mailbox]
@@ -224,12 +224,16 @@ return {
     -- mapper, size; ret 0x14) with p0..p3 = x, y, mapper, size. It leaves refused (TileMapState +0x554934, nonzero =
     -- the game drops the build) and the reason code (+0x554938, the index of the UI's message in cr.tex group 77; 0 = none
     -- given) in `place`; nothing is queued.
-    local place = core.allocate(8)
+    -- It also leaves the game's own MapPropertiesState::isMapperAvailable (0x4BB010, thiscall on 0x01653858; mapper;
+    -- ret 4) in place + 8: 0 when this map's build menu does not offer the building (the only check of it is in the UI;
+    -- the PLACE_BUILDING executor places hidden buildings, G1 S2).
+    local place = core.allocate(12)
     core.writeInteger(place, 0)
     core.writeInteger(place + 4, 0)
+    core.writeInteger(place + 8, 0)
     fcode = bytes(fcode,
       0x3D, le32(0x7F000002),                   -- cmp eax, 0x7F000002
-      0x75, 75,                                 -- jne +75 (not this probe)
+      0x75, 96,                                 -- jne +96 (not this probe)
       0xC7, 0x05, le32(0x01A93208 + 0x554938), le32(0),  -- mov dword [reason], 0 (the check sets it only on some paths)
       0xFF, 0x35, le32(mailbox + 16),           -- push dword [p3] size
       0xFF, 0x35, le32(mailbox + 12),           -- push dword [p2] mapper
@@ -243,8 +247,32 @@ return {
       0xA3, le32(place),                        -- mov [place], eax
       0xA1, le32(0x01A93208 + 0x554938),        -- mov eax, [reason]
       0xA3, le32(place + 4),                    -- mov [place + 4], eax
+      0xFF, 0x35, le32(mailbox + 12),           -- push dword [p2] mapper
+      0xB9, le32(0x01653858))                   -- mov ecx, MapPropertiesState
+    fcode = bytes(fcode, call(0x004BB010))      -- call isMapperAvailable
+    fcode = bytes(fcode,
+      0xA3, le32(place + 8),                    -- mov [place + 8], eax
       0xE9, 0, 0, 0, 0)                         -- jmp past queueCommand (patched below)
     local place_jmp = #fcode
+    -- Bench op 0x7F000003 (not a game command): an in-frame write (p0 = address, p1 = value, p2 = size 1, 2 or 4), for
+    -- state the game's UI handlers write directly instead of queueing a command. It runs here, at the mailbox point of a
+    -- frame, like a UI handler would, never as a host write in the middle of a frame (determinism fix #5).
+    fcode = bytes(fcode,
+      0x3D, le32(0x7F000003),                   -- cmp eax, 0x7F000003
+      0x75, 45,                                 -- jne +45 (not this op)
+      0xA1, le32(mailbox + 4),                  -- mov eax, [p0] address
+      0x8B, 0x0D, le32(mailbox + 8),            -- mov ecx, [p1] value
+      0x83, 0x3D, le32(mailbox + 12), 0x01,     -- cmp dword [p2], 1
+      0x75, 4,                                  -- jne +4
+      0x88, 0x08,                               -- mov [eax], cl
+      0xEB, 16,                                 -- jmp end
+      0x83, 0x3D, le32(mailbox + 12), 0x02,     -- cmp dword [p2], 2
+      0x75, 5,                                  -- jne +5
+      0x66, 0x89, 0x08,                         -- mov [eax], cx
+      0xEB, 2,                                  -- jmp end
+      0x89, 0x08,                               -- mov [eax], ecx
+      0xE9, 0, 0, 0, 0)                         -- end: jmp past queueCommand (patched below)
+    local write_jmp = #fcode
     -- Bench probe 0x7F000001 (not a game command): call the game's own skirmish score, ComputeSkMasterScore 0x004D5780
     -- (cdecl, the player), for the local player and leave the result in `score`; nothing is queued. It only reads game
     -- state, so the bench can check its re-done formula against the game's at any paused frame.
@@ -264,6 +292,8 @@ return {
     fcode = bytes(fcode, call(QUEUE_COMMAND))   -- call queueCommand (thiscall, pops its arg)
     local rel3 = le32(#fcode - place_jmp)       -- the placement probe jumps to the mailbox clear below
     for i = 1, 4 do fcode[place_jmp - 4 + i] = rel3[i] end
+    local rel4 = le32(#fcode - write_jmp)       -- the write op jumps there too
+    for i = 1, 4 do fcode[write_jmp - 4 + i] = rel4[i] end
     fcode = bytes(fcode, 0xC7, 0x05, le32(mailbox), le32(0))  -- mov dword [mailbox], 0
     local rel = le32(#fcode - jz_end)
     for i = 1, 4 do fcode[jz_end - 4 + i] = rel[i] end
@@ -285,6 +315,39 @@ return {
     log(INFO, string.format("[bench-bridge]: command mailbox at 0x%X", mailbox))
     log(INFO, string.format("[bench-bridge]: game score at 0x%X", score))
     log(INFO, string.format("[bench-bridge]: placement check at 0x%X", place))
+
+    -- UI-tap recorder: every call of GameSynchronyState::queueCommand (0x00489100; from the UI, the AI or the mailbox) is
+    -- copied into a ring of 64 entries of 8 ints {type, p0..p5, return address} at taps + 32 + 32 * (n % 64), where
+    -- n = [taps] counts every call so far. The caller's return address tells the UI's queue site from the mailbox's. The
+    -- hook only reads game state, so no game result changes. queueCommand starts push ebx; push esi; mov esi, ecx;
+    -- mov eax, [esi+0x109EE0] (10 bytes), replayed after the copy.
+    local taps = core.allocate(32 + 64 * 32)
+    for i = 0, (32 + 64 * 32) / 4 - 1 do core.writeInteger(taps + 4 * i, 0) end
+    local qstub = core.allocateCode(160)
+    local qcode = bytes(
+      0x60,                                     -- pushad: ret at [esp+0x20], type at [esp+0x24]
+      0xA1, le32(taps),                         -- mov eax, [taps]
+      0x83, 0xE0, 0x3F,                         -- and eax, 63
+      0xC1, 0xE0, 0x05,                         -- shl eax, 5
+      0x05, le32(taps + 32),                    -- add eax, taps + 32
+      0x8B, 0x4C, 0x24, 0x24,                   -- mov ecx, [esp+0x24] type
+      0x89, 0x08)                               -- mov [eax], ecx
+    for i = 0, 5 do
+      qcode = bytes(qcode,
+        0x8B, 0x0D, le32(PARAMS + 4 * i),       -- mov ecx, [PARAMS + 4i]
+        0x89, 0x48, 4 + 4 * i)                  -- mov [eax + 4 + 4i], ecx
+    end
+    qcode = bytes(qcode,
+      0x8B, 0x4C, 0x24, 0x20,                   -- mov ecx, [esp+0x20] return address
+      0x89, 0x48, 0x1C,                         -- mov [eax + 28], ecx
+      0xFF, 0x05, le32(taps),                   -- inc dword [taps]
+      0x61,                                     -- popad
+      0x53, 0x56, 0x8B, 0xF1,                   -- push ebx; push esi; mov esi, ecx (the replaced instructions)
+      0x8B, 0x86, le32(0x109EE0))               -- mov eax, [esi+0x109EE0]
+    qcode = bytes(qcode, 0xE9, le32((QUEUE_COMMAND + 10) - (qstub + #qcode + 5)))
+    core.writeCode(qstub, qcode)
+    core.writeCode(QUEUE_COMMAND, bytes(0xE9, le32(qstub - (QUEUE_COMMAND + 5)), 0x90, 0x90, 0x90, 0x90, 0x90))
+    log(INFO, string.format("[bench-bridge]: ui tap at 0x%X", taps))
 
     -- Delivery counters: int[9 players][32 resources]. BuildingsState::addResourceToStockpile
     -- (0x0041BB30: this, buildingID, uid, resourceType, amount, max, apply) is where every good lands in

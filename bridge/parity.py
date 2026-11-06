@@ -17,7 +17,7 @@
 """
 import struct
 
-from real_game import (BUILDINGS, MERCENARIES, UNIT_NAMES, Game, RealGameError, Terrain, buildings, game_refuses,
+from real_game import (BUILDINGS, HIDDEN, MERCENARIES, UNIT_NAMES, Game, RealGameError, Terrain, buildings, game_refuses,
                        i32, units)
 
 VRS = 0x021AEBD8  # ViewportRenderState: view position +0x78/+0x7C (screen px), screen grid +0x4E5E0 (tools/film.py)
@@ -195,8 +195,10 @@ class ParityGame(Game):
     def find_sites(self, building, limit=5, near=None):
         self._check(building in BUILDINGS, f"unknown building {building!r}")
         self._check(type(limit) is int and 1 <= limit <= 50, "limit must be 1..50")
+        self._check(not self.menu or game_refuses(building, 200, 200, self.pid, menu=True) != HIDDEN,
+                    f"cannot build {building}: this mission's build menu does not offer it")
         return Terrain(self.pid).find_sites(building, limit, near or tuple(self._view_info()["center"]), self._taken(),
-                                            lambda x, y: game_refuses(building, x, y, self.pid) is None, self.region)
+                                            lambda x, y: game_refuses(building, x, y, self.pid, menu=self.menu) is None, self.region)
 
     # observation
     def ascii_map(self):

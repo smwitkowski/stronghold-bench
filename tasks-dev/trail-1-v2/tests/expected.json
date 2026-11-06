@@ -1,0 +1,20 @@
+{
+ "scenario": "trail-1-v2",
+ "scenario_sha256": "49c22d4d92687212ae05240e6563962c573c73cce47451d54b4c529f877f8c0e",
+ "metric": "mission_months_left",
+ "params": {
+  "ticks_per_month": 800
+ },
+ "months": 24,
+ "ticks_per_month": 800,
+ "pins": {
+  "exe_sha256": "3bb0a8c1e72331b3a30a5aa93ed94beca0081b476b04c1960e26d5b45387ac5a",
+  "ucp3_version": "3.0.7-77c6accf14a55fb95434fe6ffd96516e005568b5",
+  "module_sha256": "7f57a2b6781674dcde4e589b7bb11e7489c70c31657a2c0c440171522317a66c:9700b8db512156c1492337fcdcaf3059bab4483188901a18dcf107526861e1d9",
+  "save_sha256": "0c4999973e5d06d299f478e68b7e755a973c149647f1f54038417ec29fdceafd"
+ },
+ "baseline": 0.0,
+ "oracle": 16.845,
+ "reward": "raw",
+ "seed": 1
+}

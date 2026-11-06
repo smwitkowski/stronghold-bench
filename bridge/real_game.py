@@ -339,7 +339,7 @@ MODAL = 0x01126604
 MODAL_NONE, MODAL_OPTIONS, MODAL_LOAD = 0, 44, 9
 RESOURCES = 0x011BF130  # ResourceManager: +0 file count, +0xBC8 names char[500][1001]
 LOAD_ORDER, LOAD_SEL_INDEX, LOAD_SEL_OFFSET = 0x01126E28, 0x01126624, 0x01126628
-LOAD_ROWS, LOAD_ROW0_Y, LOAD_ROW_H = 15, 244, 20  # visible rows and their screen layout at 1024x768
+LOAD_ROWS, LOAD_ROW0_Y, LOAD_ROW_H = 16, 244, 20  # visible rows (16: the 20th save, at the end, sits on row 16 fully scrolled) and their screen layout at 1024x768
 MENU_IN_GAME = 14
 LAST_LOAD_LIST = []  # the load dialog's rows at the last load_save, for checks
 
@@ -609,6 +609,29 @@ def queue_command(command_type, *params, pid=None, timeout=5):
     wait_for(lambda: i32(pid, box) == 0, timeout, "the game to pick up the command", every=0.002)
 
 
+def ui_taps(pid, since=0):
+    """Commands queued since tap number `since` (bench-bridge's ring of every queueCommand call, UI, AI or mailbox):
+    (n, [type, p0..p5], return address). The ring keeps the last 64."""
+    ring = int(re.findall(r"ui tap at 0x([0-9A-F]+)", _ucp_log(pid))[-1], 16)
+    with open(f"/proc/{pid}/mem", "rb") as mem:
+        mem.seek(ring)
+        n = struct.unpack("<i", mem.read(4))[0]
+        out = []
+        for k in range(max(since, n - 64), n):
+            mem.seek(ring + 32 + 32 * (k % 64))
+            *tup, ret = struct.unpack("<7iI", mem.read(32))
+            out.append((k, tup, ret))
+    return n, out
+
+
+def ui_write(addr, value, size=4, pid=None):
+    """Write `value` (size 1, 2 or 4 bytes) at `addr` inside the next frame, at the mailbox point, the way a UI handler
+    that writes state directly does (bench-bridge op 0x7F000003); never a host write in the middle of a frame."""
+    if size not in (1, 2, 4):
+        raise RealGameError("size must be 1, 2 or 4")
+    queue_command(0x7F000003, addr, value, size, pid=pid)
+
+
 def build(name, x, y, pid=None):
     kind, size = BUILDINGS[name]
     queue_command(PLACE_BUILDING, x, y, kind, size, 15, 0, pid=pid)
@@ -627,20 +650,37 @@ PLACE_REASONS = {
     21: "too close to a signpost to build", 22: "farms must be placed on an oasis", 23: "this land is not fertile enough"}
 
 
+HIDDEN = -1  # game_refuses(..., menu=True): the map's build menu does not offer the building (isMapperAvailable == 0)
+PLACE_REASONS[HIDDEN] = "this mission's build menu does not offer it"
+# Per-map troop availability (MapPropertiesState 0x01653858, OpenSHC): barracks troops archer..knight (shorts, index
+# type - 22) at +0x582, mercenaries (index type - 70, OpenSHC order; INFERRED, no map hides one yet) at +0x590. The recruit
+# executors never read them (G1 S2); the barracks and mercenary post panels do.
+TROOP_FLAGS, MERC_FLAGS = 0x01653858 + 0x582, 0x01653858 + 0x590
+
+
+def troop_offered(unit, pid):
+    t = UNIT_TYPE[unit]
+    addr = TROOP_FLAGS + 2 * (t - 22) if 22 <= t <= 28 else MERC_FLAGS + 2 * (t - 70) if 70 <= t <= 76 else None
+    return addr is None or i32(pid, addr) & 0xFFFF != 0
+
+
 def place_reason(code):
     return PLACE_REASONS.get(code, f"game reason code {code}")
 
 
-def game_refuses(name, x, y, pid=None):
+def game_refuses(name, x, y, pid=None, menu=False):
     """The game's own placement check, the one placeBuilding runs before it places anything (bench-bridge probe
     0x7F000002, on the next frame; nothing is queued): None if the game would place `name` at (x, y) now, else the
-    game's reason code (PLACE_REASONS)."""
+    game's reason code (PLACE_REASONS). With menu=True, HIDDEN first when the map's build menu does not offer `name`
+    (the game's isMapperAvailable, which only the UI checks)."""
     pid = pid or game_pid()
     if pid not in _PLACE_SLOT:
         _PLACE_SLOT[pid] = int(re.findall(r"placement check at 0x([0-9A-F]+)", _ucp_log(pid))[-1], 16)
     kind, size = BUILDINGS[name]
     queue_command(0x7F000002, x, y, kind, size, pid=pid)
     slot = _PLACE_SLOT[pid]
+    if menu and i32(pid, slot + 8) == 0:
+        return HIDDEN
     return i32(pid, slot + 4) if i32(pid, slot) else None
 
 
@@ -874,6 +914,10 @@ class Game:
         # A mission's allied computer lords (scenario "allies", e.g. trail-3's Lionheart) are on our side: they are left
         # out of the enemy lords, army and buildings, listed under state()["allies"], and cannot be attacked.
         self.allies = set(scenario.get("allies", []))
+        # Availability gate (G1 S2): refuse what this map's menus do not offer, as the UI does; the game itself does not.
+        # Opt-in ("availability": true) so every older task version stays frozen; its -v2 versions turn it on. Hidden on
+        # shipped maps: the hunter's post on every skirmish and trail 1-8 map (an AI match), 27 buildings on campaign-1.
+        self.menu = bool(scenario.get("availability"))
         lords = {p: i32(self.pid, LORD_UID + STRIDE * (p - 1)) for p in range(2, 9)
                  if self.vs_ai and i32(self.pid, LORD_ID + STRIDE * (p - 1)) > 0
                  and lord_alive(self.pid, i32(self.pid, LORD_UID + STRIDE * (p - 1)), player=p)}
@@ -937,7 +981,8 @@ class Game:
         self._check(type(x) is int and type(y) is int, "x and y must be integers")
         err = Terrain(self.pid).site_error(building, x, y, self._taken())
         self._check(err is None, f"cannot place {building} at ({x},{y}): {err}")
-        reason = game_refuses(building, x, y, self.pid)
+        reason = game_refuses(building, x, y, self.pid, menu=self.menu)
+        self._check(reason != HIDDEN, f"cannot build {building}: this mission's build menu does not offer it")
         self._check(reason is None, f"cannot place {building} at ({x},{y}): the game refuses it ({place_reason(reason)})")
         with open(f"/proc/{self.pid}/mem", "rb") as mem:
             mem.seek(COSTS + BT_OF[building] * 20)
@@ -976,8 +1021,10 @@ class Game:
     def find_sites(self, building, limit=5, near=None):
         self._check(building in BUILDINGS, f"unknown building {building!r}")
         self._check(type(limit) is int and 1 <= limit <= 50, "limit must be 1..50")
+        self._check(not self.menu or game_refuses(building, 200, 200, self.pid, menu=True) != HIDDEN,
+                    f"cannot build {building}: this mission's build menu does not offer it")
         return Terrain(self.pid).find_sites(building, limit, near or self._home(), self._taken(),
-                                            lambda x, y: game_refuses(building, x, y, self.pid) is None)
+                                            lambda x, y: game_refuses(building, x, y, self.pid, menu=self.menu) is None)
 
     def _home(self):
         """find_sites' default centre: your keep in missions (their maps put it anywhere), else the econ maps' (235,230)."""
@@ -1038,6 +1085,7 @@ class Game:
         self._check(unit in RECRUITABLE or unit in MERCENARIES,
                     f"unknown unit {unit!r}; one of {list(RECRUITABLE) + list(MERCENARIES)}")
         self._check(type(count) is int and 1 <= count <= 50, "count must be 1..50")
+        self._check(not self.menu or troop_offered(unit, self.pid), f"this mission does not offer {unit}")
         if unit in MERCENARIES:
             return self._recruit_mercenary(unit, count)
         barracks = i32(self.pid, BARRACKS_ID)
@@ -1121,6 +1169,14 @@ class Game:
                         f"unit {i} is not one of your live soldiers; see state()['units'] (owner 1)")
         return live
 
+    def _order(self, unit_ids, instruction, *params):
+        """Select exactly these units into a new tribe (commands 15, 16) and give it one unit instruction with GCT 36
+        (tribe, instruction, p2..p4), as the UI does (re-findings §5; OpenSHC UnitInstructionType: 4 attack unit, 9 attack
+        building, 30 disband, 31 stop, ...). Callers check the units and the parameters first."""
+        if len(params) > 3:
+            raise RealGameError("an instruction takes at most 3 parameters")
+        queue_command(ATTACK, select(unit_ids, self.pid), instruction, *params, pid=self.pid)
+
     def move(self, unit_ids, x, y):
         """Select exactly these soldiers into a tribe and send it to tile (x, y), as the UI does (commands 15, 16, 17)."""
         self._check_budget()
@@ -1141,7 +1197,7 @@ class Game:
                 if type(building_id) is int else None
             self._check(b is not None and b["owner"] not in (0, 1) and b["owner"] not in self.allies,
                         f"building {building_id} is not an enemy building; see state()['enemy']['buildings']")
-            queue_command(ATTACK, select(unit_ids, self.pid), 9, building_id, b["uid"], 0, pid=self.pid)
+            self._order(unit_ids, 9, building_id, b["uid"])
             self._note_order("attack", {"building_id": building_id}, unit_ids, target_hp=b["hp"])
             return {"queued": "attack", "units": len(unit_ids), "building_id": building_id,
                     "note": "they attack when game time next moves"}
@@ -1149,7 +1205,7 @@ class Game:
         self._check(t is not None and t["owner"] not in (0, 1) and t["type"] in UNIT_NAMES and (t["hp"] > 0 or not self.mission),
                     f"unit {target_id} is not a live enemy soldier; see state()['units']")
         self._check(t["owner"] not in self.allies, f"unit {target_id} belongs to your ally (player {t['owner']})")
-        queue_command(ATTACK, select(unit_ids, self.pid), 4, target_id, t["uid"], 0, pid=self.pid)
+        self._order(unit_ids, 4, target_id, t["uid"])
         self._note_order("attack", {"target_id": target_id}, unit_ids, target_hp=t["hp"])
         return {"queued": "attack", "units": len(unit_ids), "target_id": target_id,
                 "note": "they attack when game time next moves"}
