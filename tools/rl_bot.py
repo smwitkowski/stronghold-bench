@@ -20,8 +20,10 @@ PARAMS = {  # name: (low, high, integer?)
     "reserve": (0, 400, True),    # gold kept back from hiring
     "lord": (0, 1, True),         # 1: your own lord joins the attacks (his death scores 0)
     "tax": (0, 4, True),          # tax level set at the start (SDK -3..8; 0 = no tax, 1..4 = light to heavy)
+    "target": (0, 1, True),       # 0: the first enemy lord listed; 1: the enemy lord nearest your keep (missions with several)
+    "waves": (0, 1, True),        # 1: after the first attack, send only soldiers still near your keep, `muster` at a time
 }
-DEFAULTS = {"go": 400, "muster": 1, "every": 200, "archers": 0.0, "assassins": 0.0, "hovels": 4, "home": 0, "reserve": 0, "lord": 0, "tax": 0}
+DEFAULTS = {"go": 400, "muster": 1, "every": 200, "archers": 0.0, "assassins": 0.0, "hovels": 4, "home": 0, "reserve": 0, "lord": 0, "tax": 0, "target": 0, "waves": 0}
 
 
 def clamp(p):
@@ -44,7 +46,7 @@ def play(p):
             g.set_tax(p["tax"])
         except CrusaderError:
             pass
-    hired = 0
+    hired, sent, last = 0, set(), None
     while (s := g.state())["ticks_left"] > 0 and not s["game_over"]:
         while plan:
             kind, near = plan[0]
@@ -69,10 +71,17 @@ def play(p):
         army = sorted((u for u in s["units"] if u["owner"] == 1 and u["type"] != "lord" and u["hp"] > 0),
                       key=lambda u: (u["x"] - kx) ** 2 + (u["y"] - ky) ** 2)
         attackers = army[p["home"]:] + ([u for u in s["units"] if u["owner"] == 1 and u["type"] == "lord"] if p["lord"] else [])
-        lord = next((l for l in s["enemy"]["lords"] if l["alive"]), None)
+        alive = [l for l in s["enemy"]["lords"] if l["alive"]]
+        lord = (min(alive, key=lambda l: (l["x"] - kx) ** 2 + (l["y"] - ky) ** 2) if p["target"] and alive and "x" in alive[0]
+                else alive[0] if alive else None)
+        if lord and lord["id"] != last:  # a new target (the last one died): everyone gets the new order
+            sent, last = set(), lord["id"]
+        if p["waves"] and sent:  # later waves: only soldiers still at home (the rest already have their orders)
+            attackers = [u for u in attackers if (u["x"] - kx) ** 2 + (u["y"] - ky) ** 2 <= 30 ** 2 and u["id"] not in sent]
         if lord and s["tick"] >= p["go"] and len(attackers) >= p["muster"]:
             try:
                 g.attack([u["id"] for u in attackers], lord["id"])
+                sent.update(u["id"] for u in attackers)
             except CrusaderError:
                 pass
         g.advance(min(p["every"], s["ticks_left"]))

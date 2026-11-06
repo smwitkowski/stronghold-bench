@@ -60,7 +60,8 @@ def episode(task, params, seed, side):
         f.write("".join(json.dumps(e, sort_keys=True) + "\n" for e in log))
         f.flush()
         out = score({**exp, "seed": seed}, f.name, b"smoke-key")
-    return {"seed": seed, "params": params, "reward": out["reward"], "won": out.get("won"), "bot_rc": r.returncode,
+    killed = sum(1 for e in log if e.get("kind") == "event" and e.get("type") == "enemy_lord_died")
+    return {"seed": seed, "params": params, "reward": out["reward"], "won": out.get("won"), "lords_killed": killed, "bot_rc": r.returncode,
             "wall": round(time.time() - t0)}
 
 
@@ -92,7 +93,10 @@ def search(a):
         with open(out / "episodes.jsonl", "a") as f:
             for i, r in enumerate(res):
                 f.write(json.dumps({"gen": st["gen"], "cand": i // len(seeds), **r}) + "\n")
-        fit = [sum((r["reward"] or 0) for r in res[i * len(seeds):(i + 1) * len(seeds)]) / len(seeds) for i in range(len(params))]
+        # --shaped (missions with several enemy lords, where nearly every game is lost): a loss still earns 0.25 per
+        # enemy lord killed, so the search has a slope to climb; admission and eval use the real reward only
+        val = lambda r: (r["reward"] or 0) or (0.25 * r.get("lords_killed", 0) if a.shaped else 0)
+        fit = [sum(val(r) for r in res[i * len(seeds):(i + 1) * len(seeds)]) / len(seeds) for i in range(len(params))]
         # elite = the best quarter, but only candidates that scored: zero-score ties are arbitrary and would drag the
         # mean into losing settings (seen in the first run, 2026-11-05); no scorer keeps the mean where it is
         elite = [i for i in sorted(range(len(params)), key=lambda i: -fit[i])[:max(2, a.pop // 4)] if fit[i] > 0]
@@ -128,6 +132,7 @@ if __name__ == "__main__":
     ap.add_argument("--seeds-per-gen", type=int, default=2)
     ap.add_argument("--workers", type=int, default=3)
     ap.add_argument("--rng", type=int, default=20261105)
+    ap.add_argument("--shaped", action="store_true", help="search: losses earn 0.25 per enemy lord killed")
     ap.add_argument("--start", default="{}", help="search: JSON params to start from (missing ones take DEFAULTS)")
     ap.add_argument("--n", type=int, default=20)
     ap.add_argument("--seed", type=int, default=1)
@@ -136,6 +141,7 @@ if __name__ == "__main__":
         ps = [rl_bot.clamp(json.loads(x)) for x in a.params]
         for p, r in zip(ps, run_many(a.task, [(p, a.seed) for p in ps], a.workers)):
             print("TRY", json.dumps({k: v for k, v in p.items() if v != rl_bot.DEFAULTS[k]}), "->", r["reward"], "won", r.get("won"),
+                  "lords_killed", r.get("lords_killed"),
                   r.get("error", ""), flush=True)
     elif a.cmd == "one":  # one default-parameter episode, printed (smoke)
         print("ONE", episode(a.task, rl_bot.clamp(rl_bot.DEFAULTS), a.seed, "rls-one"))
