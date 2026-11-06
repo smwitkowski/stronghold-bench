@@ -82,5 +82,5 @@ End with a `GUARD PASS` from reproduce.sh, and with these facts recorded in memo
 
 ## G2-G7 briefs
 These are written by the manager after each previous goal, from that goal's archive. The starting point for each is
-the plan's phase section and its rubric rows: R3-R7 for G2, R8-R10 and R25 for G3, R11, R12 and R16-R18 for G4,
+the plan's phase section and its rubric rows: R3-R7 for G2, R8-R10 and R25 for G3 (whose first spike is the crew order: the user deferred it from G1 on 2026-11-06; see docs/re-findings-siege.md), R11, R12 and R16-R18 for G4,
 R13-R15 for G5, R19 and R20 for G6, and R21-R25 plus the campaign re-check for G7.
