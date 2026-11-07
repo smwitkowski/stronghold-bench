@@ -445,8 +445,9 @@ def cmd_goodbad(a):
     for row in r["rows"]:
         if "bt" in row:
             good = row["bt"] == row["want_bt"] and row["owner"] == 1 and row["gold"] == row["cost"] > 0 and row[row["kind"]] > 0
-        else:  # a decoration: placed (its top's mark set, a second one there refused); the game counts and charges as it does
-            good = row["res"] == "accepted" and row["mark"] == [0, 0x1000] and row["again"] == "refused"
+        else:  # a decoration: placed (its top's mark set, a second one there refused), free, and not counted (as the UI's)
+            good = (row["res"] == "accepted" and row["mark"] == [0, 0x1000] and row["again"] == "refused"
+                    and row["gold"] == 0 and row["good"] == 0 and row["bad"] == 0)
         ok &= good
         out.append(f"{row['name']} {'ok' if good else 'BAD'} {dict((k, v) for k, v in row.items() if k != 'name')}")
     print(f"GOODBAD {'PASS' if ok else 'FAIL'} {len(r['rows'])} items, fear now {r['fear']} | " + " | ".join(out))
