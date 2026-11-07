@@ -771,14 +771,19 @@ def _uitap_decorations(game, names):
     p = game.pid
     keep = _keep(p)
     _draw(p, 1000)
-    site = game.find_sites("lookout_tower", 1, [keep["x"] + 10, keep["y"] + 10])[0]
-    game.build("lookout_tower", site["x"], site["y"])
+    towers = []  # a fresh lookout tower per two decorations (the UI's clicks reach the first tops of a new tower)
+    for k in range((len(names) + 1) // 2):
+        t_site = game.find_sites("lookout_tower", 1, [keep["x"] + 10 + 6 * k, keep["y"] + 10])[0]
+        game.build("lookout_tower", t_site["x"], t_site["y"])
+        g.advance(5, pid=p)
+        towers.append(t_site)
     g.advance(700, pid=p)
     _draw(p, 1)
     view = rs._View(p)
-    view.center(site["x"] + 1, site["y"] + 1)
     out = []
     for k, name in enumerate(names):
+        site = towers[k // 2]
+        view.center(site["x"] + 1, site["y"] + 1)
         tab, page, icon = ICONS[name]
         rs.ui_clock(game, True)
         rs._press(*tab)
@@ -789,12 +794,13 @@ def _uitap_decorations(game, names):
         rs.ui_clock(game, False)
         got = []
         f0 = _fear(p)
-        would = {}  # what the SDK would queue at each top tile, computed before the click (same frame state as the UI's)
-        for a in range(3):
-            for b in range(3):
-                r = _try(lambda: game._decorate(name, site["x"] + a, site["y"] + b, queue=False))
-                if r[0] == "accepted":
-                    would[(site["x"] + a, site["y"] + b)] = r[1]
+        would = {}  # what the SDK would queue at each top tile of every tower, computed before the click
+        tops = sorted(((t["x"] + a, t["y"] + b) for t in towers for a in range(3) for b in range(3)),
+                      key=lambda xy: (abs(xy[0] - site["x"] - 1) + abs(xy[1] - site["y"] - 1)))  # this pair's tower first
+        for xy in tops:
+            r = _try(lambda: game._decorate(name, *xy, queue=False))
+            if r[0] == "accepted":
+                would[xy] = r[1]
         # click onto each top tile that is still free (the ones the SDK would take), a little above it (the tower's height)
         for (tx, ty), dy in [(xy, dy) for xy in would for dy in (-30, -38, -22, -46)]:
             cx, cy = view.px(tx, ty)
@@ -820,14 +826,14 @@ def _uitap_decorations(game, names):
         f1 = _fear(p)
         ui_mark = _short(p, g.TMS + 0x301C80 + 2 * g.Terrain(p).tile(x, y)) & 0x1000
         # the SDK at the next free top tile of the same tower (the UI's tile now carries the UI's decoration)
-        free = [(site["x"] + a, site["y"] + b) for a in range(3) for b in range(3)
-                if g.game_call(g.TOP_HEIGHT, g.TMS, g.Terrain(p).tile(site["x"] + a, site["y"] + b), 1, pid=p) >= 0
-                and not _short(p, g.TMS + 0x301C80 + 2 * g.Terrain(p).tile(site["x"] + a, site["y"] + b)) & 0x1000]
+        free = [xy for xy in tops if g.game_call(g.TOP_HEIGHT, g.TMS, g.Terrain(p).tile(*xy), 1, pid=p) >= 0
+                and not _short(p, g.TMS + 0x301C80 + 2 * g.Terrain(p).tile(*xy)) & 0x1000]
         sdk_refused_there = _try(lambda: game.build(name, x, y))[0]
         st, _ = rs.sdk_tap(game, lambda: game.build(name, *free[0])) if free else ([], None)
         st = [tuple(t) for t in st if t[0] == g.DECORATE]
         sdk_ok = bool(free) and len(st) == 1 and st[0][:6] == tuple(would.get(free[0], ()))[:6]  # heads' p5 is re-rolled
-        ok = got[0] == would.get((x, y)) and sdk_ok and bool(ui_mark) and sdk_refused_there == "refused"
+        key = (lambda t: tuple(t)[:6]) if name == "heads" else tuple  # heads' p5: the UI's cosmetic variant, re-rolled by clicks
+        ok = (x, y) in would and key(got[0]) == key(would[(x, y)]) and sdk_ok and bool(ui_mark) and sdk_refused_there == "refused"
         out.append((name, ok, got, st, f"SDK would queue at ({x},{y}) {would.get((x, y))}; UI tile marked {ui_mark}, the SDK "
                                        f"refused there afterwards {sdk_refused_there == 'refused'}, SDK placed at {free[:1]}; "
                                        f"good/bad counts after the UI's {f1['good'] - f0['good']}/{f1['bad'] - f0['bad']}"))
