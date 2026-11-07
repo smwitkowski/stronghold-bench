@@ -101,6 +101,10 @@ HORSES = PLAYER + 0x2252  # availableHorses (short): stables breed them (~1 per 
 STRIDE = 0x39F4  # player records
 HALF_STONE = PLAYER + 0x2150  # 1 when the player owes half a stone (walls cost half a stone per tile; 0x457E80)
 WALL_KINDS = {"wall": 25, "stairs": 27}  # GCT_PLACE_WALL (25) p4: high stone wall / stairs (live, G6)
+# G5: the castle menu's low wall (46, +60 height) and crenellated wall (26: dragged over your existing walls; wall bit and
+# 0x200, alternate tiles 0x400000) are the same command with another kind (wall executor 0x502F30; UI drags recorded)
+G5_WALL_KINDS = {**WALL_KINDS, "low_wall": 46, "crenel": 26}
+L_CRENEL = 0x200
 # Market (MapAndTimeState 0x0117C78C): price per lot of 5 (buy, sell) at +0x848 + res*8; tradeable flags at +0x9D8
 PRICES, TRADEABLE = 0x0117CFD4, 0x0117D164
 # Scenario invasions (MapPropertiesState 0x01653858): events at +0x5B0, 0xE4 each, count at +0x5AC; an event of type 1
@@ -163,10 +167,28 @@ G4_BT = {4: "ox_tether", 6: "pitch_rig", 62: "gallows", 63: "stocks", 65: "maypo
          93: "gibbet", 94: "dungeon", 95: "stretching_rack", 97: "chopping_block", 98: "dunking_stool", 100: "statue", 101: "shrine",
          103: "dancing_bear"}
 BUILDINGS.update(G4_BUILDINGS)
+G4_OFFERED = tuple(BUILDINGS)  # what level 4 offers (its error texts list exactly these)
+# G5 (sdk_level >= 5), every mapper recorded from the real castle and town menus (docs/re-findings-defences.md). The gates
+# page's gatehouse icons open a second page with the two orientations; the UI sends them with PLACE_BUILDING p4 81 (first
+# icon) or 80 (second) instead of 15, which placeBuilding (0x5162FA) turns into the footprint check's variant (p4 / 2).
+G5_BUILDINGS = {"gatehouse_turned": (145, 5), "large_gatehouse_turned": (147, 7), "drawbridge": (105, 5),
+                "killing_pit": (98, 1), "pitch_ditch": (99, 1), "dog_cage": (312, 3), "oil_smelter": (180, 4),
+                "water_pot": (342, 4)}
+G5_BT = {28: "oil_smelter", 49: "drawbridge", 67: "killing_pit", 68: "pitch_ditch", 70: "water_pot", 99: "dog_cage"}
+GATEHOUSE_P4 = {144: 81, 145: 80, 146: 81, 147: 80}
+# A drawbridge goes on the gate axis of one of your gatehouses: the UI asks TileMapState 0x4FA2D0(x, y) (the top-left
+# tile), which looks for the gatehouse's 5 (7) tiles along each side (offsets 0xB4AE20), allows only the sides its gate
+# opens to (the gatehouse's +0x102 = its 81/80), and leaves TMS+0x554934 = 0 and TMS+0x554940 = 2 * the side, which the
+# UI sends as PLACE_BUILDING p4 (0x4ED79D; recorded: 0 south, 4 north).
+DRAWBRIDGE_SIDE, DB_REFUSED, DB_SIDE = 0x004FA2D0, TMS + 0x554934, TMS + 0x554940
+BUILDINGS.update(G5_BUILDINGS)
 # Flags and heads on spikes are not buildings: their icon, then a click on the top of one of your walls or towers, queues
 # GCT 69 (player, x*8, y*8, the spot's height from TileMapState 0x4FFBA0, kind, p5) at 0x4467BC / 0x445751. Flag kinds
 # 10..13 (mappers 120..123), p5 = player; heads kind 15, p5 = the UI's variant counter (0x01FE7C24, cosmetic).
 DECORATE, DECORATIONS = 69, {"flag_1": 10, "flag_2": 12, "flag_3": 13, "flag_4": 11, "heads": 15}
+BRAZIER = 14  # G5: the gates page's brazier goes on a wall or tower top the same way: GCT 69 kind 14 (recorded; the UI
+# leaves p5 as it was, 0x4458B4, the SDK sends 0), checked by 0x4FFF10 and with the height from 0x4FFB10 (0x44577C)
+BRAZIER_SPOT, BRAZIER_HEIGHT = 0x004FFF10, 0x004FFB10
 TOP_HEIGHT, DECO_VARIANT = 0x004FFBA0, 0x01FE7C24
 # Upkeep (G4): a building panel's buttons and the granary's food toggles (docs/re-findings-economy.md)
 REPAIR, SLEEP, PRODUCT = 68, 43, 33  # GCT_REPAIR (id, wood, stone, uid) 0x466160; sleep (BuildingType) 0x4660B0;
@@ -182,6 +204,44 @@ WORKSHOP_PRODUCTS = {12: ("bows", "crossbows"), 14: ("spears", "pikes"), 13: ("m
 LAST_WEAPON = PLAYER + 0x10  # the UI writes the chosen weapon here after queueing (0x465292)
 FOOD_BANNED = PLAYER + 0x2280  # short per granary food slot; the UI toggles it directly (0x43FBB0), no command
 FOOD_SLOT = {"bread": 0, "cheese": 1, "meat": 2, "apples": 3}  # granary slot = good - 10 (its stores at +0x148, live)
+# G5 gates (sdk_level >= 5): a gatehouse's or drawbridge's panel button (0x465480) queues GCT 45 (id, state, uid) and then
+# notes the state in your player record (+0x4); the executor 0x4654F0 keeps it at building +0x2A3 (10 or 11) and opens or
+# shuts it (0x41C570). State values recorded from the panel's buttons (docs/re-findings-defences.md). +0x2A3 is the request
+# (10 close, 11 open; the building's update 0x423AB7 consumes it to 12), +0x2A2 the gate's phase: 0 open, 1 closing,
+# 2 closed, 3 opening (a close request acts only on an open gate, an open request only on a closed one).
+SET_GATE, GATE_STATE, GATE_PHASE, LAST_GATE = 45, 0x2A3, 0x2A2, PLAYER + 0x4
+GATE_PHASES = {0: "open", 1: "closing", 2: "closed", 3: "opening"}
+GATE_OPEN, GATE_CLOSED = 11, 10
+GATES = {"gatehouse", "large_gatehouse", "drawbridge"}
+# Tower engines: the military page's mangonel (mapper 210) or ballista (211) icon, then a click on your square or round
+# tower (BT 77/78) on a tower-top tile (logic 0x10000000) with no unit on it, the tower carrying no engine yet (+0x295), where
+# the UI checks the price (0x457B80) and queues GCT 42
+# ((tower x + 2) * 8 + 4, (tower y + 2) * 8 + 4, the height there, unit type) (0x4453A0); engineers then man() it.
+MOUNT, MOUNT_TOWERS, L_TOWER_TOP, TOWER_ENGINE = 42, {77, 78}, 0x10000000, 0x295
+MOUNTS = {"mangonel": (210, 41), "ballista": (211, 61)}
+MOUNTED_ENGINES = {41: "mangonel", 61: "ballista"}
+CAN_PAY = 0x00457B80  # GameState (0x0112B0B8) thiscall (mapper, player, 0): non-zero if the player can pay for it
+# The oil smelter: engineers selected, a click on it (click action 2) -> instruction 15 (id, uid) (0x4370F5); an engineer
+# carrying oil, a click on the ground -> instruction 20 (x, y) (0x437684). Archers or Arabian archers selected (0x535560)
+# and a click on your own brazier within the distance the UI checks (0x4355C0: squared tiles <= the immediate at
+# 0x4355C2) -> instruction 34 (brazier slot, slot value) (0x437098): they light their arrows there.
+I_OIL_DUTY, I_POUR_OIL, I_LIGHT = 15, 20, 34
+DELETE_WALL = 41
+LIGHTERS = {22, 70}
+FIRE_SPOTS, FIRE_SPOT_SIZE, FIRE_SPOTS_N = 0x01FD2290, 20, 2000  # (value int, owner short, x, y) per slot (live)
+LIGHT_RANGE2 = 0x004355C2  # the UI's own squared-distance limit, read from the game's code
+# The gates page's moat button, then a drag: GCT 21 (x, y, brush 2, 0x40000000, 0) at every other tile of the drag (executor
+# 0x4813C0 -> the map brush 0x512940, which marks the moat plan bit 0x40000000 on the tiles it accepts).
+BRUSH, MOAT_BIT, MOAT_BRUSH = 21, 0x40000000, 2
+UNPLAN_FLAG = 1  # the "don't dig" button's drag: the same stamps with p4 = 1 (recorded)
+L_MOAT_PLAN, L_MOAT = 0x4000, 0x40000000  # the logic bits of a planned and of a dug moat tile (live)
+# Diggers selected, then a click on a moat plan tile: GCT 36 instruction 6 (tribe, 6, x, y, 1000) (UIT_DIG_MOAT; recorded)
+I_DIG_MOAT, DIG_P4 = 6, 1000
+# Diggers over a moat tile the UI lets them fill (its hover 0x4E85E0: moat bit set and FILLABLE(tile) != 0, the tile in
+# TileMapState's list at +0x500880): instruction 7 (x, y, 1000) (0x437229).
+I_FILL_MOAT, FILLABLE = 7, 0x00500250
+DIGGERS = {22, 24, 25, 26, 30, 71}  # archers, spearmen, pikemen, macemen, engineers, slaves (manual; the UI taps check two)
+DIGGER_NAMES = "archers, spearmen, pikemen, macemen, engineers and slaves"
 # G3a siege engines (sdk_level >= 3), recorded from the real UI (docs/re-findings-siege.md): with engineers selected, the
 # unit panel's mallet opens six engine icons; an icon then a map click queues PLACE_BUILDING (28, x, y, mapper, 3, 15, the
 # engineers' tribe). The selected engineers walk to the tent, build the engine (a unit) there and crew it. Price: the
@@ -193,7 +253,7 @@ TENT_SIDE = 3
 # Crew an engine needs: UnitsState 0x5334A0 returns this size minus its crew (+0x3B4; their ids at +0x314). Immediates in
 # that code: catapult 2, trebuchet 3, ram 4 (also siege tower 4, shield 1, fire ballista 2). With no crew an engine takes
 # no order (0x5287F6) and a moving engine moves only with its full crew (0x526856).
-CREW_SIZE = {39: 2, 40: 3, 59: 4, 58: 4, 60: 1, 77: 2}
+CREW_SIZE = {39: 2, 40: 3, 59: 4, 58: 4, 60: 1, 77: 2, 41: 2, 61: 2}  # G5: tower mangonel 41, ballista 61 (0x533525)
 U_CREW, U_AMMO = 0x3B4, 0x362  # shorts: engineers crewing it now; shots left (a catapult starts with 20)
 I_MAN, I_UNMAN = 16, 17  # GCT 36 instructions: man (engine id, uid) for engineers; unman (engine id, uid, 0) for the engine
 BUY_AMMO = 86  # GCT 86 (engine id): the engine panel's ammo button -> 0x465F20: 10 stone (stock index 4) for 20 shots
@@ -745,9 +805,9 @@ def game_call(fn, this=0, *args, pid=None):
     return i32(pid, int(re.findall(r"game call at 0x([0-9A-F]+)", _ucp_log(pid))[-1], 16))
 
 
-def build(name, x, y, pid=None):
+def build(name, x, y, pid=None, p4=15):
     kind, size = BUILDINGS[name]
-    queue_command(PLACE_BUILDING, x, y, kind, size, 15, 0, pid=pid)
+    queue_command(PLACE_BUILDING, x, y, kind, size, p4, 0, pid=pid)
 
 
 _PLACE_SLOT = {}
@@ -967,7 +1027,8 @@ def read_state(pid=None):
 # ---- bridge backend: same interface as sim.Game, so server.py, the SDK and MCP work unchanged
 
 COSTS = 0x00F98520 + 0x18C7D4  # BuildingsState.buildingCosts: (wood, stone, iron, pitch, gold) per BuildingType
-BT_OF = {name: bt for bt, name in {**BT_NAMES, **G2_BT, **G4_BT}.items()}
+BT_OF = {name: bt for bt, name in {**BT_NAMES, **G2_BT, **G4_BT, **G5_BT}.items()}
+BT_OF.update({"gatehouse_turned": 46, "large_gatehouse_turned": 45})
 BT_OF.update({n: 66 for n in ("small_garden", "medium_garden", "large_garden")})
 RATION_NAMES = ["none", "half", "normal", "extra", "double"]
 def _sha256(path):
@@ -1035,14 +1096,17 @@ class Game:
         # SDK parity level (docs/sdk-parity-program.md): 2 adds G2's unit commands, guilds, stables, cathedral, apothecary
         # and their recruits, with the UI's refusals (guild, cathedral, horse). Older tasks (no key) stay exactly as they were.
         self.level = scenario.get("sdk_level", 1)
-        self.bt_names = {**BT_NAMES, **G2_BT, **(G4_BT if self.level >= 4 else {})} if self.level >= 2 else BT_NAMES
-        offered = BUILDINGS if self.level >= 4 else G3_BUILDINGS if self.level >= 2 else BASE_BUILDINGS
+        self.bt_names = {**BT_NAMES, **G2_BT, **(G4_BT if self.level >= 4 else {}), **(G5_BT if self.level >= 5 else {})} \
+            if self.level >= 2 else BT_NAMES
+        offered = BUILDINGS if self.level >= 5 else G4_OFFERED if self.level >= 4 else G3_BUILDINGS if self.level >= 2 else BASE_BUILDINGS
+        self.wall_kinds = G5_WALL_KINDS if self.level >= 5 else WALL_KINDS
         self.building_names = sorted(b for b in offered if b != "keep")
         # Level 4 (G4): flags and heads on spikes go on top of your walls and towers through build() too
-        self.decorations = DECORATIONS if self.level >= 4 else {}
+        self.decorations = {**DECORATIONS, "brazier": BRAZIER} if self.level >= 5 else DECORATIONS if self.level >= 4 else {}
         # Level 3 (G3a) lists siege engines as units and lets move/attack order them; below it they stay invisible, so an
         # enemy's engines cannot change what older tasks show.
-        self.unit_names = {**UNIT_NAMES, **ENGINE_NAMES} if self.level >= 3 else UNIT_NAMES
+        self.engine_names = {**ENGINE_NAMES, **(MOUNTED_ENGINES if self.level >= 5 else {})}
+        self.unit_names = {**UNIT_NAMES, **self.engine_names} if self.level >= 3 else UNIT_NAMES
         lords = {p: i32(self.pid, LORD_UID + STRIDE * (p - 1)) for p in range(2, 9)
                  if self.vs_ai and i32(self.pid, LORD_ID + STRIDE * (p - 1)) > 0
                  and lord_alive(self.pid, i32(self.pid, LORD_UID + STRIDE * (p - 1)), player=p)}
@@ -1103,6 +1167,8 @@ class Game:
         self._check_budget()
         if building in self.decorations:
             return self._decorate(building, x, y)
+        if self.level >= 5 and building in MOUNTS:
+            return self._mount(building, x, y)
         self._check(building in self.building_names, f"unknown building {building!r}; one of {self.building_names}")
         self._check(type(x) is int and type(y) is int, "x and y must be integers")
         err = Terrain(self.pid).site_error(building, x, y, self._taken())
@@ -1112,11 +1178,21 @@ class Game:
         self._check(reason is None, f"cannot place {building} at ({x},{y}): the game refuses it ({place_reason(reason)})")
         with open(f"/proc/{self.pid}/mem", "rb") as mem:
             mem.seek(COSTS + BT_OF[building] * 20)
-            wood, stone, _, _, gold = struct.unpack("<5i", mem.read(20))
+            wood, stone, iron, pitch, gold = struct.unpack("<5i", mem.read(20))
         stock = self._stock()
+        if self.level >= 5:  # the oil smelter takes iron and a pitch ditch pitch (the cost table's other columns)
+            self._check(stock["iron"] >= iron and stock["pitch"] >= pitch,
+                        f"{building} needs {iron} iron and {pitch} pitch; have {stock['iron']}, {stock['pitch']}")
         self._check(stock["wood"] >= wood and stock["stone"] >= stone and stock["gold"] >= gold,
                     f"{building} needs {wood} wood, {stone} stone, {gold} gold; have {stock['wood']}, {stock['stone']}, {stock['gold']}")
-        build(building, x, y, self.pid)
+        mapper = BUILDINGS[building][0]
+        p4 = GATEHOUSE_P4[mapper] if self.level >= 5 and mapper in GATEHOUSE_P4 else 15
+        if self.level >= 5 and building == "drawbridge":
+            game_call(DRAWBRIDGE_SIDE, TMS, x, y, pid=self.pid)
+            self._check(i32(self.pid, DB_REFUSED) == 0,
+                        f"a drawbridge goes in front of the gate of one of your gatehouses; ({x},{y}) is not such a spot")
+            p4 = i32(self.pid, DB_SIDE)
+        build(building, x, y, self.pid, p4)
         self._pending.append((building, x, y))
         return {"queued": building, "x": x, "y": y, "note": "placed when game time next moves"}
 
@@ -1146,12 +1222,16 @@ class Game:
         t = Terrain(self.pid)
         i = t.tile(x, y)
         self._check(i is not None, f"({x},{y}) is off the map")
-        height = game_call(TOP_HEIGHT, TMS, i, 1, pid=self.pid)
+        if name == "brazier":  # its own check (0x4457EC): BRAZIER_SPOT > 0 on your wall or tower top, height from BRAZIER_HEIGHT
+            ok = game_call(BRAZIER_SPOT, TMS, i, 1, pid=self.pid) > 0
+            height = game_call(BRAZIER_HEIGHT, TMS, i, pid=self.pid) if ok else -1
+        else:
+            height = game_call(TOP_HEIGHT, TMS, i, 1, pid=self.pid)
         with open(f"/proc/{self.pid}/mem", "rb") as mem:
             mem.seek(TMS + 0x301C80 + 2 * i)
             blocked = struct.unpack("<h", mem.read(2))[0] & 0x1000
         self._check(height >= 0 and not blocked, f"cannot put {name} at ({x},{y}): it goes on top of one of your walls or towers")
-        p5 = i32(self.pid, DECO_VARIANT) if name == "heads" else 1
+        p5 = i32(self.pid, DECO_VARIANT) if name == "heads" else 0 if name == "brazier" else 1
         tup = (DECORATE, 1, x * 8, y * 8, height, self.decorations[name], p5)
         if not queue:
             return tup
@@ -1234,6 +1314,164 @@ class Game:
         if banned == allowed:
             ui_write(addr, 0 if allowed else 1, size=2, pid=self.pid)
         return {"food": food, "allowed": allowed}
+
+    # G5 (sdk_level >= 5; docs/re-findings-defences.md): castle defences
+    def set_gate(self, building_id, open):
+        """A gatehouse's or drawbridge's panel button (0x465480): GCT 45 (id, state, uid), then the UI notes the state in
+        your player record. Open lets units through; closed (raised, for a drawbridge) stops everyone, yours too."""
+        self._check_budget()
+        b = self._own_building(building_id, GATES, "gatehouse or drawbridge")
+        self._check(type(open) is bool, "open must be true or false")
+        state = GATE_OPEN if open else GATE_CLOSED
+        queue_command(SET_GATE, building_id, state, b["uid"], pid=self.pid)
+        ui_write(LAST_GATE, state, pid=self.pid)
+        return {"queued": "set_gate", "building_id": building_id, "open": open, "note": "when game time next moves"}
+
+    def _line(self, x1, y1, x2, y2, most=100):
+        self._check(all(type(v) is int for v in (x1, y1, x2, y2)), "x1, y1, x2, y2 must be integers")
+        self._check(x1 == x2 or y1 == y2, "a line runs straight: x1 == x2 or y1 == y2")
+        n = max(abs(x2 - x1), abs(y2 - y1)) + 1
+        self._check(n <= most, f"a line is at most {most} tiles")
+        dx, dy = (x2 > x1) - (x2 < x1), (y2 > y1) - (y2 < y1)
+        t = Terrain(self.pid)
+        line = [(x1 + k * dx, y1 + k * dy) for k in range(n)]
+        for x, y in line:
+            self._check(t.tile(x, y) is not None, f"({x},{y}) is off the map")
+        return line
+
+    def dig_moat(self, unit_ids, x, y):
+        """Diggers selected, then a click on a tile of your moat plan: GCT 36 instruction 6 (x, y, 1000). They dig the
+        plan out tile by tile; a dug tile is moat, which ground units cannot cross."""
+        self._check_budget()
+        live = self._own_army(unit_ids)
+        self._check(all(live[i]["type"] in DIGGERS for i in unit_ids),
+                    f"only {DIGGER_NAMES} dig moats")
+        self._check(type(x) is int and type(y) is int, "x and y must be integers")
+        t = Terrain(self.pid)
+        i = t.tile(x, y)
+        self._check(i is not None and t.logic[i] & L_MOAT_PLAN, f"({x},{y}) is not a tile of your moat plan; plan_moat first")
+        self._order(unit_ids, I_DIG_MOAT, x, y, DIG_P4)
+        self._drop_orders(unit_ids)
+        return {"queued": "dig_moat", "units": len(unit_ids), "x": x, "y": y}
+
+    def _mount(self, name, x, y):
+        """The military page's mangonel or ballista icon, then a click on one of your square or round towers: the UI checks
+        the price with the game's own 0x457B80 and queues GCT 42 at the tower's mount spot (its corner + 2)."""
+        self._check(type(x) is int and type(y) is int, "x and y must be integers")
+        t = Terrain(self.pid)
+        i = t.tile(x, y)
+        self._check(i is not None, f"({x},{y}) is off the map")
+        bid = t.building[i]
+        b = next((b for b in buildings(self.pid, t) if b["id"] == bid), None) if bid > 0 else None
+        with open(f"/proc/{self.pid}/mem", "rb") as mem:
+            mem.seek(BUILDINGS_BASE + bid * BUILDING_SIZE + B_TYPE)
+            bt = struct.unpack("<h", mem.read(2))[0] if bid > 0 else 0
+            mem.seek(BUILDINGS_BASE + bid * BUILDING_SIZE + TOWER_ENGINE)
+            has_engine = mem.read(1)[0] if bid > 0 else 0
+        self._check(b is not None and b["owner"] == 1 and bt in MOUNT_TOWERS and t.logic[i] & L_TOWER_TOP,
+                    f"a {name} goes on top of one of your square or round towers; ({x},{y}) is not one")
+        self._check(not has_engine, f"tower {bid} already carries an engine")
+        self._check(t.unit[i] == 0, f"a unit stands on ({x},{y}); click a free spot on the tower top")
+        mapper, unit = MOUNTS[name]
+        self._check(game_call(CAN_PAY, 0x0112B0B8, mapper, 1, 0, pid=self.pid) != 0, f"you cannot pay for a {name}")
+        mx, my = b["x"] + 2, b["y"] + 2
+        queue_command(MOUNT, mx * 8 + 4, my * 8 + 4, t.height[t.tile(mx, my)], unit, pid=self.pid)
+        return {"queued": name, "tower_id": bid, "note": "put up when game time next moves; engineers man it (man())"}
+
+    def oil_duty(self, engineer_ids, smelter_id):
+        """Engineers selected, then a click on your oil smelter: instruction 15 (id, uid). They work it and carry its oil
+        pots to where you send them (pour_oil)."""
+        self._check_budget()
+        live = self._own_army(engineer_ids)
+        self._check(all(live[i]["type"] == UNIT_TYPE["engineer"] for i in engineer_ids), "only engineers work an oil smelter")
+        b = self._own_building(smelter_id, {"oil_smelter"}, "oil smelter")
+        self._order(engineer_ids, I_OIL_DUTY, smelter_id, b["uid"])
+        self._drop_orders(engineer_ids)
+        return {"queued": "oil_duty", "units": len(engineer_ids), "smelter_id": smelter_id}
+
+    def pour_oil(self, engineer_ids, x, y):
+        """Engineers carrying oil selected, then a click on the ground: instruction 20 (x, y). They walk there and pour
+        the boiling oil in front of them."""
+        self._check_budget()
+        live = self._own_army(engineer_ids)
+        self._check(all(live[i]["type"] == UNIT_TYPE["engineer"] for i in engineer_ids), "only engineers pour oil")
+        self._check(all(self._carries_oil(i) for i in engineer_ids), "an engineer pours oil only while he carries a pot; oil_duty first")
+        self._check(type(x) is int and type(y) is int and Terrain(self.pid).tile(x, y) is not None, f"({x},{y}) is off the map")
+        self._order(engineer_ids, I_POUR_OIL, x, y)
+        self._drop_orders(engineer_ids)
+        return {"queued": "pour_oil", "units": len(engineer_ids), "x": x, "y": y}
+
+    def _carries_oil(self, unit_id):
+        # Not known yet which unit field marks a carried pot (docs/re-findings-defences.md, "Open"); the UI sends a plain move
+        # for an engineer without one, so the SDK refuses rather than pour for any engineer (no power a player lacks).
+        return False
+
+    def _fire_spots(self):
+        """The game's brazier slots (owner, x, y, value) by slot index."""
+        with open(f"/proc/{self.pid}/mem", "rb") as mem:
+            mem.seek(FIRE_SPOTS)
+            blob = mem.read(FIRE_SPOT_SIZE * FIRE_SPOTS_N)
+        out = {}
+        for k in range(FIRE_SPOTS_N):
+            v, owner, x, y = struct.unpack_from("<ihhh", blob, k * FIRE_SPOT_SIZE)
+            if owner:
+                out[k] = (owner, x, y, v)
+        return out
+
+    def light_pitch(self, unit_ids, x, y):
+        """Archers selected, then a click on your brazier at (x, y) within the UI's reach: instruction 34. They light
+        their arrows there; burning arrows set pitch ditches alight."""
+        self._check_budget()
+        live = self._own_army(unit_ids)
+        self._check(all(live[i]["type"] in LIGHTERS for i in unit_ids), "only archers and Arabian archers light pitch")
+        self._check(type(x) is int and type(y) is int, "x and y must be integers")
+        spot = next(((k, v) for k, (owner, bx, by, v) in self._fire_spots().items() if owner == 1 and (bx, by) == (x, y)), None)
+        self._check(spot is not None, f"there is no brazier of yours at ({x},{y})")
+        lead = live[unit_ids[0]]
+        reach2 = i32(self.pid, LIGHT_RANGE2)
+        self._check((lead["x"] - x) ** 2 + (lead["y"] - y) ** 2 <= reach2,
+                    f"the brazier at ({x},{y}) is too far from your archers")
+        self._order(unit_ids, I_LIGHT, *spot)
+        self._drop_orders(unit_ids)
+        return {"queued": "light_pitch", "units": len(unit_ids), "x": x, "y": y}
+
+    def delete_wall(self, x, y):
+        """The Delete tool on one of your wall tiles: GCT 41 (tile index, 50) (refund percent, halved by the game for
+        a low wall; executor 0x4826C0). The tool does nothing on moat plans or pitch (un-plan with plan_moat(dig=False))."""
+        self._check_budget()
+        self._check(type(x) is int and type(y) is int, "x and y must be integers")
+        t = Terrain(self.pid)
+        i = t.tile(x, y)
+        self._check(i is not None and t.logic[i] & L_WALL and self._wall_owner(i) == 1, f"({x},{y}) is not one of your wall tiles")
+        queue_command(DELETE_WALL, i, DEMOLISH_REFUND, pid=self.pid)
+        return {"queued": "delete_wall", "x": x, "y": y, "note": "removed when game time next moves; half its stone is refunded"}
+
+    def fill_moat(self, unit_ids, x, y):
+        """Diggers selected, then a click on a moat tile the UI offers to fill (an enemy's): instruction 7 (x, y, 1000).
+        They carry earth into it until it is land again."""
+        self._check_budget()
+        live = self._own_army(unit_ids)
+        self._check(all(live[i]["type"] in DIGGERS for i in unit_ids),
+                    f"only {DIGGER_NAMES} fill moats")
+        self._check(type(x) is int and type(y) is int, "x and y must be integers")
+        t = Terrain(self.pid)
+        i = t.tile(x, y)
+        self._check(i is not None and t.logic[i] & L_MOAT and game_call(FILLABLE, TMS, i, pid=self.pid) != 0,
+                    f"({x},{y}) is not a moat you can fill")
+        self._order(unit_ids, I_FILL_MOAT, x, y, DIG_P4)
+        self._drop_orders(unit_ids)
+        return {"queued": "fill_moat", "units": len(unit_ids), "x": x, "y": y}
+
+    def plan_moat(self, x1, y1, x2, y2, dig=True):
+        """The gates page's moat button and a drag from (x1, y1) to (x2, y2): the game marks the moat plan on the tiles
+        it accepts (land without buildings or walls), a 2-tile brush every other tile. dig=False is the "don't dig" button
+        over a plan. Diggers then dig it (dig_moat). The plan costs nothing."""
+        self._check_budget()
+        self._check(type(dig) is bool, "dig must be true or false")
+        line = self._line(x1, y1, x2, y2)
+        for x, y in line[::2] + ([line[-1]] if len(line) % 2 == 0 else []):  # the drag's first and last tile, every other between
+            queue_command(BRUSH, x, y, MOAT_BRUSH, MOAT_BIT, 0 if dig else UNPLAN_FLAG, pid=self.pid)
+        return {"queued": "plan_moat" if dig else "unplan_moat", "tiles": len(line), "note": "marked when game time next moves"}
 
     def set_rations(self, level):
         self._check_budget()
@@ -1385,7 +1623,7 @@ class Game:
         bridge asks for all of it up front. Unlike buildings, the game builds the line (and takes the stone) as soon as
         the command is queued, even while paused, so the stock already shows earlier lines of this pause."""
         self._check_budget()
-        self._check(kind in WALL_KINDS, f"kind must be one of {list(WALL_KINDS)}")
+        self._check(kind in self.wall_kinds, f"kind must be one of {list(self.wall_kinds)}")
         self._check(all(type(v) is int for v in (x1, y1, x2, y2)), "x1, y1, x2, y2 must be integers")
         self._check(x1 == x2 or y1 == y2, "a wall runs straight: x1 == x2 or y1 == y2")
         n = max(abs(x2 - x1), abs(y2 - y1)) + 1
@@ -1394,9 +1632,14 @@ class Game:
         line = [(x1 + k * dx, y1 + k * dy) for k in range(n)]
         t = Terrain(self.pid)
         busy = {p for _, tiles in self._pending_walls for p in tiles}
+        crenel_busy = {p for k, tiles in self._pending_walls if k == "crenel" for p in tiles}
         for x, y in line:
             i = t.tile(x, y)
             self._check(i is not None, f"({x},{y}) is off the map")
+            if kind == "crenel":  # the UI drags crenellations over your own walls (no stairs, not crenellated yet)
+                self._check(t.logic[i] & L_WALL and not t.logic[i] & (L_STAIRS | L_CRENEL) and self._wall_owner(i) == 1
+                            and (x, y) not in crenel_busy, f"tile ({x},{y}) is not one of your plain walls; crenellations go on top of one")
+                continue
             self._check(t.free(i) and not t.logic[i] & L_WALL and (x, y) not in busy, f"tile ({x},{y}) is not free")
         if kind == "stairs":
             x, y = line[0]
@@ -1405,7 +1648,7 @@ class Game:
                             for i in near), f"stairs must start next to one of your walls; ({x},{y}) is not")
         half = 2 * self._stock()["stone"] - (1 if i32(self.pid, HALF_STONE) else 0)
         self._check(half >= n, f"{n} tiles of {kind} cost {n / 2:g} stone; you have {half / 2:g}")
-        queue_command(PLACE_WALL, x1, y1, x2, y2, WALL_KINDS[kind], min(half, 250), pid=self.pid)
+        queue_command(PLACE_WALL, x1, y1, x2, y2, self.wall_kinds[kind], min(half, 250), pid=self.pid)
         self._pending_walls.append((kind, line))
         return {"queued": kind, "tiles": n, "stone": -n / 2, "note": "built when game time next moves"}
 
@@ -1564,7 +1807,7 @@ class Game:
     def _engine(self, engine_id):
         """One of your siege engines (a unit), or a refusal."""
         u = next((u for u in units(self.pid) if u["id"] == engine_id), None) if type(engine_id) is int else None
-        self._check(u is not None and u["owner"] == 1 and u["type"] in ENGINE_NAMES,
+        self._check(u is not None and u["owner"] == 1 and u["type"] in self.engine_names,
                     f"unit {engine_id} is not one of your siege engines; see state()['units']")
         return u
 
@@ -1618,7 +1861,7 @@ class Game:
         self._engineers(engineer_ids)
         e = self._engine(engine_id)
         need = CREW_SIZE[e["type"]] - self._unit_short(engine_id, U_CREW)
-        self._check(need > 0, f"{ENGINE_NAMES[e['type']]} {engine_id} already has its full crew of {CREW_SIZE[e['type']]}")
+        self._check(need > 0, f"{self.engine_names[e['type']]} {engine_id} already has its full crew of {CREW_SIZE[e['type']]}")
         self._order(engineer_ids, I_MAN, engine_id, e["uid"])
         return {"queued": "man", "engine_id": engine_id, "crew_needed": need, "note": "they walk to it when game time next moves"}
 
@@ -1627,7 +1870,7 @@ class Game:
         without crew takes no orders."""
         self._check_budget()
         e = self._engine(engine_id)
-        self._check(self._unit_short(engine_id, U_CREW) > 0, f"{ENGINE_NAMES[e['type']]} {engine_id} has no crew")
+        self._check(self._unit_short(engine_id, U_CREW) > 0, f"{self.engine_names[e['type']]} {engine_id} has no crew")
         self._order([engine_id], I_UNMAN, engine_id, e["uid"], 0)
         return {"queued": "unman", "engine_id": engine_id}
 
@@ -1635,7 +1878,7 @@ class Game:
         """The ammo button on a catapult's or trebuchet's panel (command 86): 10 stone from the stockpile for 20 shots."""
         self._check_budget()
         e = self._engine(engine_id)
-        self._check(e["type"] in AMMO_ENGINES, f"only catapults and trebuchets take ammo; {engine_id} is a {ENGINE_NAMES[e['type']]}")
+        self._check(e["type"] in AMMO_ENGINES, f"only catapults and trebuchets take ammo; {engine_id} is a {self.engine_names[e['type']]}")
         stone = self._stock()["stone"]
         self._check(stone >= AMMO_STONE, f"ammo costs {AMMO_STONE} stone; you have {stone}")
         queue_command(BUY_AMMO, engine_id, pid=self.pid)
@@ -1646,8 +1889,8 @@ class Game:
         The crew throws one of your cows (from a dairy farm) at the spot; the carcass lies where it lands."""
         self._check_budget()
         e = self._engine(engine_id)
-        self._check(e["type"] in AMMO_ENGINES, f"only catapults and trebuchets throw cows; {engine_id} is a {ENGINE_NAMES[e['type']]}")
-        self._check(self._unit_short(engine_id, U_CREW) > 0, f"{ENGINE_NAMES[e['type']]} {engine_id} has no crew")
+        self._check(e["type"] in AMMO_ENGINES, f"only catapults and trebuchets throw cows; {engine_id} is a {self.engine_names[e['type']]}")
+        self._check(self._unit_short(engine_id, U_CREW) > 0, f"{self.engine_names[e['type']]} {engine_id} has no crew")
         self._check(i32(self.pid, COWS) > 0, "you have no cows to throw (a dairy farm's cattle are your cows)")
         self._check(type(x) is int and type(y) is int and Terrain(self.pid).tile(x, y) is not None, f"({x},{y}) is off the map")
         self._order([engine_id], I_THROW_COW, x, y, GROUND_RADIUS)

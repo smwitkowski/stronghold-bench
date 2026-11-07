@@ -3,7 +3,9 @@ attack are refused, so food cannot be bought and baked into "delivered" bread. G
 in tasks whose scenario has sdk_level 2 (skirmish-ai-real-v3), not in v1 or v2; G3a's siege commands and engine names
 only at sdk_level 3 (skirmish-siege-v1, skirmish-ai-real-v4, trail-3-v3), as are G3b's (throw_cow, set_ladder,
 dig_tunnel, and the siege tower, portable shield and fire ballista). G4's (repair, set_building_active, set_workshop_product,
-set_food_allowed, and the ox tether, pitch rig, good and bad things) only at sdk_level 4 (skirmish-ai-real-v5).
+set_food_allowed, and the ox tether, pitch rig, good and bad things) only at sdk_level 4 (skirmish-ai-real-v5). G5's (set_gate,
+plan_moat, dig_moat, fill_moat, delete_wall, light_pitch, oil_duty, pour_oil, the new defence buildings and wall kinds)
+only at sdk_level 5 (skirmish-ai-real-v6).
 python3 tools/allow_check.py"""
 import subprocess
 import sys
@@ -46,20 +48,37 @@ G4_CALLS = {"repair": lambda sdk: sdk.repair(-1), "set_building_active": lambda 
             "set_workshop_product": lambda sdk: sdk.set_workshop_product(-1, "bows"),
             "set_food_allowed": lambda sdk: sdk.set_food_allowed("rocks", True)}
 G4_NAMES = ("ox_tether", "pitch_rig", "maypole", "gallows", "flag_1", "heads")
-for task, offered, offered3, offered4 in (("skirmish-ai-real", False, False, False), ("skirmish-ai-real-v2", False, False, False),
-                                          ("skirmish-ai-real-v3", True, False, False), ("skirmish-siege-v1", True, True, False),
-                                          ("skirmish-ai-real-v4", True, True, False), ("trail-3-v3", True, True, False),
-                                          ("skirmish-ai-real-v5", True, True, True)):
+# G5 (sdk_level 5): the castle-defence commands, building names and wall kinds
+G5_CALLS = {"set_gate": lambda sdk: sdk.set_gate(-1, True), "plan_moat": lambda sdk: sdk.plan_moat(0, 0, 1, 1),
+            "dig_moat": lambda sdk: sdk.dig_moat([], 0, 0), "fill_moat": lambda sdk: sdk.fill_moat([], 0, 0),
+            "delete_wall": lambda sdk: sdk.delete_wall(-1, -1), "light_pitch": lambda sdk: sdk.light_pitch([], 0, 0),
+            "oil_duty": lambda sdk: sdk.oil_duty([], -1), "pour_oil": lambda sdk: sdk.pour_oil([], 0, 0)}
+G5_NAMES = ("gatehouse_turned", "drawbridge", "killing_pit", "pitch_ditch", "dog_cage", "oil_smelter", "water_pot", "brazier",
+            "mangonel", "ballista")
+for task, offered, offered3, offered4, offered5 in (
+        ("skirmish-ai-real", False, False, False, False), ("skirmish-ai-real-v2", False, False, False, False),
+        ("skirmish-ai-real-v3", True, False, False, False), ("skirmish-siege-v1", True, True, False, False),
+        ("skirmish-ai-real-v4", True, True, False, False), ("trail-3-v3", True, True, False, False),
+        ("skirmish-ai-real-v5", True, True, True, False), ("skirmish-ai-real-v6", True, True, True, True)):
     sdk = rs.fresh_bridge(task)
-    for name in G4_NAMES:
+    for names, on in ((G4_NAMES, offered4), (G5_NAMES, offered5)):
+        for name in names:
+            try:
+                sdk.build(name, 0, 0)
+                got = "accepted"
+            except CrusaderError as e:
+                got = str(e)
+            out.append((f"{task} build {name} {'offered' if on else 'absent'} ({got[:60]})",
+                        got != "accepted" and ("unknown building" in got) != on))
+    for kind in ("low_wall", "crenel"):
         try:
-            sdk.build(name, 0, 0)
+            sdk.build_wall(0, 0, 0, 0, kind=kind)
             got = "accepted"
         except CrusaderError as e:
             got = str(e)
-        out.append((f"{task} build {name} {'offered' if offered4 else 'absent'} ({got[:60]})",
-                    got != "accepted" and ("unknown building" in got) != offered4))
-    for calls, on in ((G2_CALLS, offered), (G3_CALLS, offered3), (G4_CALLS, offered4)):
+        out.append((f"{task} build_wall {kind} {'offered' if offered5 else 'absent'} ({got[:60]})",
+                    got != "accepted" and ("kind must be one of" in got) != offered5))
+    for calls, on in ((G2_CALLS, offered), (G3_CALLS, offered3), (G4_CALLS, offered4), (G5_CALLS, offered5)):
         for name, call in calls.items():
             try:
                 call(sdk)

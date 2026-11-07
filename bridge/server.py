@@ -388,6 +388,48 @@ if LEVEL >= 4:  # G4: economy and upkeep (docs/re-findings-economy.md)
         return game.set_food_allowed(food, allowed)
 
 
+if LEVEL >= 5:  # G5: castle defences (docs/re-findings-defences.md)
+    @command()
+    def set_gate(building_id: int, open: bool) -> dict:
+        """Open (true) or close (false) one of your gatehouses or drawbridges; a closed gate stops every unit, yours too."""
+        return game.set_gate(building_id, open)
+
+    @command()
+    def plan_moat(x1: int, y1: int, x2: int, y2: int, dig: bool = True) -> dict:
+        """Mark a straight line of moat to dig (dig=false removes the plan there); diggers then dig it (dig_moat)."""
+        return game.plan_moat(x1, y1, x2, y2, dig)
+
+    @command()
+    def dig_moat(unit_ids: list[int] | None, x: int, y: int) -> dict:
+        """Have these diggers (archers, spearmen, pikemen, macemen, engineers, slaves) dig your moat plan from tile (x, y)."""
+        return game.dig_moat(unit_ids, x, y)
+
+    @command()
+    def fill_moat(unit_ids: list[int] | None, x: int, y: int) -> dict:
+        """Have these units fill in the enemy moat at tile (x, y)."""
+        return game.fill_moat(unit_ids, x, y)
+
+    @command()
+    def delete_wall(x: int, y: int) -> dict:
+        """Remove one of your wall tiles (the castle menu's Delete tool); half its stone comes back."""
+        return game.delete_wall(x, y)
+
+    @command()
+    def light_pitch(unit_ids: list[int] | None, x: int, y: int) -> dict:
+        """Have these archers light their arrows at your brazier on tile (x, y); burning arrows set pitch ditches alight."""
+        return game.light_pitch(unit_ids, x, y)
+
+    @command()
+    def oil_duty(engineer_ids: list[int] | None, smelter_id: int) -> dict:
+        """Put these engineers to work at your oil smelter; they fetch pots of boiling oil from it."""
+        return game.oil_duty(engineer_ids, smelter_id)
+
+    @command()
+    def pour_oil(engineer_ids: list[int] | None, x: int, y: int) -> dict:
+        """Have these engineers, carrying oil, pour it at tile (x, y)."""
+        return game.pour_oil(engineer_ids, x, y)
+
+
 if VIEW:  # logged like commands (they change what later commands may do), so a replay repeats them
     @command()
     def look(x: int, y: int) -> dict:

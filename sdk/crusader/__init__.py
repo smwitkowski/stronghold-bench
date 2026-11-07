@@ -141,6 +141,30 @@ class Game:
     def set_food_allowed(self, food, allowed):
         return self._call("set_food_allowed", food=food, allowed=allowed)
 
+    def set_gate(self, building_id, open):
+        return self._call("set_gate", building_id=building_id, open=open)
+
+    def plan_moat(self, x1, y1, x2, y2, dig=True):
+        return self._call("plan_moat", x1=x1, y1=y1, x2=x2, y2=y2, dig=dig)
+
+    def dig_moat(self, unit_ids, x, y):
+        return self._call("dig_moat", unit_ids=None if unit_ids is None else list(unit_ids), x=x, y=y)
+
+    def fill_moat(self, unit_ids, x, y):
+        return self._call("fill_moat", unit_ids=None if unit_ids is None else list(unit_ids), x=x, y=y)
+
+    def delete_wall(self, x, y):
+        return self._call("delete_wall", x=x, y=y)
+
+    def light_pitch(self, unit_ids, x, y):
+        return self._call("light_pitch", unit_ids=None if unit_ids is None else list(unit_ids), x=x, y=y)
+
+    def oil_duty(self, engineer_ids, smelter_id):
+        return self._call("oil_duty", engineer_ids=None if engineer_ids is None else list(engineer_ids), smelter_id=smelter_id)
+
+    def pour_oil(self, engineer_ids, x, y):
+        return self._call("pour_oil", engineer_ids=None if engineer_ids is None else list(engineer_ids), x=x, y=y)
+
     def build_wall(self, x1, y1, x2, y2, kind="wall"):
         return self._call("build_wall", x1=x1, y1=y1, x2=x2, y2=y2, kind=kind)
 

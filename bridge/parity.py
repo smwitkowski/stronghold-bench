@@ -17,7 +17,7 @@
 """
 import struct
 
-from real_game import (BASE_BUILDINGS, BUILDINGS, G2_RECRUITS, HIDDEN, MERCENARIES, SIEGE_ENGINES, TENT_SIDE, TUNNEL, Game, RealGameError, Terrain, buildings, game_refuses,
+from real_game import (BASE_BUILDINGS, BUILDINGS, MOUNTS, G2_RECRUITS, HIDDEN, MERCENARIES, SIEGE_ENGINES, TENT_SIDE, TUNNEL, Game, RealGameError, Terrain, buildings, game_refuses,
                        i32, units)
 
 VRS = 0x021AEBD8  # ViewportRenderState: view position +0x78/+0x7C (screen px), screen grid +0x4E5E0 (tools/film.py)
@@ -139,7 +139,7 @@ class ParityGame(Game):
     def build(self, building, x, y):
         if building in BUILDINGS and type(x) is int and type(y) is int:
             self._need_view(x, y, building, BUILDINGS[building][1])
-        elif building in self.decorations and type(x) is int and type(y) is int:
+        elif (building in self.decorations or (self.level >= 5 and building in MOUNTS)) and type(x) is int and type(y) is int:
             self._need_view(x, y, building)
         return super().build(building, x, y)
 
@@ -283,6 +283,53 @@ class ParityGame(Game):
     def set_food_allowed(self, food, allowed):
         self._need_building({"granary"}, "food is allowed at a granary")
         return super().set_food_allowed(food, allowed)
+
+    # G5: a panel opens with a click on the building (on screen); map clicks and drags need their tiles on screen
+    def set_gate(self, building_id, open):
+        if type(building_id) is int:
+            self._check(building_id in self._on_screen_buildings(), f"building {building_id} is not on screen")
+        return super().set_gate(building_id, open)
+
+    def plan_moat(self, x1, y1, x2, y2, dig=True):  # a drag: both ends on screen
+        if all(type(v) is int for v in (x1, y1, x2, y2)):
+            self._need_view(x1, y1, "the start of the moat")
+            self._need_view(x2, y2, "the end of the moat")
+        return super().plan_moat(x1, y1, x2, y2, dig)
+
+    def dig_moat(self, unit_ids, x, y):
+        ids = self._order_units(unit_ids)
+        if type(x) is int and type(y) is int:
+            self._need_view(x, y, "the moat")
+        return super().dig_moat(ids, x, y)
+
+    def fill_moat(self, unit_ids, x, y):
+        ids = self._order_units(unit_ids)
+        if type(x) is int and type(y) is int:
+            self._need_view(x, y, "the moat")
+        return super().fill_moat(ids, x, y)
+
+    def delete_wall(self, x, y):
+        if type(x) is int and type(y) is int:
+            self._need_view(x, y, "the wall")
+        return super().delete_wall(x, y)
+
+    def light_pitch(self, unit_ids, x, y):
+        ids = self._order_units(unit_ids)
+        if type(x) is int and type(y) is int:
+            self._need_view(x, y, "the brazier")
+        return super().light_pitch(ids, x, y)
+
+    def oil_duty(self, engineer_ids, smelter_id):
+        ids = self._order_units(engineer_ids)
+        if type(smelter_id) is int:
+            self._check(smelter_id in self._on_screen_buildings(), f"building {smelter_id} is not on screen")
+        return super().oil_duty(ids, smelter_id)
+
+    def pour_oil(self, engineer_ids, x, y):
+        ids = self._order_units(engineer_ids)
+        if type(x) is int and type(y) is int:
+            self._need_view(x, y, "the spot")
+        return super().pour_oil(ids, x, y)
 
     def find_sites(self, building, limit=5, near=None):
         self._check(building in self.building_names or building == "keep" or (self.level >= 3 and building in SIEGE_ENGINES),
