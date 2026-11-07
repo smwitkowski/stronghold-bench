@@ -330,7 +330,8 @@ if LEVEL >= 2:  # G2: the unit panel's buttons and orders (docs/re-findings-unit
 if LEVEL >= 3:  # G3a: siege engines (docs/re-findings-siege.md)
     @command()
     def build_siege(engineer_ids: list[int] | None, engine: str, x: int, y: int) -> dict:
-        """Have these of your engineers build a siege engine (catapult, trebuchet or battering_ram) from a tent with its
+        """Have these of your engineers build a siege engine (catapult, trebuchet, battering_ram, siege_tower,
+        portable_shield or fire_ballista) from a tent with its
         top-left corner at (x, y). The game takes the engine's gold; the engineers build it, then crew it."""
         return game.build_siege(engineer_ids, engine, x, y)
 
@@ -348,6 +349,21 @@ if LEVEL >= 3:  # G3a: siege engines (docs/re-findings-siege.md)
     def buy_ammo(engine_id: int) -> dict:
         """Buy 20 shots for one of your catapults or trebuchets for 10 stone."""
         return game.buy_ammo(engine_id)
+
+    @command()
+    def throw_cow(engine_id: int, x: int, y: int) -> dict:
+        """Have one of your catapults or trebuchets throw one of your cows (from a dairy farm) at tile (x, y)."""
+        return game.throw_cow(engine_id, x, y)
+
+    @command()
+    def set_ladder(unit_ids: list[int] | None, x: int, y: int) -> dict:
+        """Have these of your laddermen raise a ladder against the enemy wall at tile (x, y)."""
+        return game.set_ladder(unit_ids, x, y)
+
+    @command()
+    def dig_tunnel(unit_ids: list[int] | None, x: int, y: int) -> dict:
+        """Have these of your tunnelers dig a tunnel from an entrance with its top-left corner at (x, y) towards the enemy."""
+        return game.dig_tunnel(unit_ids, x, y)
 
 
 if VIEW:  # logged like commands (they change what later commands may do), so a replay repeats them

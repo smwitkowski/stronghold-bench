@@ -2666,11 +2666,11 @@ def _avail_session(sdk, hidden="mill", offered="hovel"):
     return out, (offered, s["x"], s["y"]) in placed, placed
 
 
-def _host_game(scen, **extra):
+def _host_game(scen, seed=1, **extra):
     """The bridge's Game on a cold container, host side (no server), for checks that need a gate setting per run."""
     import json
     cold_container()
-    return g.Game({**json.loads((ROOT / f"bridge/scenarios/{scen}.json").read_text()), **extra}, seed=1)
+    return g.Game({**json.loads((ROOT / f"bridge/scenarios/{scen}.json").read_text()), **extra}, seed=seed)
 
 
 def cmd_availability(a):
@@ -3156,6 +3156,7 @@ def cmd_siege_refuse(a):
 SIEGE_ICONS = {"catapult": (135, 703), "trebuchet": (178, 703), "siege_tower": (218, 703), "battering_ram": (135, 742),
                "portable_shield": (178, 742), "fire_ballista": (218, 742)}  # the mallet menu (tooltips seen live)
 MALLET, AMMO_BUTTON = (178, 742), (178, 742)  # unit panel with engineers / a catapult's panel
+COW_BUTTON = (218, 742)  # a catapult's panel: "Launch Cow", the cow count drawn on it (seen live, G3b)
 
 
 def _ui_shot(name, crop=None):
@@ -3217,6 +3218,11 @@ def _siege_uitap(action):
         st, _ = sdk_tap(game, lambda: game.build_siege(eng, engine, x, y))
         st = [s for s in st if s[0] == g.PLACE_BUILDING]
         return ui, st, lambda tt: (tt[:6], tt[6] > 0), note
+    if action == "throw_cow":  # G3b: a dairy farm first, for cows
+        keep = next(b for b in g.buildings(p, g.Terrain(p)) if b["owner"] == 1 and b["type"] == "keep")
+        st = game.find_sites("dairy_farm", 2, [keep["x"] + 10, keep["y"] + 10])
+        for s_ in st:
+            game.build("dairy_farm", s_["x"], s_["y"])
     # man / unman / buy_ammo on a catapult built by raw command with its two builders
     g.advance(400, pid=p)
     for _ in range(2):
@@ -3235,6 +3241,31 @@ def _siege_uitap(action):
     view.center(cat["x"], cat["y"] + 4)
     cx, cy = view.px(cat["x"], cat["y"])
     on = (cx + 16, cy - 8)  # a pixel on the catapult's body
+    if action == "throw_cow":
+        while g.i32(p, g.COWS) < 2:  # two, so the SDK still has one after the UI's throw
+            g.advance(100, pid=p)
+        tx, ty = cat["x"] - 10, cat["y"] + 2
+        n0, _ = g.ui_taps(p)
+        ui_clock(game, True)
+        time.sleep(1)
+        _press(400, 600, 3)
+        _press(*on)
+        time.sleep(0.8)
+        _xdo("mousemove", *COW_BUTTON, "sleep", 0.8)
+        shot = _ui_shot("uitap-throw_cow", "520x60+240+605")
+        _press(*COW_BUTTON)
+        time.sleep(0.5)
+        _press(*view.px(tx, ty))
+        time.sleep(1)
+        ui_clock(game, False)
+        _, taps = g.ui_taps(p, n0)
+        ui = [t for _, t, ret in taps if ret < 0x00600000 and t[0] == g.ATTACK and t[2] == g.I_THROW_COW]
+        if not ui:
+            return ui, [], None, f"the UI queued no throw: {[(t, hex(r)) for _, t, r in taps]}"
+        cows = g.i32(p, g.COWS)
+        st, _ = sdk_tap(game, lambda: game.throw_cow(cat["id"], ui[0][3], ui[0][4]))
+        st = [t for t in st if t[0] == g.ATTACK]
+        return ui, st, lambda tt: tuple(tt[2:6]), f"cows when the SDK threw {cows}; button tooltip shot {shot}"
     if action == "buy_ammo":
         n0, _ = g.ui_taps(p)
         ui_clock(game, True)
@@ -3372,11 +3403,757 @@ def cmd_siege3(a):
     sys.exit(r.returncode or (0 if need <= set(used) else 1))
 
 
-SIEGE_UITAPS = ("siege_catapult", "siege_trebuchet", "siege_battering_ram", "man", "unman", "buy_ammo")
+# ---- G3b live checks (sdk_level 3: siege tower, shield, fire ballista, cows, ladders, tunnels; docs/re-findings-siege.md)
+EFFECTS, EFFECT_SIZE = 0x2350300, 0xE8  # flying things: from +0x3C, records of 0xE8; +4 = slots in use (0x404AE0)
+FX_COW, FX_CARCASS, FX_STONE = 23, 22, 2  # kinds (short +2): a thrown cow, the carcass where it lands, a catapult stone
+
+
+def _effects(p):
+    """Effect records in use: {slot: (state, kind, tile x, tile y)} (state 2 flying, 7/8 landed; shorts 0, 1, 14, 15)."""
+    hi = max(g.i32(p, EFFECTS + 4), 1)
+    with open(f"/proc/{p}/mem", "rb") as mem:
+        mem.seek(EFFECTS + 0x3C)
+        blob = mem.read(hi * EFFECT_SIZE)
+    out = {}
+    for i in range(hi):
+        st, kind = struct.unpack_from("<hh", blob, i * EFFECT_SIZE)
+        if st:
+            out[i] = (st, kind, *struct.unpack_from("<hh", blob, i * EFFECT_SIZE + 28))
+    return out
+
+
+def _cow_run(throw, seed=1):
+    """A dairy farm (cows) and a catapult built through the SDK; once there is a cow, throw_cow at a spot 18 tiles west
+    (throw) or nothing. Kind-23 (cow) and kind-22 (carcass) effects near the spot are tracked for 400 ticks."""
+    game = _g3_game(seed)
+    p = game.pid
+    keep = next(b for b in g.buildings(p, g.Terrain(p)) if b["owner"] == 1 and b["type"] == "keep")
+    st = game.find_sites("dairy_farm", 1, [keep["x"] + 10, keep["y"] + 10])[0]
+    game.build("dairy_farm", st["x"], st["y"])
+    r = _g3_engine("catapult", game=game)
+    cat = r["e"]
+    try:
+        game.throw_cow(cat["id"], cat["x"] - 18, cat["y"] + 2)
+        none = "accepted"
+    except g.RealGameError as ex:
+        none = f"refused ({ex})"
+    none_cows = g.i32(p, g.COWS)
+    while g.i32(p, g.COWS) < 1:
+        game.advance(100)
+    tx, ty = cat["x"] - 18, cat["y"] + 2
+    shown = next(u for u in game.state()["units"] if u["id"] == cat["id"]).get("cows")
+    tick, cows0, ammo0 = g.i32(p, g.TICK), g.i32(p, g.COWS), _short(p, cat["id"], g.U_AMMO)
+    out = game.throw_cow(cat["id"], tx, ty) if throw else None
+    near = lambda f: abs(f[2] - tx) <= 5 and abs(f[3] - ty) <= 5
+    cow_fx, carcass = set(), {}
+    for _ in range(80):
+        game.advance(5)
+        for i, f in _effects(p).items():
+            if f[1] == FX_COW:
+                cow_fx.add((f[0], f[2], f[3]))
+            if f[1] == FX_CARCASS and near(f):
+                carcass[i] = f
+    still = [f for f in _effects(p).values() if f[1] == FX_CARCASS and near(f)]
+    return dict(none=none, none_cows=none_cows, tick=tick, cows=(cows0, g.i32(p, g.COWS)), ammo=(ammo0, _short(p, cat["id"], g.U_AMMO)),
+                cow_fx=sorted(cow_fx), carcass=len(carcass), still=len(still), target=(tx, ty), out=out, shown=shown, p=p, game=game, cat=cat)
+
+
+def cmd_cow(a):
+    """COW (plan R10): with a dairy farm's cow, throw_cow (instruction 22) takes exactly one cow (the no-throw run, same
+    seed and tick, keeps it), a cow flies (effect kind 23) and its carcass (kind 22) lies near the spot 400 ticks later; the
+    catapult's stone ammo is untouched. With no cows the SDK refuses as the UI does (no Launch Cow button), and the raw
+    game turns instruction 22 into a plain stone shot (0x52887A): an ammo shot, no cow."""
+    t, c = _cow_run(True), _cow_run(False)
+    took = t["tick"] == c["tick"] and t["cows"][0] == c["cows"][0] and c["cows"][1] - t["cows"][1] == 1
+    landed = any(st in (7, 8) and abs(x - t["target"][0]) <= 5 and abs(y - t["target"][1]) <= 5 for st, x, y in t["cow_fx"])
+    carc = t["still"] > 0 and c["carcass"] == 0 and not c["cow_fx"]
+    ammo = t["ammo"][0] == t["ammo"][1]
+    refused = t["none"].startswith("refused") and t["none_cows"] == 0
+    # the raw game with no cows: instruction 22 on a fresh catapult (a new run; the dairy farm is never built)
+    r = _g3_engine("catapult")
+    p, cat = r["p"], r["e"]
+    a0 = _short(p, cat["id"], g.U_AMMO)
+    g.queue_command(g.ATTACK, g.select([cat["id"]], p), g.I_THROW_COW, cat["x"] - 18, cat["y"] + 2, g.GROUND_RADIUS, pid=p)
+    fx = set()
+    for _ in range(60):
+        r["game"].advance(5)
+        fx |= {f[1] for f in _effects(p).values() if f[1] in (FX_COW, FX_STONE)}
+    raw = f"cows {g.i32(p, g.COWS)}, ammo {a0} -> {_short(p, cat['id'], g.U_AMMO)}, kinds seen {sorted(fx)}"
+    ok = took and landed and carc and ammo and refused and t["shown"] == t["cows"][0]
+    print(f"COW {'PASS' if ok else 'FAIL'} throw at {t['target']} tick {t['tick']}: cows {t['cows']} vs no throw {c['cows']} "
+          f"(took one: {took}); cow effect {t['cow_fx']} landed near the spot {landed}; carcass records near it after 400 "
+          f"ticks {t['still']} vs no throw {c['carcass']} ({carc}); stone ammo {t['ammo']} untouched {ammo}; state() cows "
+          f"{t['shown']} | no cows: SDK {t['none']} | raw game, no cows: {raw}")
+    sys.exit(0 if ok else 1)
+
+
+SIEGE_UITAPS = ("siege_catapult", "siege_trebuchet", "siege_battering_ram", "man", "unman", "buy_ammo",
+                "siege_siege_tower", "siege_portable_shield", "siege_fire_ballista", "throw_cow", "set_ladder", "dig_tunnel")  # G3b: from siege_siege_tower
+
+
+DIG_BUTTON = (135, 742)  # tunnelers' unit panel: "Dig Tunnel Here" (seen live, G3b)
+
+
+def _enemy_walls(game, p, near, n=15):
+    """Enemy wall tiles nearest `near` (Terrain wall bit, wall owner byte)."""
+    t = g.Terrain(p)
+    out = []
+    for y in range(max(near[1] - 60, 0), min(near[1] + 60, 400)):
+        for x in range(max(near[0] - 60, 0), min(near[0] + 60, 400)):
+            i = t.tile(x, y)
+            if i is not None and t.logic[i] & g.L_WALL and game._wall_owner(i) not in (1, *game.allies):
+                out.append((x, y))
+    return sorted(out, key=lambda w: abs(w[0] - near[0]) + abs(w[1] - near[1]))[:n]
+
+
+def _ui_select(game, p, ids, view):
+    """Select own units with a mouse drag (or a click on one if the drag missed); time must be running."""
+    sel = [u for u in g.units(p) if u["id"] in ids]
+    _press(400, 600, 3)
+    _drag(view, sel)
+    if g.i32(p, 0x01FE7D20) != 61:
+        x, y = view.px(sel[0]["x"], sel[0]["y"])
+        _press(x + 2, y - 10)
+    time.sleep(0.5)
+    return g.i32(p, 0x01FE7D20) == 61
+
+
+def _troop_uitap(action):
+    """set_ladder / dig_tunnel in the real UI (skirmish save at sdk_level 3, slowed match), then through the SDK."""
+    game = ui_game(SIEGE_SCEN)
+    p = game.pid
+    kind, n = (29, 4) if action == "set_ladder" else (5, 4)
+    g.advance(400, pid=p)
+    for _ in range(n):
+        g.queue_command(g.RECRUIT, kind, 0, pid=p)
+    g.advance(300, pid=p)
+    ids = [u["id"] for u in g.units(p) if u["owner"] == 1 and u["type"] == kind]
+    u0 = next(u for u in g.units(p) if u["id"] == ids[0])
+    view = _View(p)
+    view.center(u0["x"], u0["y"])
+    n0, _ = g.ui_taps(p)
+    ui_clock(game, True)
+    time.sleep(1)
+    selected = _ui_select(game, p, ids, view)
+    if action == "set_ladder":
+        walls = _enemy_walls(game, p, (u0["x"] - 50, u0["y"] + 15))
+        ui_clock(game, False)
+        view.center(*walls[0])
+        ui_clock(game, True)
+        time.sleep(1)
+        hit = None
+        for wx, wy in walls:
+            px, py = view.px(wx, wy)
+            for dy in (0, -8, -16, -24, -32):
+                if 0 < px < 1024 and 40 < py + dy < 620:
+                    _xdo("mousemove", px, py + dy, "sleep", 0.25)
+                    if g.i32(p, 0x01FE7BE0) == 5:  # the ladder cursor
+                        hit = (px, py + dy)
+                        break
+            if hit:
+                break
+        if hit:
+            shot = _ui_shot("uitap-set_ladder")
+            _press(*hit)
+            time.sleep(1.5)
+        ui_clock(game, False)
+        _, taps = g.ui_taps(p, n0)
+        ui = [t for _, t, ret in taps if ret < 0x00600000 and t[0] == g.ATTACK and t[2] == g.I_SET_LADDER]
+        if not ui:
+            return ui, [], None, f"selected {selected}, ladder cursor at {hit}; the UI queued {[(t, hex(r)) for _, t, r in taps]}"
+        xy = _tile_xy(g.Terrain(p), ui[0][3])
+        st, _ = sdk_tap(game, lambda: game.set_ladder(ids, *xy))
+        st = [t for t in st if t[0] == g.ATTACK]
+        return ui, st, lambda tt: tuple(tt[2:4]), f"ladder cursor (click action 5) over the wall tile {xy}; screenshot {shot}"
+    ui_clock(game, False)
+    tx, ty = u0["x"] - 25, u0["y"] + 8
+    view.center(tx, ty)
+    ui_clock(game, True)
+    time.sleep(1)
+    _press(*DIG_BUTTON)
+    time.sleep(0.5)
+    _press(*view.px(tx, ty))
+    time.sleep(1.5)
+    ui_clock(game, False)
+    _, taps = g.ui_taps(p, n0)
+    ui = [t for _, t, ret in taps if ret < 0x00600000 and t[0] == g.PLACE_BUILDING]
+    if not ui:
+        return ui, [], None, f"selected {selected}; the UI queued no tunnel: {[(t, hex(r)) for _, t, r in taps]}"
+    x, y = ui[0][1], ui[0][2]
+    g.advance(5, pid=p)
+    t = g.Terrain(p)
+    bid = t.building[t.tile(x + 1, y + 1)]
+    note = f"UI tunnel entrance at ({x},{y}): building {bid}"
+    if bid > 0:
+        with open(f"/proc/{p}/mem", "rb") as mem:
+            mem.seek(g.BUILDINGS_BASE + bid * g.BUILDING_SIZE + g.B_TYPE)
+            bt, _, owner, uid = struct.unpack("<hhhi", mem.read(10))
+        note += f" BT {bt} owner {owner}"
+        g.demolish(bid, uid, p)  # free the tiles so the SDK digs at the same spot
+        g.advance(5, pid=p)
+    ids = [u["id"] for u in g.units(p) if u["owner"] == 1 and u["type"] == kind] or ids
+    if not ids or not any(u["id"] in ids for u in g.units(p)):
+        g.queue_command(g.RECRUIT, kind, 0, pid=p)
+        g.advance(300, pid=p)
+        ids = [u["id"] for u in g.units(p) if u["owner"] == 1 and u["type"] == kind]
+    st, _ = sdk_tap(game, lambda: game.dig_tunnel(ids, x, y))
+    st = [s_ for s_ in st if s_[0] == g.PLACE_BUILDING]
+    return ui, st, lambda tt: (tt[:6], tt[6] > 0), note
+
+
+LADDER_SCEN = "skirmish-pig-real"  # quiet early on; the Rat's rush (and the Pig's macemen at his own walls) kill laddermen
+# and climbers before anyone can climb (G3b probes), so the ladder and tower checks use a wall line of our own handed to
+# player 2 through its owner byte (setup, like the gold writes): no defenders, no stairs, no way round onto it.
+
+
+def _by_uid(p, uids):
+    return {u["uid"]: u for u in g.units(p) if u["uid"] in uids}
+
+
+def _pig_wall(game, p):
+    """The Pig-built wall tile nearest our side (his starting keep-side blocks excluded)."""
+    walls = [w for w in _enemy_walls(game, p, (200, 205), 400) if not (157 <= w[0] <= 161 and 208 <= w[1] <= 217)]
+    return walls[0]
+
+
+def _enemy_line(game, p, length=7):
+    """Setup: a straight wall line of ours in open ground south-west of our keep (stone written in), whose wall-owner
+    byte (TileMapState +0x2C6E50, low 3 bits = owner - 1) is then set to player 2 by in-frame writes. Returns its tiles."""
+    t = g.Terrain(p)
+    x0 = 222
+    y0 = next(y for y in range(212, 260) if all(t.tile(x, y + d) is not None and t.free(t.tile(x, y + d))
+                                               for x in range(x0, x0 + length) for d in (-2, -1, 0, 1, 2)))
+    g.write_i32(p, g.STOCK + 4 * g.GOODS["stone"], 50)
+    game.build_wall(x0, y0, x0 + length - 1, y0)
+    g.advance(5, pid=p)
+    t = g.Terrain(p)
+    tiles = [(x, y0) for x in range(x0, x0 + length)]
+    for xy in tiles:
+        i = t.tile(*xy)
+        with open(f"/proc/{p}/mem", "rb") as mem:
+            mem.seek(g.TMS + g.WALL_OWNER + i)
+            b = mem.read(1)[0]
+        g.ui_write(g.TMS + g.WALL_OWNER + i, (b & ~7) | 1, 1, pid=p)
+    return tiles
+
+
+def _ladder_run(ladder):
+    """Skirmish vs the Pig at sdk_level 3, tick 500: four laddermen (raw recruit: setup), a 7-tile wall line owned by
+    player 2 (_enemy_line), and the starting archers and spearmen (the climbers) sent 4 tiles south of it. Then set_ladder
+    at the line's middle (ladder) or a plain move of the laddermen beside it (control); when a ladder stands (laddermen
+    state 3, seen on screen) or after 800 ticks, the climbers are ordered onto that wall tile. Climbers standing on
+    wall-bit tiles (height 98 vs ground 8) are tracked every 10 ticks for 1,500 ticks."""
+    game = _host_game(LADDER_SCEN, sdk_level=3)
+    p = game.pid
+    g.advance(500, pid=p)
+    for _ in range(4):
+        g.queue_command(g.RECRUIT, 29, 0, pid=p)
+    tiles = _enemy_line(game, p)
+    g.advance(300, pid=p)
+    t = g.Terrain(p)
+    owners = {game._wall_owner(t.tile(*xy)) for xy in tiles}
+    lu = {u["uid"] for u in g.units(p) if u["owner"] == 1 and u["type"] == 29}
+    au = {u["uid"] for u in g.units(p) if u["owner"] == 1 and u["type"] in (22, 24)}
+    ids = lambda uids: [u["id"] for u in _by_uid(p, uids).values()]
+    wx, wy = tiles[len(tiles) // 2]
+    game.move(ids(au), wx, wy + 4)
+    out = game.set_ladder(ids(lu), wx, wy) if ladder else game.move(ids(lu), wx, wy + 2)
+    up, ordered, on = [], None, set()
+    for k in range(230):
+        g.advance(10, pid=p)
+        if not up:
+            up = [(u["x"], u["y"]) for u in _by_uid(p, lu).values() if _short(p, u["id"], 0x2C0) == 3]
+        if ordered is None and (up or k == 80):
+            ordered = g.i32(p, g.TICK)
+            game.move(ids(au), wx, wy)
+        if ordered:
+            t = g.Terrain(p)
+            on |= {(u["uid"], u["x"], u["y"], t.height[t.tile(u["x"], u["y"])]) for u in _by_uid(p, au).values()
+                   if t.logic[t.tile(u["x"], u["y"])] & g.L_WALL}
+    return dict(wall=(wx, wy), owners=owners, out=out, up=up, ordered=ordered, on=sorted(on), climbers=len(au))
+
+
+def cmd_ladder(a):
+    """LADDER (plan R10): laddermen given set_ladder against a wall of player 2 raise ladders there (laddermen state 3,
+    ladders seen standing on screen) and a climber ordered onto that wall tile stands on the wall top (a wall-bit tile,
+    height 98); in the control the same laddermen only walk beside the wall, and the same order leaves every climber on
+    the ground."""
+    b, c = _ladder_run(True), _ladder_run(False)
+    ok = (b["wall"] == c["wall"] and b["owners"] == c["owners"] == {2} and bool(b["up"]) and len(b["on"]) > 0
+          and not c["up"] and not c["on"])
+    print(f"LADDER {'PASS' if ok else 'FAIL'} wall {b['wall']} (owner {b['owners']}): set_ladder {b['out']} -> ladders up "
+          f"at {b['up'][:4]}, climbers ordered at tick {b['ordered']}: {len({x[0] for x in b['on']})} of {b['climbers']} "
+          f"stood on the wall top (uid, x, y, tile height) {b['on'][:4]} | control (laddermen moved beside it): ladders "
+          f"{c['up']}, ordered at {c['ordered']}: on the wall {c['on'][:4]}")
+    sys.exit(0 if ok else 1)
+
+
+def _tower_run(tower):
+    """Skirmish vs the Pig at sdk_level 3: (tower) a siege tower built through build_siege by 4 engineers (raw recruits:
+    setup), a 7-tile wall line owned by player 2 (_enemy_line), Arabian swordsmen (mercenary post, gold written: setup)
+    staged 6 tiles north of it. The tower is sent at the wall's middle tile with attack_wall (the UI's order: the tower
+    selected, a click on the enemy wall queues instruction 23) and docks there (unit state 9); then the swordsmen are
+    ordered onto that wall tile. Control: no tower, the same order at the same tick. Swordsmen on wall tiles are tracked."""
+    game = _host_game(LADDER_SCEN, sdk_level=3)
+    p = game.pid
+    r = _g3_engine("siege_tower", game=game) if tower else None
+    if not tower:
+        game.advance(1300)
+    _g2_base(game, ["mercenary_post"])
+    game.recruit("arabian_swordsman", min(g.idle_peasants(p), 6))
+    tiles = _enemy_line(game, p)
+    wx, wy = tiles[len(tiles) // 2]
+    g.advance(400, pid=p)
+    su = {u["uid"] for u in g.units(p) if u["owner"] == 1 and u["type"] == 75}
+    ids = lambda uids: [u["id"] for u in _by_uid(p, uids).values()]
+    game.move(ids(su), wx, wy - 6)
+    docked, out, tw = None, None, None
+    if tower:
+        tw = r["e"]
+        r["crew"] = _short(p, tw["id"], g.U_CREW)
+        out = game.attack_wall([tw["id"]], wx, wy)
+    for k in range(60):
+        g.advance(25, pid=p)
+        if tower and docked is None:
+            u = _by_uid(p, {tw["uid"]}).get(tw["uid"])
+            if u and _short(p, u["id"], 0x2C0) == 9:
+                docked = (g.i32(p, g.TICK), u["x"], u["y"])
+    order_tick = g.i32(p, g.TICK)
+    game.move(ids(su), wx, wy)
+    on = set()
+    for k in range(150):
+        g.advance(10, pid=p)
+        t = g.Terrain(p)
+        on |= {(u["uid"], u["x"], u["y"], t.height[t.tile(u["x"], u["y"])]) for u in _by_uid(p, su).values()
+               if t.logic[t.tile(u["x"], u["y"])] & g.L_WALL}
+    t = g.Terrain(p)
+    return dict(wall=(wx, wy), owners={game._wall_owner(t.tile(*xy)) for xy in tiles}, r=r, out=out, docked=docked,
+                order_tick=order_tick, on=sorted(on), swords=len(su))
+
+
+def cmd_siege_tower(a):
+    """SIEGE-TOWER (plan R9): a siege tower built through build_siege pays the game's COSTS row and spawns as unit 58 with
+    its crew of 4; sent at a wall of player 2 with attack_wall it docks against it (state 9), and swordsmen ordered onto
+    that wall tile stand on the wall top (wall-bit tiles, height 98). Without the tower the same order leaves every
+    swordsman on the ground."""
+    b, c = _tower_run(True), _tower_run(False)
+    r = b["r"]
+    paid = r["gold"][0] - r["gold"][1] == r["cost"][4] and r["e"] is not None and r["e"]["type"] == 58 and r.get("crew") == 4
+    ok = (paid and b["docked"] is not None and len(b["on"]) > 0 and not c["on"] and b["wall"] == c["wall"]
+          and b["owners"] == c["owners"] == {2} and b["swords"] > 0 and c["swords"] > 0)
+    print(f"SIEGE-TOWER {'PASS' if ok else 'FAIL'} tent tuple {tuple(r['tuple'])}; gold {r['gold'][0]} -> {r['gold'][1]} = cost "
+          f"row {r['cost']} ({paid}); tower (unit {r['e']['type'] if r['e'] else None}) {r['spawn']} ticks after the tent, crew "
+          f"{r.get('crew')} | attack_wall {b['out']} -> docked (tick, x, y) {b['docked']} at wall {b['wall']} (owner {b['owners']}); "
+          f"{len({x[0] for x in b['on']})} of {b['swords']} swordsmen on the wall top {b['on'][:4]} | no tower: "
+          f"{len({x[0] for x in c['on']})} of {c['swords']} on the wall {c['on'][:4]}")
+    sys.exit(0 if ok else 1)
+
+
+SHIELD_SCEN, SHIELD_SPOT = "skirmish-snake-real", (214, 190)  # the Snake posts archers at (225, 182) and (226, 183) from
+# the start (G3b probe); this spot is in their range, and the shield stands one tile towards them
+
+
+def _shield_run(arg):
+    """Skirmish vs the Snake at sdk_level 3: a portable shield built through build_siege by 1 engineer (both arms, so the
+    timelines match), then the 7 starting spearmen at stand ground walk to SHIELD_SPOT. With the shield (escort) it is
+    sent one tile diagonally towards the archers; in the control it stays home. Spearmen hp lost over 600 ticks from the
+    first arrival within 3 tiles of the spot."""
+    escort, seed = arg
+    game = _host_game(SHIELD_SCEN, seed=seed, sdk_level=3)
+    p = game.pid
+    r = _g3_engine("portable_shield", game=game)
+    sh = r["e"]
+    sx, sy = SHIELD_SPOT
+    su = {u["uid"] for u in g.units(p) if u["owner"] == 1 and u["type"] == 24}
+    ids = lambda: [u["id"] for u in _by_uid(p, su).values()]
+    game.set_stance(ids(), "stand_ground")
+    game.move(ids(), sx, sy)
+    if escort:
+        game.move([sh["id"]], sx + 1, sy - 1)
+    h0, t0 = None, None
+    for _ in range(200):
+        g.advance(10, pid=p)
+        S = _by_uid(p, su)
+        if h0 is None and any(_dist((u["x"], u["y"]), (sx, sy)) <= 3 for u in S.values()):
+            h0, t0 = sum(u["hp"] for u in S.values()), g.i32(p, g.TICK)
+        if t0 and g.i32(p, g.TICK) >= t0 + 600:
+            break
+    S = _by_uid(p, su)
+    u = _by_uid(p, {sh["uid"]}).get(sh["uid"])
+    return dict(r=r, crew=_short(p, sh["id"], g.U_CREW) if u else None, arrive=t0, lost=(h0 or 0) - sum(v["hp"] for v in S.values()),
+                start_hp=h0, shield=(u["x"], u["y"], u["hp"]) if u else None, seed=seed)
+
+
+def cmd_siege_shield(a):
+    """SIEGE-SHIELD (plan R9): a portable shield built through build_siege pays the game's COSTS row (5 gold) and spawns as
+    unit 60 with its crew of 1; spearmen it escorts into the Snake's archer range lose less hp over 600 ticks than the
+    same spearmen with the shield left at home (3 seeds per arm, medians; the shield itself is hit)."""
+    from concurrent.futures import ThreadPoolExecutor
+    import statistics
+    os.environ.setdefault("BENCH_SIDE", "g3bshield")
+    base = os.environ.get("CRUSADER_CONTAINER", "g3bshield")
+    def one(arg):
+        return subprocess.run([sys.executable, __file__, "shield-one", str(int(arg[0])), str(arg[1])], capture_output=True, text=True,
+                              env={**os.environ, "CRUSADER_CONTAINER": f"{base}-{int(arg[0])}-{arg[1]}"}).stdout
+    import json as _j
+    with ThreadPoolExecutor(3) as ex:
+        outs = list(ex.map(one, [(e, sd) for e in (True, False) for sd in (1, 2, 3)]))
+    rows = [_j.loads(o.strip().splitlines()[-1]) for o in outs]
+    esc = [x for x in rows if x["escort"]]
+    ctl = [x for x in rows if not x["escort"]]
+    r = esc[0]
+    paid = r["paid"] and r["type"] == 60 and r["crew"] == 1
+    me, mc = statistics.median(x["lost"] for x in esc), statistics.median(x["lost"] for x in ctl)
+    ok = paid and all(x["arrive"] for x in rows) and me < mc and any(x["shield_hp"] < 10000 for x in esc)
+    print(f"SIEGE-SHIELD {'PASS' if ok else 'FAIL'} shield: tent tuple {r['tuple']}, gold {r['gold']} cost {r['cost']} paid {paid}, "
+          f"unit {r['type']} crew {r['crew']} | escorted: hp lost {[x['lost'] for x in esc]} (median {me}), shield hp "
+          f"{[x['shield_hp'] for x in esc]} | shield at home: hp lost {[x['lost'] for x in ctl]} (median {mc})")
+    sys.exit(0 if ok else 1)
+
+
+def cmd_shield_one(a):
+    import json as _j
+    x = _shield_run((a.escort == 1, a.seed))
+    r = x["r"]
+    print(_j.dumps(dict(escort=a.escort == 1, seed=a.seed, lost=x["lost"], arrive=x["arrive"], crew=x["crew"],
+                        type=r["e"]["type"] if r["e"] else None, tuple=list(r["tuple"]), gold=list(r["gold"]), cost=list(r["cost"]),
+                        paid=r["gold"][0] - r["gold"][1] == r["cost"][4], shield_hp=x["shield"][2] if x["shield"] else 0)))
+    subprocess.run(["docker", "rm", "-f", CONTAINER], capture_output=True)
+
+
+FB_SCEN, FB_SITE = "skirmish-pig-real", (190, 206)  # the Pig keeps 12 macemen standing round his keep (153..156, 201..208)
+# early on. A crewed fire ballista fires by itself at enemies that come into its range (G3b: identical launches with and
+# without an order on an invasion), so the check uses targets only the order reaches: the tent goes up ~35 tiles east of
+# the macemen (a ballista crawls ~1 tile per 50 ticks), out of its own range.
+
+
+def _fb_run(order, seed=1):
+    """Skirmish vs the Pig at sdk_level 3: 2 engineers (raw recruits: setup) build a fire ballista through build_siege at
+    the first tent site near FB_SITE. Once it spawns, (order) attack on the nearest Pig maceman, re-issued every 50 ticks
+    when that one dies, or (control) no order, for 2,500 ticks. Macemen killed, and fire bolts (effect kind 20)
+    launched within 3 tiles of the ballista, are counted."""
+    game = _host_game(FB_SCEN, seed=seed, sdk_level=3)
+    p = game.pid
+    game.advance(400)
+    for _ in range(2):
+        g.queue_command(g.RECRUIT, 30, 0, pid=p)
+    game.advance(300)
+    eng = [u["id"] for u in g.units(p) if u["owner"] == 1 and u["type"] == 30]
+    site = game.find_sites("fire_ballista", 1, list(FB_SITE))[0]
+    cost = _costs_bt(p, g.SIEGE_ENGINES["fire_ballista"][1])
+    gold0 = game.state()["gold"]
+    n0, _ = g.ui_taps(p)
+    game.build_siege(eng, "fire_ballista", site["x"], site["y"])
+    tup = next(t for _, t, ret in g.ui_taps(p, n0)[1] if t[0] == g.PLACE_BUILDING)
+    before = {u["uid"] for u in g.units(p)}
+    game.advance(1)
+    gold1 = game.state()["gold"]
+    fb = None
+    while fb is None and g.i32(p, g.TICK) < 5000:
+        game.advance(25)
+        fb = next((u for u in g.units(p) if u["type"] == 77 and u["owner"] == 1 and u["uid"] not in before), None)
+    r = dict(e=fb, tuple=tup, gold=(gold0, gold1), cost=cost)
+    crew = _short(p, fb["id"], g.U_CREW) if fb else None
+    mace = lambda: [u for u in g.units(p) if u["owner"] == 2 and u["type"] == 26 and u["hp"] > 0]
+    m0 = {u["uid"] for u in mace()}
+    dist0 = min(_dist((m["x"], m["y"]), (fb["x"], fb["y"])) for m in mace()) if fb else None
+    orders, bolts, seen, tgt = 0, 0, set(_effects(p)), None
+    for _ in range(50):
+        u = _by_uid(p, {fb["uid"]}).get(fb["uid"]) if fb else None
+        if order and u and (tgt is None or tgt["uid"] not in {m["uid"] for m in mace()}):  # a new order only when its target died
+            alive = [m for m in mace() if m["uid"] in m0]
+            if alive:
+                tgt = min(alive, key=lambda m: _dist((m["x"], m["y"]), (u["x"], u["y"])))
+                try:
+                    game.attack([fb["id"]], tgt["id"])
+                    orders += 1
+                except g.RealGameError:
+                    pass
+        for _ in range(10):
+            g.advance(5, pid=p)
+            if u:
+                fx = _effects(p)
+                bolts += sum(1 for i, f in fx.items() if i not in seen and f[1] == 20 and _dist((f[2], f[3]), (u["x"], u["y"])) <= 3)
+                seen = set(fx)
+    u = _by_uid(p, {fb["uid"]}).get(fb["uid"]) if fb else None
+    return dict(r=r, crew=crew, spot=(fb["x"], fb["y"]) if fb else None, dist0=dist0, at=(u["x"], u["y"], u["hp"]) if u else None,
+                before=len(m0), killed=len(m0 - {m["uid"] for m in mace()}), orders=orders, bolts=bolts)
+
+
+def _costs_bt(pid, bt):
+    with open(f"/proc/{pid}/mem", "rb") as mem:
+        mem.seek(g.COSTS + bt * 20)
+        return struct.unpack("<5i", mem.read(20))
+
+
+def cmd_siege_fballista(a):
+    """SIEGE-FBALLISTA (plan R9): a fire ballista built through build_siege pays the game's COSTS row and spawns as unit 77
+    with its crew of 2; ordered (attack) at the Pig's macemen standing out of its own range it closes in, fires (bolts,
+    effect kind 20) and kills more of them in 2,500 ticks than the same ballista with no order (3 seeds per arm, medians)."""
+    import json as _j
+    import statistics
+    from concurrent.futures import ThreadPoolExecutor
+    base = os.environ.get("CRUSADER_CONTAINER", "g3bfb")
+    def one(arg):
+        return subprocess.run([sys.executable, __file__, "fb-one", str(int(arg[0])), str(arg[1])], capture_output=True, text=True,
+                              env={**os.environ, "CRUSADER_CONTAINER": f"{base}-{int(arg[0])}-{arg[1]}"}).stdout
+    with ThreadPoolExecutor(3) as ex:
+        rows = [_j.loads(o.strip().splitlines()[-1]) for o in ex.map(one, [(o, sd) for o in (True, False) for sd in (1, 2, 3)])]
+    b = [x for x in rows if x["order"]]
+    c = [x for x in rows if not x["order"]]
+    r = b[0]
+    paid = r["paid"] and r["type"] == 77 and r["crew"] == 2
+    mb, mc = statistics.median(x["killed"] for x in b), statistics.median(x["killed"] for x in c)
+    ok = paid and mb > mc and all(x["orders"] > 0 for x in b) and statistics.median(x["bolts"] for x in b) > 0
+    print(f"SIEGE-FBALLISTA {'PASS' if ok else 'FAIL'} tent tuple {r['tuple']}; gold {r['gold']} cost row {r['cost']}; unit "
+          f"{r['type']} crew {r['crew']} ({paid}) | ordered: invaders killed {[x['killed'] for x in b]} of "
+          f"{[x['before'] for x in b]} (median {mb}; attack orders {[x['orders'] for x in b]}; bolts {[x['bolts'] for x in b]}; "
+          f"start distance {[x['dist0'] for x in b]}) | no order: {[x['killed'] for x in c]} of {[x['before'] for x in c]} "
+          f"(median {mc}; bolts {[x['bolts'] for x in c]})")
+    sys.exit(0 if ok else 1)
+
+
+def cmd_fb_one(a):
+    import json as _j
+    x = _fb_run(a.order == 1, a.seed)
+    r = x["r"]
+    print(_j.dumps(dict(order=a.order == 1, seed=a.seed, killed=x["killed"], before=x["before"], orders=x["orders"], crew=x["crew"],
+                        bolts=x["bolts"], dist0=x["dist0"],
+                        type=r["e"]["type"] if r["e"] else None, tuple=list(r["tuple"]), gold=list(r["gold"]), cost=list(r["cost"]),
+                        paid=r["gold"][0] - r["gold"][1] == r["cost"][4])))
+    subprocess.run(["docker", "rm", "-f", CONTAINER], capture_output=True)
+
+
+TUNNEL_SPOT = (210, 225)  # Rat save: the game takes tunnels here (the Pig, Snake, Saladin and Wolf saves refuse every
+# spot with reason 0); a tunneler digs west from it under the Rat's south wall, away from his early patrols (G3b probes)
+
+
+def _tunnel_run(dig):
+    """Skirmish vs the Rat at sdk_level 3: 4 tunnelers (raw recruits: setup); (dig) dig_tunnel at TUNNEL_SPOT, or (control)
+    a plain move there. A tunneler digs underground (unit state 3) towards the enemy and is gone when the tunnel collapses.
+    Rat wall tiles and building hp are read every 250 ticks up to tick 6,000."""
+    game = _g3_game()
+    p = game.pid
+    g.advance(400, pid=p)
+    for _ in range(4):
+        g.queue_command(g.RECRUIT, 5, 0, pid=p)
+    g.advance(300, pid=p)
+    tu = {u["uid"] for u in g.units(p) if u["owner"] == 1 and u["type"] == 5}
+    ids = [u["id"] for u in _by_uid(p, tu).values()]
+    out = game.dig_tunnel(ids, *TUNNEL_SPOT) if dig else game.move(ids, *TUNNEL_SPOT)
+    track, snaps = [], []
+    while g.i32(p, g.TICK) < 6000:
+        g.advance(250, pid=p)
+        for u in _by_uid(p, tu).values():
+            if _short(p, u["id"], 0x2C0) in (3, 4):
+                track.append((g.i32(p, g.TICK), u["x"], u["y"]))
+        t = g.Terrain(p)
+        walls = {(x, y) for y in range(150, 260) for x in range(120, 200)
+                 if t.tile(x, y) is not None and t.logic[t.tile(x, y)] & g.L_WALL and game._wall_owner(t.tile(x, y)) == 2}
+        snaps.append((g.i32(p, g.TICK), walls, {b["id"]: b["hp"] for b in g.buildings(p, t) if b["owner"] == 2}))
+    return dict(out=out, track=track, snaps=snaps)
+
+
+def cmd_tunnel(a):
+    """TUNNEL (plan R10): tunnelers given dig_tunnel dig underground from the entrance towards the Rat; where the tunnel ends
+    it collapses and the Rat's wall or building there loses hp (a wall tile is destroyed: its wall bit clears), while in the
+    control (the same tunnelers walked to the spot) that wall still stands at the same tick."""
+    d, c = _tunnel_run(True), _tunnel_run(False)
+    end = d["track"][-1] if d["track"] else None
+    hit, ctl = [], []
+    if end:
+        near = lambda xy: _dist(xy, end[1:]) <= 3
+        before = next(w for tk, w, _ in d["snaps"] if tk >= end[0])
+        after = d["snaps"][-1][1]
+        hit = sorted(xy for xy in before - after if near(xy))
+        cw = next(w for tk, w, _ in c["snaps"] if tk == d["snaps"][-1][0])
+        ctl = sorted(xy for xy in hit if xy in cw)
+        b0 = next(h for tk, _, h in d["snaps"] if tk >= end[0])
+        hit += [f"building {i} hp {b0[i]}->{d['snaps'][-1][2].get(i, 0)}" for i in b0 if d["snaps"][-1][2].get(i, 0) < b0[i]]
+    ok = bool(end) and len(hit) > 0 and ctl == [x for x in hit if isinstance(x, tuple)]
+    dug = [(tk, x, y) for tk, x, y in d["track"]][::4]
+    print(f"TUNNEL {'PASS' if ok else 'FAIL'} dig_tunnel {d['out']}: tunneler underground (tick, x, y) {dug} ... ends at {end}; "
+          f"lost there after the collapse: {hit} | control (walked to the spot): those wall tiles still standing at tick "
+          f"{c['snaps'][-1][0]}: {ctl}; tunnelers underground {len(c['track'])}")
+    sys.exit(0 if ok else 1)
+
+
+def _refused(fn):
+    try:
+        fn()
+        return "accepted"
+    except g.RealGameError as ex:
+        return f"refused ({ex})"
+
+
+def cmd_siege_refuse2(a):
+    """SIEGE-REFUSE2: G3b's commands refuse what the UI cannot do and nothing the game does. throw_cow: not an engine, an
+    enemy's unit, a portable shield (the Launch Cow button is only on catapult and trebuchet panels). set_ladder: soldiers
+    who are not laddermen, your own wall, a tile that is no wall (the ladder cursor shows only over enemy walls).
+    dig_tunnel: soldiers who are not tunnelers, a spot the game's placement check refuses (the raw command's own answer
+    there is reported). build_siege: a siege tower with 100 gold is refused (150), a portable shield (5) accepted. The
+    parity game (camera rules) refuses a cow spot, a wall and a tunnel entrance off screen."""
+    import json
+    rows, ok = [], True
+    game = _g3_game()
+    p = game.pid
+    game.advance(400)
+    for kind, n in ((30, 1), (29, 2), (5, 2)):
+        for _ in range(n):
+            g.queue_command(g.RECRUIT, kind, 0, pid=p)
+    game.advance(300)
+    mine = lambda k: [u["id"] for u in g.units(p) if u["owner"] == 1 and u["type"] == k]
+    spear, eng, lad, tun = mine(24), mine(30), mine(29), mine(5)
+    enemy = next(u["id"] for u in g.units(p) if u["owner"] == 2 and u["type"] in g.UNIT_NAMES)
+    keep = next(b for b in g.buildings(p, g.Terrain(p)) if b["owner"] == 1 and b["type"] == "keep")
+    site = game.find_sites("portable_shield", 1, [keep["x"] - 12, keep["y"] + 8])[0]
+    g.ui_write(g.STOCK + 15 * 4, 100, 4, pid=p)
+    tower = _refused(lambda: game.build_siege(eng, "siege_tower", site["x"], site["y"]))
+    shield = _refused(lambda: game.build_siege(eng, "portable_shield", site["x"], site["y"]))
+    sh = None
+    for _ in range(40):
+        game.advance(50)
+        sh = next((u for u in g.units(p) if u["owner"] == 1 and u["type"] == 60), None)
+        if sh:
+            break
+    t = g.Terrain(p)
+    own_wall = next((x, y) for y in range(150, 260) for x in range(200, 260)
+                    if t.tile(x, y) is not None and t.logic[t.tile(x, y)] & g.L_WALL and game._wall_owner(t.tile(x, y)) == 1)
+    rat_wall = next((x, y) for y in range(150, 260) for x in range(120, 200)
+                    if t.tile(x, y) is not None and t.logic[t.tile(x, y)] & g.L_WALL and game._wall_owner(t.tile(x, y)) == 2)
+    bad_spot = next((x, 197) for x in range(170, 200) if g.game_refuses("tunnel", x, 197, p) is not None)
+    checks = {
+        "build_siege siege_tower, 100 gold": (tower, "refused"),
+        "build_siege portable_shield, 100 gold": (shield, "accepted"),
+        "throw_cow by a spearman": (_refused(lambda: game.throw_cow(spear[0], 200, 200)), "refused"),
+        "throw_cow by an enemy unit": (_refused(lambda: game.throw_cow(enemy, 200, 200)), "refused"),
+        "throw_cow by a portable shield": (_refused(lambda: game.throw_cow(sh["id"], 200, 200)) if sh else "no shield", "refused"),
+        "set_ladder by spearmen": (_refused(lambda: game.set_ladder(spear[:2], *rat_wall)), "refused"),
+        f"set_ladder on your own wall {own_wall}": (_refused(lambda: game.set_ladder(lad, *own_wall)), "refused"),
+        "set_ladder on open ground (200, 200)": (_refused(lambda: game.set_ladder(lad, 200, 200)), "refused"),
+        "dig_tunnel by spearmen": (_refused(lambda: game.dig_tunnel(spear[:2], *TUNNEL_SPOT)), "refused"),
+        f"dig_tunnel where the game refuses {bad_spot}": (_refused(lambda: game.dig_tunnel(tun, *bad_spot)), "refused"),
+    }
+    for k, (got, want) in checks.items():
+        good = got.startswith(want)
+        ok &= good
+        rows.append(f"{k}: {got} {'ok' if good else 'BAD'}")
+    n0, _ = g.ui_taps(p)
+    g.queue_command(g.PLACE_BUILDING, *bad_spot, *g.TUNNEL, 15, g.select(tun, p), pid=p)
+    game.advance(5)
+    t = g.Terrain(p)
+    rows.append(f"raw tunnel command at {bad_spot}: entrance placed {t.building[t.tile(bad_spot[0] + 1, bad_spot[1] + 1)] > 0}")
+    subprocess.run(["docker", "rm", "-f", CONTAINER], capture_output=True)
+    import parity
+    cold_container()
+    pg = parity.ParityGame(json.loads((ROOT / f"bridge/scenarios/{SIEGE_SCEN}.json").read_text()), seed=1)
+    pp = pg.pid
+    g.advance(400, pid=pp)
+    for kind in (29, 29, 5):
+        g.queue_command(g.RECRUIT, kind, 0, pid=pp)
+    g.advance(300, pid=pp)
+    lad2 = [u["id"] for u in g.units(pp) if u["owner"] == 1 and u["type"] == 29]
+    tun2 = [u["id"] for u in g.units(pp) if u["owner"] == 1 and u["type"] == 5]
+    for k, fn in ((f"parity: set_ladder at the Rat's wall {rat_wall} off screen", lambda: pg.set_ladder(lad2, *rat_wall)),
+                  (f"parity: dig_tunnel at {TUNNEL_SPOT} off screen", lambda: pg.dig_tunnel(tun2, *TUNNEL_SPOT))):
+        got = _refused(fn)
+        good = "not on screen" in got or "on screen" in got
+        ok &= good
+        rows.append(f"{k}: {got} {'ok' if good else 'BAD'}")
+    print(f"SIEGE-REFUSE2 {'PASS' if ok else 'FAIL'} " + " | ".join(rows))
+    sys.exit(0 if ok else 1)
+
+
+def _siege3b_session(sdk):
+    """A skirmish-siege-v1 session through the HTTP bridge that uses G3b's commands, SDK calls only: both guilds and a
+    dairy farm, engineers, laddermen and a tunneler recruited, build_siege a catapult and a portable shield, throw_cow once
+    there is a cow, set_ladder at the Rat's wall nearest his keep's south side, dig_tunnel at the first spot near
+    TUNNEL_SPOT the game accepts."""
+    sdk.advance(300)
+    for name in ("engineers_guild", "tunnelers_guild", "dairy_farm"):
+        for s in sdk.find_sites(name, 3):
+            try:
+                sdk.build(name, s["x"], s["y"])
+            except Exception:
+                continue
+            sdk.advance(50)
+            if any(b["type"] == name for b in sdk.state()["buildings"]):
+                break
+    for kind, n in (("engineer", 3), ("laddermen", 2), ("tunneler", 1)):
+        for _ in range(n):
+            for _ in range(20):  # one idle peasant at a time, as they reach the campfire
+                try:
+                    sdk.recruit(kind, 1)
+                    break
+                except Exception:
+                    sdk.advance(50)
+    sdk.advance(300)
+    mine = lambda t: [u["id"] for u in sdk.state()["units"] if u["owner"] == 1 and u["type"] == t]
+    eng = mine("engineer")
+    keep = next(b for b in sdk.state()["buildings"] if b["type"] == "keep")
+    s = sdk.find_sites("catapult", 1, [keep["x"] - 12, keep["y"] + 8])[0]
+    sdk.build_siege(eng[:2], "catapult", s["x"], s["y"])
+    s = sdk.find_sites("portable_shield", 1, [keep["x"] - 12, keep["y"] + 16])[0]
+    sdk.build_siege(eng[2:], "portable_shield", s["x"], s["y"])
+    for x, y in [(TUNNEL_SPOT[0] + dx, TUNNEL_SPOT[1] + dy) for dx in range(0, 16, 3) for dy in range(-12, 13, 4)]:
+        try:  # the first spot the game accepts now
+            sdk.dig_tunnel(mine("tunneler"), x, y)
+            break
+        except Exception:
+            continue
+    rows = sdk.map().splitlines()
+    walls = sorted(((x, y) for y in range(150, 260) for x in range(120, 200) if rows[y][x] == "^"),
+                   key=lambda w: abs(w[0] - 160) + abs(w[1] - 215))
+    for w in walls:
+        try:
+            sdk.set_ladder(mine("laddermen"), *w)
+            break
+        except Exception:
+            continue
+    for _ in range(60):
+        sdk.advance(50)
+        cat = next((u for u in sdk.state()["units"] if u["owner"] == 1 and u["type"] == "catapult"), None)
+        if cat and cat.get("cows"):
+            sdk.throw_cow(cat["id"], cat["x"] - 18, cat["y"] + 2)
+            break
+    sdk.advance(600)
+
+
+def cmd_siege3b(a):
+    """--replay: a skirmish-siege-v1 run (sdk_level 3) whose signed log uses G3b's commands (_siege3b_session) replays,
+    command by command from a fresh bridge, to the same month records and match end (film.py compare)."""
+    import json
+    if not a.replay:
+        fail("siege3b: use --replay")
+    sdk = fresh_bridge(SIEGE_SCEN, seed=1)
+    _siege3b_session(sdk)
+    finish_run()
+    out = side_log()
+    Path("/root/g3b").mkdir(exist_ok=True)
+    Path("/root/g3b/siege3b-log.jsonl").write_text("".join(json.dumps(e, sort_keys=True) + "\n" for e in out))
+    ok_cmds = [e for e in out if e["kind"] == "command" and e["ok"]]
+    used = sorted({e["cmd"] for e in ok_cmds})
+    engines = sorted({e["args"].get("engine") for e in ok_cmds if e["cmd"] == "build_siege"})
+    print(f"logged run: accepted commands {used}; build_siege engines {engines}", flush=True)
+    sdk = fresh_bridge(SIEGE_SCEN, seed=1)
+    for e in ok_cmds:
+        sdk._call(e["cmd"], **e["args"])
+    finish_run()
+    log = side_log()
+    subprocess.run(["docker", "rm", "-f", SIDE], capture_output=True)
+    months = [{k: v for k, v in e.items() if k not in ("prev", "mac")} for e in log if e["kind"] == "event" and e["type"] == "month_end"]
+    ends = [{k: v for k, v in e.items() if k not in ("prev", "mac", "seq")} for e in log if e["kind"] == "event" and e["type"] == "match_end"]
+    Path("/root/g3b/siege3b-replay.json").write_text(json.dumps(months) + "\n")
+    Path("/root/g3b/siege3b-replay.json.events").write_text(json.dumps(ends) + "\n")
+    r = subprocess.run([sys.executable, str(ROOT / "tools/film.py"), "compare", "/root/g3b/siege3b-log.jsonl",
+                        "/root/g3b/siege3b-replay.json"], capture_output=True, text=True)
+    print(r.stdout.strip() or r.stderr[-500:])
+    new = {"throw_cow", "set_ladder", "dig_tunnel"} & set(used)
+    sys.exit(r.returncode or (0 if len(new) >= 2 and "portable_shield" in engines else 1))
 
 
 def _siege_uitap_cmd(action):
-    ui, st, key, note = _siege_uitap(action)
+    ui, st, key, note = (_troop_uitap if action in ("set_ladder", "dig_tunnel") else _siege_uitap)(action)
     ok = bool(ui) and key is not None and len(ui) == len(st) == 1 and key(ui[0]) == key(st[0]) and "WRONG" not in note
     print(f"UITAP {'PASS' if ok else 'FAIL'} {action}: UI {[tuple(t) for t in ui]} SDK {[tuple(t) for t in st]} (compared "
           f"{[key(t) for t in ui] if key else None} vs {[key(t) for t in st] if key else None}; tribe ids differ by construction); {note}")
@@ -3454,6 +4231,20 @@ if __name__ == "__main__":
     sub.add_parser("availability").add_argument("--replay", action="store_true")
     sub.add_parser("units2").add_argument("--replay", action="store_true")
     sub.add_parser("siege-spike")
+    sub.add_parser("cow")
+    sub.add_parser("ladder")
+    sub.add_parser("siege-tower")
+    sub.add_parser("siege-shield")
+    sub.add_parser("siege-fballista")
+    sub.add_parser("tunnel")
+    sub.add_parser("siege-refuse2")
+    sub.add_parser("siege3b").add_argument("--replay", action="store_true")
+    fo = sub.add_parser("fb-one")
+    fo.add_argument("order", type=int)
+    fo.add_argument("seed", type=int)
+    so = sub.add_parser("shield-one")
+    so.add_argument("escort", type=int)
+    so.add_argument("seed", type=int)
     for name in ("stance", "stop", "disband", "patrol", "waypoints", "attack-ground", "attack-wall", "guilds", "recruit2", "availability2", "recruit-ui"):
         sub.add_parser(name)
     sg = sub.add_parser("siege")
@@ -3504,4 +4295,4 @@ if __name__ == "__main__":
      "stance": cmd_stance, "stop": cmd_stop, "disband": cmd_disband, "patrol": cmd_patrol, "waypoints": cmd_waypoints,
      "attack-ground": cmd_attack_ground, "attack-wall": cmd_attack_wall, "guilds": cmd_guilds, "recruit2": cmd_recruit2, "units2": cmd_units2, "availability2": cmd_availability2, "recruit-ui": cmd_recruit_ui,
      "crew-one": cmd_crew_one, "crew": cmd_crew, "siege-catapult": cmd_siege_catapult, "siege-treb": cmd_siege_treb,
-     "siege-ram": cmd_siege_ram, "ammo": cmd_ammo, "siege-refuse": cmd_siege_refuse, "siege3": cmd_siege3}.get(a.cmd, lambda a: fail(f"{a.cmd}: not built yet"))(a)
+     "siege-ram": cmd_siege_ram, "ammo": cmd_ammo, "siege-refuse": cmd_siege_refuse, "siege3": cmd_siege3, "cow": cmd_cow, "ladder": cmd_ladder, "siege-tower": cmd_siege_tower, "siege-shield": cmd_siege_shield, "shield-one": cmd_shield_one, "siege-fballista": cmd_siege_fballista, "fb-one": cmd_fb_one, "tunnel": cmd_tunnel, "siege-refuse2": cmd_siege_refuse2, "siege3b": cmd_siege3b}.get(a.cmd, lambda a: fail(f"{a.cmd}: not built yet"))(a)

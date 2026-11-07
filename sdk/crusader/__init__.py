@@ -107,7 +107,8 @@ class Game:
 
     # Tasks that offer them (their docs say so): siege engines.
     def build_siege(self, engineer_ids, engine, x, y):
-        """engine: "catapult", "trebuchet" or "battering_ram"; (x, y) is the tent's top-left tile."""
+        """engine: "catapult", "trebuchet", "battering_ram", "siege_tower", "portable_shield" or "fire_ballista"; (x, y) is
+        the tent's top-left tile."""
         return self._call("build_siege", engineer_ids=None if engineer_ids is None else list(engineer_ids), engine=engine, x=x, y=y)
 
     def man(self, engineer_ids, engine_id):
@@ -118,6 +119,15 @@ class Game:
 
     def buy_ammo(self, engine_id):
         return self._call("buy_ammo", engine_id=engine_id)
+
+    def throw_cow(self, engine_id, x, y):
+        return self._call("throw_cow", engine_id=engine_id, x=x, y=y)
+
+    def set_ladder(self, unit_ids, x, y):
+        return self._call("set_ladder", unit_ids=None if unit_ids is None else list(unit_ids), x=x, y=y)
+
+    def dig_tunnel(self, unit_ids, x, y):
+        return self._call("dig_tunnel", unit_ids=None if unit_ids is None else list(unit_ids), x=x, y=y)
 
     def build_wall(self, x1, y1, x2, y2, kind="wall"):
         return self._call("build_wall", x1=x1, y1=y1, x2=x2, y2=y2, kind=kind)

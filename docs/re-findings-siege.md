@@ -187,3 +187,71 @@ Notes on the table:
   the engine uncrewed, so there is no extra refusal (SIEGE-REFUSE shows man with 1 of 2 engineers accepted, crew 0, the
   catapult staying put).
 
+
+# G3b: siege engines, assault (parity program, 2026-11-06)
+Live on crusader-bench at `"sdk_level": 3`. New commands `throw_cow`, `set_ladder`, `dig_tunnel`; `build_siege` takes
+`siege_tower`, `portable_shield` and `fire_ballista`. Below level 3 none of this exists (allow_check). Tasks that offer it:
+`tasks/skirmish-ai-real-v4` and `tasks-dev/trail-3-v3`.
+
+## UI tuples (G3b)
+Recorded with `real_smoke.py uitap --action <a>` (bench-bridge's queueCommand ring); the SDK queues the same tuple apart from
+the tribe id.
+
+| Action | UI route (1024x768, seen live) | UI tuple, queue site | SDK |
+|---|---|---|---|
+| build_siege siege_tower | engineers selected, mallet (178,742), icon (218,703), map click | (28, x, y, 192, 3, 15, tribe), 0x44608B | `build_siege(ids, "siege_tower", x, y)` |
+| build_siege portable_shield | same, icon (178,742) "Portable Shield 5" | (28, x, y, 194, 3, 15, tribe) | `build_siege(ids, "portable_shield", x, y)` |
+| build_siege fire_ballista | same, icon (218,742) | (28, x, y, 358, 3, 15, tribe) | `build_siege(ids, "fire_ballista", x, y)` |
+| throw_cow | catapult selected, panel button "Launch Cow" (218,742, the cow count drawn on it), map click | (36, tribe, 22, x, y, 15), 0x5371DC | `throw_cow(engine_id, x, y)` |
+| set_ladder | laddermen selected, ladder cursor (click action 5) over an enemy wall, click | (36, tribe, 24, wall tile index), 0x537159 | `set_ladder(ids, x, y)` |
+| dig_tunnel | tunnelers selected, panel "Dig Tunnel Here" (135,742), map click | (28, x, y, 66, 3, 15, tribe), 0x44608B | `dig_tunnel(ids, x, y)` |
+| siege tower to a wall | tower selected, cursor over an enemy wall (click action 6), click (probe, Pig save) | (36, tribe, 23, wall tile index), 0x537159 = attack wall | `attack_wall([tower], x, y)` |
+| fire ballista at a unit | ballista selected, an enemy soldier (click action 10), click (probe, invasion save) | (36, tribe, 4, target id, uid), 0x5371DC = attack | `attack([ballista], target_id)` |
+
+## Engines (G3b, live)
+| Engine | Mapper | BuildingType (cost row) | Unit | hp | Crew | Spawn after the tent |
+|---|---|---|---|---|---|---|
+| siege tower | 192 | 82 (150 gold) | 58 | 240000 | 4 | ~550-580 ticks |
+| portable shield | 194 | 84 (5 gold) | 60 | 10000 | 1 | ~430 |
+| fire ballista | 358 | 54 (150 gold) | 77 | 10000 | 2 | ~430 |
+
+## Mechanisms
+- **Siege tower** (SIEGE-TOWER PASS). A plain move onto a wall tile is ignored. The UI order is attack wall (instruction 23):
+  the tower rolls up and docks against the wall (unit state 9, beside it). Swordsmen then ordered onto that wall tile
+  stand on the wall top (wall-bit tiles, height 98 against ground 8): 3 of 6 vs 0 of 6 without the tower.
+- **Portable shield** (SIEGE-SHIELD PASS). Spearmen escorted into the Snake's posted archers' range (the shield one tile
+  towards them) lost 46000/53000/50000 hp in 600 ticks vs 52500/59500/59500 with the shield left home (seeds 1-3); the
+  shield itself is hit (hp 10000 -> 6990..8430).
+- **Cows** (COW PASS). Instruction 22 is handled with 5 (attack here) at 0x528756: for catapults and trebuchets (types
+  39/40) with player cows (`availableCows`, int at player +0x2278) > 0 it stays 22, otherwise it becomes a plain stone
+  shot (0x52887A). Cows are a dairy farm's cattle: the farm creates unit 51 (0x416C3B) and adds 1. The throw removes one
+  cow unit and the count (0x569066..0x56909A) and launches effect kind 23 (effects array 0x2350300, records of 0xE8 from
+  +0x3C; kind short +2, state +0, tile x/y shorts 14/15); where it lands, carcass records (kind 22) lie. The UI's button
+  (0x446ABB) arms the throw only with cows and a crewed engine; the SDK refuses without cows; the raw game fires stones.
+- **Ladders** (LADDER PASS). Instruction 24 -> 0x52951B, laddermen (29) only, parameter the wall tile index. Laddermen
+  carry ladders (state 103) and raise them against the wall (state 3, seen standing on screen). Climbers ordered onto
+  the wall tile then stand on it (5 of 12; control 0).
+- **Tunnels** (TUNNEL PASS). "Dig Tunnel Here" places a tunnel entrance, PLACE_BUILDING mapper 66 (BT 85), with the
+  tunnelers' tribe; one tunneler enters (states 7/8), digs underground (state 3, ~1 tile per 50 ticks) towards the enemy
+  and the tunnel collapses where it ends: the Rat's wall tile (163,220) was destroyed; in the control it stands.
+  The game's placement check accepts tunnel spots on the Rat save but refuses every spot (reason 0) on the Pig, Snake,
+  Saladin and Wolf saves (same map, same availability flags 66/89); cause not found. A raw tunnel command at a refused
+  spot places nothing.
+- **Fire ballista: blocked, for the manager.** It builds, crews and costs as in the table, and the UI's attack order on
+  a soldier is the SDK's attack. But a crewed fire ballista fires bolts (effect kind 20, launched within 3 tiles of it,
+  never present without a ballista) at enemies in its range by itself: on an infantry invasion the launches were
+  identical with and without an order, and kills 11/11/11 vs 10/14/10. Ordered at the Pig's macemen out of its range
+  (tent 36 tiles away) it killed none, vs 2 without the order. The rubric's "ordered kills more than no order" cannot
+  separate an engine that fires on its own; a "no ballista" or unmanned counterfactual would. Five approaches are in the
+  goal's decision journal.
+
+## Test setups
+- The Rat's early rush (tick ~2700) and the Pig's macemen at his walls kill laddermen and climbers before they climb.
+  LADDER and SIEGE-TOWER use a 7-tile wall line of ours handed to player 2 through its wall-owner byte (TileMapState
+  +0x2C6E50, low 3 bits = owner - 1; setup by in-frame writes, like the gold writes of other smokes): an enemy wall with no
+  defenders, no stairs and no way round onto it.
+- `+0x2D4` in a unit is not its height (climbers on the ground read 100); "on the wall top" is a wall-bit tile.
+
+## Trail task choice
+trail-3 over trail-7: at the start trail-3's two enemy lords hold 150 wall tiles (players 3 and 4: 75 each) against
+trail-7's 50 (25 each, the keep blocks), and trail-3 has an ally. `tasks-dev/trail-3-v3` = trail-3-v2 + `"sdk_level": 3`.

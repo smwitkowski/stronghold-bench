@@ -1,7 +1,8 @@
 """The economy tasks offer only build, demolish, set_tax and set_rations (their docs say so): trade, recruit, move and
 attack are refused, so food cannot be bought and baked into "delivered" bread. G2's unit commands and buildings exist only
 in tasks whose scenario has sdk_level 2 (skirmish-ai-real-v3), not in v1 or v2; G3a's siege commands and engine names
-only at sdk_level 3 (skirmish-siege-v1). python3 tools/allow_check.py"""
+only at sdk_level 3 (skirmish-siege-v1, skirmish-ai-real-v4, trail-3-v3), as are G3b's (throw_cow, set_ladder,
+dig_tunnel, and the siege tower, portable shield and fire ballista). python3 tools/allow_check.py"""
 import subprocess
 import sys
 from pathlib import Path
@@ -32,9 +33,15 @@ G2_CALLS = {"set_stance": lambda sdk: sdk.set_stance([1], "sideways"), "stop": l
             "move waypoints": lambda sdk: sdk.move([], 0, 0, waypoints=[[1, 1]])}
 # G3a (sdk_level 3): build_siege, man, unman and buy_ammo, and siege engines in state()['units'], only at level 3.
 G3_CALLS = {"build_siege": lambda sdk: sdk.build_siege([], "catapult", 0, 0), "man": lambda sdk: sdk.man([], 1),
-            "unman": lambda sdk: sdk.unman(-1), "buy_ammo": lambda sdk: sdk.buy_ammo(-1)}
+            "unman": lambda sdk: sdk.unman(-1), "buy_ammo": lambda sdk: sdk.buy_ammo(-1),
+            # G3b (sdk_level 3): the new commands and engine names (offered: refused for the bad arguments, never "unknown")
+            "throw_cow": lambda sdk: sdk.throw_cow(-1, 0, 0), "set_ladder": lambda sdk: sdk.set_ladder([], 0, 0),
+            "dig_tunnel": lambda sdk: sdk.dig_tunnel([], 0, 0),
+            **{f"build_siege {e}": (lambda e: lambda sdk: sdk.build_siege([], e, 0, 0))(e)
+               for e in ("siege_tower", "portable_shield", "fire_ballista")}}
 for task, offered, offered3 in (("skirmish-ai-real", False, False), ("skirmish-ai-real-v2", False, False),
-                                ("skirmish-ai-real-v3", True, False), ("skirmish-siege-v1", True, True)):
+                                ("skirmish-ai-real-v3", True, False), ("skirmish-siege-v1", True, True),
+                                ("skirmish-ai-real-v4", True, True), ("trail-3-v3", True, True)):
     sdk = rs.fresh_bridge(task)
     for calls, on in ((G2_CALLS, offered), (G3_CALLS, offered3)):
         for name, call in calls.items():
@@ -44,8 +51,13 @@ for task, offered, offered3 in (("skirmish-ai-real", False, False), ("skirmish-a
             except CrusaderError as e:
                 got = str(e)
             absent = "unknown command" in got or "unexpected keyword" in got
-            out.append((f"{task} {name} {'offered' if on else 'absent'} ({got[:60]})", absent != on and got != "accepted"))
-    if task in ("skirmish-ai-real-v3", "skirmish-siege-v1"):  # a catapult built by raw commands: listed only at level 3
+            known = "unknown engine" not in got
+            out.append((f"{task} {name} {'offered' if on else 'absent'} ({got[:60]})",
+                        absent != on and got != "accepted" and (known or not on)))
+    if task == "trail-3-v3":  # the gated siege trail task runs in the image: build_siege offered, the mission's lords listed
+        lords = [l["owner"] for l in sdk.state()["enemy"]["lords"]]
+        out.append((f"{task} live: build_siege offered, enemy lords {lords}", bool(lords)))
+    if task in ("skirmish-ai-real-v3", "skirmish-siege-v1", "skirmish-ai-real-v4"):  # a catapult by raw commands: listed only at level 3
         pid = rs.g.game_pid()
         sdk.advance(400)
         for _ in range(2):

@@ -17,7 +17,7 @@
 """
 import struct
 
-from real_game import (BASE_BUILDINGS, BUILDINGS, G2_RECRUITS, HIDDEN, MERCENARIES, SIEGE_ENGINES, TENT_SIDE, Game, RealGameError, Terrain, buildings, game_refuses,
+from real_game import (BASE_BUILDINGS, BUILDINGS, G2_RECRUITS, HIDDEN, MERCENARIES, SIEGE_ENGINES, TENT_SIDE, TUNNEL, Game, RealGameError, Terrain, buildings, game_refuses,
                        i32, units)
 
 VRS = 0x021AEBD8  # ViewportRenderState: view position +0x78/+0x7C (screen px), screen grid +0x4E5E0 (tools/film.py)
@@ -243,6 +243,24 @@ class ParityGame(Game):
 
     def buy_ammo(self, engine_id):  # its panel: the engine is selected with a click, so on screen or already selected
         return super().buy_ammo(self._order_units([engine_id])[0] if type(engine_id) is int else engine_id)
+
+    def throw_cow(self, engine_id, x, y):  # its panel (the engine on screen or selected), then a click on the spot
+        eid = self._order_units([engine_id])[0] if type(engine_id) is int else engine_id
+        if type(x) is int and type(y) is int:
+            self._need_view(x, y, "the spot")
+        return super().throw_cow(eid, x, y)
+
+    def set_ladder(self, unit_ids, x, y):  # a click on the wall itself
+        ids = self._order_units(unit_ids)
+        if type(x) is int and type(y) is int:
+            self._need_view(x, y, "the wall")
+        return super().set_ladder(ids, x, y)
+
+    def dig_tunnel(self, unit_ids, x, y):  # a click on the spot
+        ids = self._order_units(unit_ids)
+        if type(x) is int and type(y) is int:
+            self._need_view(x, y, "the tunnel entrance", TUNNEL[1])
+        return super().dig_tunnel(ids, x, y)
 
     def find_sites(self, building, limit=5, near=None):
         self._check((building in BUILDINGS and (self.level >= 2 or building in BASE_BUILDINGS)) or (self.level >= 3 and building in SIEGE_ENGINES),

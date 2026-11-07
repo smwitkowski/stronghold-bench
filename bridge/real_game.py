@@ -153,21 +153,34 @@ BUILDINGS.update(G2_BUILDINGS)
 # unit panel's mallet opens six engine icons; an icon then a map click queues PLACE_BUILDING (28, x, y, mapper, 3, 15, the
 # engineers' tribe). The selected engineers walk to the tent, build the engine (a unit) there and crew it. Price: the
 # game's cost table (COSTS) at the BuildingType the mapper maps to (0x409370). name: (mapper, BuildingType, unit type).
-SIEGE_ENGINES = {"catapult": (190, 80, 39), "trebuchet": (191, 81, 40), "battering_ram": (193, 83, 59)}  # 192 = siege tower (58)
+SIEGE_ENGINES = {"catapult": (190, 80, 39), "trebuchet": (191, 81, 40), "battering_ram": (193, 83, 59),
+                 "siege_tower": (192, 82, 58), "portable_shield": (194, 84, 60), "fire_ballista": (358, 54, 77)}  # G3b: last three
 ENGINE_NAMES = {t: n for n, (_, _, t) in SIEGE_ENGINES.items()}
 TENT_SIDE = 3
 # Crew an engine needs: UnitsState 0x5334A0 returns this size minus its crew (+0x3B4; their ids at +0x314). Immediates in
 # that code: catapult 2, trebuchet 3, ram 4 (also siege tower 4, shield 1, fire ballista 2). With no crew an engine takes
 # no order (0x5287F6) and a moving engine moves only with its full crew (0x526856).
-CREW_SIZE = {39: 2, 40: 3, 59: 4}
+CREW_SIZE = {39: 2, 40: 3, 59: 4, 58: 4, 60: 1, 77: 2}
 U_CREW, U_AMMO = 0x3B4, 0x362  # shorts: engineers crewing it now; shots left (a catapult starts with 20)
 I_MAN, I_UNMAN = 16, 17  # GCT 36 instructions: man (engine id, uid) for engineers; unman (engine id, uid, 0) for the engine
 BUY_AMMO = 86  # GCT 86 (engine id): the engine panel's ammo button -> 0x465F20: 10 stone (stock index 4) for 20 shots
 AMMO_STONE, AMMO_SHOTS, AMMO_ENGINES = 10, 20, (39, 40)  # immediates at 0x465F2C / 0x465F53; the button is on these panels
+# G3b: "Launch Cow" on a catapult's or trebuchet's panel (0x446ABB: only with cows and crew), then a map click: instruction
+# 22 (x, y, 15). The handler (0x528756) keeps 22 only for types 39/40 with cows, else it makes it a plain shot (5). A cow
+# is a dairy farm's cattle (unit 51); the throw takes one (0x569066) and the count (int, player +0x2278) drops by 1.
+COWS, I_THROW_COW = PLAYER + 0x2278, 22
+# Laddermen (29): with them selected, an enemy wall shows the ladder cursor (click action 5); a click queues instruction 24
+# with the wall tile's index (0x537159), handled at 0x52951B for laddermen only.
+I_SET_LADDER = 24
+# Tunnelers (5): the unit panel's "Dig Tunnel Here", then a map click, places a tunnel entrance like a siege tent:
+# PLACE_BUILDING (x, y, mapper 66, 3, 15, the tunnelers' tribe) at 0x44608B; the tunneler then digs towards the enemy.
+TUNNEL = (66, 3)
 
 
 def footprint(name):
     """(mapper, side) of a building, or of an engine's siege tent."""
+    if name == "tunnel":
+        return TUNNEL
     return BUILDINGS[name] if name in BUILDINGS else (SIEGE_ENGINES[name][0], TENT_SIDE)
 
 
@@ -1416,7 +1429,10 @@ class Game:
 
     def _engine_panel(self, u):
         """What the panel of one of your catapults or trebuchets shows besides its picture: shots left."""
-        return {"ammo": self._unit_short(u["id"], U_AMMO)} if u["owner"] == 1 and u["type"] in AMMO_ENGINES and self.level >= 3 else {}
+        if u["owner"] != 1 or u["type"] not in AMMO_ENGINES or self.level < 3:
+            return {}
+        cows = i32(self.pid, COWS)  # the Launch Cow button shows the count only while there are cows (0x438D6B)
+        return {"ammo": self._unit_short(u["id"], U_AMMO), **({"cows": cows} if cows > 0 else {})}
 
     def _engineers(self, unit_ids):
         live = self._own_army(unit_ids)
@@ -1478,6 +1494,47 @@ class Game:
         self._check(stone >= AMMO_STONE, f"ammo costs {AMMO_STONE} stone; you have {stone}")
         queue_command(BUY_AMMO, engine_id, pid=self.pid)
         return {"queued": "buy_ammo", "engine_id": engine_id, "stone": AMMO_STONE, "shots": AMMO_SHOTS}
+
+    def throw_cow(self, engine_id, x, y):
+        """The Launch Cow button on a catapult's or trebuchet's panel, then a click on the map: instruction 22 (x, y, 15).
+        The crew throws one of your cows (from a dairy farm) at the spot; the carcass lies where it lands."""
+        self._check_budget()
+        e = self._engine(engine_id)
+        self._check(e["type"] in AMMO_ENGINES, f"only catapults and trebuchets throw cows; {engine_id} is a {ENGINE_NAMES[e['type']]}")
+        self._check(self._unit_short(engine_id, U_CREW) > 0, f"{ENGINE_NAMES[e['type']]} {engine_id} has no crew")
+        self._check(i32(self.pid, COWS) > 0, "you have no cows to throw (a dairy farm's cattle are your cows)")
+        self._check(type(x) is int and type(y) is int and Terrain(self.pid).tile(x, y) is not None, f"({x},{y}) is off the map")
+        self._order([engine_id], I_THROW_COW, x, y, GROUND_RADIUS)
+        return {"queued": "throw_cow", "engine_id": engine_id, "x": x, "y": y, "cows": i32(self.pid, COWS)}
+
+    def set_ladder(self, unit_ids, x, y):
+        """Laddermen selected, a click on an enemy wall (the ladder cursor): instruction 24 with the wall tile's index.
+        They carry a ladder to the wall and raise it; soldiers can then climb onto the wall there."""
+        self._check_budget()
+        live = self._own_army(unit_ids)
+        self._check(all(live[i]["type"] == UNIT_TYPE["laddermen"] for i in unit_ids), "only laddermen can set a ladder; select laddermen")
+        t = Terrain(self.pid)
+        i = t.tile(x, y) if type(x) is int and type(y) is int else None
+        self._check(i is not None and t.logic[i] & L_WALL, f"({x},{y}) is not a wall tile")
+        owner = self._wall_owner(i)
+        self._check(owner != 1 and owner not in self.allies, f"the wall at ({x},{y}) is not an enemy's (player {owner})")
+        self._order(unit_ids, I_SET_LADDER, i)
+        self._drop_orders(unit_ids)
+        return {"queued": "set_ladder", "units": len(unit_ids), "x": x, "y": y}
+
+    def dig_tunnel(self, unit_ids, x, y):
+        """Tunnelers selected, "Dig Tunnel Here", then a click on the map: a tunnel entrance with its top-left corner at
+        (x, y) (PLACE_BUILDING, mapper 66, with the tunnelers' tribe). A tunneler digs from it towards the nearest enemy
+        building; when the tunnel collapses under it, that building is damaged."""
+        self._check_budget()
+        live = self._own_army(unit_ids)
+        self._check(all(live[i]["type"] == UNIT_TYPE["tunneler"] for i in unit_ids), "only tunnelers can dig a tunnel; select tunnelers")
+        self._check(type(x) is int and type(y) is int and Terrain(self.pid).tile(x, y) is not None, f"({x},{y}) is off the map")
+        reason = game_refuses("tunnel", x, y, self.pid)
+        self._check(reason is None, f"cannot dig a tunnel at ({x},{y}): the game refuses it ({place_reason(reason)})")
+        queue_command(PLACE_BUILDING, x, y, *TUNNEL, 15, select(unit_ids, self.pid), pid=self.pid)
+        self._drop_orders(unit_ids)
+        return {"queued": "dig_tunnel", "units": len(unit_ids), "x": x, "y": y}
 
     def advance(self, ticks):
         self._check(type(ticks) is int and 1 <= ticks <= 3000, "ticks must be 1..3000")
