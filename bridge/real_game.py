@@ -149,6 +149,39 @@ G2_BUILDINGS = {"engineers_guild": (88, 5), "tunnelers_guild": (89, 5), "stables
                 "apothecary": (93, 6)}
 G2_BT = {23: "apothecary", 24: "engineers_guild", 25: "tunnelers_guild", 35: "stables", 38: "cathedral"}
 BUILDINGS.update(G2_BUILDINGS)
+G3_BUILDINGS = tuple(BUILDINGS)  # what levels 2 and 3 offer (their error texts list exactly these)
+# G4 (sdk_level >= 4), every mapper recorded from the real build menu (docs/re-findings-economy.md): industry's ox tether
+# and pitch rig, and the town menu's good and bad things. The UI's mapper for one item changes with its rotation key
+# (cosmetic: same BuildingType, size and cost); these are the ones it sends before any rotation.
+G4_BUILDINGS = {"ox_tether": (55, 2), "pitch_rig": (91, 4),
+                "maypole": (175, 3), "dancing_bear": (324, 5), "small_garden": (160, 2), "medium_garden": (166, 3),
+                "large_garden": (169, 4), "statue": (314, 2), "shrine": (318, 2),
+                "gallows": (176, 2), "cess_pit": (301, 5), "stocks": (177, 3), "burning_stake": (305, 3),
+                "dungeon": (307, 5), "stretching_rack": (308, 3), "gibbet": (306, 2), "chopping_block": (310, 3),
+                "dunking_stool": (311, 5)}
+G4_BT = {4: "ox_tether", 6: "pitch_rig", 62: "gallows", 63: "stocks", 65: "maypole", 66: "garden", 91: "cess_pit", 92: "burning_stake",
+         93: "gibbet", 94: "dungeon", 95: "stretching_rack", 97: "chopping_block", 98: "dunking_stool", 100: "statue", 101: "shrine",
+         103: "dancing_bear"}
+BUILDINGS.update(G4_BUILDINGS)
+# Flags and heads on spikes are not buildings: their icon, then a click on the top of one of your walls or towers, queues
+# GCT 69 (player, x*8, y*8, the spot's height from TileMapState 0x4FFBA0, kind, p5) at 0x4467BC / 0x445751. Flag kinds
+# 10..13 (mappers 120..123), p5 = player; heads kind 15, p5 = the UI's variant counter (0x01FE7C24, cosmetic).
+DECORATE, DECORATIONS = 69, {"flag_1": 10, "flag_2": 12, "flag_3": 13, "flag_4": 11, "heads": 15}
+TOP_HEIGHT, DECO_VARIANT = 0x004FFBA0, 0x01FE7C24
+# Upkeep (G4): a building panel's buttons and the granary's food toggles (docs/re-findings-economy.md)
+REPAIR, SLEEP, PRODUCT = 68, 43, 33  # GCT_REPAIR (id, wood, stone, uid) 0x466160; sleep (BuildingType) 0x4660B0;
+#                                      workshop product (id, weapon good, uid) 0x465200
+REPAIR_COST, ENEMY_NEAR, AI_MATCH = 0x00410320, 0x004A15B0, 0x0191DD80  # the UI's repair checks (0x466160)
+REPAIR_WOOD, REPAIR_STONE = 0x0112658C, 0x01126590  # where 0x410320 leaves the price it computed
+# Only the tower and gatehouse panels have the Repair button (the handler is in 2 panel layouts; a damaged hovel's panel
+# shows none, live)
+REPAIRABLE = {"lookout_tower", "perimeter_tower", "defense_turret", "square_tower", "round_tower", "gatehouse", "large_gatehouse"}
+ASLEEP = PLAYER + 0x2194  # byte per BuildingType (< 91): 1 = every building of that type sleeps (0x4660F0, 0x40F750)
+WEAPON_UI = {18: 0x01FE7E70, 20: 0x01FE7E74, 22: 0x01FE7E78, 17: 0x01FE7E7C, 19: 0x01FE7E80, 21: 0x01FE7E84}  # button on
+WORKSHOP_PRODUCTS = {12: ("bows", "crossbows"), 14: ("spears", "pikes"), 13: ("maces", "swords")}  # fletcher, poleturner, blacksmith
+LAST_WEAPON = PLAYER + 0x10  # the UI writes the chosen weapon here after queueing (0x465292)
+FOOD_BANNED = PLAYER + 0x2280  # short per granary food slot; the UI toggles it directly (0x43FBB0), no command
+FOOD_SLOT = {"bread": 0, "cheese": 1, "meat": 2, "apples": 3}  # granary slot = good - 10 (its stores at +0x148, live)
 # G3a siege engines (sdk_level >= 3), recorded from the real UI (docs/re-findings-siege.md): with engineers selected, the
 # unit panel's mallet opens six engine icons; an icon then a map click queues PLACE_BUILDING (28, x, y, mapper, 3, 15, the
 # engineers' tribe). The selected engineers walk to the tent, build the engine (a unit) there and crew it. Price: the
@@ -702,6 +735,16 @@ def ui_write(addr, value, size=4, pid=None):
     queue_command(0x7F000003, addr, value, size, pid=pid)
 
 
+def game_call(fn, this=0, *args, pid=None):
+    """Call the game's own function `fn` (ecx = this, up to 4 stack args) inside the next frame at the mailbox point,
+    where UI handlers run (bench-bridge op 0x7F000004), and return its eax as a signed int."""
+    if len(args) > 4:
+        raise RealGameError("at most 4 arguments")
+    pid = pid or game_pid()
+    queue_command(0x7F000004, fn, this, *args, pid=pid)
+    return i32(pid, int(re.findall(r"game call at 0x([0-9A-F]+)", _ucp_log(pid))[-1], 16))
+
+
 def build(name, x, y, pid=None):
     kind, size = BUILDINGS[name]
     queue_command(PLACE_BUILDING, x, y, kind, size, 15, 0, pid=pid)
@@ -924,7 +967,8 @@ def read_state(pid=None):
 # ---- bridge backend: same interface as sim.Game, so server.py, the SDK and MCP work unchanged
 
 COSTS = 0x00F98520 + 0x18C7D4  # BuildingsState.buildingCosts: (wood, stone, iron, pitch, gold) per BuildingType
-BT_OF = {name: bt for bt, name in {**BT_NAMES, **G2_BT}.items()}
+BT_OF = {name: bt for bt, name in {**BT_NAMES, **G2_BT, **G4_BT}.items()}
+BT_OF.update({n: 66 for n in ("small_garden", "medium_garden", "large_garden")})
 RATION_NAMES = ["none", "half", "normal", "extra", "double"]
 def _sha256(path):
     import hashlib
@@ -991,8 +1035,11 @@ class Game:
         # SDK parity level (docs/sdk-parity-program.md): 2 adds G2's unit commands, guilds, stables, cathedral, apothecary
         # and their recruits, with the UI's refusals (guild, cathedral, horse). Older tasks (no key) stay exactly as they were.
         self.level = scenario.get("sdk_level", 1)
-        self.bt_names = {**BT_NAMES, **G2_BT} if self.level >= 2 else BT_NAMES
-        self.building_names = sorted(b for b in (BUILDINGS if self.level >= 2 else BASE_BUILDINGS) if b != "keep")
+        self.bt_names = {**BT_NAMES, **G2_BT, **(G4_BT if self.level >= 4 else {})} if self.level >= 2 else BT_NAMES
+        offered = BUILDINGS if self.level >= 4 else G3_BUILDINGS if self.level >= 2 else BASE_BUILDINGS
+        self.building_names = sorted(b for b in offered if b != "keep")
+        # Level 4 (G4): flags and heads on spikes go on top of your walls and towers through build() too
+        self.decorations = DECORATIONS if self.level >= 4 else {}
         # Level 3 (G3a) lists siege engines as units and lets move/attack order them; below it they stay invisible, so an
         # enemy's engines cannot change what older tasks show.
         self.unit_names = {**UNIT_NAMES, **ENGINE_NAMES} if self.level >= 3 else UNIT_NAMES
@@ -1054,6 +1101,8 @@ class Game:
     # commands
     def build(self, building, x, y):
         self._check_budget()
+        if building in self.decorations:
+            return self._decorate(building, x, y)
         self._check(building in self.building_names, f"unknown building {building!r}; one of {self.building_names}")
         self._check(type(x) is int and type(y) is int, "x and y must be integers")
         err = Terrain(self.pid).site_error(building, x, y, self._taken())
@@ -1089,6 +1138,103 @@ class Game:
         set_tax(level + 3, self.pid)
         return {"tax": level}
 
+    # G4 (sdk_level >= 4; docs/re-findings-economy.md): flags and heads, and the building and granary panels' buttons
+    def _decorate(self, name, x, y, queue=True):
+        """A flag or heads-on-spikes icon, then a click on top of one of your walls or towers: GCT 69 with the spot's
+        height, which the UI takes from TileMapState 0x4FFBA0 (negative: not a spot the UI accepts)."""
+        self._check(type(x) is int and type(y) is int, "x and y must be integers")
+        t = Terrain(self.pid)
+        i = t.tile(x, y)
+        self._check(i is not None, f"({x},{y}) is off the map")
+        height = game_call(TOP_HEIGHT, TMS, i, 1, pid=self.pid)
+        with open(f"/proc/{self.pid}/mem", "rb") as mem:
+            mem.seek(TMS + 0x301C80 + 2 * i)
+            blocked = struct.unpack("<h", mem.read(2))[0] & 0x1000
+        self._check(height >= 0 and not blocked, f"cannot put {name} at ({x},{y}): it goes on top of one of your walls or towers")
+        p5 = i32(self.pid, DECO_VARIANT) if name == "heads" else 1
+        tup = (DECORATE, 1, x * 8, y * 8, height, self.decorations[name], p5)
+        if not queue:
+            return tup
+        queue_command(*tup, pid=self.pid)
+        return {"queued": name, "x": x, "y": y, "note": "put up when game time next moves"}
+
+    def _own_building(self, building_id, kinds=None, what="building"):
+        self._check(type(building_id) is int, "building_id must be an integer")
+        b = next((b for b in buildings(self.pid, Terrain(self.pid), self.bt_names) if b["id"] == building_id and b["owner"] == 1), None)
+        self._check(b is not None, f"no building of yours has id {building_id}; see state()['buildings']")
+        self._check(kinds is None or b["type"] in kinds, f"building {building_id} is a {b['type']}, not a {what}")
+        return b
+
+    def repair(self, building_id):
+        """The repair button of one of your damaged buildings (0x466160): the game's own price for the damage
+        (0x410320, wood and stone), refused while an enemy is near it (0x4A15B0: 15 tiles in a match against computer
+        lords, 30 otherwise) or when you lack the wood or stone. GCT 68 (id, wood, stone, uid)."""
+        self._check_budget()
+        b = self._own_building(building_id)
+        self._check(b["type"] in REPAIRABLE, f"a {b['type']} has no repair button; towers and gatehouses do")
+        damaged = game_call(REPAIR_COST, 0x00F98520, building_id, pid=self.pid) != 0
+        self._check(damaged and b["hp"] < b["max_hp"], f"{b['type']} {building_id} is not damaged")
+        with open(f"/proc/{self.pid}/mem", "rb") as mem:
+            mem.seek(BUILDINGS_BASE + building_id * BUILDING_SIZE + 0xEE)
+            bx, by = struct.unpack("<hh", mem.read(4))
+        radius = 30 if i32(self.pid, AI_MATCH) == 0 else 15
+        self._check(game_call(ENEMY_NEAR, 0x012BB8C8, 1, bx, by, radius, pid=self.pid) == 0,
+                    f"cannot repair while the enemy is near (within {radius} tiles)")
+        wood, stone = i32(self.pid, REPAIR_WOOD), i32(self.pid, REPAIR_STONE)
+        stock = self._stock()
+        self._check(stock["wood"] >= wood, f"repairing needs {wood} wood; you have {stock['wood']}")
+        self._check(stock["stone"] >= stone, f"repairing needs {stone} stone; you have {stock['stone']}")
+        queue_command(REPAIR, building_id, wood, stone, b["uid"], pid=self.pid)
+        return {"queued": "repair", "building_id": building_id, "wood": wood, "stone": stone,
+                "note": "repaired to full hp when game time next moves"}
+
+    def set_building_active(self, building_id, active):
+        """The sleep button of one of your buildings (0x4660B0): GCT 43 with its BuildingType. The game puts EVERY building
+        of yours of that type to sleep, or wakes them all (a flag per type, 0x4660F0); sleeping buildings stop working."""
+        self._check_budget()
+        b = self._own_building(building_id)
+        self._check(type(active) is bool, "active must be true or false")
+        bt = BT_OF.get(b["type"], 0) if b["type"] != "keep" else 99
+        self._check(bt < 91, f"a {b['type']} cannot be put to sleep")
+        with open(f"/proc/{self.pid}/mem", "rb") as mem:
+            mem.seek(ASLEEP + bt)
+            asleep = mem.read(1)[0] != 0
+        if asleep == active:  # the button toggles; only press it when the state differs
+            queue_command(SLEEP, bt, pid=self.pid)
+        return {"queued": "set_building_active", "type": b["type"], "active": active,
+                "note": f"every {b['type']} of yours {'works' if active else 'sleeps'} from when game time next moves"}
+
+    def set_workshop_product(self, building_id, weapon):
+        """A workshop panel's weapon button (0x465200): GCT 33 (id, weapon good, uid); then the UI notes the choice in your
+        player record (+0x10). Only the two weapons of that workshop, and only those this map's panel offers."""
+        self._check_budget()
+        b = self._own_building(building_id, {"fletcher", "poleturner", "blacksmith"}, "fletcher, poleturner or blacksmith")
+        pair = WORKSHOP_PRODUCTS[BT_OF[b["type"]]]
+        self._check(weapon in pair, f"a {b['type']} makes {pair[0]} or {pair[1]}")
+        good = GOODS[weapon]
+        self._check(i32(self.pid, WEAPON_UI[good]) != 0, f"this map does not let you make {weapon}")
+        queue_command(PRODUCT, building_id, good, b["uid"], pid=self.pid)
+        ui_write(LAST_WEAPON, good, pid=self.pid)
+        return {"queued": "set_workshop_product", "building_id": building_id, "weapon": weapon,
+                "note": "it makes this from its next piece of work"}
+
+    def set_food_allowed(self, food, allowed):
+        """A granary panel's food toggle (0x43FBB0): the UI flips your "do not eat" flag for that food itself, with no
+        command; the bridge makes the same write inside a frame."""
+        self._check_budget()
+        self._check(food in FOOD_SLOT, f"food must be one of {sorted(FOOD_SLOT)}")
+        self._check(type(allowed) is bool, "allowed must be true or false")
+        self._check(i32(self.pid, AI_MATCH) in (0, 99), "the granary's food toggles are not available here")
+        self._check(any(b["owner"] == 1 and b["type"] == "granary" for b in buildings(self.pid, Terrain(self.pid))),
+                    "you need a granary: its panel has the food toggles")
+        addr = FOOD_BANNED + 2 * FOOD_SLOT[food]
+        with open(f"/proc/{self.pid}/mem", "rb") as mem:
+            mem.seek(addr)
+            banned = struct.unpack("<h", mem.read(2))[0] != 0
+        if banned == allowed:
+            ui_write(addr, 0 if allowed else 1, size=2, pid=self.pid)
+        return {"food": food, "allowed": allowed}
+
     def set_rations(self, level):
         self._check_budget()
         self._check(level in RATION_NAMES, f"rations must be one of {RATION_NAMES}")
@@ -1096,7 +1242,7 @@ class Game:
         return {"rations": level}
 
     def find_sites(self, building, limit=5, near=None):
-        self._check((building in BUILDINGS and (self.level >= 2 or building in BASE_BUILDINGS)) or (self.level >= 3 and building in SIEGE_ENGINES),
+        self._check(building in self.building_names or building == "keep" or (self.level >= 3 and building in SIEGE_ENGINES),
                     f"unknown building {building!r}")
         self._check(type(limit) is int and 1 <= limit <= 50, "limit must be 1..50")
         self._check(not self.menu or game_refuses(building, 200, 200, self.pid, menu=True) != HIDDEN,

@@ -273,6 +273,26 @@ return {
       0x89, 0x08,                               -- mov [eax], ecx
       0xE9, 0, 0, 0, 0)                         -- end: jmp past queueCommand (patched below)
     local write_jmp = #fcode
+    -- Bench op 0x7F000004 (not a game command, G4): call a game function the way a UI handler does, at the mailbox point
+    -- of a frame: p0 = its address, p1 = this (ecx), p2..p5 = up to 4 stack arguments (p2 first); eax is left in `gcall`.
+    -- esp is put back from esi afterwards, so callee-cleanup and cdecl functions of any arity both work. The bench uses it
+    -- for the UI's own checks and prices (repair cost 0x410320, enemy-near 0x4A15B0, decoration height 0x4FFBA0).
+    local gcall = core.allocate(4)
+    core.writeInteger(gcall, 0)
+    fcode = bytes(fcode,
+      0x3D, le32(0x7F000004),                   -- cmp eax, 0x7F000004
+      0x75, 50,                                 -- jne +50 (not this op)
+      0x89, 0xE6,                               -- mov esi, esp
+      0xFF, 0x35, le32(mailbox + 24),           -- push dword [p5]
+      0xFF, 0x35, le32(mailbox + 20),           -- push dword [p4]
+      0xFF, 0x35, le32(mailbox + 16),           -- push dword [p3]
+      0xFF, 0x35, le32(mailbox + 12),           -- push dword [p2]
+      0x8B, 0x0D, le32(mailbox + 8),            -- mov ecx, [p1]
+      0xFF, 0x15, le32(mailbox + 4),            -- call dword [p0]
+      0x89, 0xF4,                               -- mov esp, esi
+      0xA3, le32(gcall),                        -- mov [gcall], eax
+      0xE9, 0, 0, 0, 0)                         -- jmp past queueCommand (patched below)
+    local call_jmp = #fcode
     -- Bench probe 0x7F000001 (not a game command): call the game's own skirmish score, ComputeSkMasterScore 0x004D5780
     -- (cdecl, the player), for the local player and leave the result in `score`; nothing is queued. It only reads game
     -- state, so the bench can check its re-done formula against the game's at any paused frame.
@@ -294,6 +314,8 @@ return {
     for i = 1, 4 do fcode[place_jmp - 4 + i] = rel3[i] end
     local rel4 = le32(#fcode - write_jmp)       -- the write op jumps there too
     for i = 1, 4 do fcode[write_jmp - 4 + i] = rel4[i] end
+    local rel5 = le32(#fcode - call_jmp)        -- and the game-call op
+    for i = 1, 4 do fcode[call_jmp - 4 + i] = rel5[i] end
     fcode = bytes(fcode, 0xC7, 0x05, le32(mailbox), le32(0))  -- mov dword [mailbox], 0
     local rel = le32(#fcode - jz_end)
     for i = 1, 4 do fcode[jz_end - 4 + i] = rel[i] end
@@ -315,6 +337,7 @@ return {
     log(INFO, string.format("[bench-bridge]: command mailbox at 0x%X", mailbox))
     log(INFO, string.format("[bench-bridge]: game score at 0x%X", score))
     log(INFO, string.format("[bench-bridge]: placement check at 0x%X", place))
+    log(INFO, string.format("[bench-bridge]: game call at 0x%X", gcall))
 
     -- UI-tap recorder: every call of GameSynchronyState::queueCommand (0x00489100; from the UI, the AI or the mailbox) is
     -- copied into a ring of 64 entries of 8 ints {type, p0..p5, return address} at taps + 32 + 32 * (n % 64), where

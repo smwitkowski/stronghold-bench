@@ -129,6 +129,18 @@ class Game:
     def dig_tunnel(self, unit_ids, x, y):
         return self._call("dig_tunnel", unit_ids=None if unit_ids is None else list(unit_ids), x=x, y=y)
 
+    def repair(self, building_id):
+        return self._call("repair", building_id=building_id)
+
+    def set_building_active(self, building_id, active):
+        return self._call("set_building_active", building_id=building_id, active=active)
+
+    def set_workshop_product(self, building_id, weapon):
+        return self._call("set_workshop_product", building_id=building_id, weapon=weapon)
+
+    def set_food_allowed(self, food, allowed):
+        return self._call("set_food_allowed", food=food, allowed=allowed)
+
     def build_wall(self, x1, y1, x2, y2, kind="wall"):
         return self._call("build_wall", x1=x1, y1=y1, x2=x2, y2=y2, kind=kind)
 

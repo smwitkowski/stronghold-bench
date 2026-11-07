@@ -139,6 +139,8 @@ class ParityGame(Game):
     def build(self, building, x, y):
         if building in BUILDINGS and type(x) is int and type(y) is int:
             self._need_view(x, y, building, BUILDINGS[building][1])
+        elif building in self.decorations and type(x) is int and type(y) is int:
+            self._need_view(x, y, building)
         return super().build(building, x, y)
 
     def build_wall(self, x1, y1, x2, y2, kind="wall"):
@@ -262,8 +264,28 @@ class ParityGame(Game):
             self._need_view(x, y, "the tunnel entrance", TUNNEL[1])
         return super().dig_tunnel(ids, x, y)
 
+    # G4: a building's panel opens with a click on it (on screen); the granary toggles need a granary's panel
+    def repair(self, building_id):
+        if type(building_id) is int:
+            self._check(building_id in self._on_screen_buildings(), f"building {building_id} is not on screen")
+        return super().repair(building_id)
+
+    def set_building_active(self, building_id, active):
+        if type(building_id) is int:
+            self._check(building_id in self._on_screen_buildings(), f"building {building_id} is not on screen")
+        return super().set_building_active(building_id, active)
+
+    def set_workshop_product(self, building_id, weapon):
+        if type(building_id) is int:
+            self._check(building_id in self._on_screen_buildings(), f"building {building_id} is not on screen")
+        return super().set_workshop_product(building_id, weapon)
+
+    def set_food_allowed(self, food, allowed):
+        self._need_building({"granary"}, "food is allowed at a granary")
+        return super().set_food_allowed(food, allowed)
+
     def find_sites(self, building, limit=5, near=None):
-        self._check((building in BUILDINGS and (self.level >= 2 or building in BASE_BUILDINGS)) or (self.level >= 3 and building in SIEGE_ENGINES),
+        self._check(building in self.building_names or building == "keep" or (self.level >= 3 and building in SIEGE_ENGINES),
                     f"unknown building {building!r}")
         self._check(type(limit) is int and 1 <= limit <= 50, "limit must be 1..50")
         self._check(not self.menu or game_refuses(building, 200, 200, self.pid, menu=True) != HIDDEN,

@@ -2,7 +2,9 @@
 attack are refused, so food cannot be bought and baked into "delivered" bread. G2's unit commands and buildings exist only
 in tasks whose scenario has sdk_level 2 (skirmish-ai-real-v3), not in v1 or v2; G3a's siege commands and engine names
 only at sdk_level 3 (skirmish-siege-v1, skirmish-ai-real-v4, trail-3-v3), as are G3b's (throw_cow, set_ladder,
-dig_tunnel, and the siege tower, portable shield and fire ballista). python3 tools/allow_check.py"""
+dig_tunnel, and the siege tower, portable shield and fire ballista). G4's (repair, set_building_active, set_workshop_product,
+set_food_allowed, and the ox tether, pitch rig, good and bad things) only at sdk_level 4 (skirmish-ai-real-v5).
+python3 tools/allow_check.py"""
 import subprocess
 import sys
 from pathlib import Path
@@ -39,11 +41,25 @@ G3_CALLS = {"build_siege": lambda sdk: sdk.build_siege([], "catapult", 0, 0), "m
             "dig_tunnel": lambda sdk: sdk.dig_tunnel([], 0, 0),
             **{f"build_siege {e}": (lambda e: lambda sdk: sdk.build_siege([], e, 0, 0))(e)
                for e in ("siege_tower", "portable_shield", "fire_ballista")}}
-for task, offered, offered3 in (("skirmish-ai-real", False, False), ("skirmish-ai-real-v2", False, False),
-                                ("skirmish-ai-real-v3", True, False), ("skirmish-siege-v1", True, True),
-                                ("skirmish-ai-real-v4", True, True), ("trail-3-v3", True, True)):
+# G4 (sdk_level 4): the economy and upkeep commands and the new building names (refused for bad arguments, never unknown)
+G4_CALLS = {"repair": lambda sdk: sdk.repair(-1), "set_building_active": lambda sdk: sdk.set_building_active(-1, True),
+            "set_workshop_product": lambda sdk: sdk.set_workshop_product(-1, "bows"),
+            "set_food_allowed": lambda sdk: sdk.set_food_allowed("rocks", True)}
+G4_NAMES = ("ox_tether", "pitch_rig", "maypole", "gallows", "flag_1", "heads")
+for task, offered, offered3, offered4 in (("skirmish-ai-real", False, False, False), ("skirmish-ai-real-v2", False, False, False),
+                                          ("skirmish-ai-real-v3", True, False, False), ("skirmish-siege-v1", True, True, False),
+                                          ("skirmish-ai-real-v4", True, True, False), ("trail-3-v3", True, True, False),
+                                          ("skirmish-ai-real-v5", True, True, True)):
     sdk = rs.fresh_bridge(task)
-    for calls, on in ((G2_CALLS, offered), (G3_CALLS, offered3)):
+    for name in G4_NAMES:
+        try:
+            sdk.build(name, 0, 0)
+            got = "accepted"
+        except CrusaderError as e:
+            got = str(e)
+        out.append((f"{task} build {name} {'offered' if offered4 else 'absent'} ({got[:60]})",
+                    got != "accepted" and ("unknown building" in got) != offered4))
+    for calls, on in ((G2_CALLS, offered), (G3_CALLS, offered3), (G4_CALLS, offered4)):
         for name, call in calls.items():
             try:
                 call(sdk)

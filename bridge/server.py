@@ -366,6 +366,28 @@ if LEVEL >= 3:  # G3a: siege engines (docs/re-findings-siege.md)
         return game.dig_tunnel(unit_ids, x, y)
 
 
+if LEVEL >= 4:  # G4: economy and upkeep (docs/re-findings-economy.md)
+    @command()
+    def repair(building_id: int) -> dict:
+        """Repair one of your damaged buildings for the game's price in wood and stone (refused while the enemy is near)."""
+        return game.repair(building_id)
+
+    @command()
+    def set_building_active(building_id: int, active: bool) -> dict:
+        """Wake (true) or put to sleep (false) this building's type: the game does it for every building of yours of that type."""
+        return game.set_building_active(building_id, active)
+
+    @command()
+    def set_workshop_product(building_id: int, weapon: str) -> dict:
+        """Choose what one of your workshops makes: fletcher bows|crossbows, poleturner spears|pikes, blacksmith maces|swords."""
+        return game.set_workshop_product(building_id, weapon)
+
+    @command()
+    def set_food_allowed(food: str, allowed: bool) -> dict:
+        """Let your people eat (true) or stop them eating (false) one food from the granary: apples, cheese, meat or bread."""
+        return game.set_food_allowed(food, allowed)
+
+
 if VIEW:  # logged like commands (they change what later commands may do), so a replay repeats them
     @command()
     def look(x: int, y: int) -> dict:
