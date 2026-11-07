@@ -149,6 +149,28 @@ G2_BUILDINGS = {"engineers_guild": (88, 5), "tunnelers_guild": (89, 5), "stables
                 "apothecary": (93, 6)}
 G2_BT = {23: "apothecary", 24: "engineers_guild", 25: "tunnelers_guild", 35: "stables", 38: "cathedral"}
 BUILDINGS.update(G2_BUILDINGS)
+# G3a siege engines (sdk_level >= 3), recorded from the real UI (docs/re-findings-siege.md): with engineers selected, the
+# unit panel's mallet opens six engine icons; an icon then a map click queues PLACE_BUILDING (28, x, y, mapper, 3, 15, the
+# engineers' tribe). The selected engineers walk to the tent, build the engine (a unit) there and crew it. Price: the
+# game's cost table (COSTS) at the BuildingType the mapper maps to (0x409370). name: (mapper, BuildingType, unit type).
+SIEGE_ENGINES = {"catapult": (190, 80, 39), "trebuchet": (191, 81, 40), "battering_ram": (193, 83, 59)}  # 192 = siege tower (58)
+ENGINE_NAMES = {t: n for n, (_, _, t) in SIEGE_ENGINES.items()}
+TENT_SIDE = 3
+# Crew an engine needs: UnitsState 0x5334A0 returns this size minus its crew (+0x3B4; their ids at +0x314). Immediates in
+# that code: catapult 2, trebuchet 3, ram 4 (also siege tower 4, shield 1, fire ballista 2). With no crew an engine takes
+# no order (0x5287F6) and a moving engine moves only with its full crew (0x526856).
+CREW_SIZE = {39: 2, 40: 3, 59: 4}
+U_CREW, U_AMMO = 0x3B4, 0x362  # shorts: engineers crewing it now; shots left (a catapult starts with 20)
+I_MAN, I_UNMAN = 16, 17  # GCT 36 instructions: man (engine id, uid) for engineers; unman (engine id, uid, 0) for the engine
+BUY_AMMO = 86  # GCT 86 (engine id): the engine panel's ammo button -> 0x465F20: 10 stone (stock index 4) for 20 shots
+AMMO_STONE, AMMO_SHOTS, AMMO_ENGINES = 10, 20, (39, 40)  # immediates at 0x465F2C / 0x465F53; the button is on these panels
+
+
+def footprint(name):
+    """(mapper, side) of a building, or of an engine's siege tent."""
+    return BUILDINGS[name] if name in BUILDINGS else (SIEGE_ENGINES[name][0], TENT_SIDE)
+
+
 MAP_CHARS = {"hovel": "h", "woodcutter": "w", "market": "m", "chapel": "c", "apple_orchard": "a", "dairy_farm": "d",
              "hunters_post": "p", "wheat_farm": "f", "mill": "n", "bakery": "k", "granary": "g", "stockpile": "s",
              "quarry": "q", "brewery": "b", "inn": "i", "well": "o", "hops_farm": "j", "church": "c", "keep": "K"}
@@ -167,14 +189,23 @@ class RealGameError(GameError):
     pass
 
 
+def _proc(pid, name):
+    """/proc/<pid>/<name>, or "" when the process exited after pgrep listed it (another container stopping)."""
+    try:
+        return open(f"/proc/{pid}/{name}").read()
+    except (FileNotFoundError, ProcessLookupError):
+        return ""
+
+
 def game_pid():
     pids = subprocess.run(["pgrep", "-f", "Stronghold Crusader.exe"], capture_output=True, text=True).stdout.split()
     if os.environ.get("BENCH_CONTAINER_ID"):  # on a host running several games: only this container's
-        pids = [p for p in pids if os.environ["BENCH_CONTAINER_ID"] in open(f"/proc/{p}/cgroup").read()]
+        pids = [p for p in pids if os.environ["BENCH_CONTAINER_ID"] in _proc(p, "cgroup")]
+    pids = [p for p in pids if _proc(p, "statm")]
     if not pids:
         raise RealGameError("game is not running")
     # the game is the largest process with that name; the others are Wine launcher stubs
-    return max(pids, key=lambda p: int(open(f"/proc/{p}/statm").read().split()[1]))
+    return max(pids, key=lambda p: int((_proc(p, "statm").split() or [0, 0])[1]))
 
 
 def i32(pid, addr):
@@ -487,7 +518,7 @@ class Terrain:
     def site_error(self, building, x, y, taken=None):
         """None if the map allows `building` at (x, y), else why not. taken: {(x, y): what} for tiles of builds queued
         but not yet on the map."""
-        kind, size = BUILDINGS[building]
+        kind, size = footprint(building)
         h = None
         for dy in range(size):
             for dx in range(size):
@@ -511,7 +542,7 @@ class Terrain:
         """Up to `limit` top-left corners where the map allows `building`, nearest to `near` first, no two overlapping.
         taken: tiles of queued builds (as site_error). accept(x, y): a further check (the game's own), tried on at most
         10 * limit candidates. region {y: (x0, x1)}: the whole footprint inside these tiles."""
-        size = side = BUILDINGS[building][1]
+        size = side = footprint(building)[1]
         need_grass = building in FARMS
         need_iron = building == "iron_mine"
         logic, logic2, bld, unit = self.logic, self.logic2, self.building, self.unit
@@ -702,7 +733,7 @@ def game_refuses(name, x, y, pid=None, menu=False):
     pid = pid or game_pid()
     if pid not in _PLACE_SLOT:
         _PLACE_SLOT[pid] = int(re.findall(r"placement check at 0x([0-9A-F]+)", _ucp_log(pid))[-1], 16)
-    kind, size = BUILDINGS[name]
+    kind, size = footprint(name)
     queue_command(0x7F000002, x, y, kind, size, pid=pid)
     slot = _PLACE_SLOT[pid]
     if menu and i32(pid, slot + 8) == 0:
@@ -949,6 +980,9 @@ class Game:
         self.level = scenario.get("sdk_level", 1)
         self.bt_names = {**BT_NAMES, **G2_BT} if self.level >= 2 else BT_NAMES
         self.building_names = sorted(b for b in (BUILDINGS if self.level >= 2 else BASE_BUILDINGS) if b != "keep")
+        # Level 3 (G3a) lists siege engines as units and lets move/attack order them; below it they stay invisible, so an
+        # enemy's engines cannot change what older tasks show.
+        self.unit_names = {**UNIT_NAMES, **ENGINE_NAMES} if self.level >= 3 else UNIT_NAMES
         lords = {p: i32(self.pid, LORD_UID + STRIDE * (p - 1)) for p in range(2, 9)
                  if self.vs_ai and i32(self.pid, LORD_ID + STRIDE * (p - 1)) > 0
                  and lord_alive(self.pid, i32(self.pid, LORD_UID + STRIDE * (p - 1)), player=p)}
@@ -1049,7 +1083,8 @@ class Game:
         return {"rations": level}
 
     def find_sites(self, building, limit=5, near=None):
-        self._check(building in BUILDINGS and (self.level >= 2 or building in BASE_BUILDINGS), f"unknown building {building!r}")
+        self._check((building in BUILDINGS and (self.level >= 2 or building in BASE_BUILDINGS)) or (self.level >= 3 and building in SIEGE_ENGINES),
+                    f"unknown building {building!r}")
         self._check(type(limit) is int and 1 <= limit <= 50, "limit must be 1..50")
         self._check(not self.menu or game_refuses(building, 200, 200, self.pid, menu=True) != HIDDEN,
                     f"cannot build {building}: this mission's build menu does not offer it")
@@ -1068,7 +1103,7 @@ class Game:
         """Tiles of the builds and walls queued in this pause, which the map does not show until time moves."""
         out = {}
         for b, x, y in self._pending:
-            n = BUILDINGS[b][1]
+            n = footprint(b)[1]
             out.update({(x + dx, y + dy): f"a queued {b}" for dy in range(n) for dx in range(n)})
         for kind, line in self._pending_walls:
             out.update({p: f"a queued {kind}" for p in line})
@@ -1226,7 +1261,7 @@ class Game:
         live = {u["id"]: u for u in units(self.pid)}
         for i in unit_ids:
             u = live.get(i)
-            self._check(u is not None and u["owner"] == 1 and u["type"] in UNIT_NAMES and (u["hp"] > 0 or not self.mission),
+            self._check(u is not None and u["owner"] == 1 and u["type"] in self.unit_names and (u["hp"] > 0 or not self.mission),
                         f"unit {i} is not one of your live soldiers; see state()['units'] (owner 1)")
         return live
 
@@ -1358,13 +1393,91 @@ class Game:
             return {"queued": "attack", "units": len(unit_ids), "building_id": building_id,
                     "note": "they attack when game time next moves"}
         t = live.get(target_id) if type(target_id) is int else None
-        self._check(t is not None and t["owner"] not in (0, 1) and t["type"] in UNIT_NAMES and (t["hp"] > 0 or not self.mission),
+        self._check(t is not None and t["owner"] not in (0, 1) and t["type"] in self.unit_names and (t["hp"] > 0 or not self.mission),
                     f"unit {target_id} is not a live enemy soldier; see state()['units']")
         self._check(t["owner"] not in self.allies, f"unit {target_id} belongs to your ally (player {t['owner']})")
         self._order(unit_ids, 4, target_id, t["uid"])
         self._note_order("attack", {"target_id": target_id}, unit_ids, target_hp=t["hp"])
         return {"queued": "attack", "units": len(unit_ids), "target_id": target_id,
                 "note": "they attack when game time next moves"}
+
+    # G3a siege engines (sdk_level >= 3; docs/re-findings-siege.md); the server offers these only then
+    def _engine(self, engine_id):
+        """One of your siege engines (a unit), or a refusal."""
+        u = next((u for u in units(self.pid) if u["id"] == engine_id), None) if type(engine_id) is int else None
+        self._check(u is not None and u["owner"] == 1 and u["type"] in ENGINE_NAMES,
+                    f"unit {engine_id} is not one of your siege engines; see state()['units']")
+        return u
+
+    def _unit_short(self, unit_id, off):
+        with open(f"/proc/{self.pid}/mem", "rb") as mem:
+            mem.seek(UNITS + unit_id * UNIT_SIZE + off)
+            return struct.unpack("<h", mem.read(2))[0]
+
+    def _engine_panel(self, u):
+        """What the panel of one of your catapults or trebuchets shows besides its picture: shots left."""
+        return {"ammo": self._unit_short(u["id"], U_AMMO)} if u["owner"] == 1 and u["type"] in AMMO_ENGINES and self.level >= 3 else {}
+
+    def _engineers(self, unit_ids):
+        live = self._own_army(unit_ids)
+        self._check(all(live[i]["type"] == UNIT_TYPE["engineer"] for i in unit_ids), "only engineers can do this; select engineers")
+
+    def build_siege(self, engineer_ids, engine, x, y):
+        """The mallet button with these engineers selected, an engine's icon, then a click on the map: a siege tent with
+        its top-left corner at (x, y) (PLACE_BUILDING with the engineers' tribe). The game takes the engine's gold from its
+        cost table when time moves; the engineers walk to the tent, build the engine and crew it."""
+        self._check_budget()
+        self._check(engine in SIEGE_ENGINES, f"unknown engine {engine!r}; one of {sorted(SIEGE_ENGINES)}")
+        self._check(not self.menu or game_refuses(engine, 200, 200, self.pid, menu=True) != HIDDEN,
+                    f"cannot build {engine}: this mission's siege menu does not offer it")  # no icon, whoever is selected
+        self._engineers(engineer_ids)
+        self._check(type(x) is int and type(y) is int, "x and y must be integers")
+        err = Terrain(self.pid).site_error(engine, x, y, self._taken())
+        self._check(err is None, f"cannot place a {engine} tent at ({x},{y}): {err}")
+        reason = game_refuses(engine, x, y, self.pid)
+        self._check(reason is None, f"cannot place a {engine} tent at ({x},{y}): the game refuses it ({place_reason(reason)})")
+        mapper, bt, _ = SIEGE_ENGINES[engine]
+        with open(f"/proc/{self.pid}/mem", "rb") as mem:
+            mem.seek(COSTS + bt * 20)
+            wood, stone, _, _, gold = struct.unpack("<5i", mem.read(20))
+        stock = self._stock()
+        self._check(stock["wood"] >= wood and stock["stone"] >= stone and stock["gold"] >= gold,
+                    f"a {engine} needs {gold} gold; you have {stock['gold']}")
+        queue_command(PLACE_BUILDING, x, y, mapper, TENT_SIDE, 15, select(engineer_ids, self.pid), pid=self.pid)
+        self._pending.append((engine, x, y))
+        return {"queued": "build_siege", "engine": engine, "x": x, "y": y, "gold": gold,
+                "note": f"the engineers walk to the tent and build it; it needs a crew of {CREW_SIZE[SIEGE_ENGINES[engine][2]]} "
+                        "engineers and appears in state()['units']"}
+
+    def man(self, engineer_ids, engine_id):
+        """Engineers selected, a click on one of your engines that is short of crew (the UI's man cursor): instruction 16.
+        As many of them as it needs walk to it and crew it."""
+        self._check_budget()
+        self._engineers(engineer_ids)
+        e = self._engine(engine_id)
+        need = CREW_SIZE[e["type"]] - self._unit_short(engine_id, U_CREW)
+        self._check(need > 0, f"{ENGINE_NAMES[e['type']]} {engine_id} already has its full crew of {CREW_SIZE[e['type']]}")
+        self._order(engineer_ids, I_MAN, engine_id, e["uid"])
+        return {"queued": "man", "engine_id": engine_id, "crew_needed": need, "note": "they walk to it when game time next moves"}
+
+    def unman(self, engine_id):
+        """The engine selected, a click on it (the UI's exit cursor): instruction 17. Its crew steps off; an engine
+        without crew takes no orders."""
+        self._check_budget()
+        e = self._engine(engine_id)
+        self._check(self._unit_short(engine_id, U_CREW) > 0, f"{ENGINE_NAMES[e['type']]} {engine_id} has no crew")
+        self._order([engine_id], I_UNMAN, engine_id, e["uid"], 0)
+        return {"queued": "unman", "engine_id": engine_id}
+
+    def buy_ammo(self, engine_id):
+        """The ammo button on a catapult's or trebuchet's panel (command 86): 10 stone from the stockpile for 20 shots."""
+        self._check_budget()
+        e = self._engine(engine_id)
+        self._check(e["type"] in AMMO_ENGINES, f"only catapults and trebuchets take ammo; {engine_id} is a {ENGINE_NAMES[e['type']]}")
+        stone = self._stock()["stone"]
+        self._check(stone >= AMMO_STONE, f"ammo costs {AMMO_STONE} stone; you have {stone}")
+        queue_command(BUY_AMMO, engine_id, pid=self.pid)
+        return {"queued": "buy_ammo", "engine_id": engine_id, "stone": AMMO_STONE, "shots": AMMO_SHOTS}
 
     def advance(self, ticks):
         self._check(type(ticks) is int and 1 <= ticks <= 3000, "ticks must be 1..3000")
@@ -1682,8 +1795,9 @@ class Game:
             "stock": st["stock"], "date": {"month": st["month"], "year": st["year"]},
             "buildings": [{k: b[k] for k in ("id", "type", "x", "y")} for b in buildings(self.pid, t, self.bt_names) if b["owner"] == 1],
             "idle_peasants": idle_peasants(self.pid),
-            "units": [{"id": u["id"], "type": UNIT_NAMES[u["type"]], "owner": u["owner"], "x": u["x"], "y": u["y"], "hp": u["hp"]}
-                      for u in live if u["type"] in UNIT_NAMES and (u["hp"] > 0 or not self.mission)],
+            "units": [{"id": u["id"], "type": self.unit_names[u["type"]], "owner": u["owner"], "x": u["x"], "y": u["y"], "hp": u["hp"],
+                       **self._engine_panel(u)}
+                      for u in live if u["type"] in self.unit_names and (u["hp"] > 0 or not self.mission)],
             # missions leave out dying units (hp 0, gone in a few ticks); the scored tasks keep listing them, unchanged
             "lord_alive": not self.lord_died,
             **({"enemy": self._enemy_state(t, live), "game_score": skirmish_score(self.pid)} if self.vs_ai else {}),

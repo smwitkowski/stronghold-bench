@@ -1907,6 +1907,8 @@ def cmd_uitap(a):
     tuple the UI queued from bench-bridge's queueCommand ring, then do the same action through the SDK's Game and
     compare. set_tax: the tax arrow from no tax == set_tax(1). build: a hovel placed with the mouse == build("hovel",
     x, y) at the same tile (the UI's hovel is demolished first so the tile is free again)."""
+    if a.action in (*SIEGE_UITAPS, "siege_ram"):  # G3a (sdk_level 3)
+        _siege_uitap_cmd("siege_battering_ram" if a.action == "siege_ram" else a.action)
     if a.action in UNIT_UITAPS:
         ui, st, note = _unit_uitap(a.action)
         ok = bool(ui) and [_used(t) for t in ui] == [_used(t) for t in st]
@@ -1972,7 +1974,7 @@ def cmd_uiwrite(a):
     sys.exit(0 if ok else 1)
 
 
-def _siege_run(order=True):
+def _siege_run(order=True, target_id=None):
     """S1 on the skirmish save with raw commands only: 2 engineers (31), a catapult siege tent placed the way the UI does
     (PLACE_BUILDING x, y, mapper 190, size 3, 15, the engineers' tribe), the catapult unit it spawns, and (order) the
     catapult told to attack the nearest enemy building (GCT 36 instruction 9) from where it stands."""
@@ -2023,6 +2025,8 @@ def _siege_run(order=True):
         cat = c
     en = [b for b in g.buildings(p, g.Terrain(p)) if b["owner"] == 2 and b["type"] != "keep" and b["hp"] > 0]
     tg = min(en, key=lambda b: abs(b["x"] - cat["x"]) + abs(b["y"] - cat["y"]))
+    if target_id is not None:  # the counterfactual watches the ordered run's target (G1 verifier note), not its own nearest
+        tg = next((b for b in en if b["id"] == target_id), None) or {"id": target_id, "type": None, "hp": 0}
     if order:
         g.queue_command(g.ATTACK, g.select([cat["id"]], pid=p), 9, tg["id"], tg["uid"], pid=p)
     hp = [tg["hp"]]
@@ -2042,12 +2046,13 @@ def cmd_siege_spike(a):
     that counterfactual run it also moves 12 tiles with its builders sent away. The builders' unit state (5 = parked at
     the engine) is reported, not asserted: whether it is crewing is open (docs/re-findings-siege.md, Crew)."""
     r = _siege_run(order=True)
-    c = _siege_run(order=False)
+    c = _siege_run(order=False, target_id=r["target"]["id"] if r.get("target") else None)
     gold_ok = r["gold"][0] - r["gold"][1] == r["cost"][4] > 0
     tent_ok = r["tent"][3:6] == [190, 3, 15] and r["tent"][6] > 0
     cat_ok = r["cat"] is not None and (r["cat"]["x"], r["cat"]["y"]) == (r["site"]["x"], r["site"]["y"])
     move_ok = c["moved"] is not None and c["moved"][0] >= 10 and all(s != 5 for s, _ in c["moved"][1])
-    fire_ok = cat_ok and min(r["hp"]) < r["hp"][0] - 20 and c["cat"] is not None and min(c["hp"]) >= c["hp"][0] - 5
+    same = r.get("target") and c.get("target") and c["target"]["id"] == r["target"]["id"] and c["target"]["hp"] > 0
+    fire_ok = cat_ok and same and min(r["hp"]) < r["hp"][0] - 20 and c["cat"] is not None and min(c["hp"]) >= c["hp"][0] - 5
     ok = gold_ok and tent_ok and cat_ok and move_ok and fire_ok
     print(f"SIEGE-SPIKE {'PASS' if ok else 'FAIL'} tent tuple {tuple(r['tent'])} ok {tent_ok}; catapult cost (BT 80: wood, stone, "
           f"iron, pitch, gold) {r['cost']}, treasury {r['gold'][0]} -> {r['gold'][1]} on the next tick ok {gold_ok}; "
@@ -2055,7 +2060,7 @@ def cmd_siege_spike(a):
           f"{r.get('spawn')} ticks after the tent; builders (state, tile) {r.get('crew')}; with its builders sent away "
           f"(now {c.get('moved') and c['moved'][1]}) it moved {c.get('moved') and c['moved'][0]} tiles ok {move_ok}; "
           f"ordered at {r.get('target', {}).get('type')} {r.get('target', {}).get('id')}: hp {r.get('hp')} | "
-          f"no order: hp {c.get('hp')} -> fire {fire_ok}")
+          f"no order, same building {c.get('target', {}).get('type')} {c.get('target', {}).get('id')}: hp {c.get('hp')} -> fire {fire_ok}")
     sys.exit(0 if ok else 1)
 
 
@@ -2742,6 +2747,642 @@ def cmd_availability(a):
     sys.exit(0 if ok else 1)
 
 
+# ---- G3a live checks (sdk_level 3: siege engines; docs/re-findings-siege.md). Host-side Game on the skirmish save.
+SIEGE_SCEN = "skirmish-siege-v1"
+
+
+def _g3_game(seed=1):
+    import json
+    cold_container()
+    return g.Game(json.loads((ROOT / f"bridge/scenarios/{SIEGE_SCEN}.json").read_text()), seed=seed)
+
+
+def _short(p, i, off):
+    with open(f"/proc/{p}/mem", "rb") as mem:
+        mem.seek(g.UNITS + i * g.UNIT_SIZE + off)
+        return struct.unpack("<h", mem.read(2))[0]
+
+
+def _g3_engine(engine, seed=1, game=None, n_eng=None):
+    """Engineers recruited by raw command (setup only: the SDK would ask for a guild), then `engine` built through the
+    SDK's build_siege at the first tent site west of the keep. Returns the run's facts, the engine unit once it spawned."""
+    game = game or _g3_game(seed)
+    p = game.pid
+    typ = g.SIEGE_ENGINES[engine][2]
+    game.advance(400)
+    for _ in range(n_eng or g.CREW_SIZE[typ]):
+        g.queue_command(g.RECRUIT, 30, 0, pid=p)
+    game.advance(300)
+    eng = [u["id"] for u in g.units(p) if u["owner"] == 1 and u["type"] == 30]
+    keep = next(b for b in g.buildings(p, g.Terrain(p)) if b["owner"] == 1 and b["type"] == "keep")
+    site = game.find_sites(engine, 1, [keep["x"] - 12, keep["y"] + 8])[0]
+    with open(f"/proc/{p}/mem", "rb") as mem:
+        mem.seek(g.COSTS + g.SIEGE_ENGINES[engine][1] * 20)
+        cost = struct.unpack("<5i", mem.read(20))
+    gold0 = game.state()["gold"]
+    n0, _ = g.ui_taps(p)
+    out = game.build_siege(eng, engine, site["x"], site["y"])
+    tup = next(t for _, t, ret in g.ui_taps(p, n0)[1] if t[0] == g.PLACE_BUILDING)
+    before = {u["uid"] for u in g.units(p)}
+    game.advance(1)
+    t = g.Terrain(p)
+    tent = t.building[t.tile(site["x"], site["y"])] > 0
+    gold1 = game.state()["gold"]
+    e, waited = None, 1
+    while e is None and waited < 2500:
+        game.advance(25)
+        waited += 25
+        e = next((u for u in g.units(p) if u["type"] == typ and u["owner"] == 1 and u["uid"] not in before), None)
+    return dict(game=game, p=p, eng=eng, keep=keep, site=site, cost=cost, out=out, tuple=tup, gold=(gold0, gold1),
+                tent=tent, e=e, spawn=waited)
+
+
+def _enemy_target(p, e):
+    en = [b for b in g.buildings(p, g.Terrain(p)) if b["owner"] == 2 and b["type"] != "keep" and b["hp"] > 0]
+    return min(en, key=lambda b: abs(b["x"] - e["x"]) + abs(b["y"] - e["y"]))
+
+
+def _bhp(p, bid):
+    b = next((b for b in g.buildings(p, g.Terrain(p)) if b["id"] == bid), None)
+    return b["hp"] if b else 0
+
+
+CREW_ARMS = ("crewed", "sent_away", "unmanned", "short")
+CREW_ENGINES = ("catapult", "trebuchet", "battering_ram")
+
+
+def cmd_crew_one(a):
+    """One crew run (cmd_crew runs these): the engine built through build_siege by exactly its crew of engineers, who
+    crew it, then one arm -- crewed: as built; sent_away: the builders walked ~25 tiles off with a move order; unmanned:
+    unman (17), no crew; short: unman, then man (16) with one engineer fewer than the crew needs. Then:
+    catapult / trebuchet: ordered at the enemy building nearest to it (chosen before the arm, so every arm of a seed aims
+    at the same building) for 2400 ticks: shots = ammo used (+0x362), first_shot = ticks from the order to the first;
+    catapult: then a move order 8 tiles west, moved = tiles walked in 600 ticks;
+    battering ram: ordered at the Rat's gatehouse once he has built it: first_hit and the gatehouse hp lost in 4000
+    ticks, moved = tiles walked. Prints one CREWRUN JSON line."""
+    import json
+    engine, arm, seed = a.engine, a.arm, a.seed
+    r = _g3_engine(engine, seed)
+    game, p, e = r["game"], r["p"], r["e"]
+    if e is None:
+        print("CREWRUN " + json.dumps({"engine": engine, "arm": arm, "seed": seed, "spawned": False}))
+        return
+    game.advance(100)
+    eng, keep, size = r["eng"], r["keep"], g.CREW_SIZE[e["type"]]
+    tg = _enemy_target(p, e) if engine != "battering_ram" else None
+    if arm == "sent_away":
+        game.move(eng, keep["x"] - 4, keep["y"] - 14)
+        game.advance(300)
+    elif arm in ("unmanned", "short"):
+        game.unman(e["id"])
+        game.advance(100)
+        if arm == "short":
+            game.man(eng[:size - 1], e["id"])
+            game.advance(300)
+    crew = _short(p, e["id"], g.U_CREW)
+    states = [_short(p, i, 0x2C0) for i in eng]
+    where = lambda: next(((u["x"], u["y"]) for u in g.units(p) if u["id"] == e["id"]), None)
+    out = {"engine": engine, "arm": arm, "seed": seed, "spawned": True, "crew": crew, "builder_states": states}
+    if engine == "battering_ram":
+        while tg is None and game.tick < 6000:
+            game.advance(200)
+            tg = next((b for b in g.buildings(p, g.Terrain(p)) if b["owner"] == 2 and b["type"] == "gatehouse"), None)
+        if tg is None:
+            print("CREWRUN " + json.dumps({**out, "spawned": False, "error": "no gatehouse"}))
+            return
+    game.attack([e["id"]], building_id=tg["id"])
+    span, step = (4000, 50) if engine == "battering_ram" else (2400, 20)
+    p0, hp, ammo, moved = where(), [tg["hp"]], [_short(p, e["id"], g.U_AMMO)], 0
+    for _ in range(span // step):
+        game.advance(step)
+        hp.append(_bhp(p, tg["id"]))
+        ammo.append(_short(p, e["id"], g.U_AMMO))
+        w = where() or p0
+        moved = max(moved, abs(w[0] - p0[0]) + abs(w[1] - p0[1]))
+    hits = [i * step for i in range(1, len(hp)) if hp[i] < hp[i - 1]]
+    shots = [i * step for i in range(1, len(ammo)) if ammo[i] < ammo[i - 1]]
+    out.update(target=[tg["type"], tg["id"], abs(tg["x"] - p0[0]) + abs(tg["y"] - p0[1])], moved=moved)
+    if engine == "battering_ram":
+        out.update(first_hit=hits[0] if hits else None, damage=hp[0] - min(hp))
+    else:
+        out.update(first_shot=shots[0] if shots else None, shots=ammo[0] - min(ammo))
+    if engine == "catapult":
+        w0 = where()
+        game.move([e["id"]], w0[0] - 8, w0[1])
+        game.advance(600)
+        w = where()
+        out["moved_on_order"] = abs(w[0] - w0[0]) + abs(w[1] - w0[1])
+    print("CREWRUN " + json.dumps(out))
+
+
+def _med(xs):
+    xs = sorted(x for x in xs if x is not None)
+    return xs[len(xs) // 2] if xs else None
+
+
+def cmd_crew(a):
+    """Crew spike (G3a): for catapult, trebuchet and battering ram, each arm of cmd_crew_one on seeds 1..n (n >= 3), as
+    parallel cold containers. Prints per engine and arm each run's crew and measures (cmd_crew_one) and their medians,
+    and CREW PASS when every cell has n completed runs. The verdict is
+    the doc's (docs/re-findings-siege.md, Crew (G3a)), from these numbers."""
+    import json
+    import queue
+    from concurrent.futures import ThreadPoolExecutor
+    jobs = [(e, arm, s) for e in CREW_ENGINES for arm in CREW_ARMS for s in range(1, a.n + 1)]
+    free = queue.Queue()
+    for k in range(a.jobs):
+        free.put(f"{os.environ.get('BENCH_SIDE', 'g3')}crew{k}")
+
+    def one(job):
+        e, arm, s = job
+        side = free.get()  # a container name no other running job holds
+        try:
+            for _ in range(2):  # one retry: game_pid can race a container's exiting process (pre-existing flake)
+                r = subprocess.run([sys.executable, __file__, "crew-one", e, arm, str(s)], capture_output=True, text=True,
+                                   env={**os.environ, "CRUSADER_CONTAINER": side})
+                if "CREWRUN " in r.stdout:
+                    break
+        finally:
+            free.put(side)
+        line = next((l for l in r.stdout.splitlines() if l.startswith("CREWRUN ")), None)
+        return json.loads(line[8:]) if line else {"engine": e, "arm": arm, "seed": s, "spawned": False,
+                                                    "error": (r.stderr or r.stdout)[-300:]}
+    with ThreadPoolExecutor(a.jobs) as ex:
+        runs = list(ex.map(one, jobs))
+    ok = True
+    for e in CREW_ENGINES:
+        for arm in CREW_ARMS:
+            rs_ = [r for r in runs if r["engine"] == e and r["arm"] == arm]
+            good = [r for r in rs_ if r.get("spawned")]
+            ok &= len(good) >= a.n
+            keys = ("first_hit", "damage", "moved") if e == "battering_ram" else \
+                ("first_shot", "shots", "moved_on_order") if e == "catapult" else ("first_shot", "shots")
+            print(f"{e} {arm}: n={len(good)} crew {[r.get('crew') for r in good]} "
+                  + " ".join(f"{k} {[r.get(k) for r in good]}" for k in keys)
+                  + " | median " + " ".join(f"{k} {_med([r.get(k) for r in good])}" for k in keys)
+                  + "".join(f" | seed {r['seed']} error {r.get('error')}" for r in rs_ if not r.get("spawned")))
+    print(f"CREW {'PASS' if ok else 'FAIL'} n={a.n} per arm, engines {CREW_ENGINES}, arms {CREW_ARMS}")
+    sys.exit(0 if ok else 1)
+
+
+def _engine_fire(engine, order):
+    """SIEGE-CATAPULT / SIEGE-TREB run: the engine built through the SDK, named in state(), the catapult moved 6 tiles
+    west (order runs only), then ordered at the nearest enemy building (or not: the counterfactual) for 2000 ticks."""
+    r = _g3_engine(engine)
+    game, p, e = r["game"], r["p"], r["e"]
+    if e is None:
+        return r
+    game.advance(100)
+    r["named"] = any(u["id"] == e["id"] and u["type"] == engine for u in game.state()["units"])
+    if order and engine == "catapult":
+        game.move([e["id"]], e["x"] - 6, e["y"])
+        game.advance(600)
+        u = next(u for u in g.units(p) if u["id"] == e["id"])
+        r["moved"] = abs(u["x"] - e["x"]) + abs(u["y"] - e["y"])
+        e = u
+    tg = _enemy_target(p, e)
+    if order:
+        game.attack([e["id"]], building_id=tg["id"])
+    r["target"], r["hp"] = tg, [tg["hp"]]
+    for _ in range(20):
+        game.advance(100)
+        r["hp"].append(_bhp(p, tg["id"]))
+    return r
+
+
+def _engine_check(engine, label):
+    a, c = _engine_fire(engine, True), _engine_fire(engine, False)
+    cost_ok = a["out"]["gold"] == a["cost"][4] > 0 and a["gold"][0] - a["gold"][1] == a["cost"][4]
+    mapper = g.SIEGE_ENGINES[engine][0]
+    tup_ok = a["tuple"][:6] == [g.PLACE_BUILDING, a["site"]["x"], a["site"]["y"], mapper, 3, 15] and a["tuple"][6] > 0
+    unit_ok = a["e"] is not None and a["e"]["type"] == g.SIEGE_ENGINES[engine][2] and a.get("named")
+    move_ok = engine != "catapult" or a.get("moved", 0) >= 4
+    same = c.get("target") and a.get("target") and c["target"]["id"] == a["target"]["id"]
+    fire_ok = unit_ok and same and min(a["hp"]) < a["hp"][0] - 20 and min(c["hp"]) >= c["hp"][0] - 5  # G1's margins
+    ok = cost_ok and tup_ok and unit_ok and move_ok and fire_ok
+    print(f"{label} {'PASS' if ok else 'FAIL'} tent tuple {tuple(a['tuple'])} ok {tup_ok}; gold {a['gold'][0]} -> {a['gold'][1]}, "
+          f"build_siege said {a['out']['gold']}, cost row {a['cost']} ok {cost_ok}; tent on the map {a['tent']}; "
+          f"{engine} unit {a['e'] and (a['e']['id'], a['e']['type'])} {a['spawn']} ticks after the tent, in state() as "
+          f"'{engine}' {a.get('named')} ok {unit_ok}; moved {a.get('moved')} tiles ok {move_ok}; ordered at "
+          f"{a.get('target', {}).get('type')} {a.get('target', {}).get('id')}: hp {a.get('hp')} | no order, same building "
+          f"{c.get('target', {}).get('id')}: hp {c.get('hp')} -> fire {fire_ok}")
+    sys.exit(0 if ok else 1)
+
+
+def cmd_siege_catapult(a):
+    """SIEGE-CATAPULT (plan R8): build_siege pays the game's cost row (BT 80) when time moves, the tent's tuple has the
+    UI's layout, a catapult unit spawns and state() names it, it moves on a move order and, ordered at the nearest enemy
+    building, damages it while the same building keeps its hp in the same run with no order (counterfactual)."""
+    _engine_check("catapult", "SIEGE-CATAPULT")
+
+
+def cmd_siege_treb(a):
+    """SIEGE-TREB (plan R9): the same for the trebuchet (BT 81; it does not move)."""
+    _engine_check("trebuchet", "SIEGE-TREB")
+
+
+def _ram_run(order):
+    """The ram built through the SDK on the skirmish save; once the Rat has built his gatehouse (by tick ~4000) the ram is
+    ordered at it (attack_building) and its hp sampled for 4000 ticks; the counterfactual gives no order."""
+    r = _g3_engine("battering_ram")
+    game, p, e = r["game"], r["p"], r["e"]
+    if e is None:
+        return r
+    gate = None
+    while gate is None and game.tick < 6000:
+        game.advance(200)
+        gate = next((b for b in g.buildings(p, g.Terrain(p)) if b["owner"] == 2 and b["type"] in ("gatehouse", "large_gatehouse")), None)
+    r["gate"] = gate
+    if gate is None:
+        return r
+    if order:
+        game.attack([e["id"]], building_id=gate["id"])
+    r["hp"], r["path"] = [gate["hp"]], []
+    for _ in range(20):
+        game.advance(200)
+        r["hp"].append(_bhp(p, gate["id"]))
+        u = next((u for u in g.units(p) if u["id"] == e["id"]), None)
+        r["path"].append(u and (u["x"], u["y"], u["hp"]))
+    return r
+
+
+def cmd_siege_ram(a):
+    """SIEGE-RAM (plan R9): the battering ram, built and ordered through the SDK, reduces the Rat's gatehouse's hp; in the
+    same run with no order the same gatehouse keeps its hp (counterfactual)."""
+    a_, c = _ram_run(True), _ram_run(False)
+    unit_ok = a_["e"] is not None and a_["e"]["type"] == g.SIEGE_ENGINES["battering_ram"][2]
+    cost_ok = a_["gold"][0] - a_["gold"][1] == a_["cost"][4] > 0
+    same = a_.get("gate") and c.get("gate") and a_["gate"]["id"] == c["gate"]["id"]
+    drop = lambda r: r["hp"][0] - min(r["hp"])
+    ok = bool(unit_ok and cost_ok and same and drop(a_) > max(20, 5 * drop(c)))
+    print(f"SIEGE-RAM {'PASS' if ok else 'FAIL'} ram {a_['e'] and (a_['e']['id'], a_['e']['type'])} gold {a_['gold']} cost "
+          f"{a_['cost']} ok {cost_ok}; gatehouse {a_.get('gate') and (a_['gate']['id'], a_['gate']['x'], a_['gate']['y'])}: "
+          f"ordered hp {a_.get('hp')} (ram path {a_.get('path') and a_['path'][::4]}) | no order hp {c.get('hp')}")
+    sys.exit(0 if ok else 1)
+
+
+def _ammo_run(buy):
+    r = _g3_engine("catapult")
+    game, p, e = r["game"], r["p"], r["e"]
+    game.advance(100)
+    s0, a0 = game.state()["stock"]["stone"], _short(p, e["id"], g.U_AMMO)
+    shown = next(u.get("ammo") for u in game.state()["units"] if u["id"] == e["id"])
+    if buy:
+        r["out"] = game.buy_ammo(e["id"])
+    game.advance(1)  # read on the tick it runs: then 2 stone that waited for room in the stockpile trickle in (live)
+    r.update(stone=(s0, game.state()["stock"]["stone"]), ammo=(a0, _short(p, e["id"], g.U_AMMO)), shown=shown)
+    return r
+
+
+def cmd_ammo(a):
+    """AMMO (plan R10): buy_ammo on a fresh catapult takes 10 stone (the game's 0x465F20) and adds 20 shots on the next
+    tick; the same run without the buy keeps its stone and ammo (counterfactual). state() shows the ammo the panel shows. A ram has no ammo
+    button: buy_ammo refuses it."""
+    b, c = _ammo_run(True), _ammo_run(False)
+    stone_ok = c["stone"][1] - b["stone"][1] == g.AMMO_STONE and c["stone"][0] == b["stone"][0]
+    ammo_ok = b["ammo"][1] - b["ammo"][0] == g.AMMO_SHOTS and c["ammo"][1] == c["ammo"][0]
+    shown_ok = b["shown"] == b["ammo"][0]
+    r = _g3_engine("battering_ram")
+    try:
+        r["game"].buy_ammo(r["e"]["id"])
+        ram = "accepted"
+    except g.RealGameError as ex:
+        ram = f"refused ({ex})"
+    ok = stone_ok and ammo_ok and shown_ok and ram.startswith("refused")
+    print(f"AMMO {'PASS' if ok else 'FAIL'} buy: stone {b['stone']} ammo {b['ammo']} (state() showed {b['shown']}) | no buy: "
+          f"stone {c['stone']} ammo {c['ammo']} -> stone {c['stone'][1] - b['stone'][1]} ok {stone_ok}, ammo +"
+          f"{b['ammo'][1] - b['ammo'][0]} ok {ammo_ok}; ram: {ram}")
+    sys.exit(0 if ok else 1)
+
+
+def cmd_siege_refuse(a):
+    """SIEGE-REFUSE: build_siege refuses an engine with too little gold (gold written to 100 by the in-frame op; the
+    game's own answer to the raw command is reported), refuses an engine on a map whose menu hides it (campaign-1-v2 at
+    sdk_level 3, if its flags hide the mapper) and accepts it where offered (the skirmish). Crew: man() with one engineer
+    of two is accepted (no SDK refusal) and the game keeps the catapult uncrewed and still; with both it boards; man() on
+    the full engine is refused (the UI shows the exit cursor there, never man). docs: Crew (G3a)."""
+    import json
+    rows, ok = [], True
+    game = _g3_game()
+    p = game.pid
+    game.advance(400)
+    for _ in range(2):
+        g.queue_command(g.RECRUIT, 30, 0, pid=p)
+    game.advance(300)
+    eng = [u["id"] for u in g.units(p) if u["owner"] == 1 and u["type"] == 30]
+    keep = next(b for b in g.buildings(p, g.Terrain(p)) if b["owner"] == 1 and b["type"] == "keep")
+    site = game.find_sites("catapult", 1, [keep["x"] - 12, keep["y"] + 8])[0]
+    gold_addr = g.STOCK + 15 * 4
+    g.ui_write(gold_addr, 100, 4, pid=p)
+    try:
+        game.build_siege(eng, "catapult", site["x"], site["y"])
+        poor = "accepted"
+    except g.RealGameError as ex:
+        poor = f"refused ({ex})"
+    ok &= poor.startswith("refused")
+    g.queue_command(g.PLACE_BUILDING, site["x"], site["y"], 190, 3, 15, g.select(eng, pid=p), pid=p)
+    game.advance(1)
+    t = g.Terrain(p)
+    raw_placed = t.building[t.tile(site["x"], site["y"])] > 0
+    rows.append(f"100 gold: SDK {poor}; the game itself, raw command: tent placed {raw_placed}, gold now {game.state()['gold']}")
+    g.ui_write(gold_addr, 2000, 4, pid=p)
+    game.advance(2)
+    try:
+        s2 = game.find_sites("catapult", 1, [keep["x"] - 14, keep["y"] + 14])[0]
+        r = game.build_siege(eng, "catapult", s2["x"], s2["y"])
+        rich = f"accepted ({r['gold']} gold)"
+    except g.RealGameError as ex:
+        rich = f"refused ({ex})"
+    ok &= rich.startswith("accepted")
+    rows.append(f"2000 gold: {rich}")
+    # short crew: no SDK refusal (the UI's man cursor shows whatever number of engineers is selected, and a second one
+    # sent later completes the crew); the game itself keeps the engine uncrewed, so it takes no order
+    cat = None
+    while cat is None and game.tick < 4000:
+        game.advance(50)
+        cat = next((u for u in g.units(p) if u["owner"] == 1 and u["type"] == 39), None)
+    game.advance(100)
+    game.unman(cat["id"])
+    game.advance(100)
+    try:
+        game.man(eng[:1], cat["id"])
+        short = "accepted"
+    except g.RealGameError as ex:
+        short = f"refused ({ex})"
+    game.advance(300)
+    crew = _short(p, cat["id"], g.U_CREW)
+    game.move([cat["id"]], cat["x"] - 8, cat["y"])
+    game.advance(400)
+    c2 = next(u for u in g.units(p) if u["id"] == cat["id"])
+    game.man(eng, cat["id"])  # both engineers: the crew boards
+    game.advance(200)
+    full = _short(p, cat["id"], g.U_CREW)
+    try:
+        game.man(eng, cat["id"])
+        full_again = "accepted"
+    except g.RealGameError as ex:
+        full_again = f"refused ({ex})"
+    ok &= short == "accepted" and crew == 0 and (c2["x"], c2["y"]) == (cat["x"], cat["y"]) and full == 2 and full_again.startswith("refused")
+    rows.append(f"short crew: man with 1 of 2 engineers {short} (no SDK refusal), crew {crew}, a move order left it at "
+                f"{(c2['x'], c2['y'])} (the game enforces it); with both engineers crew {full}; man on the full engine {full_again}")
+    cold_container()
+    camp = g.Game({**json.loads((ROOT / "bridge/scenarios/campaign-1-v2.json").read_text()), "sdk_level": 3}, seed=1)
+    hidden = [e for e in g.SIEGE_ENGINES if g.game_refuses(e, 200, 200, camp.pid, menu=True) == g.HIDDEN]
+    if hidden:
+        cp = camp.pid
+        camp.advance(300)
+        for _ in range(2):
+            g.queue_command(g.RECRUIT, 30, 0, pid=cp)  # setup: the game recruits engineers without a guild
+        camp.advance(300)
+        ce = [u["id"] for u in g.units(cp) if u["owner"] == 1 and u["type"] == 30]
+        cs = g.Terrain(cp).find_sites(hidden[0], 1, camp._home(), {}, lambda x, y: g.game_refuses(hidden[0], x, y, cp) is None)
+        res = []
+        for what, call in (("find_sites", lambda: camp.find_sites(hidden[0])),
+                           ("build_siege", lambda: camp.build_siege(ce, hidden[0], cs[0]["x"], cs[0]["y"]))):
+            try:
+                call()
+                res.append(f"{what} accepted")
+            except (g.RealGameError, IndexError) as ex:
+                res.append(f"{what} refused ({ex})")
+        ok &= all(" refused (cannot build" in r for r in res)
+        rows.append(f"campaign-1-v2 hides {hidden}; engineers {ce}, a site the game accepts {cs[:1]}: " + "; ".join(res))
+    else:
+        rows.append("campaign-1-v2 hides no engine (no map to test the menu gate on)")
+        ok = False
+    print(f"SIEGE-REFUSE {'PASS' if ok else 'FAIL'} " + " | ".join(rows))
+    sys.exit(0 if ok else 1)
+
+
+SIEGE_ICONS = {"catapult": (135, 703), "trebuchet": (178, 703), "siege_tower": (218, 703), "battering_ram": (135, 742),
+               "portable_shield": (178, 742), "fire_ballista": (218, 742)}  # the mallet menu (tooltips seen live)
+MALLET, AMMO_BUTTON = (178, 742), (178, 742)  # unit panel with engineers / a catapult's panel
+
+
+def _ui_shot(name, crop=None):
+    subprocess.run(["docker", "exec", CONTAINER, "import", "-window", "root", *(["-crop", crop] if crop else []), f"/tmp/{name}.png"], check=True)
+    subprocess.run(["docker", "cp", f"{CONTAINER}:/tmp/{name}.png", f"/root/{name}.png"], check=True)
+    return f"/root/{name}.png"
+
+
+def _drag(view, sel):
+    pts = [view.px(u["x"], u["y"]) for u in sel]
+    x0, y0, x1, y1 = min(a for a, _ in pts) - 30, min(b for _, b in pts) - 40, max(a for a, _ in pts) + 30, max(b for _, b in pts) + 25
+    _xdo("mousemove", x0, y0, "sleep", 0.3, "mousedown", 1, "sleep", 0.3, "mousemove", (x0 + x1) // 2, (y0 + y1) // 2,
+         "sleep", 0.2, "mousemove", x1, y1, "sleep", 0.3, "mouseup", 1, "sleep", 0.8)
+
+
+def _siege_uitap(action):
+    """Drive one siege action in the real UI (skirmish save at sdk_level 3, slowed match), then the same through the SDK.
+    Returns (UI tuples, SDK tuples, the params compared, note)."""
+    game = ui_game(SIEGE_SCEN)
+    p = game.pid
+    if action.startswith("siege_"):
+        engine = action[6:]
+        g.advance(400, pid=p)
+        for _ in range(g.CREW_SIZE[g.SIEGE_ENGINES[engine][2]]):
+            g.queue_command(g.RECRUIT, 30, 0, pid=p)
+        g.advance(300, pid=p)
+        keep = next(b for b in g.buildings(p, g.Terrain(p)) if b["owner"] == 1 and b["type"] == "keep")
+        eng = [u["id"] for u in g.units(p) if u["owner"] == 1 and u["type"] == 30]
+        game.move(eng, keep["x"] - 8, keep["y"] + 10)
+        g.advance(300, pid=p)
+        sel = [u for u in g.units(p) if u["id"] in eng]
+        site = game.find_sites(engine, 1, [keep["x"] - 14, keep["y"] + 4])[0]
+        view = _View(p)
+        view.center(site["x"], site["y"])
+        n0, _ = g.ui_taps(p)
+        ui_clock(game, True)
+        time.sleep(1)
+        _drag(view, sel)
+        _press(*MALLET)
+        _press(*SIEGE_ICONS[engine])
+        _press(*view.px(site["x"] + 1, site["y"] + 1))
+        time.sleep(1.5)
+        _press(400, 600, 3)
+        ui_clock(game, False)
+        _, taps = g.ui_taps(p, n0)
+        ui = [t for _, t, ret in taps if ret < 0x00600000 and t[0] == g.PLACE_BUILDING]
+        if not ui:
+            return ui, [], None, f"the UI queued no tent: {[(t, hex(r)) for _, t, r in taps]}"
+        x, y = ui[0][1], ui[0][2]
+        g.advance(5, pid=p)
+        t = g.Terrain(p)
+        bid = t.building[t.tile(x, y)]
+        with open(f"/proc/{p}/mem", "rb") as mem:
+            mem.seek(g.BUILDINGS_BASE + bid * g.BUILDING_SIZE + g.B_TYPE)
+            bt, _, owner, uid = struct.unpack("<hhhi", mem.read(10))
+        note = f"UI tent at ({x},{y}) BT {bt} owner {owner}"
+        g.demolish(bid, uid, p)  # free the tile so the SDK places at the same spot (refund aside)
+        g.advance(5, pid=p)
+        st, _ = sdk_tap(game, lambda: game.build_siege(eng, engine, x, y))
+        st = [s for s in st if s[0] == g.PLACE_BUILDING]
+        return ui, st, lambda tt: (tt[:6], tt[6] > 0), note
+    # man / unman / buy_ammo on a catapult built by raw command with its two builders
+    g.advance(400, pid=p)
+    for _ in range(2):
+        g.queue_command(g.RECRUIT, 30, 0, pid=p)
+    g.advance(300, pid=p)
+    eng = [u["id"] for u in g.units(p) if u["owner"] == 1 and u["type"] == 30]
+    keep = next(b for b in g.buildings(p, g.Terrain(p)) if b["owner"] == 1 and b["type"] == "keep")
+    site = game.find_sites("catapult", 1, [keep["x"] - 12, keep["y"] + 8])[0]
+    game.build_siege(eng, "catapult", site["x"], site["y"])
+    cat = None
+    while cat is None:
+        g.advance(50, pid=p)
+        cat = next((u for u in g.units(p) if u["owner"] == 1 and u["type"] == 39), None)
+    g.advance(100, pid=p)
+    view = _View(p)
+    view.center(cat["x"], cat["y"] + 4)
+    cx, cy = view.px(cat["x"], cat["y"])
+    on = (cx + 16, cy - 8)  # a pixel on the catapult's body
+    if action == "buy_ammo":
+        n0, _ = g.ui_taps(p)
+        ui_clock(game, True)
+        time.sleep(1)
+        _press(400, 600, 3)
+        _press(*on)
+        time.sleep(0.8)
+        _xdo("mousemove", *AMMO_BUTTON, "sleep", 0.8)
+        shot = _ui_shot("uitap-buy_ammo", "520x60+240+605")
+        _press(*AMMO_BUTTON)
+        time.sleep(1.5)
+        ui_clock(game, False)
+        _, taps = g.ui_taps(p, n0)
+        ui = [t for _, t, ret in taps if ret < 0x00600000 and t[0] == g.BUY_AMMO]
+        st, _ = sdk_tap(game, lambda: game.buy_ammo(cat["id"]))
+        return ui, st, lambda tt: tuple(tt[:2]), f"button tooltip shot {shot}"
+    # unman in the UI: the catapult selected with a click, then a click on it (exit cursor, action 4)
+    n0, _ = g.ui_taps(p)
+    ui_clock(game, True)
+    time.sleep(1)
+    _press(400, 600, 3)
+    _press(*on)
+    time.sleep(0.8)
+    _xdo("mousemove", on[0] + 2, on[1], "sleep", 0.8)
+    act_unman = g.i32(p, 0x01FE7BE0)
+    _press(*on)
+    time.sleep(1.5)
+    ui_clock(game, False)
+    _, taps = g.ui_taps(p, n0)
+    ui_unman = [t for _, t, ret in taps if ret < 0x00600000 and t[0] == g.ATTACK and t[2] == g.I_UNMAN]
+    g.advance(150, pid=p)
+    crew_after_unman = _short(p, cat["id"], g.U_CREW)
+    # man in the UI: the engineers selected with a drag, the man cursor (action 3) over the catapult, a click
+    sel = [u for u in g.units(p) if u["id"] in eng]
+    n0, _ = g.ui_taps(p)
+    ui_clock(game, True)
+    time.sleep(1)
+    _press(400, 600, 3)
+    _drag(view, sel)
+    _xdo("mousemove", *on, "sleep", 0.8)
+    act_man = g.i32(p, 0x01FE7BE0)
+    man_shot = _ui_shot("uitap-man")
+    _press(*on)
+    time.sleep(1.5)
+    ui_clock(game, False)
+    _, taps = g.ui_taps(p, n0)
+    ui_man = [t for _, t, ret in taps if ret < 0x00600000 and t[0] == g.ATTACK and t[2] == g.I_MAN]
+    g.advance(300, pid=p)
+    crew_after_man = _short(p, cat["id"], g.U_CREW)
+    # control: the same engineers over the now fully crewed catapult show the exit cursor (action 4), not man
+    ui_clock(game, True)
+    time.sleep(1)
+    _press(400, 600, 3)
+    _drag(view, [u for u in g.units(p) if u["id"] in eng])
+    _xdo("mousemove", *on, "sleep", 0.8)
+    act_full = g.i32(p, 0x01FE7BE0)
+    ctrl_shot = _ui_shot("uitap-man-control")
+    _press(400, 600, 3)
+    ui_clock(game, False)
+    note = (f"hover action: engine selected over itself {act_unman} (4 = exit), engineers over the unmanned engine {act_man} "
+            f"(3 = man), engineers over the full engine {act_full}; crew after the UI unman {crew_after_unman}, after the UI "
+            f"man {crew_after_man}; screenshots {man_shot} (man cursor), {ctrl_shot} (full engine)")
+    st_unman, _ = sdk_tap(game, lambda: game.unman(cat["id"]))
+    g.advance(150, pid=p)
+    st_man, _ = sdk_tap(game, lambda: game.man(eng, cat["id"]))
+    st_unman = [t for t in st_unman if t[0] == g.ATTACK]
+    st_man = [t for t in st_man if t[0] == g.ATTACK]
+    if action == "man":
+        return ui_man, st_man, lambda tt: tuple(tt[2:5]), note + ("" if act_man == 3 and crew_after_man == 2 else " MAN CURSOR/CREW WRONG")
+    return ui_unman, st_unman, lambda tt: tuple(tt[2:6]), note + ("" if act_unman == 4 and crew_after_unman == 0 else " EXIT CURSOR/CREW WRONG")
+
+
+def _siege3_session(sdk):
+    """A skirmish-siege-v1 session through the HTTP bridge that uses G3a's commands: an engineers' guild and two
+    engineers (SDK recruit), build_siege a catapult, buy_ammo, attack_building with it, unman, man."""
+    sdk.advance(300)
+    for s in sdk.find_sites("engineers_guild", 3):
+        sdk.build("engineers_guild", s["x"], s["y"])
+        sdk.advance(50)
+        if any(b["type"] == "engineers_guild" for b in sdk.state()["buildings"]):
+            break
+    sdk.recruit("engineer", 2)
+    sdk.advance(300)
+    eng = [u["id"] for u in sdk.state()["units"] if u["owner"] == 1 and u["type"] == "engineer"]
+    keep = next(b for b in sdk.state()["buildings"] if b["type"] == "keep")
+    s = sdk.find_sites("catapult", 1, [keep["x"] - 12, keep["y"] + 8])[0]
+    sdk.build_siege(eng, "catapult", s["x"], s["y"])
+    cat = None
+    for _ in range(40):
+        sdk.advance(50)
+        cat = next((u for u in sdk.state()["units"] if u["owner"] == 1 and u["type"] == "catapult"), None)
+        if cat:
+            break
+    sdk.advance(100)
+    sdk.buy_ammo(cat["id"])
+    en = sdk.state()["enemy"]["buildings"]
+    tg = min((b for b in en if b["type"] != "keep"), key=lambda b: abs(b["x"] - cat["x"]) + abs(b["y"] - cat["y"]))
+    sdk.attack_building([cat["id"]], tg["id"])
+    sdk.advance(600)
+    sdk.unman(cat["id"])
+    sdk.advance(200)
+    sdk.man(eng, cat["id"])
+    sdk.advance(400)
+
+
+def cmd_siege3(a):
+    """--replay: a skirmish-siege-v1 run (sdk_level 3) whose signed log uses G3a's siege commands (_siege3_session)
+    replays, command by command from a fresh bridge, to the same month records and match end (film.py compare)."""
+    import json
+    if not a.replay:
+        fail("siege3: use --replay")
+    sdk = fresh_bridge(SIEGE_SCEN, seed=1)
+    _siege3_session(sdk)
+    finish_run()
+    out = side_log()
+    Path("/root/g3a").mkdir(exist_ok=True)
+    Path("/root/g3a/siege3-log.jsonl").write_text("".join(json.dumps(e, sort_keys=True) + "\n" for e in out))
+    used = sorted({e["cmd"] for e in out if e["kind"] == "command" and e["ok"]})
+    print(f"logged run: accepted commands {used}", flush=True)
+    sdk = fresh_bridge(SIEGE_SCEN, seed=1)
+    for e in out:
+        if e["kind"] == "command" and e["ok"]:
+            sdk._call(e["cmd"], **e["args"])
+    finish_run()
+    log = side_log()
+    subprocess.run(["docker", "rm", "-f", SIDE], capture_output=True)
+    months = [{k: v for k, v in e.items() if k not in ("prev", "mac")} for e in log if e["kind"] == "event" and e["type"] == "month_end"]
+    ends = [{k: v for k, v in e.items() if k not in ("prev", "mac", "seq")} for e in log if e["kind"] == "event" and e["type"] == "match_end"]
+    Path("/root/g3a/siege3-replay.json").write_text(json.dumps(months) + "\n")
+    Path("/root/g3a/siege3-replay.json.events").write_text(json.dumps(ends) + "\n")
+    r = subprocess.run([sys.executable, str(ROOT / "tools/film.py"), "compare", "/root/g3a/siege3-log.jsonl",
+                        "/root/g3a/siege3-replay.json"], capture_output=True, text=True)
+    print(r.stdout.strip() or r.stderr[-500:])
+    need = {"build_siege", "buy_ammo", "attack_building", "unman", "man"}
+    sys.exit(r.returncode or (0 if need <= set(used) else 1))
+
+
+SIEGE_UITAPS = ("siege_catapult", "siege_trebuchet", "siege_battering_ram", "man", "unman", "buy_ammo")
+
+
+def _siege_uitap_cmd(action):
+    ui, st, key, note = _siege_uitap(action)
+    ok = bool(ui) and key is not None and len(ui) == len(st) == 1 and key(ui[0]) == key(st[0]) and "WRONG" not in note
+    print(f"UITAP {'PASS' if ok else 'FAIL'} {action}: UI {[tuple(t) for t in ui]} SDK {[tuple(t) for t in st]} (compared "
+          f"{[key(t) for t in ui] if key else None} vs {[key(t) for t in st] if key else None}; tribe ids differ by construction); {note}")
+    sys.exit(0 if ok else 1)
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -2798,7 +3439,17 @@ if __name__ == "__main__":
     ask.add_argument("--ticks", type=int, default=250)
     sub.add_parser("mission").add_argument("name", choices=sorted(g.MISSIONS))
     sub.add_parser("mission-end")
-    sub.add_parser("uitap").add_argument("--action", choices=sorted([*UI_ACTIONS, *UNIT_UITAPS]), required=True)
+    sub.add_parser("uitap").add_argument("--action", choices=sorted([*UI_ACTIONS, *UNIT_UITAPS, *SIEGE_UITAPS, "siege_ram"]), required=True)
+    co = sub.add_parser("crew-one")
+    co.add_argument("engine", choices=CREW_ENGINES)
+    co.add_argument("arm", choices=CREW_ARMS)
+    co.add_argument("seed", type=int)
+    cr = sub.add_parser("crew")
+    cr.add_argument("--n", type=int, default=3)
+    cr.add_argument("--jobs", type=int, default=3)
+    for name in ("siege-catapult", "siege-treb", "siege-ram", "ammo", "siege-refuse"):
+        sub.add_parser(name)
+    sub.add_parser("siege3").add_argument("--replay", action="store_true")
     sub.add_parser("uiwrite")
     sub.add_parser("availability").add_argument("--replay", action="store_true")
     sub.add_parser("units2").add_argument("--replay", action="store_true")
@@ -2851,4 +3502,6 @@ if __name__ == "__main__":
      "uitap": cmd_uitap, "uiwrite": cmd_uiwrite,
      "availability": cmd_availability, "siege-spike": cmd_siege_spike,
      "stance": cmd_stance, "stop": cmd_stop, "disband": cmd_disband, "patrol": cmd_patrol, "waypoints": cmd_waypoints,
-     "attack-ground": cmd_attack_ground, "attack-wall": cmd_attack_wall, "guilds": cmd_guilds, "recruit2": cmd_recruit2, "units2": cmd_units2, "availability2": cmd_availability2, "recruit-ui": cmd_recruit_ui}.get(a.cmd, lambda a: fail(f"{a.cmd}: not built yet"))(a)
+     "attack-ground": cmd_attack_ground, "attack-wall": cmd_attack_wall, "guilds": cmd_guilds, "recruit2": cmd_recruit2, "units2": cmd_units2, "availability2": cmd_availability2, "recruit-ui": cmd_recruit_ui,
+     "crew-one": cmd_crew_one, "crew": cmd_crew, "siege-catapult": cmd_siege_catapult, "siege-treb": cmd_siege_treb,
+     "siege-ram": cmd_siege_ram, "ammo": cmd_ammo, "siege-refuse": cmd_siege_refuse, "siege3": cmd_siege3}.get(a.cmd, lambda a: fail(f"{a.cmd}: not built yet"))(a)

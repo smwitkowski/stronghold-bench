@@ -51,6 +51,8 @@ counterfactual that also moves the engine with its builders sent away). UI tuple
   crew does in 1.41 (fire rate? range? nothing for a catapult?) and when the game accepts a man order is not settled.
   G3 should start with a focused spike: ring-record a UI man order where the cursor shows the man icon, and read the
   instruction-16 handler (relayTribeInstruction 0x5371E0 -> TribesState 0x527C80).
+- **Settled in G3a:** see "Crew (G3a)" below. The raw man order did nothing because the catapult already had its full
+  crew; the builders sent away stayed its crew.
 
 ## Verdict
 Verdict: P3 is wrapper work.
@@ -67,3 +69,121 @@ Verdict: P3 is wrapper work.
   check the guild (player +0x1FC), as it already checks the barracks.
 - UI input is not processed on paused frames (bench-bridge returns early from them), so UI taps need time running:
   `real_smoke.ui_clock` runs real-time ticks at speed 40 with every frame drawn.
+
+# G3a: siege engines core (parity program, 2026-11-06)
+Live on crusader-bench, skirmish save `bench-skirmish-v1` at `"sdk_level": 3` (scenario `skirmish-siege-v1`). Commands:
+`build_siege`, `man`, `unman`, `buy_ammo`; move, attack and attack_building take engine ids at level 3, and `state()`
+lists your and enemy engines by name (yours with `ammo` for catapults and trebuchets, as their panel shows). Below level 3
+none of this exists (allow_check), so v1, v2 and v3 tasks are unchanged.
+
+## UI tuples (G3a)
+Recorded with `real_smoke.py uitap --action <a>` (bench-bridge's queueCommand ring, UI sites in the exe); the SDK queues the
+same tuple apart from the tribe id, which differs by construction.
+
+| Action | UI route (1024x768, seen live) | UI tuple, queue site | SDK |
+|---|---|---|---|
+| build_siege catapult | engineers selected, mallet (178,742), icon (135,703) "Catapult 150", map click | (28, x, y, 190, 3, 15, tribe), 0x44608B | `build_siege(ids, "catapult", x, y)` |
+| build_siege trebuchet | same, icon (178,703) "Trebuchet 150" | (28, x, y, 191, 3, 15, tribe) | `build_siege(ids, "trebuchet", x, y)` |
+| build_siege battering_ram | same, icon (135,742) "Battering Ram 150" | (28, x, y, 193, 3, 15, tribe) | `build_siege(ids, "battering_ram", x, y)` |
+| man | engineers selected, man cursor (green V; click action 3) over your engine that needs crew, click | (36, tribe, 16, engine id, uid), 0x537192 | `man(ids, engine_id)` |
+| unman | click your engine to select it, exit cursor (three green arrows; action 4) over it, click | (36, tribe, 17, engine id, uid, 0), 0x5371DC | `unman(engine_id)` |
+| buy_ammo | catapult selected, panel button (178,742) | (86, engine id), 0x4449C9 | `buy_ammo(engine_id)` |
+
+The mallet menu's other icons: (218,703) "Siege Tower 150", (178,742) "Portable Shield 5", (218,742) "Fire ballista 150"
+(G3b).
+
+## Engines (G3a)
+| Engine | Mapper | BuildingType (cost row, 0x409370) | Unit type | hp | Crew (0x5334A0) |
+|---|---|---|---|---|---|
+| catapult | 190 | 80 (150 gold) | 39 | 10000 | 2 |
+| trebuchet | 191 | 81 (150 gold) | 40 | 12000 | 3 |
+| siege tower | 192 | 82 (150 gold) | 58 | 240000 | 4 |
+| battering ram | 193 | 83 (150 gold) | 59 | 150000 | 4 |
+| (shield?) | 194 | 84 | ? | ? | 1 (unit 60) |
+| (fire ballista?) | 358 | 54 | ? | ? | 2 (unit 77) |
+
+- 190-193 were placed live (probe and smokes); 194 and 358 only read from the exe. OpenSHC's names were wrong again: 192
+  is the siege tower, 193 the ram (the UI's ram icon queues 193).
+- Gold leaves on the first tick, as for any building. The engine spawns on the tent's top-left tile ~430-580 ticks later.
+  The selected engineers who built it become its crew (unit state 5 beside it). Spare engineers stay idle (a trebuchet
+  from 4 engineers: 3 crew, 1 idle).
+- Ammo: a catapult starts with 20 shots (unit +0x362), and each shot takes one. The panel button queues GCT 86, which runs
+  0x465F20. If the player has 10 stone (stock index 4), it takes them (0x41BD70) and adds 20 shots; otherwise it does
+  nothing. Both numbers are immediates there, and the game makes no engine-type check. The UI makes two checks before it
+  queues (0x44495C..0x4449C4): 0x536400 counts the selected own catapults and trebuchets (types 39 and 40), and with
+  under 10 stone the UI plays its refusal (0x471720) and queues nothing. The SDK refuses other engines and less than 10
+  stone the same way.
+- A ram ordered at a building (instruction 9) walks to it and batters it: the Rat's gatehouse fell 1000 -> 250
+  (SIEGE-RAM).
+
+## Crew (G3a)
+**Handler.** relayTribeInstruction 0x5371E0 -> TribesState 0x527C80 switches on instruction - 3 (byte table 0x52A234,
+jump table 0x52A1E8): instruction 16 -> 0x529A8B, 17 -> 0x529CB2.
+- **16 (man).** It checks the engine's uid (p2) and asks 0x5334A0 for the crew still needed: the size by unit type minus
+  crew (+0x3B4). Sizes: catapult 2, trebuchet 3, ram 4, siege tower 4, shield 1, fire ballista 2, mangonel and ballista 2.
+  If 0 are needed, nothing happens. That was G1's no-op: the catapult already had its 2 builders as crew. Otherwise each
+  live engineer of the tribe (type 30, +0x2A0 == 0) is sent to a free tile beside the engine (0x53D3D0), given state 101
+  and instruction 16 with the engine id (+0x39C/+0x39E), and taken out of the tribe, until enough are sent.
+- **17 (unman).** It checks the uid, sets the engine's state to 6 and releases every crew member in its list (+0x314,
+  count +0x3B4). They get state 0x6D and are placed around the engine; the crew count becomes 0.
+- **Gates.** The order path drops any order to an engine with crew 0 (0x5287F6). A catapult moves only with exactly 2
+  crew, a ram or siege tower with 4, a shield with 1 and a fire ballista with 2 (0x526856). The trebuchet and the
+  tower-mounted engines are exempt because they never move.
+- **UI (0x4358B8..0x4359A3).** With engineers selected, hovering your engine that needs crew sets click action 3 (man
+  cursor). Hovering an engine that has crew, with it selected or with engineers selected, sets action 4 (exit cursor).
+  So the UI never sends man to a full engine.
+
+**Crew is all or nothing (live).**
+- After an unman, one engineer sent to a catapult that needs 2 takes the order (+0x39C = 16) but waits. Crew stays 0 for
+  600 ticks, and a move order does nothing (the catapult stays at (223,202)).
+- When the second engineer is sent, both board (crew 2, state 5), and the same move order then walks it 8 tiles.
+- A trebuchet tent built by only 2 engineers (3 needed) spawns the trebuchet with crew 0.
+- So a short crew is the same as no crew, and the game enforces it itself. The SDK makes no short-crew refusal of its
+  own. `man` refuses only an engine with its full crew (the UI offers no man click there), and `build_siege` accepts any
+  number of engineers.
+
+**Measured** (`real_smoke.py crew`, 2026-11-06, seeds 1-3 per cell; prints `CREW PASS n=3 per arm`). Each engine is built
+through build_siege by exactly its crew size of engineers, then one arm is applied:
+- **crewed:** as built.
+- **sent_away:** the builders walked ~25 tiles off with a move order.
+- **unmanned:** unman.
+- **short:** unman, then man with one engineer fewer than needed.
+
+The catapult and trebuchet are then ordered at the nearest enemy building for 2400 ticks; a catapult then gets a move
+order 8 tiles west. The ram is ordered at the Rat's gatehouse for 4000 ticks. Shots are the engine's own ammo used; first
+shot and first hit are ticks after the order; "moved" is tiles. Per-seed values are in order of seeds 1, 2, 3.
+
+| Engine | Arm | Crew | First shot / first hit (median) | Shots / gatehouse hp lost | Moved |
+|---|---|---|---|---|---|
+| catapult | crewed | 2, 2, 2 | 120, 120, 120 (120) | 18, 16, 18 (18) | 8, 0, 8 (8) |
+| catapult | sent_away | 2, 2, 2 | 160, 160, 160 (160) | 18, 15, 9 (15) | 8, 0, 8 (8) |
+| catapult | unmanned | 0, 0, 0 | never | 0, 0, 0 | 0, 0, 0 |
+| catapult | short | 0, 0, 0 | never | 0, 0, 0 | 0, 0, 0 |
+| trebuchet | crewed | 3, 3, 3 | 260, 260, 260 (260) | 2, 8, 8 (8) | (static) |
+| trebuchet | sent_away | 3, 3, 3 | 260, 260, 260 (260) | 6, 6, 7 (6) | (static) |
+| trebuchet | unmanned | 0, 0, 0 | never | 0, 0, 0 | (static) |
+| trebuchet | short | 0, 0, 0 | never | 0, 0, 0 | (static) |
+| battering_ram | crewed | 4, 4, 4 | 1750, 1750, 1750 (1750) | 500, 400, 1000 (500) | 61, 61, 61 (61) |
+| battering_ram | sent_away | 4, 4, 4 | 1750, 1750, 1750 (1750) | 750, 450, 1000 (750) | 70, 61, 61 (61) |
+| battering_ram | unmanned | 0, 0, 0 | never | 0, 0, 0 | 0, 0, 0 |
+| battering_ram | short | 0, 0, 0 | never | 0, 0, 0 | 0, 0, 0 |
+
+Notes on the table:
+- Shot counts stop when the target falls, and accuracy is random, so they vary by seed. First shot is the clean measure.
+- The catapult's 0-tile move on seed 2 happens in both of its manned arms, so it comes from that seed's path, not from
+  crew.
+- Hit-based numbers from target hp (G1's "~900 vs ~150 ticks", and this goal's first batch) were noise: buildings also
+  lose hp to other units.
+
+**Verdict per engine:**
+- **Catapult:** crew matters, through the crew count only. With crew 0 it never shoots and does not move. That is the case
+  after an unman and with a short crew, because a short crew never boards. Builders who walked away stay its crew, so it
+  keeps shooting and moving; its first shot then comes 40 ticks later (160 vs 120 on every seed).
+- **Trebuchet:** the same gate (crew 0: no shots). Builders walked away change nothing measurable: first shot 260 in both
+  arms, and shot counts within the seed spread (8 vs 6).
+- **Battering ram:** the same gate (crew 0: it never moves or batters). Builders walked away change nothing measurable:
+  first hit 1750 in both arms, and the same path length.
+- **For the SDK:** man, unman and a full crew are what the game checks. The game itself enforces short crews by leaving
+  the engine uncrewed, so there is no extra refusal (SIEGE-REFUSE shows man with 1 of 2 engineers accepted, crew 0, the
+  catapult staying put).
+

@@ -17,7 +17,7 @@
 """
 import struct
 
-from real_game import (BASE_BUILDINGS, BUILDINGS, G2_RECRUITS, HIDDEN, MERCENARIES, UNIT_NAMES, Game, RealGameError, Terrain, buildings, game_refuses,
+from real_game import (BASE_BUILDINGS, BUILDINGS, G2_RECRUITS, HIDDEN, MERCENARIES, SIEGE_ENGINES, TENT_SIDE, Game, RealGameError, Terrain, buildings, game_refuses,
                        i32, units)
 
 VRS = 0x021AEBD8  # ViewportRenderState: view position +0x78/+0x7C (screen px), screen grid +0x4E5E0 (tools/film.py)
@@ -110,7 +110,7 @@ class ParityGame(Game):
         return {"center": [cx, cy], "rows": [[y, a, b] for y, (a, b) in sorted(self.region.items())]}
 
     def _own_on_screen(self, live):
-        return {u["id"]: u for u in live if u["owner"] == 1 and u["type"] in UNIT_NAMES and self._in_view(u["x"], u["y"])}
+        return {u["id"]: u for u in live if u["owner"] == 1 and u["type"] in self.unit_names and self._in_view(u["x"], u["y"])}
 
     def select(self, unit_ids):
         self._check(isinstance(unit_ids, list) and len(unit_ids) <= 500 and all(type(i) is int for i in unit_ids),
@@ -220,8 +220,33 @@ class ParityGame(Game):
                         f"unit {target_id} is not an enemy soldier on screen")
         return super().attack(ids, target_id, building_id)
 
+    # G3a siege engines: engineers on screen or selected; the tent spot and the engine are clicks on the map
+    def build_siege(self, engineer_ids, engine, x, y):
+        ids = self._order_units(engineer_ids)
+        if type(x) is int and type(y) is int:
+            self._need_view(x, y, f"the {engine} tent", TENT_SIDE)
+        return super().build_siege(ids, engine, x, y)
+
+    def _engine_on_screen(self, engine_id):
+        u = next((u for u in units(self.pid) if u["id"] == engine_id), None) if type(engine_id) is int else None
+        if u is not None:
+            self._need_view(u["x"], u["y"], f"engine {engine_id}")
+
+    def man(self, engineer_ids, engine_id):
+        ids = self._order_units(engineer_ids)
+        self._engine_on_screen(engine_id)
+        return super().man(ids, engine_id)
+
+    def unman(self, engine_id):
+        self._engine_on_screen(engine_id)
+        return super().unman(engine_id)
+
+    def buy_ammo(self, engine_id):  # its panel: the engine is selected with a click, so on screen or already selected
+        return super().buy_ammo(self._order_units([engine_id])[0] if type(engine_id) is int else engine_id)
+
     def find_sites(self, building, limit=5, near=None):
-        self._check(building in BUILDINGS and (self.level >= 2 or building in BASE_BUILDINGS), f"unknown building {building!r}")
+        self._check((building in BUILDINGS and (self.level >= 2 or building in BASE_BUILDINGS)) or (self.level >= 3 and building in SIEGE_ENGINES),
+                    f"unknown building {building!r}")
         self._check(type(limit) is int and 1 <= limit <= 50, "limit must be 1..50")
         self._check(not self.menu or game_refuses(building, 200, 200, self.pid, menu=True) != HIDDEN,
                     f"cannot build {building}: this mission's build menu does not offer it")
@@ -239,12 +264,12 @@ class ParityGame(Game):
         seen = self._on_screen_buildings()
         shown, dots = [], set()
         for u in units(self.pid):
-            if u["type"] not in UNIT_NAMES:
+            if u["type"] not in self.unit_names:
                 continue
             full = self._full_hp[u["type"]] = max(self._full_hp.get(u["type"], 0), u["hp"])
             if self._in_view(u["x"], u["y"]):
-                shown.append({"id": u["id"], "type": UNIT_NAMES[u["type"]], "owner": u["owner"], "x": u["x"], "y": u["y"],
-                              "health": bar(u["hp"], full)})
+                shown.append({"id": u["id"], "type": self.unit_names[u["type"]], "owner": u["owner"], "x": u["x"], "y": u["y"],
+                              "health": bar(u["hp"], full), **self._engine_panel(u)})
             else:
                 dots.add((u["x"] // DOT * DOT, u["y"] // DOT * DOT, u["owner"]))
         s["units"] = shown

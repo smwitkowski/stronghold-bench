@@ -327,6 +327,29 @@ if LEVEL >= 2:  # G2: the unit panel's buttons and orders (docs/re-findings-unit
         return game.attack_wall(unit_ids, x, y)
 
 
+if LEVEL >= 3:  # G3a: siege engines (docs/re-findings-siege.md)
+    @command()
+    def build_siege(engineer_ids: list[int] | None, engine: str, x: int, y: int) -> dict:
+        """Have these of your engineers build a siege engine (catapult, trebuchet or battering_ram) from a tent with its
+        top-left corner at (x, y). The game takes the engine's gold; the engineers build it, then crew it."""
+        return game.build_siege(engineer_ids, engine, x, y)
+
+    @command()
+    def man(engineer_ids: list[int] | None, engine_id: int) -> dict:
+        """Send these of your engineers to crew one of your siege engines that is short of crew."""
+        return game.man(engineer_ids, engine_id)
+
+    @command()
+    def unman(engine_id: int) -> dict:
+        """Take the crew off one of your siege engines (it then takes no orders until manned again)."""
+        return game.unman(engine_id)
+
+    @command()
+    def buy_ammo(engine_id: int) -> dict:
+        """Buy 20 shots for one of your catapults or trebuchets for 10 stone."""
+        return game.buy_ammo(engine_id)
+
+
 if VIEW:  # logged like commands (they change what later commands may do), so a replay repeats them
     @command()
     def look(x: int, y: int) -> dict:

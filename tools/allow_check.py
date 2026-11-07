@@ -1,6 +1,7 @@
 """The economy tasks offer only build, demolish, set_tax and set_rations (their docs say so): trade, recruit, move and
 attack are refused, so food cannot be bought and baked into "delivered" bread. G2's unit commands and buildings exist only
-in tasks whose scenario has sdk_level 2 (skirmish-ai-real-v3), not in v1 or v2. python3 tools/allow_check.py"""
+in tasks whose scenario has sdk_level 2 (skirmish-ai-real-v3), not in v1 or v2; G3a's siege commands and engine names
+only at sdk_level 3 (skirmish-siege-v1). python3 tools/allow_check.py"""
 import subprocess
 import sys
 from pathlib import Path
@@ -29,16 +30,33 @@ G2_CALLS = {"set_stance": lambda sdk: sdk.set_stance([1], "sideways"), "stop": l
             "disband": lambda sdk: sdk.disband([]), "patrol": lambda sdk: sdk.patrol([], []),
             "attack_ground": lambda sdk: sdk.attack_ground([], 0, 0), "attack_wall": lambda sdk: sdk.attack_wall([], 0, 0),
             "move waypoints": lambda sdk: sdk.move([], 0, 0, waypoints=[[1, 1]])}
-for task, offered in (("skirmish-ai-real", False), ("skirmish-ai-real-v2", False), ("skirmish-ai-real-v3", True)):
+# G3a (sdk_level 3): build_siege, man, unman and buy_ammo, and siege engines in state()['units'], only at level 3.
+G3_CALLS = {"build_siege": lambda sdk: sdk.build_siege([], "catapult", 0, 0), "man": lambda sdk: sdk.man([], 1),
+            "unman": lambda sdk: sdk.unman(-1), "buy_ammo": lambda sdk: sdk.buy_ammo(-1)}
+for task, offered, offered3 in (("skirmish-ai-real", False, False), ("skirmish-ai-real-v2", False, False),
+                                ("skirmish-ai-real-v3", True, False), ("skirmish-siege-v1", True, True)):
     sdk = rs.fresh_bridge(task)
-    for name, call in G2_CALLS.items():
-        try:
-            call(sdk)
-            got = "accepted"
-        except CrusaderError as e:
-            got = str(e)
-        absent = "unknown command" in got or "unexpected keyword" in got
-        out.append((f"{task} {name} {'offered' if offered else 'absent'} ({got[:60]})", absent != offered and got != "accepted"))
+    for calls, on in ((G2_CALLS, offered), (G3_CALLS, offered3)):
+        for name, call in calls.items():
+            try:
+                call(sdk)
+                got = "accepted"
+            except CrusaderError as e:
+                got = str(e)
+            absent = "unknown command" in got or "unexpected keyword" in got
+            out.append((f"{task} {name} {'offered' if on else 'absent'} ({got[:60]})", absent != on and got != "accepted"))
+    if task in ("skirmish-ai-real-v3", "skirmish-siege-v1"):  # a catapult built by raw commands: listed only at level 3
+        pid = rs.g.game_pid()
+        sdk.advance(400)
+        for _ in range(2):
+            rs.g.queue_command(rs.g.RECRUIT, 30, 0, pid=pid)
+        sdk.advance(300)
+        eng = [u["id"] for u in rs.g.units(pid) if u["owner"] == 1 and u["type"] == 30]
+        rs.g.queue_command(rs.g.PLACE_BUILDING, 223, 202, 190, 3, 15, rs.g.select(eng, pid=pid), pid=pid)
+        sdk.advance(800)
+        spawned = any(u["type"] == 39 and u["owner"] == 1 for u in rs.g.units(pid))
+        listed = any(u["type"] == "catapult" for u in sdk.state()["units"])
+        out.append((f"{task} a catapult in the game {spawned}, in state() {listed}", spawned and listed == offered3))
     try:
         sdk.build("engineers_guild", 0, 0)
         got = "accepted"
