@@ -240,6 +240,7 @@ I_DIG_MOAT, DIG_P4 = 6, 1000
 # Diggers over a moat tile the UI lets them fill (its hover 0x4E85E0: moat bit set and FILLABLE(tile) != 0, the tile in
 # TileMapState's list at +0x500880): instruction 7 (x, y, 1000) (0x437229).
 I_FILL_MOAT, FILLABLE = 7, 0x00500250
+FILL_RULE_KNOWN = False  # G5b: until the UI's fill rule is found, fill_moat refuses (see fill_moat)
 DIGGERS = {22, 24, 25, 26, 30, 71}  # archers, spearmen, pikemen, macemen, engineers, slaves (manual; the UI taps check two)
 DIGGER_NAMES = "archers, spearmen, pikemen, macemen, engineers and slaves"
 # G3a siege engines (sdk_level >= 3), recorded from the real UI (docs/re-findings-siege.md): with engineers selected, the
@@ -1456,7 +1457,10 @@ class Game:
         self._check(type(x) is int and type(y) is int, "x and y must be integers")
         t = Terrain(self.pid)
         i = t.tile(x, y)
-        self._check(i is not None and t.logic[i] & L_MOAT and game_call(FILLABLE, TMS, i, pid=self.pid) != 0,
+        # The UI's rule for which moat tiles it offers to fill is not settled (G5b): it showed no fill cursor over our own
+        # dug moat although FILLABLE answers non-zero there, so the SDK refuses rather than allow filling a moat a player
+        # could not (docs/re-findings-defences.md, "Open").
+        self._check(i is not None and t.logic[i] & L_MOAT and game_call(FILLABLE, TMS, i, pid=self.pid) != 0 and FILL_RULE_KNOWN,
                     f"({x},{y}) is not a moat you can fill")
         self._order(unit_ids, I_FILL_MOAT, x, y, DIG_P4)
         self._drop_orders(unit_ids)

@@ -4136,7 +4136,7 @@ G4_UITAPS = ("build_ox_tether", "build_pitch_rig", "repair", "sleep", "workshop"
 G5_CMDS = ("gate", "moat", "walls5", "pitch-fire", "oil", "kpit", "dogs", "waterpot", "mounted", "tunnel-why", "def-refuse", "def5")
 G5_UITAPS = ("set_gate", "build_drawbridge", "build_gatehouses", "plan_moat", "unplan_moat", "dig_moat", "fill_moat",
              "low_wall", "crenel", "delete_wall", "pitch_ditch", "build_brazier", "light_pitch", "build_oil_smelter", "oil_duty",
-             "pour_oil", "build_killing_pit", "build_dog_cage", "release_dogs", "build_water_pot", "mount_mangonel",
+             "pour_oil", "build_killing_pit", "build_dog_cage", "build_water_pot", "mount_mangonel",
              "mount_ballista", "man_mounted")
 
 

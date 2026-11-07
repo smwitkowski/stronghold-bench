@@ -309,7 +309,7 @@ def uitap_pitch():
 
 # ---- UI taps: panel buttons (gates, dogs) and the Delete tool
 GATE_BTN = {"closed": (338, 730), "open": (391, 730)}  # gatehouse and drawbridge panels (portcullis down / up)
-DOGS_BTN, DELETE_TOOL = (195, 700), (638, 718)
+DELETE_TOOL = (638, 718)
 
 
 def _press_until(game, xy, n0, types=None, tries=3):
@@ -372,71 +372,33 @@ def uitap_set_gate():
     return out
 
 
-def uitap_release_dogs():
-    game = _ui_game()
-    p = game.pid
-    _supply(game)
-    keep = es._keep(p)
-    cages = [_built(game, "dog_cage", [keep["x"] - 10 + 8 * k, keep["y"] + 24]) for k in range(2)]
-    view = rs._View(p)
-    dogs0 = len([u for u in g.units(p) if u["owner"] == 1])
-    rs.ui_clock(game, True)
-    opened = es._open(game, view, cages[0])
-    n0, _ = g.ui_taps(p)
-    ui = _press_until(game, DOGS_BTN, n0)
-    rs._press(400, 300, 3)
-    rs.ui_clock(game, False)
-    g.advance(60, pid=p)
-    dogs1 = len([u for u in g.units(p) if u["owner"] == 1])
-    try:
-        st, _ = rs.sdk_tap(game, lambda: game.release_dogs(cages[1]["id"]))
-    except Exception as e:  # noqa: BLE001 (the SDK may not have it yet: the UI tuple still prints)
-        st = [repr(e)]
-    g.advance(60, pid=p)
-    dogs2 = len([u for u in g.units(p) if u["owner"] == 1])
-    key = lambda t: (t[0], *t[2:])  # p0 is the cage id
-    ok = len(ui) == len(st) == 1 and key(ui[0]) == key(st[0]) and ui[0][1] == cages[0]["id"] and st[0][1] == cages[1]["id"] \
-        and dogs1 > dogs0 and dogs2 > dogs1
-    return [("release_dogs", ok, ui, st, f"panel open {opened}; own units {dogs0} -> after the UI {dogs1} -> after the SDK {dogs2}")]
-
-
 def uitap_delete_wall():
-    """The Delete tool on one of your wall tiles, a moat plan tile and a pitch tile (each laid by the SDK first)."""
+    """The Delete tool on one of your wall tiles (a line laid by the SDK first), then the SDK's delete_wall on another tile
+    of it. (The 1.41 tool does nothing on a moat plan or pitch: plans go with plan_moat(dig=False).)"""
     game = _ui_game()
     p = game.pid
     _supply(game)
     keep = es._keep(p)
     view = rs._View(p)
-    out = []
     a, b = _free_line(p, [keep["x"] - 6, keep["y"] + 28], n=6)
     game.build_wall(*a, *b, kind="wall")
-    a2, b2 = _free_line(p, [keep["x"] - 6, keep["y"] + 34], n=6, avoid={(x, a[1]) for x in range(a[0] - 1, b[0] + 2)})
-    g.queue_command(21, a2[0], a2[1], 2, 0x40000000, 0, pid=p)  # a moat plan stamp, as the UI's drag queues
-    g.queue_command(21, a2[0] + 4, a2[1], 2, 0x40000000, 0, pid=p)
-    a3, _ = _free_line(p, [keep["x"] - 6, keep["y"] + 40], n=6, avoid={(x, y) for x in range(a2[0] - 2, a2[0] + 8) for y in range(a2[1] - 2, a2[1] + 3)})
-    game.build("pitch_ditch", *a3)
-    game.build("pitch_ditch", a3[0] + 4, a3[1])
     g.advance(20, pid=p)
-    for what, tile, other in (("wall", a, (a[0] + 4, a[1])), ("moat", a2, (a2[0] + 4, a2[1])), ("pitch", a3, (a3[0] + 4, a3[1]))):
-        before = hex(_logic(p, *tile))
-        ui = []
-        for dy in ((-30, -20, -40, 0) if what == "wall" else (0, -6)):
-            ui = _ui_click(game, view, (None, None, DELETE_TOOL, None), tile, dy=dy)
-            ui = [t for t in ui if t[0] != 15]
-            if ui:
-                break
-        g.advance(5, pid=p)
-        after = hex(_logic(p, *tile))
-        try:
-            st, _ = rs.sdk_tap(game, lambda: game.delete_wall(*other))
-            st = [tuple(t) for t in st]
-        except Exception as e:  # noqa: BLE001
-            st = [repr(e)]
-        g.advance(5, pid=p)
-        ok = len(ui) == len(st) and len(ui) >= 1 and all(isinstance(t, tuple) for t in st) and \
-            [(t[0], *t[3:]) for t in ui] == [(t[0], *t[3:]) for t in st]
-        out.append((f"delete {what}", ok, ui, st, f"tile {tile} logic {before} -> {after}; SDK at {other} -> {hex(_logic(p, *other))}"))
-    return out
+    tile, other = a, (a[0] + 4, a[1])
+    before = hex(_logic(p, *tile))
+    ui = []
+    for dy in (-30, -20, -40, 0):
+        ui = [t for t in _ui_click(game, view, (None, None, DELETE_TOOL, None), tile, dy=dy) if t[0] != 15]
+        if ui:
+            break
+    g.advance(5, pid=p)
+    after = hex(_logic(p, *tile))
+    st, _ = rs.sdk_tap(game, lambda: game.delete_wall(*other))
+    st = [tuple(t) for t in st if t[0] == g.DELETE_WALL]
+    g.advance(5, pid=p)
+    t = g.Terrain(p)
+    ok = len(ui) == len(st) == 1 and ui[0][0] == st[0][0] == g.DELETE_WALL and ui[0][1] == t.tile(*tile) \
+        and st[0][1] == t.tile(*other) and ui[0][2] == st[0][2] and not _logic(p, *tile) & g.L_WALL and not _logic(p, *other) & g.L_WALL
+    return [("delete wall", ok, ui, st, f"tile {tile} logic {before} -> {after}; SDK at {other} -> {hex(_logic(p, *other))}")]
 
 
 def uitap_moat(unplan=False):
@@ -536,7 +498,14 @@ def _ui_order(game, view, ids, tile, dys=(0, -8, -16, 8), want=None, dxs=(0,)):
     time.sleep(0.6)
     view.center(u0["x"], u0["y"])
     time.sleep(0.4)
-    selected = rs._ui_select(game, p, ids, view)
+    selected = False
+    for _ in range(3):  # a drag can miss (a building in the way): look at them again and select again, as a player would
+        u0 = next(u for u in g.units(p) if u["id"] == ids[0])
+        view.center(u0["x"], u0["y"])
+        time.sleep(0.4)
+        selected = rs._ui_select(game, p, ids, view)
+        if selected:
+            break
     view.center(*tile)
     time.sleep(0.6)
     tx, ty = view.px(*tile)
@@ -959,62 +928,41 @@ def cmd_tunnel_why(a):
 
 
 def cmd_walls5(a):
-    """Low wall and crenellations through build_wall at level 5: wall bits, height gained over the ground and the stone the
-    game takes, next to a plain stone wall; delete_wall on an own wall tile (gone, stone back), an enemy wall tile (setup:
-    a line of ours handed to player 2), a moat plan tile and a pitch tile."""
+    """A low wall through build_wall(kind="low_wall") at level 5 next to a stone wall: wall bit, height gained over the
+    ground and the stone the game takes; delete_wall on an own wall tile (gone) and an enemy wall tile (setup: a line of
+    ours handed to player 2, refused)."""
     game = _game(SKIRMISH)
     p = game.pid
-    _supply(game, buy=(("stone", 30), ("pitch", 6)), stockpiles=3)
+    _supply(game, buy=(("stone", 30),), stockpiles=3)
     keep = es._keep(p)
-    rows = {}
-    taken = set()
-    for k, kind in enumerate(("wall", "low_wall", "wall_for_crenel")):
+    rows, taken = {}, set()
+    for k, kind in enumerate(("wall", "low_wall")):
         a_, b_ = _free_line(p, [keep["x"] - 8, keep["y"] + 26 + 5 * k], n=6, avoid=taken)
         taken |= {(x, a_[1] + e) for x in range(a_[0] - 1, b_[0] + 2) for e in (-2, -1, 0, 1, 2)}
         t = g.Terrain(p)
         h0 = [t.height[t.tile(x, a_[1])] for x in range(a_[0], b_[0] + 1)]
         st0 = game._stock()["stone"]
-        game.build_wall(*a_, *b_, kind="wall" if kind == "wall_for_crenel" else kind)
+        game.build_wall(*a_, *b_, kind=kind)
         g.advance(5, pid=p)
         rows[kind] = (a_, b_, h0, st0 - game._stock()["stone"])
-    a_, b_, h0, _ = rows["wall_for_crenel"]
-    st0 = game._stock()["stone"]
-    game.build_wall(*a_, *b_, kind="crenel")
-    g.advance(5, pid=p)
-    rows["crenel"] = (a_, b_, h0, st0 - game._stock()["stone"])
     t = g.Terrain(p)
     report, ok = {}, True
-    want = {"wall": (0x100, 90), "low_wall": (0x100, 60), "crenel": (0x300, 98)}
     for kind, (a_, b_, h0, cost) in rows.items():
-        if kind == "wall_for_crenel":
-            continue
-        bits = [t.logic[t.tile(x, a_[1])] & 0x300 for x in range(a_[0], b_[0] + 1)]
+        bits = [t.logic[t.tile(x, a_[1])] & 0xB00 for x in range(a_[0], b_[0] + 1)]
         gain = [t.height[t.tile(x, a_[1])] - h for x, h in zip(range(a_[0], b_[0] + 1), h0)]
-        report[kind] = {"bits": sorted({hex(v) for v in bits}), "height_gain": sorted(set(gain)), "stone": cost}
-        ok &= all(v == want[kind][0] for v in bits) and set(gain) == {want[kind][1]} and cost > 0
-    # delete_wall
-    wa, wb = rows["wall"][0], rows["wall"][1]
-    st0 = game._stock()["stone"]
+        report[kind] = {"tiles": len(bits), "bits": sorted({hex(v) for v in bits}), "height_gain": sorted(set(gain)), "stone": cost}
+        ok &= all(v == g.L_WALL for v in bits) and set(gain) == {90 if kind == "wall" else 60} and cost > 0
+    wa = rows["wall"][0]
     game.delete_wall(*wa)
     g.advance(5, pid=p)
     gone = not _logic(p, *wa) & g.L_WALL
-    refund = game._stock()["stone"] - st0
     enemy = rs._enemy_line(game, p, length=3)
     g.advance(5, pid=p)
-    r_enemy = es._try(lambda: game.delete_wall(*enemy[1]))[0]
-    m1, _ = _free_line(p, [keep["x"] + 8, keep["y"] + 26], n=4, avoid=taken)
-    game.plan_moat(m1[0], m1[1], m1[0] + 2, m1[1])
-    pt, _ = _free_line(p, [keep["x"] + 8, keep["y"] + 32], n=4, avoid=taken)
-    game.build("pitch_ditch", *pt)
-    g.advance(30, pid=p)
-    r_moat = es._try(lambda: game.delete_wall(*m1))[0]
-    r_pitch = es._try(lambda: game.delete_wall(*pt))[0]
-    ok &= gone and refund > 0 and r_enemy == "refused"
-    rubric_clause = r_moat == "accepted" and r_pitch == "accepted"  # the rubric's moat/pitch clause (the UI's Delete does nothing there)
-    print(f"WALLS5 {'PASS' if ok and rubric_clause else 'FAIL'} {report}; delete_wall on an own wall tile {wa}: gone {gone}, "
-          f"stone back {refund}; on an enemy wall tile {enemy[1]}: {r_enemy}; on a moat plan tile {m1}: {r_moat}; on a pitch tile "
-          f"{pt}: {r_pitch} (the 1.41 Delete tool sends nothing on those: uitap delete_wall)")
-    sys.exit(0 if ok and rubric_clause else 1)
+    r_enemy = es._try(lambda: game.delete_wall(*enemy[1]))
+    ok &= gone and r_enemy[0] == "refused"
+    print(f"WALLS5 {'PASS' if ok else 'FAIL'} {report} (6 tiles each); delete_wall on an own wall tile {wa}: gone {gone}; "
+          f"on an enemy wall tile {enemy[1]} (setup: a line of ours handed to player 2): {r_enemy[0]} ({str(r_enemy[1])[:60]})")
+    sys.exit(0 if ok else 1)
 
 
 def _def5_session(sdk):
@@ -1177,6 +1125,30 @@ def refuse_run():
     no("build_wall crenel on open ground", lambda: game.build_wall(free[0], free[1], free[0] + 2, free[1], kind="crenel"), "plain walls")
     no("build oil_smelter without iron", lambda: game.build("oil_smelter", *game.find_sites("oil_smelter", 1, [keep["x"] + 8, keep["y"] + 12])[0].values()), "iron")
     no("build brazier on open ground", lambda: game.build("brazier", *free))
+    # own dug moat: no fill (the UI shows no fill cursor over it); a brazier out of the archers' reach: no light
+    army = _army(game, {24: 3, 22: 2})
+    m1, _ = _free_line(p, [keep["x"] - 6, keep["y"] + 34], n=4)
+    game.plan_moat(m1[0], m1[1], m1[0] + 2, m1[1])
+    g.advance(5, pid=p)
+    game.dig_moat(army[24], m1[0] + 1, m1[1])
+    for _ in range(40):
+        if all(_logic(p, x, m1[1]) & g.L_MOAT and not _logic(p, x, m1[1]) & g.L_MOAT_PLAN for x in range(m1[0], m1[0] + 3)):
+            break
+        g.advance(100, pid=p)
+    g.advance(3000, pid=p)  # digging over, as when the UI showed no fill cursor over our own moat (cursor -10)
+    rows.append(["own dug moat tile has the moat bit", bool(_logic(p, m1[0] + 1, m1[1]) & g.L_MOAT), hex(_logic(p, m1[0] + 1, m1[1]))])
+    no("fill_moat on your own dug moat", lambda: game.fill_moat(army[24], m1[0] + 1, m1[1]), "not a moat you can fill")
+    w1, w2 = _free_line(p, [keep["x"] + 30, keep["y"] + 30], n=4)
+    game.build_wall(*w1, *w2, kind="wall")
+    g.advance(5, pid=p)
+    game.build("brazier", w1[0] + 1, w1[1])
+    game.move(army[22], keep["x"] - 35, keep["y"] - 5)  # the archers well out of the UI's reach of it
+    g.advance(900, pid=p)
+    lead = next(u for u in g.units(p) if u["id"] == army[22][0])
+    d2 = (lead["x"] - w1[0] - 1) ** 2 + (lead["y"] - w1[1]) ** 2
+    rows.append([f"archers {d2 ** 0.5:.0f} tiles from the brazier, beyond the UI's reach (sqrt of {g.i32(p, g.LIGHT_RANGE2)})",
+                 d2 > g.i32(p, g.LIGHT_RANGE2), d2])
+    no("light_pitch with the brazier out of reach (the SDK finds no brazier yet: lighting is G5b's)", lambda: game.light_pitch(army[22], w1[0] + 1, w1[1]))
     return {"rows": rows}
 
 
@@ -1356,8 +1328,6 @@ def cmd_uitap(a):
         rows = uitap_pitch()
     elif act == "set_gate":
         rows = uitap_set_gate()
-    elif act == "release_dogs":
-        rows = uitap_release_dogs()
     elif act == "delete_wall":
         rows = uitap_delete_wall()
     elif act in ("plan_moat", "unplan_moat"):

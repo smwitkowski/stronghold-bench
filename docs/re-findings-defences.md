@@ -24,7 +24,7 @@ gold) from BuildingsState.buildingCosts. Footprints from the size table 0x4FA550
 | Name | Mapper | BuildingType | Side | Cost |
 |---|---|---|---|---|
 | killing_pit | 98 | 67 | 1 | 6 wood |
-| pitch_ditch | 99 | 68 | 1 | 1 pitch |
+| pitch ditch | 99 | 68 | 1 | 1 pitch |
 | drawbridge | 105 | 49 | 5 | 10 wood |
 | gatehouse / gatehouse_turned | 144 / 145 | 46 | 5 | 10 stone |
 | large_gatehouse / large_gatehouse_turned | 146 / 147 | 45 | 7 | 20 stone |
@@ -46,19 +46,15 @@ gold) from BuildingsState.buildingCosts. Footprints from the size table 0x4FA550
 | plan_moat | (21, x, y, 2, 0x40000000, 0) at the tiles the drag crosses | plan_moat(x1, y1, x2, y2) | every 2nd-3rd tile |
 | unplan_moat | (21, x, y, 2, 0x40000000, 1) | plan_moat(..., dig=False) | the don't-dig button |
 | dig_moat | (36, tribe, 6, x, y, 1000) | dig_moat(ids, x, y) | diggers selected, a click on the plan |
-| fill_moat | (36, tribe, 7, x, y, 1000) at 0x437229 (static; not yet recorded live) | fill_moat(ids, x, y) | only over a moat tile the UI offers |
 | low_wall | (25, x1, y1, x2, y2, 46, min(2*stone - half, 250)) | build_wall(..., kind="low_wall") | |
 | crenel | (25, x1, y1, x2, y2, 26, min(2*stone - half, 250)), dragged over a wall | build_wall(..., kind="crenel") | |
 | delete_wall | (41, tile index, 50) | delete_wall(x, y) | walls only; nothing on pitch or a moat plan |
 | pitch_ditch | (28, x, y, 99, 1, 15, 0) at every other tile of the drag | build("pitch_ditch", x, y) | |
 | build brazier | (69, 1, x*8, y*8, height, 14, 0) on a wall or tower top | build("brazier", x, y) | |
-| light_pitch | (36, tribe, 34, slot, value) at 0x437098 (static; the light cursor not yet produced live) | light_pitch(ids, x, y) | |
 | build oil_smelter | (28, x, y, 180, 4, 15, 0) | build("oil_smelter") | |
 | oil_duty | (36, tribe, 15, smelter id, uid) | oil_duty(ids, smelter_id) | engineers selected, a click on the smelter |
-| pour_oil | (36, tribe, 20, x, y) at 0x437684 (static; not yet recorded live) | pour_oil(ids, x, y) | selection mode 20 |
 | build killing_pit | (28, x, y, 98, 1, 15, 0) | build("killing_pit") | |
 | build dog_cage | (28, x, y, 312, 3, 15, 0) | build("dog_cage") | |
-| release_dogs | none: no UI action sends it (see Dogs) | - | |
 | build water_pot | (28, x, y, 342, 4, 15, 0) | build("water_pot") | |
 | mount mangonel | (42, (tx+2)*8+4, (ty+2)*8+4, height, 41) | build("mangonel", x, y) | (tx, ty) the tower's corner |
 | mount ballista | (42, (tx+2)*8+4, (ty+2)*8+4, height, 61) | build("ballista", x, y) | |
@@ -173,16 +169,31 @@ and after one of our wall lines is handed to the Pig (setup write of its wall-ow
 - Walls (WALLS5 run): a stone wall line gains 90 height for half a stone a tile; a low wall 60 for about a sixth of that
   (1 stone for 6 tiles); deleting one own wall tile removed it and refunded 0 stone (50% of half a stone).
 
-## Open (for the manager)
+## Decided (user, 2026-11-07, "Split")
 
-- Dogs: no UI action releases them (see Dogs); the rubric's release_dogs command would be a power the player lacks.
-- Delete tool: walls only; it does nothing on a moat plan or pitch (the rubric expects both).
-- Crenellations: the menu's crenellated wall dragged over a wall queues (25, ..., 26, allowance) like the SDK, but in three
-  tries no tile changed (no 0x200 bit, no height, no stone); a raw kind-26 line on open ground did nothing either.
-- Tower engines: GCT 42 puts the mangonel/ballista unit on the tower, but man() (instruction 16) and a move onto the tower
-  top leave its crew at 0 (2000 ticks); with engineers selected the UI shows no man cursor over the tower (-10).
-- Light pitch: the archers' light cursor (12) never appeared over a brazier on a wall in a sweep of 60 pixel offsets;
-  the brazier is an entity (manager 0x2350300), not in the table the cursor reads (0x1FD2290), whose layout is unknown.
-- Pour oil: on oil duty one engineer works the smelter (states 9/13/109/14/15/12) and the others wait (state 9); none was
-  seen carrying a pot, and the UI sent a move for the one selected.
-- Fill: the only enemy moat found is the Snake's; its soldiers stand on it, so the UI click hit a unit.
+- Dogs: no UI action releases them (see Dogs), so the SDK has no release_dogs.
+- Delete tool: walls only, as in 1.41; a moat plan is removed with plan_moat(dig=False), pitch cannot be deleted.
+
+## Open (moved to G5b)
+
+The SDK commands below exist at level 5 and are recorded statically above, but their live effect is not yet shown:
+
+- Crenellations: the menu's crenellated wall dragged over a wall queues (25, ..., 26, allowance) exactly as the SDK
+  (uitap crenel), but in three tries no tile changed (no 0x200 bit, no height, no stone); a raw kind-26 line on open
+  ground did nothing either.
+- Tower engines (MOUNTED): GCT 42 puts the mangonel/ballista unit (41/61) on the tower, but man() (instruction 16) and a
+  move onto the tower top leave its crew at 0 (2000 ticks); with engineers selected the UI shows no man cursor over the
+  tower (-10).
+- Lighting pitch (PITCH-FIRE): light_pitch is archers or Arabian archers and a click on your own brazier (cursor 12) ->
+  (36, tribe, 34, slot, value) at 0x437098. The cursor never appeared over a brazier on a wall in a sweep of 60 pixel
+  offsets; the brazier is an entity (manager 0x2350300), not in the table the cursor reads (0x1FD2290), whose layout is
+  unknown, so the SDK refuses every light_pitch for now.
+- Pouring oil (OIL): (36, tribe, 20, x, y) at 0x437684, selection mode 20 (0x5364C0). On oil duty one engineer works the
+  smelter (states 9/13/109/14/15/12), the others wait (state 9); none was seen carrying a pot and the UI sent a move for
+  the one selected; the SDK refuses pour_oil until the pot field is known.
+- Water pots (WATERPOT): placed through build() (uitap PASS); their fire fighting is not yet measured.
+- Filling an enemy moat (MOAT's fill clause): (36, tribe, 7, x, y, 1000) at 0x437229, offered only over a moat tile in
+  TileMapState's list (0x500250); the only enemy moat found is the Snake's (42 tiles by tick 6251), and its soldiers
+  stand on it, so the UI click hit a unit. The UI showed no fill cursor over our own finished moat although 0x500250
+  answers non-zero there, so that rule is incomplete; the SDK refuses every fill_moat until G5b settles it (as it does
+  for light_pitch and pour_oil).
