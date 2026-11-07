@@ -15,7 +15,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import real_smoke as rs  # noqa: E402
 from crusader import CrusaderError  # noqa: E402  (real_smoke puts the SDK on the path)
 
-rs.SIDE = "allow-check"
+import os  # noqa: E402
+# The sidecar is the container name this check is given (BENCH_SIDE, as real_smoke, or CRUSADER_CONTAINER); it only
+# ever removes that one container (G5 verifier: a fixed name could hit another session's game).
+rs.SIDE = os.environ.get("BENCH_SIDE") or os.environ.get("CRUSADER_CONTAINER") or "allowck"
 out = []
 for task in ("econ-food-rate-real", "crisis-recovery-real", "econ-tax-floor-real"):
     sdk = rs.fresh_bridge(task)

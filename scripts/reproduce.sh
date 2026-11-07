@@ -1,5 +1,5 @@
 #!/bin/sh
-# Reproduction guard (G3b; tax task added in G5, siege task in G6, skirmish in builtin-missions): run all 15 task x policy runs on the current image (3 at a time) into a fresh
+# Reproduction guard (G3b; sidecars are named after the guard's own directory $1 (G5b), so two guards never share one; tax task added in G5, siege task in G6, skirmish in builtin-missions): run all 15 task x policy runs on the current image (3 at a time) into a fresh
 # /root/fast-ticks/$1 and compare each month-record file with the pre-change reference in /root/fast-ticks/base (fields
 # the reference has), and each run's raw score (which also counts lord / siege / match events) with the task's
 # calibration.json. Exits nonzero unless all 15 runs finished and matched.
@@ -8,7 +8,7 @@ LADDER="skirmish-snake-real skirmish-pig-real skirmish-saladin-real"
 n=$((15 + 3 * $(echo $LADDER | wc -w)))
 [ -e $out ] && { echo "GUARD FAIL $out already exists"; exit 2; }
 mkdir -p $out; cd /root/crusader-bench
-run() { BENCH_SIDE=rg-$1-$2 python3 tools/real_smoke.py run $2 --task $1 --out $out/$1-$2.json > $out/$1-$2.log 2>&1 || echo "RUN FAILED $1 $2"; }
+run() { BENCH_SIDE=$(basename $out)-$1-$2 python3 tools/real_smoke.py run $2 --task $1 --out $out/$1-$2.json > $out/$1-$2.log 2>&1 || echo "RUN FAILED $1 $2"; }
 # The skirmish ladder rungs (goal ladder-and-learning) joined the guard on 2026-11-05.
 for t in econ-food-rate-real crisis-recovery-real econ-tax-floor-real defense-siege-real skirmish-ai-real $LADDER; do
   run $t oracle & run $t naive & run $t nop & wait

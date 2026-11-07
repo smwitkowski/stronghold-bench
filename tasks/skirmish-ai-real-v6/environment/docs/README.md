@@ -59,11 +59,12 @@ g.set_gate(building_id, False)         # close (False) or open (True) a gatehous
 g.plan_moat(228, 230, 236, 230)        # mark a moat line (dig=False removes the plan); then
 g.dig_moat(spearmen, x=230, y=230)     # diggers dig it out
 g.delete_wall(x=230, y=224)            # one of your wall tiles
-g.build("brazier", x=231, y=224)       # on top of one of your walls or towers; then
-g.light_pitch(archers, x=231, y=224)   # archers light their arrows at it and set pitch ditches alight
+g.build("brazier", x=231, y=224)       # on top of one of your walls or towers; archers beside it can then
+g.light_pitch(archers, x=232, y=230)   # shoot a burning arrow into your pitch ditch tile there, which burns
 g.oil_duty(engineers, smelter_id)      # engineers work the oil smelter; then
-g.pour_oil(engineers, x=232, y=236)    # an engineer carrying oil pours it there
-g.build("mangonel", x=251, y=196)      # or "ballista": on top of your square or round tower
+g.pour_oil(engineers, x=232, y=236)    # not available yet: always refused (see below)
+g.fill_moat(spearmen, x=240, y=230)    # diggers fill an enemy's dug moat tile back to land
+g.build("mangonel", x=251, y=196)      # or "ballista": on top of your square or round tower; man() crews it
 r = g.advance(800)                     # 1..3000 ticks per call; r["events"] are the events of those ticks
 g.events(since=0)                      # month_end, enemy_lord_died, lord_died, match_end, ... (below)
 ```
@@ -146,17 +147,23 @@ Every illegal command raises `CrusaderError` with the reason. The same commands 
 - Castle defences. Gatehouses come in two orientations (`gatehouse`/`gatehouse_turned`, `large_gatehouse`/
   `large_gatehouse_turned`); a `drawbridge` (5x5, 10 wood) goes in front of a gatehouse's gate. `set_gate(id, open)`: a
   closed gate or raised drawbridge stops every unit, yours too. `build_wall(..., kind="low_wall")` is a lower wall
-  (60 instead of 90 high) for less stone; `kind="crenel"` is the castle menu's crenellated wall dragged over your own
-  plain walls. `delete_wall(x, y)` removes one of your wall tiles (the game refunds part of its stone).
+  (60 instead of 90 high) for a quarter stone a tile; `kind="crenel"` is the castle menu's crenellated wall, a taller
+  wall line laid beside an existing wall (every tile must touch a wall that is not a keep's; tiles that are already wall
+  stay as they are), which shelters the soldiers on it. `delete_wall(x, y)` removes one of your wall tiles (the game refunds part of its stone).
 - Moats: `plan_moat(x1, y1, x2, y2, dig=True)` marks a straight line of moat (free; `dig=False` removes the plan there),
   and `dig_moat(unit_ids, x, y)` sends archers, spearmen, pikemen, macemen, engineers or slaves to dig the plan; a dug
   moat stops ground units.
 - Traps and fire: `killing_pit` (1x1, 6 wood) hurts enemies who walk over it; `pitch_ditch` (1x1, 1 pitch) burns when
-  lit: put a `brazier` on top of one of your walls or towers and `light_pitch(archers, x, y)` with the brazier's tile.
+  lit: put a `brazier` on top of one of your walls or towers, stand archers within 3 tiles of it (on the wall), and
+  `light_pitch(archers, x, y)` with one of your pitch tiles within 49 tiles of the first archer: they shoot a burning
+  arrow into it; it burns, sets the pitch next to it alight and hurts whoever stands in it.
   A `dog_cage` (10 wood, 100 gold) lets its war dogs out by itself when an enemy comes near; there is no command for it.
   A `water_pot` (60 gold) is the town's fire-fighting building. `oil_smelter` (10 iron, 100 gold):
-  `oil_duty(engineers, smelter_id)`, then `pour_oil(engineers, x, y)` with an engineer carrying oil.
-  `build("mangonel" | "ballista", x, y)` (50 gold) on a tile of your square or round tower.
+  `oil_duty(engineers, smelter_id)`: one engineer boils oil from the pitch in your stockpile and fills a pot for each
+  waiting engineer. `pour_oil` is not available yet: the bridge always refuses it (pouring is not reproduced).
+  `build("mangonel" | "ballista", x, y)` (50 gold) on a tile of your square or round tower; `man(engineers, engine_id)`
+  crews it with 2 engineers, who must be able to walk up: a wall joined to the tower with stairs down to the ground.
+  `fill_moat(unit_ids, x, y)`: diggers fill an enemy's dug moat tile until it is land again (not your own moat).
 - `build_wall(x1, y1, x2, y2, kind)`: a straight horizontal or vertical line (`x1 == x2` or `y1 == y2`) of up to 100
   tiles of stone wall (kind "wall"), or up to 12 tiles of stairs (kind "stairs") whose first tile is next to one of
   your walls, so soldiers can climb onto it. Every tile must be free (no building, unit, wall, water or rock). Half a

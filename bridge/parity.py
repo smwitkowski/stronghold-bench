@@ -316,7 +316,7 @@ class ParityGame(Game):
     def light_pitch(self, unit_ids, x, y):
         ids = self._order_units(unit_ids)
         if type(x) is int and type(y) is int:
-            self._need_view(x, y, "the brazier")
+            self._need_view(x, y, "the pitch ditch")
         return super().light_pitch(ids, x, y)
 
     def oil_duty(self, engineer_ids, smelter_id):

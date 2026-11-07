@@ -506,6 +506,15 @@ def _ui_order(game, view, ids, tile, dys=(0, -8, -16, 8), want=None, dxs=(0,)):
         selected = rs._ui_select(game, p, ids, view)
         if selected:
             break
+    if not selected:  # G5b: a unit on a wall is drawn above its ground pixel; click it higher up until its panel opens
+        x, y = view.px(u0["x"], u0["y"])
+        for lift in (20, 30, 40, 50, 60, 70, 80):
+            rs._press(400, 600, 3)
+            rs._press(x + 2, y - 10 - lift)
+            time.sleep(0.4)
+            if g.i32(p, 0x01FE7D20) == 61:
+                selected = True
+                break
     view.center(*tile)
     time.sleep(0.6)
     tx, ty = view.px(*tile)
@@ -581,33 +590,46 @@ def _enemy_moat(game, most=12000):
     return [], 0
 
 
+def _handed_moat(game, diggers, near, n=4):
+    """Setup: plan and dig an n-tile moat line near `near` with `diggers`, then hand its moat-list entries to player 2
+    (in-frame write of each entry's owner byte; disclosed): an enemy's dug moat the UI offers to fill. Its tiles."""
+    p = game.pid
+    a, b = _free_line(p, near, n=n)
+    game.plan_moat(*a, *b)
+    g.advance(5, pid=p)
+    game.dig_moat(diggers, *a)
+    line = [(x, a[1]) for x in range(a[0], b[0] + 1)]
+    for _ in range(80):
+        if all(_logic(p, *xy) & g.L_MOAT and not _logic(p, *xy) & g.L_MOAT_PLAN for xy in line):
+            break
+        g.advance(200, pid=p)
+    t = g.Terrain(p)
+    tiles = {t.tile(*xy) for xy in line}
+    for k in range(g.i32(p, g.MOAT_COUNT)):
+        if g.i32(p, g.MOAT_LIST + k * g.MOAT_REC) in tiles:
+            g.ui_write(g.MOAT_LIST + k * g.MOAT_REC + 0xC, 2, 1, pid=p)
+    g.advance(2, pid=p)
+    return [xy for xy in line if _logic(p, *xy) & g.L_MOAT]
+
+
 def uitap_fill_moat():
-    """Spearmen selected over a tile of the Snake's dug moat (the UI's fill cursor), then the SDK's fill_moat at another."""
-    game = rs.ui_game(SNAKE, sdk_level=5, tick_budget=10 ** 7)
+    """G5b: spearmen selected over a tile of an enemy's dug moat (setup: our dug line handed to player 2), the UI's fill
+    cursor and a click; then the SDK's fill_moat on another tile of it. Same tuple apart from the tile."""
+    game = _ui_game()
     p = game.pid
     _supply(game, buy=())
+    keep = es._keep(p)
     view = rs._View(p)
     spears = _army(game, {24: 6})[24]
-    fill, n_moat = _enemy_moat(game)
-    if not fill:
-        return [("fill_moat", False, [], [], "no fillable moat tile appeared")]
-    keep = es._keep(p)
-    fill.sort(key=lambda xy: abs(xy[0] - keep["x"]) + abs(xy[1] - keep["y"]))
-    half = len(spears) // 2  # selected where they stand, the moat clicked across the map (walking up first got them killed)
-    ui, curs, sel = _ui_order(game, view, spears[:half], fill[0], dys=(0, -8, 8, -16), want=-1)
-    tile = (ui[0][3], ui[0][4]) if ui and ui[0][0] == g.ATTACK else fill[0]
-    other = next((xy for xy in fill if xy != tile), fill[-1])
-    try:
-        st, _ = rs.sdk_tap(game, lambda: game.fill_moat(spears[half:], *other))
-        st = [tuple(t) for t in st if t[0] == g.ATTACK]
-    except Exception as e:  # noqa: BLE001
-        st = [repr(e)]
-    # our own dug moat is not fillable: the UI showed no fill cursor over it (cursor -10), the game's list has no entry
-    ok = len(ui) == 1 and len(st) == 1 and isinstance(st[0], tuple) and ui[0][2] == g.I_FILL_MOAT \
-        and (st[0][0], *st[0][2:3], *st[0][5:]) == (ui[0][0], *ui[0][2:3], *ui[0][5:]) and (st[0][3], st[0][4]) == other
-    return [("fill_moat", ok, ui, st, f"Snake's moat {n_moat} tiles, fillable {len(fill)}; UI clicked {tile}, SDK at {other}; "
-                                      f"selected {sel}, cursor {curs}")]
-
+    moat = _handed_moat(game, spears, [keep["x"] - 6, keep["y"] + 28])
+    if len(moat) < 2:
+        return [("fill_moat", False, [], [], f"setup: moat tiles {moat}")]
+    ui, curs, sel = _ui_order(game, view, spears[:3], moat[0], dys=tuple(range(0, 33, 4)) + (-4, -8), want=-1, dxs=(0, -6, 6))
+    st, _ = rs.sdk_tap(game, lambda: game.fill_moat(spears[3:], *moat[-1]))
+    st = [tuple(t) for t in st if t[0] == g.ATTACK]
+    ok = len(ui) == 1 and len(st) == 1 and ui[0][2] == st[0][2] == g.I_FILL_MOAT and tuple(ui[0][3:5]) == moat[0] \
+        and tuple(st[0][3:5]) == moat[-1] and ui[0][5:] == st[0][5:]
+    return [("fill_moat", ok, ui, st, f"enemy moat {moat}; UI {moat[0]}, SDK {moat[-1]}; selected {sel}, cursor {curs}")]
 
 def _wall_with_brazier(game, view, near):
     """An own stone wall line and a brazier put on it from the UI (its tuple) - or None."""
@@ -657,38 +679,63 @@ def uitap_brazier():
                                     f"SDK check before {before}; refused there afterwards {again == 'refused'}")]
 
 
+def _brazier_post(game, near, archers):
+    """Setup: a 6-tile own stone wall near `near` with stairs off it, a brazier on its second tile (SDK build, the UI's
+    tuple per uitap build_brazier), and the archers moved onto the wall within 3 tiles of it. (wall start, stairs side)."""
+    p = game.pid
+    a, b = _free_line(p, near, n=6)
+    game.build_wall(*a, *b)
+    g.advance(3, pid=p)
+    side = 0
+    for sx in (a[0] + 4, a[0] + 3, a[0] + 5):
+        for sg in (1, -1):
+            if es._try(lambda: game.build_wall(sx, a[1] + sg, sx, a[1] + 6 * sg, kind="stairs"))[0] == "accepted":
+                side = sg
+                break
+        if side:
+            break
+    game.build("brazier", a[0] + 1, a[1])
+    g.advance(600, pid=p)  # path regions catch up with the walls
+    for uid, x in zip(archers, (a[0], a[0] + 2, a[0] + 3, a[0] + 4, a[0], a[0] + 2)):
+        game.move([uid], x, a[1])
+        g.advance(2, pid=p)
+    g.advance(500, pid=p)
+    return a, side
+
+
 def uitap_light_pitch():
+    """G5b: archers on a wall beside a lit brazier; the UI's light cursor (12) over one of our pitch tiles and a click,
+    then the SDK's light_pitch on another pitch tile. Same tuple apart from the pitch index and serial (each the tile's
+    own entry in the game's pitch list)."""
     game = _ui_game()
     p = game.pid
-    _supply(game, buy=(("stone", 10), ("pitch", 10)))
+    _supply(game, buy=(("stone", 10), ("pitch", 4)))
     keep = es._keep(p)
     view = rs._View(p)
-    archers = _army(game, {22: 6})[22]
-    w1, w2, braz = _wall_with_brazier(game, view, [keep["x"] - 6, keep["y"] + 30])
-    if not braz or len(archers) < 2:
-        return [("light_pitch", False, braz, [], f"setup: brazier {braz}, archers {archers}")]
-    bx, by = braz[0][2] // 8, braz[0][3] // 8
-    game.move(archers, bx, by + 4)
-    g.advance(400, pid=p)
-    half = len(archers) // 2
-    ui, curs, sel = _ui_order(game, view, archers[:half], (bx, by), dys=tuple(range(-10, -110, -8)), want=12,
-                              dxs=(0, -10, 10, -20, 20))
-    slot = ""
-    if ui and ui[0][0] == g.ATTACK and ui[0][2] == g.I_LIGHT:
-        with open(f"/proc/{p}/mem", "rb") as mem:
-            mem.seek(g.FIRE_SPOTS + ui[0][3] * g.FIRE_SPOT_SIZE)
-            slot = mem.read(g.FIRE_SPOT_SIZE).hex()
-    try:
-        st, _ = rs.sdk_tap(game, lambda: game.light_pitch(archers[half:], bx, by))
-        st = [tuple(t) for t in st if t[0] == g.ATTACK]
-    except Exception as e:  # noqa: BLE001 (the UI tuple still prints)
-        st = [repr(e)]
-    ok = len(ui) == 1 and len(st) == 1 and isinstance(st[0], tuple) and _key36(ui[0]) == _key36(st[0]) and ui[0][2] == g.I_LIGHT
-    return [("light_pitch", ok, ui, st, f"selected {sel}, cursor {curs} (12 = light); brazier ({bx},{by}); the UI's slot bytes {slot}")]
-
+    archers = _army(game, {22: 4})[22]
+    a, side = _brazier_post(game, [keep["x"] - 6, keep["y"] + 30], archers)
+    pits = []
+    for x in range(a[0] - 2, a[0] + 9, 3):
+        y = a[1] - 5 * (side or 1)
+        if es._try(lambda: game.build("pitch_ditch", x, y))[0] == "accepted":
+            pits.append((x, y))
+    g.advance(30, pid=p)
+    spots = {(x, y): (k, v) for k, (o, x, y, v) in game._fire_spots().items() if o == 1}
+    pits = [xy for xy in pits if xy in spots]
+    if len(pits) < 2:
+        return [("light_pitch", False, [], [], f"setup: pitch tiles {pits}, side {side}")]
+    ui, curs, sel = _ui_order(game, view, archers[:2], pits[0], dys=(0, -4, 4, -8), want=12)
+    st, _ = rs.sdk_tap(game, lambda: game.light_pitch(archers[2:4], *pits[1]))
+    st = [tuple(t) for t in st if t[0] == g.ATTACK]
+    ok = len(ui) == 1 and len(st) == 1 and ui[0][2] == st[0][2] == g.I_LIGHT \
+        and tuple(ui[0][3:5]) == spots[pits[0]] and tuple(st[0][3:5]) == spots[pits[1]]
+    return [("light_pitch", ok, ui, st, f"pitch {pits[0]} entry {spots[pits[0]]} (UI), {pits[1]} entry {spots[pits[1]]} (SDK); "
+                                        f"selected {sel}, cursor {curs}")]
 
 def uitap_oil(pour):
-    game = _ui_game()
+    # G5b: the pour cursor (11) shows over an enemy unit in reach of a selected pot carrier, so pour runs on the invasion
+    # save (the scenario's own scripted invasion brings the enemies)
+    game = rs.ui_game(INV_SCEN, sdk_level=5, tick_budget=10 ** 7, siege=OIL_SIEGE) if pour else _ui_game()
     p = game.pid
     _supply(game)
     keep = es._keep(p)
@@ -705,20 +752,280 @@ def uitap_oil(pour):
         ok = len(ui) == 1 and len(st) == 1 and _key36(ui[0]) == _key36(st[0]) and ui[0][2] == g.I_OIL_DUTY
         return [("oil_duty", ok, ui, st, f"selected {sel}, cursor {curs}")]
     game.oil_duty(eng, sm["id"])
-    fields = lambda i: tuple(struct.unpack_from("<h", es_blob(p, i), off)[0] for off in (0x2C0, 0x2A0, 0x2A2, 0x2C2))
-    states = []
-    for _ in range(8):
-        g.advance(250, pid=p)
-        states.append([(i, *fields(i)) for i in eng])
-    print("oil states (id, +0x2C0, +0x2A0, +0x2A2, +0x2C2)", states, flush=True)
-    # an engineer the game would let pour (selection mode 20: +0x2A0 == 0, 0x5364C0), not the one boiling at the smelter
-    carriers = [i for i in eng if fields(i)[1] == 0 and fields(i)[0] != states[-1][0][1]] or eng[1:]
+    carriers = _wait_pots(game, eng, 2, most=9000)
+    if not carriers:
+        return [("pour_oil", False, [], [], "no engineer got a pot")]
     u0 = next(u for u in g.units(p) if u["id"] == carriers[0])
-    ui, curs, sel = _ui_order(game, view, carriers[:1], (u0["x"] + 4, u0["y"] + 4), dys=(0, -8, 8))
-    st, _ = rs.sdk_tap(game, lambda: game.pour_oil(carriers[1:2], u0["x"] + 4, u0["y"] + 4))
+    # G5b: pouring is two clicks. With a pot carrier selected the pour cursor (11, 0x435802) shows over a unit near him;
+    # a click there puts the selection in pour mode (20, 0x437667); then the mouse turns him (+0x6E) and a second click
+    # pours. Record both clicks' tuples.
+    # setup (disclosed): one of our spearmen 4 tiles off, handed to player 2 by an in-frame write of its owner (unit +0x96)
+    c = (keep["x"] + 3, keep["y"] + 3)
+    for _ in range(300):  # until an invader is within 12 tiles of the carrier
+        foes_ = [u for u in g.units(p) if u["owner"] not in (0, 1) and max(abs(u["x"] - u0["x"]), abs(u["y"] - u0["y"])) <= 12]
+        if foes_:
+            break
+        g.advance(50, pid=p)
+    sp = [min(foes_, key=lambda u: max(abs(u["x"] - u0["x"]), abs(u["y"] - u0["y"])))["id"]] if foes_ else []
+    n0, _ = g.ui_taps(p)
+    rs.ui_clock(game, True)
+    time.sleep(0.6)
+    view.center(u0["x"], u0["y"])
+    time.sleep(0.4)
+    sel = rs._ui_select(game, p, carriers[:1], view)
+    curs, hit = [], None
+    for who in sp[:1]:
+        w = next(u for u in g.units(p) if u["id"] == who)
+        wx, wy = view.px(w["x"], w["y"])
+        for dy in (0, -8, -16, -24, 8):
+            rs._xdo("mousemove", wx, wy + dy, "sleep", 0.3)
+            c = g.i32(p, CURSOR)
+            curs.append((who, dy, c))
+            if c == 11:
+                hit = (wx, wy + dy)
+                break
+        if hit:
+            break
+    mode = None
+    if hit:
+        rs._xdo("mousemove", *hit, "sleep", 0.3, "mousedown", 1, "sleep", 0.3, "mouseup", 1, "sleep", 0.8)
+        mode = g.i32(p, 0x01387F48)
+        rs._press(400, 600, 3)
+    rs.ui_clock(game, False)
+    ui = [t for t in es._taps(p, n0) if t[0] not in (15, 16)]
+    curs.append(("mode after first click", mode))
+    foe = next((u for u in g.units(p) if sp and u["id"] == sp[0]), None)
+    st, _ = rs.sdk_tap(game, lambda: game.pour_oil(carriers[1:2] or carriers[:1], foe["x"], foe["y"]) if foe else None)
     st = [tuple(t) for t in st if t[0] == g.ATTACK]
+    pots = []
+    for _ in range(8):
+        g.advance(100, pid=p)
+        pots.append([(i, game._carries_oil(i), struct.unpack_from("<h", es_blob(p, i), 0x2C0)[0]) for i in carriers[:2]])
     ok = len(ui) == 1 and len(st) == 1 and _key36(ui[0]) == _key36(st[0]) and ui[0][2] == g.I_POUR_OIL
-    return [("pour_oil", ok, ui, st, f"selected {sel}, cursor {curs}")]
+    return [("pour_oil", ok, ui, st, f"carriers {carriers}, invader {sp}; selected {sel}, cursor {curs}; (id, pot, state) after: {pots}")]
+
+
+def _wait_pots(game, eng, n, most=6000):
+    """Advance until n of the engineers on oil duty carry a pot (unit +0x388, G5b); those ids (fewer if time runs out)."""
+    p = game.pid
+    for _ in range(most // 100):
+        have = [i for i in eng if any(u["id"] == i for u in g.units(p)) and game._carries_oil(i)
+                and struct.unpack_from("<h", es_blob(p, i), 0x2C0)[0] == 9]  # a waiting engineer, not the smelter's worker
+        if len(have) >= n:
+            return have
+        g.advance(100, pid=p)
+    return [i for i in eng if any(u["id"] == i for u in g.units(p)) and game._carries_oil(i)
+            and struct.unpack_from("<h", es_blob(p, i), 0x2C0)[0] == 9]
+
+
+OIL_SIEGE = {"month": 1, "point": 4, "units": {"spearman": 12}}
+
+
+def oil_run(pitch):
+    """Invasion save: an oil smelter between the keep and the invaders' signpost, 4 engineers on oil_duty. (pitch) with
+    pitch in the stockpile the smelter boils oil and hands pots out; (no pitch) it cannot, so no engineer carries one.
+    When the invaders come within 14 tiles of the keep: pour_oil at the invaders' middle (SDK; without a pot it is
+    refused, and the same instruction 20 is then queued raw). Invader hp lost within 3 tiles of that point, 400 ticks."""
+    game = _game(INV_SCEN, siege=OIL_SIEGE, tick_budget=60000)
+    p = game.pid
+    _supply(game, buy=(("iron", 6), ("pitch", 20 if pitch else 0), ("stone", 10), ("wood", 10)))
+    keep = es._keep(p)
+    eng = _army(game, {30: 4})[30]
+    sm = _built(game, "oil_smelter", [keep["x"] + 8, keep["y"] + 12], ticks=600)
+    game.oil_duty(eng, sm["id"])
+    carriers = _wait_pots(game, eng, 1, most=4000)
+    c = (keep["x"] + 3, keep["y"] + 3)
+    foes = lambda: {u["id"]: u for u in g.units(p) if u["owner"] not in (0, 1)}
+    waited = 0
+    while waited < 30000 and sum(max(abs(u["x"] - c[0]), abs(u["y"] - c[1])) <= 8 for u in foes().values()) < 4:
+        g.advance(50, pid=p)
+        waited += 50
+    near = [u for u in foes().values() if max(abs(u["x"] - c[0]), abs(u["y"] - c[1])) <= 8]
+    tx, ty = (sum(u["x"] for u in near) // len(near), sum(u["y"] for u in near) // len(near)) if near else c
+    who = carriers[:1] or [i for i in eng if any(u["id"] == i for u in g.units(p))][:1]
+    duty = [struct.unpack_from("<h", es_blob(p, i), 0x2A0)[0] for i in who]
+    sdk = es._try(lambda: game.pour_oil(who, tx, ty))
+    if sdk[0] != "accepted" and who:  # the counterfactual's raw instruction (what the UI would never send)
+        game._order(who, g.I_POUR_OIL, tx, ty)
+    prev, lost, poured, after, trace = foes(), 0, None, 0, []
+    for k in range(300):  # up to 1500 ticks; hp lost near the spot counts from 50 ticks before the pour to 300 after
+        g.advance(5, pid=p)
+        now = foes()
+        if poured is None and who and not game._carries_oil(who[0]):
+            poured = 5 * (k + 1)
+        for uid, u in prev.items():
+            if max(abs(u["x"] - tx), abs(u["y"] - ty)) <= 3:
+                v = now.get(uid)
+                lost += u["hp"] - (v["hp"] if v else 0)
+        prev = now
+        if k % 20 == 0 and who:
+            w = next((u for u in g.units(p) if u["id"] == who[0]), None)
+            trace.append((5 * k, (w["x"], w["y"], struct.unpack_from("<h", es_blob(p, who[0]), 0x2C0)[0],
+                                  struct.unpack_from("<h", es_blob(p, who[0]), 0x2A0)[0]) if w else "dead",
+                          game._carries_oil(who[0])))
+        if poured is not None:
+            after += 5
+            if after >= 300:
+                break
+    return {"pitch": pitch, "carriers": len(carriers), "sdk": sdk[0], "why": str(sdk[1])[:80], "target": (tx, ty),
+            "near": len(near), "waited": waited, "pot_gone_after": poured, "lost": lost, "duty_2A0": duty, "trace": trace[:16]}
+
+
+def cmd_oil(a):
+    pot, none = _parallel(oil_run, [[True], [False]])
+    ok = pot["carriers"] >= 1 and pot["sdk"] == "accepted" and pot["pot_gone_after"] is not None and pot["lost"] > 0 \
+        and none["carriers"] == 0 and none["sdk"] == "refused" and pot["lost"] > 2 * none["lost"]
+    print(f"OIL {'PASS' if ok else 'FAIL'} smelter with pitch: {pot['carriers']} engineer(s) carrying a pot; pour_oil at the "
+          f"invaders' middle {pot['target']} ({pot['near']} near): {pot['sdk']}, pot emptied after {pot['pot_gone_after']} ticks, "
+          f"invader hp lost within 3 tiles of it until 300 ticks after the pour {pot['lost']} | no pitch: carriers {none['carriers']}, pour_oil "
+          f"{none['sdk']} ({none['why']}), the raw instruction 20 instead: hp lost {none['lost']} | {pot} {none}")
+    sys.exit(0 if ok else 1)
+
+
+def _pitch_state(game, k):
+    """State of pitch list entry k (record +0x10: 0 new, 1 armed, 2 lit, 3 burning, 0xFFFF burnt out; 0x511540)."""
+    return g.i32(game.pid, g.FIRE_SPOTS + k * g.FIRE_SPOT_SIZE + 0xC) & 0xFFFF
+
+
+def _entities(p, near, r=4):
+    """Entity manager 0x2350300 (count at +4, records of 0xE8, record i at +i*0xE8: state +0x3C, kind +0x3E, height +0x50,
+    x +0x58, y +0x5A; as 0x401A50 reads them): (i, state, kind, x, y, height) within r of near."""
+    n = g.i32(p, g.ENTITIES + 4)
+    with open(f"/proc/{p}/mem", "rb") as mem:
+        mem.seek(g.ENTITIES)
+        blob = mem.read(min(n, 20000) * 0xE8 + 0xE8)
+    out = []
+    for i in range(1, min(n, 20000)):
+        b = i * 0xE8
+        st, kind = struct.unpack_from("<hh", blob, b + 0x3C)
+        h, = struct.unpack_from("<h", blob, b + 0x50)
+        x, y = struct.unpack_from("<hh", blob, b + 0x58)
+        if abs(x - near[0]) <= r and abs(y - near[1]) <= r:
+            out.append((i, st, kind, x, y, h))
+    return out
+
+
+def pitch_run(light):
+    """Invasion save (spearmen and macemen): pitch ditch on the free ring tiles 9-10 out from the keep nearest the
+    invaders (both arms); a stone wall on the far side of the keep with stairs, a brazier on it and 4 archers on the wall
+    beside the brazier. (light) when the invaders reach the ring, light_pitch(archers, a ring pitch tile); else nothing.
+    Then 600 ticks: invader steps on pitch tiles, hp lost there, deaths there; and the pitch entries' states."""
+    game = _inv_game()
+    p = game.pid
+    _supply(game, buy=(("pitch", 12), ("stone", 20), ("wood", 10)), stockpiles=3)
+    keep = es._keep(p)
+    archers = _army(game, {22: 4})[22]
+    c, band, spawned, n_foes = _front(game, 30)
+    placed = [xy for xy in band if es._try(lambda: game.build("pitch_ditch", *xy))[0] == "accepted"]
+    g.advance(30, pid=p)
+    f = list(_foes(p).values())
+    fx = sum(u["x"] for u in f) / max(1, len(f))
+    fy = sum(u["y"] for u in f) / max(1, len(f))
+    dd = max(1.0, ((fx - c[0]) ** 2 + (fy - c[1]) ** 2) ** 0.5)
+    away = [int(c[0] - 10 * (fx - c[0]) / dd), int(c[1] - 10 * (fy - c[1]) / dd)]  # 10 tiles on the keep's far side
+    a, b = _free_line(p, [away[0] - 3, away[1]], n=6)
+    game.build_wall(*a, *b)
+    g.advance(3, pid=p)
+    st = "refused"
+    for sx in (a[0] + 4, a[0] + 3, a[0] + 5):
+        for sg in (1, -1):
+            if es._try(lambda: game.build_wall(sx, a[1] + sg, sx, a[1] + 6 * sg, kind="stairs"))[0] == "accepted":
+                st = "accepted"
+                break
+        if st == "accepted":
+            break
+    brazier = es._try(lambda: game.build("brazier", a[0] + 1, a[1]))
+    g.advance(600, pid=p)
+    for uid, x in zip(archers, (a[0], a[0] + 2, a[0] + 3, a[0] + 4)):
+        game.move([uid], x, a[1])
+        g.advance(2, pid=p)
+    g.advance(500, pid=p)
+    lead = next(u for u in g.units(p) if u["id"] == archers[0])
+    diag = {"ents": _entities(p, near=(a[0] + 1, a[1])), "wall": a,
+            "lead_h": game._unit_short(archers[0], g.U_HEIGHT_A) + game._unit_short(archers[0], g.U_HEIGHT_B)}
+    spots = {(x, y): k for k, (owner, x, y, v) in game._fire_spots().items() if owner == 1}
+    pitch = [xy for xy in placed if xy in spots]
+    waited = _until_near(p, c, r=13)  # then light at once: the fire runs along the ring tile by tile (20 ticks a step)
+    target = min(pitch, key=lambda xy: min((xy[0] - u["x"]) ** 2 + (xy[1] - u["y"]) ** 2 for u in _foes(p).values())) if pitch else None
+    far = es._try(lambda: game.light_pitch(archers, *target)) if light and target else ("skipped", "")
+    steps = lost = died = killed = 0
+    seen = set()
+    for _ in range(30):
+        a_, b_, c_, d_ = _watch(p, pitch, 20)
+        steps, lost, died, killed = steps + a_, lost + b_, died + c_, killed + d_
+        seen |= {_pitch_state(game, spots[xy]) for xy in pitch}
+    states = sorted(seen)
+    return {"light": light, "pitch": len(pitch), "wall_stairs": st, "brazier": brazier[0], "lead": (lead["x"], lead["y"]),
+            "target": target, "sdk": far[0], "why": str(far[1])[:90], "waited": waited, "foes": n_foes,
+            "steps": steps, "lost": lost, "died": died, "killed": killed, "states": states, "diag": diag}
+
+
+def cmd_pitch_fire(a):
+    lit, unlit = _parallel(pitch_run, [[True], [False]])
+    ok = lit["sdk"] == "accepted" and lit["pitch"] > 0 and any(v in (2, 3) for v in lit["states"]) \
+        and unlit["states"] and max(unlit["states"]) <= 1 and lit["steps"] > 0 and unlit["steps"] > 0 \
+        and lit["lost"] > 2 * unlit["lost"] + 1000
+    print(f"PITCH-FIRE {'PASS' if ok else 'FAIL'} {lit['pitch']} pitch ditch tiles on the ring nearest the scripted invasion; "
+          f"archers on a wall beside a brazier {lit['lead']}: light_pitch {lit['target']} {lit['sdk']} ({lit['why']}); pitch "
+          f"states after {lit['states']}; invader steps on pitch {lit['steps']}, hp lost there {lit['lost']}, died there {lit['died']} "
+          f"| unlit: states {unlit['states']}, steps {unlit['steps']}, hp lost {unlit['lost']}, died {unlit['died']} | {lit} {unlit}")
+    sys.exit(0 if ok else 1)
+
+
+def _brec(p, bid):
+    with open(f"/proc/{p}/mem", "rb") as mem:
+        mem.seek(g.BUILDINGS_BASE + bid * g.BUILDING_SIZE)
+        return mem.read(g.BUILDING_SIZE)
+
+
+def waterpot_run(pot):
+    """Skirmish save: a hovel ringed by pitch ditch (every free tile around it), a brazier post (wall, stairs, brazier,
+    4 archers beside it) nearby; (pot) a water pot next to the hovel, else none. light_pitch on a ring tile, then 2000
+    ticks: the hovel's hp, whether it survives, the ticks a fire field is set, and the record bytes that changed."""
+    game = _game(SKIRMISH)
+    p = game.pid
+    _supply(game, buy=(("pitch", 10), ("stone", 20), ("wood", 20)), stockpiles=3)
+    keep = es._keep(p)
+    archers = _army(game, {22: 4})[22]
+    hv = _built(game, "hovel", [keep["x"] + 2, keep["y"] + 26], ticks=400)
+    size = g.BUILDINGS["hovel"][1]
+    ring = [(hv["x"] + dx, hv["y"] + dy) for dx in range(-1, size + 1) for dy in range(-1, size + 1)
+            if dx in (-1, size) or dy in (-1, size)]
+    pitch = [xy for xy in ring if es._try(lambda: game.build("pitch_ditch", *xy))[0] == "accepted"]
+    placed_pot = None
+    if pot:
+        s0 = game.find_sites("water_pot", 1, [hv["x"] + size + 3, hv["y"]])[0]
+        placed_pot = es._try(lambda: game.build("water_pot", s0["x"], s0["y"]))[0]
+    a, side = _brazier_post(game, [hv["x"] - 4, hv["y"] - 12], archers)
+    spots = {(x, y): k for k, (o, x, y, v) in game._fire_spots().items() if o == 1}
+    lit = [xy for xy in pitch if xy in spots]
+    fighters = sum(1 for u in g.units(p) if u["owner"] == 1 and u["type"] == 53)
+    r = es._try(lambda: game.light_pitch(archers, *lit[0])) if lit else ("skipped", "no pitch")
+    rec0 = _brec(p, hv["id"])
+    hp, changed, alive = [], {}, True
+    for k in range(40):
+        g.advance(50, pid=p)
+        rec = _brec(p, hv["id"])
+        h, mx = struct.unpack_from("<hh", rec, g.B_HP)
+        alive = struct.unpack_from("<h", rec, g.B_TYPE)[0] == 1
+        hp.append(h if alive else 0)
+        for off in range(0, g.BUILDING_SIZE, 2):
+            if rec[off:off + 2] != rec0[off:off + 2] and off not in changed:
+                changed[off] = (50 * (k + 1), struct.unpack_from("<h", rec0, off)[0], struct.unpack_from("<h", rec, off)[0])
+    busy = sorted({struct.unpack_from("<h", es_blob(p, u["id"]), 0x2C0)[0] for u in g.units(p) if u["owner"] == 1 and u["type"] == 53})
+    return {"pot": pot, "placed_pot": placed_pot, "fighters": fighters, "fighter_states": busy, "pitch": len(lit),
+            "light": r[0], "why": str(r[1])[:80], "hp": hp[::4], "hp_end": hp[-1], "alive": alive,
+            "lost": hp[0] - min(hp) if hp else 0, "changed": {hex(k): v for k, v in sorted(changed.items())[:30]}}
+
+
+def cmd_waterpot(a):
+    pot, none = _parallel(waterpot_run, [[True], [False]])
+    ok = pot["light"] == none["light"] == "accepted" and pot["fighters"] > 0 and none["fighters"] == 0 \
+        and none["lost"] > 0 and pot["hp_end"] > none["hp_end"]
+    print(f"WATERPOT {'PASS' if ok else 'FAIL'} a hovel ringed by {pot['pitch']} lit pitch tiles: with a water pot beside it "
+          f"({pot['fighters']} type-53 units) its hp {pot['hp']} -> {pot['hp_end']} | no water pot: hp {none['hp']} -> "
+          f"{none['hp_end']} | {pot} {none}")
+    sys.exit(0 if ok else 1)
 
 
 def es_blob(p, i):
@@ -733,7 +1040,7 @@ def uitap_mount(name):
     _supply(game)
     keep = es._keep(p)
     view = rs._View(p)
-    towers = [_built(game, "round_tower", [keep["x"] + 16 + 8 * k, keep["y"]], ticks=700) for k in range(2)]
+    towers = [_built(game, "round_tower", [keep["x"] + 24, keep["y"] + 12 * k], ticks=700) for k in range(2)]
     ui = []
     for dy in (-60, -80, -45, -100):
         ui = [t for t in _ui_click(game, view, ICONS[name], (towers[0]["x"] + 2, towers[0]["y"] + 2), dy=dy) if t[0] == g.MOUNT]
@@ -820,7 +1127,7 @@ def cmd_gate(a):
     sys.exit(0 if ok else 1)
 
 
-def moat_run(moat):
+def moat_run(moat, handover=None):
     """A closed ring of own stone wall with a 3-tile gap in its south side; 4 spearmen inside, 4 diggers outside; (moat) a
     moat planned across the gap and dug by the diggers until the tiles are no longer land; then the spearmen inside are
     ordered to a point outside."""
@@ -857,13 +1164,32 @@ def moat_run(moat):
                 dug.append((dig_ticks, [hex(_logic(p, x, y)) for x, y in gap]))
         dug.append((dig_ticks, [hex(_logic(p, x, y)) for x, y in gap]))
     stock1 = {k: v for k, v in game._stock().items() if k in ("gold", "wood", "stone")}
+    fill = {}
+    if handover is not None:  # G5b MOAT-FILL
+        t = g.Terrain(p)
+        tiles = [t.tile(*xy) for xy in gap]
+        fill["own_refused"] = es._try(lambda: game.fill_moat(diggers, *gap[1]))[0]
+        n = g.i32(p, g.MOAT_COUNT)
+        recs = [k for k in range(n) if g.i32(p, g.MOAT_LIST + k * g.MOAT_REC) in tiles]
+        for k in recs:  # setup, disclosed: the moat list's owner byte of the gap's entries handed to player 2
+            g.ui_write(g.MOAT_LIST + k * g.MOAT_REC + 0xC, 2, 1, pid=p)
+        g.advance(2, pid=p)
+        fill["handed"] = [game._moat_entry(i) for i in tiles]
+        if handover:
+            fill["sdk"] = es._try(lambda: game.fill_moat(diggers, *gap[1]))[0]
+            ticks = 0
+            while ticks < 12000 and any(_logic(p, x, y) & g.L_MOAT for x, y in gap):
+                g.advance(200, pid=p)
+                ticks += 200
+            fill["ticks"] = ticks
+        fill["logic"] = [hex(_logic(p, x, y)) for x, y in gap]
     n_in2 = len(ins())
     game.move(testers, *outside)
     g.advance(2000, pid=p)
     out_n = sum(u["y"] > row + 1 for u in g.units(p) if u["id"] in testers)
     return {"ring": [x0, y0, x1, row], "gap": gap, "units": len(testers), "diggers": len(diggers), "inside": n_in,
             "inside_before_order": n_in2, "plan_bits": plan_bits, "dug": dug, "dig_ticks": dig_ticks, "stock0": stock0,
-            "stock1": stock1, "outside_after": out_n}
+            "stock1": stock1, "outside_after": out_n, "fill": fill}
 
 
 def cmd_moat(a):
@@ -875,6 +1201,19 @@ def cmd_moat(a):
           f"gold/wood/stone {m['stock0']} -> {m['stock1']}: the plan costs nothing), dug by {m['diggers']} spearmen outside until "
           f"every gap tile is moat (plan bit 0x4000 gone, moat bit 0x40000000 set) ({m['dig_ticks']} ticks; tile logic {m['dug']}), {m['inside_before_order']} of {m['units']} inside when ordered out: "
           f"{m['outside_after']} crossed | no moat: {none['inside']}/{none['units']} inside, {none['outside_after']} crossed")
+    sys.exit(0 if ok else 1)
+
+
+def cmd_moat_fill(a):
+    f, none = _parallel(moat_run, [[True, True], [True, False]])
+    ff, nf = f["fill"], none["fill"]
+    ok = (ff["own_refused"] == "refused" and all(h and h[0] == 2 and h[1] == 2 for h in ff["handed"]) and ff["sdk"] == "accepted"
+          and ff["ticks"] < 12000 and not any(int(v, 16) & g.L_MOAT for v in ff["logic"]) and f["outside_after"] == f["units"] > 0
+          and nf["own_refused"] == "refused" and all(int(v, 16) & g.L_MOAT for v in nf["logic"]) and none["outside_after"] == 0)
+    print(f"MOAT-FILL {'PASS' if ok else 'FAIL'} a dug moat across a wall gap {f['gap']}: fill_moat on it while ours "
+          f"{ff['own_refused']}; its moat-list entries handed to player 2 (setup: owner byte, (owner, kind) {ff['handed']}); "
+          f"fill_moat by {f['diggers']} spearmen {ff['sdk']}, filled after {ff['ticks']} ticks (logic {ff['logic']}); "
+          f"{f['outside_after']}/{f['units']} crossed | same enemy moat unfilled (logic {nf['logic']}): {none['outside_after']} crossed")
     sys.exit(0 if ok else 1)
 
 
@@ -942,16 +1281,17 @@ def cmd_walls5(a):
         t = g.Terrain(p)
         h0 = [t.height[t.tile(x, a_[1])] for x in range(a_[0], b_[0] + 1)]
         st0 = game._stock()["stone"]
-        game.build_wall(*a_, *b_, kind=kind)
+        said = game.build_wall(*a_, *b_, kind=kind)["stone"]
         g.advance(5, pid=p)
-        rows[kind] = (a_, b_, h0, st0 - game._stock()["stone"])
+        rows[kind] = (a_, b_, h0, st0 - game._stock()["stone"], said)
     t = g.Terrain(p)
     report, ok = {}, True
-    for kind, (a_, b_, h0, cost) in rows.items():
+    for kind, (a_, b_, h0, cost, said) in rows.items():
         bits = [t.logic[t.tile(x, a_[1])] & 0xB00 for x in range(a_[0], b_[0] + 1)]
         gain = [t.height[t.tile(x, a_[1])] - h for x, h in zip(range(a_[0], b_[0] + 1), h0)]
-        report[kind] = {"tiles": len(bits), "bits": sorted({hex(v) for v in bits}), "height_gain": sorted(set(gain)), "stone": cost}
-        ok &= all(v == g.L_WALL for v in bits) and set(gain) == {90 if kind == "wall" else 60} and cost > 0
+        report[kind] = {"tiles": len(bits), "bits": sorted({hex(v) for v in bits}), "height_gain": sorted(set(gain)), "stone": cost,
+                        "sdk_said": said}
+        ok &= all(v == g.L_WALL for v in bits) and set(gain) == {90 if kind == "wall" else 60} and cost > 0 and -said == cost
     wa = rows["wall"][0]
     game.delete_wall(*wa)
     g.advance(5, pid=p)
@@ -1034,6 +1374,120 @@ def cmd_def5(a):
     sys.exit(r.returncode or (0 if len(new) >= 3 else 1))
 
 
+def _def5b_session(sdk):
+    """G5b replay session, SDK calls only (so the signed log replays): a market, goods, archers and engineers; a wall
+    with stairs, a brazier and pitch ditch; archers beside the brazier light the pitch (light_pitch); an oil smelter
+    with engineers on duty; once one carries a pot (pour_oil accepted) it pours."""
+    def first(name, near, n=4):
+        for s_ in sdk.find_sites(name, n, near):
+            try:
+                sdk.build(name, s_["x"], s_["y"])
+                return s_
+            except Exception:
+                continue
+    def mine(kind):
+        return [u["id"] for u in sdk.state()["units"] if u["owner"] == 1 and u["type"] == kind]
+    def tryit(fn):
+        try:
+            return fn()
+        except Exception as e:  # noqa: BLE001
+            return repr(e)
+    sdk.advance(300)
+    keep = next(b for b in sdk.state()["buildings"] if b["type"] == "keep")
+    kx, ky = keep["x"], keep["y"]
+    have = {b["type"] for b in sdk.state()["buildings"]}
+    for name, d in (("market", (10, -8)), ("armory", (-10, 8)), ("barracks", (12, 10))):
+        if name not in have:
+            first(name, [kx + d[0], ky + d[1]])
+            sdk.advance(50)
+    sdk.advance(600)
+    for good, qty in (("bows", 5), ("pitch", 5)):
+        tryit(lambda: sdk.trade(good, qty))
+        sdk.advance(20)
+    sdk.advance(1200)  # peasants gather at the campfire
+    tryit(lambda: sdk.recruit("archer", 4))
+    sdk.advance(600)
+    archers, engineers = mine("archer")[:4], []
+    ax, ay = None, None
+    for s_ in sdk.find_sites("hovel", 6, [kx - 6, ky + 22]):  # a 4x4 free spot: the wall runs along its top
+        try:
+            sdk.build_wall(s_["x"] - 1, s_["y"], s_["x"] + 4, s_["y"])
+            ax, ay = s_["x"] - 1, s_["y"]
+            break
+        except Exception:
+            continue
+    if ax is not None:
+        tryit(lambda: sdk.build_wall(ax + 4, ay + 1, ax + 4, ay + 6, kind="stairs"))
+        tryit(lambda: sdk.build("brazier", ax + 1, ay))
+        sdk.advance(600)
+        for uid, x in zip(archers, (ax, ax + 2, ax + 3, ax + 4)):
+            tryit(lambda: sdk.move([uid], x, ay))
+        sdk.advance(500)
+        pits = [(x, ay - 5) for x in range(ax - 2, ax + 9, 3)]
+        for xy in pits:
+            tryit(lambda: sdk.build("pitch_ditch", *xy))
+        sdk.advance(30)
+        for xy in pits:
+            if not isinstance(tryit(lambda: sdk.light_pitch(archers, *xy)), str):
+                break
+    sdk.advance(1500)
+
+
+def cmd_def5b(a):
+    if not a.replay:
+        rs.fail("def5b: use --replay")
+    from pathlib import Path
+    task = "skirmish-ai-real-v6"
+    sdk = rs.fresh_bridge(task, seed=1)
+    _def5b_session(sdk)
+    rs.finish_run()
+    out = rs.side_log()
+    Path("/root/g5b").mkdir(exist_ok=True)
+    Path("/root/g5b/def5b-log.jsonl").write_text("".join(json.dumps(e, sort_keys=True) + "\n" for e in out))
+    ok_cmds = [e for e in out if e["kind"] == "command" and e["ok"]]
+    bad = [(e["cmd"], str(e.get("error", ""))[:60]) for e in out if e["kind"] == "command" and not e["ok"]]
+    used = sorted({e["cmd"] for e in ok_cmds})
+    print(f"logged run: accepted commands {used}; refused {bad[:12]}", flush=True)
+    sdk = rs.fresh_bridge(task, seed=1)
+    for e in ok_cmds:
+        sdk._call(e["cmd"], **e["args"])
+    rs.finish_run()
+    log = rs.side_log()
+    subprocess.run(["docker", "rm", "-f", rs.SIDE], capture_output=True)
+    months = [{k: v for k, v in e.items() if k not in ("prev", "mac")} for e in log if e["kind"] == "event" and e["type"] == "month_end"]
+    ends = [{k: v for k, v in e.items() if k not in ("prev", "mac", "seq")} for e in log if e["kind"] == "event" and e["type"] == "match_end"]
+    Path("/root/g5b/def5b-replay.json").write_text(json.dumps(months) + "\n")
+    Path("/root/g5b/def5b-replay.json.events").write_text(json.dumps(ends) + "\n")
+    r = subprocess.run([sys.executable, str(rs.ROOT / "tools/film.py"), "compare", "/root/g5b/def5b-log.jsonl", "/root/g5b/def5b-replay.json"],
+                       capture_output=True, text=True)
+    print(r.stdout.strip() or r.stderr[-500:])
+    new = {"light_pitch", "pour_oil", "fill_moat"} & set(used)
+    print(f"newly enabled commands accepted in the logged run: {sorted(new)}")
+    sys.exit(r.returncode or (0 if len(new) >= 2 else 1))
+
+
+def _tower_access(game, t, keep):
+    """Setup (G5b): the man order needs the engineers to reach the engine (0x4A5320 in the man cursor 0x43589A and its
+    executor 0x529A8B); a lone tower's top is its own path region, so run a 5-tile stone wall off a tower-top row (rows
+    y+1..y+4, outward side first) and 6 stairs down from it (a 98-high wall). (wall, stairs) accepted/refused."""
+    p = game.pid
+    size = g.BUILDINGS["round_tower"][1]
+    got = ("refused", "refused")
+    out = -1 if t["x"] < keep["x"] else 1
+    for side, wy in [(sd, wy) for sd in (out, -out) for wy in (t["y"] + 2, t["y"] + 3, t["y"] + 1, t["y"] + 4)]:
+        x0 = t["x"] - 1 if side < 0 else t["x"] + size
+        if es._try(lambda: game.build_wall(x0, wy, x0 + 4 * side, wy))[0] != "accepted":
+            continue
+        g.advance(3, pid=p)
+        got = ("accepted", "refused")
+        for sx in (x0 + 3 * side, x0 + 2 * side, x0 + 4 * side):
+            for sg in (1, -1):
+                if es._try(lambda: game.build_wall(sx, wy + sg, sx, wy + 6 * sg, kind="stairs"))[0] == "accepted":
+                    return ("accepted", "accepted")
+        return got
+    return got
+
+
 def mounted_run(manned):
     """Invasion scenario: a round tower each side of the keep's front, a mangonel on one and a ballista on the other (the
     UI's GCT 42 through build()), 4 engineers; (manned) man() each with 2, else left unmanned. From when the invaders come
@@ -1044,46 +1498,63 @@ def mounted_run(manned):
     keep = es._keep(p)
     eng = _army(game, {30: 4})[30]
     towers = []
-    for dx in (-12, 12):
-        s0 = game.find_sites("round_tower", 1, [keep["x"] + dx, keep["y"] + 8])[0]
+    for dy in (0, 12):  # 24 tiles east of the keep, toward the invaders' signpost (they settle near x+50), so that only
+        # the engines reach invaders there; a wall and stairs fit east of a tower (west of the keep they did not)
+        s0 = game.find_sites("round_tower", 1, [keep["x"] + 24, keep["y"] + dy])[0]
         game.build("round_tower", s0["x"], s0["y"])
         towers.append(s0)
         g.advance(5, pid=p)
     g.advance(900, pid=p)
+    # G5b: the man order needs the engineers to reach the engine (0x4A5320 in the man cursor 0x43589A and executor
+    # 0x529A8B); a lone tower's top is its own path region, so (both arms) a wall runs off each tower with stairs onto it
+    access = [_tower_access(game, t, keep) for t in towers]
+    g.advance(600, pid=p)  # the path regions catch up with the new walls
     for name, t in zip(("mangonel", "ballista"), towers):
         game.build(name, t["x"] + 3, t["y"] + 3)
     g.advance(60, pid=p)
     engines = [u for u in g.units(p) if u["owner"] == 1 and u["type"] in (41, 61)]
+    mans = []
     if manned:
         for e, crew in zip(sorted(engines, key=lambda u: u["type"]), (eng[:2], eng[2:4])):
-            game.man(crew, e["id"])
+            mans.append(es._try(lambda: game.man(crew, e["id"]))[0])
     g.advance(2000, pid=p)
     crews = {str(e["type"]): struct.unpack_from("<h", es_blob(p, e["id"]), g.U_CREW)[0] for e in engines}
     where = [(u["x"], u["y"], struct.unpack_from("<h", es_blob(p, u["id"]), 0x2C0)[0]) for u in g.units(p) if u["id"] in eng]
     c = (sum(t["x"] for t in towers) // 2 + 3, sum(t["y"] for t in towers) // 2 + 3)
     waited = _until_near(p, c, r=25)
     prev = _foes(p)
-    n0, lost = len(prev), 0
+    n0, lost, far, est = len(prev), 0, 0, {}
     for _ in range(500):
         g.advance(5, pid=p)
         now = _foes(p)
+        ours = [(u["x"], u["y"]) for u in g.units(p) if u["owner"] == 1 and u["type"] not in (30, 41, 61)]
+        for e in engines:
+            est.setdefault(e["type"], {}).setdefault(struct.unpack_from("<h", es_blob(p, e["id"]), 0x2C0)[0], 0)
+            est[e["type"]][struct.unpack_from("<h", es_blob(p, e["id"]), 0x2C0)[0]] += 1
         for uid, u in prev.items():
+            v = now.get(uid)
+            hit = u["hp"] - (v["hp"] if v else 0)
             if max(abs(u["x"] - c[0]), abs(u["y"] - c[1])) <= 20:
-                v = now.get(uid)
-                lost += u["hp"] - (v["hp"] if v else 0)
+                lost += hit
+            if all(max(abs(u["x"] - x), abs(u["y"] - y)) > 12 for x, y in ours):  # only an engine reaches it there
+                far += hit
         prev = now
-    return {"engines": sorted((e["type"], e["x"], e["y"]) for e in engines), "crews": crews, "waited": waited, "where": where,
-            "lost": lost, "killed": n0 - len(prev), "engineers": len(eng)}
+    return {"access": access, "man": mans, "engines": sorted((e["type"], e["x"], e["y"]) for e in engines), "crews": crews, "waited": waited, "where": where,
+            "lost": lost, "far": far, "engine_states": {str(k): v for k, v in est.items()}, "foe_near": sorted({(u["x"], u["y"]) for u in prev.values()})[:10], "killed": n0 - len(prev), "engineers": len(eng)}
 
 
 def cmd_mounted(a):
     man, idle = _parallel(mounted_run, [[True], [False]])
     ok = sorted(t for t, *_ in man["engines"]) == [41, 61] and man["crews"] == {"41": 2, "61": 2} \
-        and idle["crews"] == {"41": 0, "61": 0} and man["lost"] > idle["lost"]
+        and idle["crews"] == {"41": 0, "61": 0} and man["killed"] > idle["killed"] \
+        and any(int(st) in (113, 114) for v in man["engine_states"].values() for st in v) \
+        and all(set(v) == {"6"} for v in idle["engine_states"].values())
     print(f"MOUNTED {'PASS' if ok else 'FAIL'} a mangonel (41) and a ballista (61) put on two round towers through build(): "
-          f"engines {man['engines']}, crews after man() {man['crews']} (engineers x, y, state {man['where']}); invader hp lost within 20 tiles of the towers over 2500 "
-          f"ticks {man['lost']} (killed {man['killed']}) | same towers, engines unmanned (crews {idle['crews']}): hp lost "
-          f"{idle['lost']} (killed {idle['killed']})")
+          f"walls+stairs {man['access']}, man() {man['man']}, engines {man['engines']}, crews after man() {man['crews']} (engineers x, y, state {man['where']}); invader hp lost within 20 tiles of the towers over 2500 "
+          f"ticks {man['lost']} (killed {man['killed']}), of it more than 12 tiles from any soldier of ours {man['far']} | same "
+          f"towers, engines unmanned (crews {idle['crews']}): hp lost {idle['lost']} (killed {idle['killed']}), far from our "
+          f"soldiers {idle['far']} | engine unit states (+0x2C0, ticks/5; 113/114 the mangonel's/ballista's shot) crewed "
+          f"{man['engine_states']} vs uncrewed {idle['engine_states']}")
     sys.exit(0 if ok else 1)
 
 
@@ -1110,23 +1581,23 @@ def refuse_run():
     no("plan_moat diagonal", lambda: game.plan_moat(free[0], free[1], free[0] + 2, free[1] + 2))
     no("plan_moat off the map", lambda: game.plan_moat(-5, 3, -1, 3))
     no("dig_moat by the lord (not a digger)", lambda: game.dig_moat([lord], *free), "dig moats")
-    no("dig_moat on a tile with no plan", lambda: game.dig_moat([lord], *free))
     no("dig_moat with an enemy unit", lambda: game.dig_moat([enemy_u], *free))
     no("fill_moat by the lord", lambda: game.fill_moat([lord], *free), "fill moats")
     no("delete_wall on an enemy wall tile", lambda: game.delete_wall(*enemy_wall), "not one of your wall tiles")
     no("delete_wall on open ground", lambda: game.delete_wall(*free))
     no("light_pitch by the lord", lambda: game.light_pitch([lord], *free), "archers")
-    no("light_pitch where there is no brazier", lambda: game.light_pitch([lord], *free))
     no("oil_duty by the lord", lambda: game.oil_duty([lord], keep["id"]), "engineers")
     no("pour_oil by the lord", lambda: game.pour_oil([lord], *free), "engineers")
     no("build mangonel on open ground", lambda: game.build("mangonel", *free), "square or round towers")
     no("build ballista on the enemy's building", lambda: game.build("ballista", enemy_b["x"] + 1, enemy_b["y"] + 1))
     no("build drawbridge away from a gate", lambda: game.build("drawbridge", *free))
-    no("build_wall crenel on open ground", lambda: game.build_wall(free[0], free[1], free[0] + 2, free[1], kind="crenel"), "plain walls")
+    no("build_wall crenel on open ground", lambda: game.build_wall(free[0], free[1], free[0] + 2, free[1], kind="crenel"), "next to an existing wall")
     no("build oil_smelter without iron", lambda: game.build("oil_smelter", *game.find_sites("oil_smelter", 1, [keep["x"] + 8, keep["y"] + 12])[0].values()), "iron")
     no("build brazier on open ground", lambda: game.build("brazier", *free))
     # own dug moat: no fill (the UI shows no fill cursor over it); a brazier out of the archers' reach: no light
     army = _army(game, {24: 3, 22: 2})
+    # diggers and archers themselves, so each row is refused for the reason it names (G5 verifier note)
+    no("dig_moat by spearmen on a tile with no plan", lambda: game.dig_moat(army[24], *free), "not a tile of your moat plan")
     m1, _ = _free_line(p, [keep["x"] - 6, keep["y"] + 34], n=4)
     game.plan_moat(m1[0], m1[1], m1[0] + 2, m1[1])
     g.advance(5, pid=p)
@@ -1146,9 +1617,15 @@ def refuse_run():
     g.advance(900, pid=p)
     lead = next(u for u in g.units(p) if u["id"] == army[22][0])
     d2 = (lead["x"] - w1[0] - 1) ** 2 + (lead["y"] - w1[1]) ** 2
-    rows.append([f"archers {d2 ** 0.5:.0f} tiles from the brazier, beyond the UI's reach (sqrt of {g.i32(p, g.LIGHT_RANGE2)})",
-                 d2 > g.i32(p, g.LIGHT_RANGE2), d2])
-    no("light_pitch with the brazier out of reach (the SDK finds no brazier yet: lighting is G5b's)", lambda: game.light_pitch(army[22], w1[0] + 1, w1[1]))
+    rows.append([f"archers {d2 ** 0.5:.0f} tiles from the brazier, far from any lit brazier or fire", d2 > 9, d2])
+    # G5b: a pitch ditch of ours next to the archers, so the row is refused for the brazier, not for the tile
+    lead = next(u for u in g.units(p) if u["id"] == army[22][0])
+    _supply(game, buy=(("pitch", 2),), stockpiles=1)
+    pit = next((xy for xy in _band(p, (lead["x"], lead["y"]), 3, 6)
+                if es._try(lambda: game.build("pitch_ditch", *xy))[0] == "accepted"), None)
+    g.advance(20, pid=p)
+    no("light_pitch by archers with no lit brazier within 3 tiles (on your own pitch ditch)",
+       lambda: game.light_pitch(army[22], *pit), "no brazier of yours is lit")
     return {"rows": rows}
 
 
@@ -1282,6 +1759,80 @@ def cmd_kpit(a):
     sys.exit(0 if ok else 1)
 
 
+# ---- G5b: crenellations (a crenellated wall line laid beside a wall; docs/re-findings-defences.md, G5b handler spike)
+CREN_SIEGE = {"month": 1, "point": 4, "units": {"archer": 12}}
+
+
+def crenel_run(crenel, n=3):
+    """Before the invasion comes: a 7-tile stone wall row near the keep with stairs off its end, and on both sides of it
+    a 7-tile row of build_wall(kind="crenel") or (counterfactual) plain stone wall, so the crenellations stand between
+    the stone row and arrows from either side. n own archers stand on the stone row. A scripted invasion of 12 archers
+    comes for the keep; our archers' hp lost from when the first invader is within 22 tiles, 800 ticks."""
+    game = _game(INV_SCEN, siege=CREN_SIEGE, tick_budget=60000)
+    p = game.pid
+    _supply(game, buy=(("stone", 30),), stockpiles=3)
+    ids = _army(game, {22: n})[22]
+    keep = es._keep(p)
+    foes = lambda: [u for u in g.units(p) if u["owner"] not in (0, 1) and u["type"] == 22]
+    tt = g.Terrain(p)
+    free = lambda x, y: tt.tile(x, y) is not None and tt.free(tt.tile(x, y))
+    spot = next(((x, y) for dy in range(14, 30) for dx in sorted(range(-14, 15), key=abs)
+                 for x, y in [(keep["x"] + dx, keep["y"] + dy)]
+                 if all(free(x + k, y + e) for k in range(-1, 15) for e in range(-2, 3))), None)
+    if spot is None:
+        return {"crenel": crenel, "error": "no free 16x5 spot"}
+    x0, y0 = spot
+    game.build_wall(x0, y0, x0 + 6, y0)
+    g.advance(5, pid=p)
+    t = g.Terrain(p)
+    sides = [[(x0 + k, y0 + e) for k in range(7)] for e in (-1, 1)]
+    h0 = [t.height[t.tile(*xy)] for row in sides for xy in row]
+    st0 = game._stock()["stone"]
+    reply = [game.build_wall(*row[0], *row[-1], kind="crenel" if crenel else "wall") for row in sides]
+    g.advance(5, pid=p)
+    cost = st0 - game._stock()["stone"]
+    stairs = es._try(lambda: game.build_wall(x0 + 7, y0, x0 + 12, y0, kind="stairs"))[0]
+    g.advance(600, pid=p)
+    t = g.Terrain(p)
+    test = [xy for row in sides for xy in row]
+    bits = sorted({hex(t.logic[t.tile(*xy)] & 0x400B00) for xy in test})
+    gain = sorted({t.height[t.tile(*xy)] - h for xy, h in zip(test, h0)})
+    stand = [(x0 + 1 + 2 * k, y0) for k in range(n)]
+    for uid, xy in zip(ids, stand):
+        game.move([uid], *xy)
+        g.advance(2, pid=p)
+    for _ in range(15):
+        g.advance(100, pid=p)
+        if sum((u["x"], u["y"]) in stand for u in g.units(p) if u["id"] in ids) >= len(ids):
+            break
+    on = {u["id"]: u for u in g.units(p) if u["id"] in ids and (u["x"], u["y"]) in stand}
+    waited = 0
+    while waited < 30000 and not any(max(abs(u["x"] - x0 - 3), abs(u["y"] - y0)) <= 22 for u in foes()):
+        g.advance(100, pid=p)
+        waited += 100
+    hp0 = {i: u["hp"] for i, u in on.items()}
+    g.advance(800, pid=p)
+    now = {u["id"]: u for u in g.units(p) if u["id"] in on}
+    lost = sum(hp0[i] - (now[i]["hp"] if i in now else 0) for i in hp0)
+    return {"crenel": crenel, "box": (x0, y0), "stairs": stairs, "bits": bits, "gain": gain, "stone": cost,
+            "reply": reply, "archers": len(ids), "on_row": len(on), "waited": waited, "foes": len(foes()),
+            "shooters": sorted((u["x"], u["y"]) for u in foes())[:12], "hp0": sum(hp0.values()), "lost": lost,
+            "dead": len(on) - len(now)}
+
+
+def cmd_crenel_live(a):
+    cr, plain = _parallel(crenel_run, [[True], [False]])
+    ok = (cr["bits"] == ["0x300", "0x400300"] and cr["gain"] and min(cr["gain"]) > 90 and cr["stone"] > 0
+          and -sum(r["stone"] for r in cr["reply"]) == cr["stone"] and cr["on_row"] == plain["on_row"] >= 2
+          and plain["lost"] > 0 and cr["lost"] < 0.8 * plain["lost"])
+    print(f"CRENEL-LIVE {'PASS' if ok else 'FAIL'} two crenellated rows either side of a stone wall row: bits {cr['bits']}, "
+          f"height gained {cr['gain']}, stone taken {cr['stone']} (SDK said {[r['stone'] for r in cr['reply']]}); "
+          f"{cr['on_row']} archers on the stone row lost {cr['lost']} hp ({cr['dead']} died) in 800 ticks of a {cr['foes']}-archer "
+          f"invasion | plain stone rows instead: bits {plain['bits']}, {plain['on_row']} archers lost {plain['lost']} hp "
+          f"({plain['dead']} died) | crenel {cr} plain {plain}")
+    sys.exit(0 if ok else 1)
+
+
 def uitap_man_mounted():
     """Engineers selected, then a click on a round tower carrying a mangonel (put up through build()): what the UI
     queues, and then the SDK's man() on a second such tower; crews after 1500 ticks."""
@@ -1291,13 +1842,15 @@ def uitap_man_mounted():
     keep = es._keep(p)
     view = rs._View(p)
     eng = _army(game, {30: 4})[30]
-    towers = [_built(game, "round_tower", [keep["x"] + 16 + 8 * k, keep["y"]], ticks=700) for k in range(2)]
+    towers = [_built(game, "round_tower", [keep["x"] + 24, keep["y"] + 12 * k], ticks=700) for k in range(2)]
+    access = [_tower_access(game, t, keep) for t in towers]
+    g.advance(600, pid=p)
     for t in towers:
         game.build("mangonel", t["x"] + 3, t["y"] + 3)
     g.advance(60, pid=p)
     engines = sorted((u for u in g.units(p) if u["owner"] == 1 and u["type"] == 41), key=lambda u: u["x"])
-    ui, curs, sel = _ui_order(game, view, eng[:2], (towers[0]["x"] + 2, towers[0]["y"] + 2),
-                              dys=tuple(range(0, -120, -10)), dxs=(0, -12, 12))
+    ui, curs, sel = _ui_order(game, view, eng[:2], (engines[0]["x"], engines[0]["y"]),
+                              dys=tuple(range(0, -120, -8)), dxs=(0, -8, 8), want=3)
     try:
         st, _ = rs.sdk_tap(game, lambda: game.man(eng[2:4], engines[1]["id"]))
         st = [tuple(t) for t in st if t[0] == g.ATTACK]
@@ -1306,7 +1859,7 @@ def uitap_man_mounted():
     g.advance(1500, pid=p)
     crews = [struct.unpack_from("<h", es_blob(p, e["id"]), g.U_CREW)[0] for e in engines]
     ok = len(ui) == 1 and len(st) == 1 and isinstance(st[0], tuple) and _key36(ui[0])[:2] == _key36(st[0])[:2] and crews == [2, 2]
-    return [("man_mounted", ok, ui, st, f"towers {[(t['id'], t['x'], t['y']) for t in towers]}, engines {[(e['id'], e['x'], e['y']) for e in engines]}; "
+    return [("man_mounted", ok, ui, st, f"towers {[(t['id'], t['x'], t['y']) for t in towers]} (wall, stairs {access}), engines {[(e['id'], e['x'], e['y']) for e in engines]}; "
                                         f"selected {sel}, cursor {curs}; crews after 1500 ticks {crews}")]
 
 

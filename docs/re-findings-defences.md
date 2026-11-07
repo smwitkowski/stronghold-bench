@@ -155,6 +155,69 @@ built no walls yet, so no spot reaches a wall the flood counts and every spot is
 same check (the placement probe), so it accepts and refuses exactly as the game: TUNNEL-WHY shows it spot by spot, before
 and after one of our wall lines is handed to the Pig (setup write of its wall-owner byte).
 
+## G5b handler spike
+
+G5b (docs/sdk-parity-program.md) read each mechanism's handler in `/root/sc.asm` before any further live try, then
+checked the reading with a probe (tools/probes/g5b_*.py, not shipped smokes).
+
+### Crenellations
+
+The wall line check 0x5029D0 runs both in the UI's drag preview (0x43800B) and at the start of the executor 0x502F30.
+For kind 26 it refuses the whole line (no message shown, reason 19 "must be placed next to an existing wall") unless
+every tile has an orthogonal neighbour that is a wall without logic 0x2 (0x4F8640; keep walls carry 0x2). The executor
+then skips any tile that is already a wall (unless the per-tile byte TMS+0x3290A0, set for keep and rubble tiles, is
+non-zero). So 1.41's crenellated wall is a new wall line laid beside a wall: probe, 8 tiles beside a stone row ->
+0x300 and 0x400300 alternately ((x + y) odd tiles are the merlons, 0x400000), height +98, 4 stone. Dragged over the wall
+itself (what G5 tried) or on open ground away from walls it changes nothing and costs nothing.
+Protection is in the projectile code (0x407306): a projectile over a merlon tile is stopped 20 above it, over a crenel
+tile 10 above it, so the merlons catch arrows aimed at soldiers behind the crenellated line.
+Wall stone is charged in quarter stones by 0x41C190(player, half-stone tiles, quarter-stone tiles, 0): a low-wall tile
+costs 1/4 stone, every other kind 1/2, the remainder carried at player +0x2150 (0..3). A line is capped at
+0x457E80(player, 4) = min(2 * stone - (carry != 0), 250) tiles for every kind.
+
+### Tower engines (crew)
+
+Nothing about the tower: the man cursor (0x43589A, click action 3) and the man order's executor (0x529A8B) need the
+engine to be reachable from a selected engineer, 0x4A5320(player, region[engine tile], region[engineer tile], 1) with
+region = the short at 0x01DF70D8 + 2 * tile and a unit's tile at +0xD4. A lone tower's top is its own path region, so G5's
+engineers got cursor -10 and man() did nothing. With a stone wall off a tower-top row and stairs reaching the ground (6
+asked for a 98-high wall; 5 built, heights 82..18) the region joins and man() (instruction 16) crews the engine (probe:
+crew 2 after 1500 ticks). The tower's engine marker is building +0x2A9 (1 mangonel, 2 ballista), set by GCT 42 (0x4827E0).
+
+### Lighting pitch
+
+The table at 0x01FD2290 is the pitch-ditch list, not braziers: TileMapState +0x53F084, 20-byte records 1..count
+(+0x552904): tile, serial, owner, x, y, ..., state (+0x10: 0 new, 1 armed, 2 lit, 3 burning, 0xFFFF burnt out), timer.
+The light cursor (12, 0x43550A-0x4355C8) appears over a pitch tile of your team when archers or Arabian archers are
+selected, the selection's lead stands within 3 tiles of a lit brazier (0x401A50(x, y, height) on the entity manager
+0x2350300: kind 14, state 2, height within 45) and the pitch tile is within squared distance 0x961 (49 tiles) of the
+lead. The click queues instruction 34 (pitch index, serial) (0x437098). The handler (0x5289A3) sets each archer's target
+to the tile; they shoot a burning arrow (projectile 0x5D) without walking. A lit tile burns 20 ticks, lights its
+pitch neighbours (height within 25), then burns 200 more (0x511540). G5 hovered the brazier, which is never the target.
+
+### Pouring oil
+
+The pot is unit +0x388 (short). An engineer on oil duty waits in state 9; the smelter's worker boils oil from pitch in
+the stockpile (state 12 fetch, 13 carry, 0x6D boil; smelter oil stock at building +0x150) and, at the end of its pour
+animation (0x4161F0), sets the pot of the waiting engineer who claimed the smelter's slot (+0x2B4); one oil per pot.
+The pour cursor (11, 0x535680) needs only engineers selected and at least one carrying a pot. Instruction 20 (x, y)
+sends them; at the target the pour (0x565BE7) clears the pot and spawns effect 8 at the tile. G5's smelter had no
+pitch to boil, so no pot was ever filled.
+
+### Water pots
+
+A water pot (BuildingType 70) puts 3 units of type 53 beside itself (probe: they appear within 400 ticks of placing it
+and stand idle, state 2). The fire-fighting code was not found statically (building types dispatch through jump
+tables); its effect is measured live (WATERPOT).
+
+### Filling a moat
+
+The moat list (TileMapState +0x500870, 16-byte records: tile, x, y, owner byte +0xC, depth +0xD, kind +0xE 1 plan /
+2 dug, claims +0xF; count at +0x53F070) keeps dug tiles, ours too, which is why 0x500250 answered there. The cursor
+(0x4354AE) needs diggers selected (0x535980); a dug tile sends instruction 7, a plan tile instruction 6. The units'
+work loop (0x5111D0) digs only own-team plan entries (mode 1) and fills only another team's dug entries (mode 2); each
+fill step (0x5113F0) lowers the depth and at 0 sets the tile back to land (height 8, 0x40000000 cleared).
+
 ## Live checks (tools/defence_smoke.py, crusader-bench, 2026-11-07)
 
 - GATE PASS: 7 spearmen in a closed own-wall ring with a gatehouse; closed (phase 2): 0 reached the outside point in
@@ -174,26 +237,34 @@ and after one of our wall lines is handed to the Pig (setup write of its wall-ow
 - Dogs: no UI action releases them (see Dogs), so the SDK has no release_dogs.
 - Delete tool: walls only, as in 1.41; a moat plan is removed with plan_moat(dig=False), pitch cannot be deleted.
 
-## Open (moved to G5b)
+## G5b live checks (tools/defence_smoke.py, crusader-bench, 2026-11-07)
 
-The SDK commands below exist at level 5 and are recorded statically above, but their live effect is not yet shown:
+- MOUNTED PASS: two round towers east of the keep, each with a 5-tile wall off a tower-top row and stairs to the ground;
+  a mangonel and a ballista put up through build(); man() accepted and crews 2 and 2; the crewed engines cycle through
+  their shot states (mangonel 113, ballista 2/4/8/114) and the scripted invasion lost 14 men against 9 with the same
+  engines uncrewed (crew 0, state 6 throughout). Without the wall and stairs man() is refused (the UI's -10).
+- PITCH-FIRE PASS: 30 pitch ditch tiles on the ring nearest the invasion, 4 archers on a wall beside a brazier (or, as
+  the game allows, beside any lit fire entity of kind 14 such as the keep's campfire): light_pitch accepted, the ditch
+  went through states 2 and 3, invaders lost 7100 hp on pitch tiles; unlit, the same tiles: 0.
+- MOAT-FILL PASS: a dug moat across a gap in a wall ring; fill_moat on it refused while it is ours; its moat-list entries
+  handed to player 2 (setup: owner byte); fill_moat by 4 spearmen accepted, the 3 tiles land again after 600 ticks and
+  4 of 4 spearmen crossed; the same enemy moat unfilled: 0 crossed.
+- WALLS5 PASS (now also the reply): a stone wall line 3 stone and the SDK said 3; a low wall line 1 stone and it said 1.
+- CRENEL-LIVE: the crenellated wall itself works through build_wall(kind="crenel") (bits 0x300/0x400300, +98 height,
+  the game's stone, equal to the SDK's reply), but no protection was measured in four designs: archers on the crenel
+  tiles (6 vs 4 hits of ~1000), a row facing the wrong axis, rows in front of settled invaders (the game refuses walls
+  near enemies), and crenellated rows on both sides of the archers' stone row (21322 hp lost with crenels and without).
 
-- Crenellations: the menu's crenellated wall dragged over a wall queues (25, ..., 26, allowance) exactly as the SDK
-  (uitap crenel), but in three tries no tile changed (no 0x200 bit, no height, no stone); a raw kind-26 line on open
-  ground did nothing either.
-- Tower engines (MOUNTED): GCT 42 puts the mangonel/ballista unit (41/61) on the tower, but man() (instruction 16) and a
-  move onto the tower top leave its crew at 0 (2000 ticks); with engineers selected the UI shows no man cursor over the
-  tower (-10).
-- Lighting pitch (PITCH-FIRE): light_pitch is archers or Arabian archers and a click on your own brazier (cursor 12) ->
-  (36, tribe, 34, slot, value) at 0x437098. The cursor never appeared over a brazier on a wall in a sweep of 60 pixel
-  offsets; the brazier is an entity (manager 0x2350300), not in the table the cursor reads (0x1FD2290), whose layout is
-  unknown, so the SDK refuses every light_pitch for now.
-- Pouring oil (OIL): (36, tribe, 20, x, y) at 0x437684, selection mode 20 (0x5364C0). On oil duty one engineer works the
-  smelter (states 9/13/109/14/15/12), the others wait (state 9); none was seen carrying a pot and the UI sent a move for
-  the one selected; the SDK refuses pour_oil until the pot field is known.
-- Water pots (WATERPOT): placed through build() (uitap PASS); their fire fighting is not yet measured.
-- Filling an enemy moat (MOAT's fill clause): (36, tribe, 7, x, y, 1000) at 0x437229, offered only over a moat tile in
-  TileMapState's list (0x500250); the only enemy moat found is the Snake's (42 tiles by tick 6251), and its soldiers
-  stand on it, so the UI click hit a unit. The UI showed no fill cursor over our own finished moat although 0x500250
-  answers non-zero there, so that rule is incomplete; the SDK refuses every fill_moat until G5b settles it (as it does
-  for light_pitch and pour_oil).
+## Open (after G5b)
+
+- Crenellations' protection: not measured (above). The only crenel/merlon read in combat code found so far is the
+  projectile landing height (0x407306); no hit or damage code reads 0x200 or 0x400000.
+- Pouring oil (OIL): the pot is unit +0x388 and the smelter fills it for a waiting engineer (state 9) once it has boiled
+  pitch (probe: first pot after ~1500 ticks). The UI's pour cursor (11) is in the attack-a-unit branch (0x4357FD): a
+  click on an ENEMY unit within the carrier's reach, which then calls 0x537160 and enters an aiming mode (20). Tried: (1)
+  instruction 20 at the invaders' middle and (2) on calm ground: the carrier stays in state 9 with his pot (the order is
+  stored at +0x39C but never taken up); (3) the UI over the ground: a move; (4) the UI over one of our spearmen handed to
+  player 2: still treated as ours (cursor 2/-1); (5) the UI on the invasion save: no invader came within reach in the
+  window. pour_oil stays refused.
+- Water pots (WATERPOT): a water pot puts 3 type-53 units beside it; a hovel ringed by 19 lit pitch tiles lost 1 hp with
+  a pot and 0 without (burning pitch does not set buildings alight), so the fire-fighting effect is not measured yet.
