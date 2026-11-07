@@ -238,6 +238,43 @@ and in memory, and the work committed. If one item is infeasible after 3 documen
 the manager rather than rewording the rubric. If the scope will clearly not fit 60 turns, finish items 1-3 and 8
 first, then pause and report rather than rushing the rest. Out of scope: anything in G6-G7.
 
+## G5b brief: castle-defences-live
+Written by the manager from G5's archive, after the user chose "Split" (2026-11-07). G5 shipped the level-5 commands;
+six of them are recorded from the UI but have no live effect shown, and three (`light_pitch`, `pour_oil`,
+`fill_moat`) refuse every request. Start from `docs/re-findings-defences.md`, "Open (moved to G5b)": it has the
+addresses, cursors and what was already tried.
+
+Same rules as G5: uitap first, G1's menu gate, one live check per item with a "without the thing" counterfactual, the
+game's own checks through G4's bench-bridge op. Stay at `"sdk_level": 5` and update `tasks/skirmish-ai-real-v6` in
+place (it has not been used for training); any change that alters behaviour below level 5 must re-version instead.
+
+First, a spike: read the game's handler for each mechanism (decompile with the tools in memory, or a mailbox probe)
+before any more live tries. G5 tried each one live 3 times without the handler, which is why it stalled.
+
+Deliver:
+1. **Crenellations:** find what the kind-26 line needs to change a tile, then show a crenellated wall tile appears and
+   protects (archers on it take less damage than on a plain wall).
+2. **Tower-mounted engines (MOUNTED):** find how the game crews a tower engine (it is not instruction 16 or a move),
+   then a crewed tower mangonel or ballista fires at enemies; the counterfactual is the same tower without crew.
+3. **Lighting pitch (PITCH-FIRE):** find the brazier table the light-pitch cursor reads, enable `light_pitch` on
+   exactly what the UI allows, and show a lit ditch burns invaders; the counterfactual is the unlit ditch.
+4. **Pouring oil (OIL):** find the pot field on an oil engineer, enable `pour_oil` once a pot is carried, and show the
+   oil damages units; the counterfactual is the same engineer without a pot.
+5. **Water pots (WATERPOT):** measure fire fighting: a fire near a water pot burns less than one without.
+6. **Filling an enemy moat:** complete the fill-cursor rule (our own finished moat answers non-zero but shows no
+   cursor), enable `fill_moat` on exactly what the UI offers, and show an enemy moat tile filled and crossable.
+7. **G5 verifier notes:** `tools/allow_check.py` and `scripts/reproduce.sh` must use the container name they are given
+   (this caused clicks into another session's game in G5); `build_wall(kind="low_wall")` must report its real cost;
+   the two lord-based refusal rows must use a unit that is refused for the reason the row names; the v6 agent docs
+   must say which commands work. Delete G5's verifier leftovers on the droplet (`/root/vfg5`,
+   `/root/fast-ticks/vf-g5c`) and nothing else.
+8. Recalibrate v6 by the existing rule if items 1-6 change what its oracle or naive can do.
+
+End with `GUARD PASS`, REPLAY-SAME on a run that uses the newly enabled commands, findings in
+`docs/re-findings-defences.md` and memory, and the work committed. If a mechanism is still infeasible after the
+handler spike plus 3 documented live approaches, keep its command refusing, document it, and pause and report to the
+manager rather than rewording the rubric. Out of scope: anything in G6-G7. Never touch containers you did not create.
+
 ## G6-G7 briefs
 These are written by the manager after each previous goal, from that goal's archive. The starting point for each is
 the plan's phase section and its rubric rows: R3-R7 for G2, R8-R10 and R25 for G3 (whose first spike is the crew order: the user deferred it from G1 on 2026-11-06; see docs/re-findings-siege.md), R11, R12 and R16-R18 for G4,
