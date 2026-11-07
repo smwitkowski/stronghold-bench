@@ -167,7 +167,40 @@ End with `GUARD PASS`, REPLAY-SAME on a run using the new commands, the findings
 memory, and the work committed. If any one engine or mechanism is infeasible after 3 documented approaches, pause and
 report to the manager rather than rewording the rubric. Out of scope: tower-mounted engines and anything in G4-G7.
 
-## G4-G7 briefs
+## G4 brief: economy-upkeep
+Written by the manager from G1-G3b's archives. Plan: docs/sdk-parity-plan.md P4 and P6, rows R11, R12 and R16-R18.
+
+Patterns established so far, to reuse:
+- record every new command from the real UI with `real_smoke.py uitap` first;
+- route everything through G1's menu gate;
+- gate new commands behind a new `"sdk_level": 4`, so every older task version stays byte-identical (G2 used 2,
+  G3 used 3);
+- one live check per item, each with a counterfactual;
+- G3b's lesson: when the game does something on its own (idle archers, a crewed fire ballista), the counterfactual is
+  "without the thing", not "without the order".
+
+Deliver:
+1. **P4, upkeep:**
+   - the ox tether, checked with a delivery counter (OXCHAIN);
+   - the pitch rig on marsh (PITCH);
+   - `repair`, with the game's own wood and stone cost, refused with an enemy within the game's radius. Check the
+     radius in the game; don't assume 30 tiles;
+   - `set_building_active` (SLEEP).
+2. **P6, workshops, granary, fear factor:**
+   - `set_workshop_product` (WORKSHOP), only for products the map can make;
+   - `set_food_allowed` (FOODBAN, closing the month identity stock change = delivered - eaten);
+   - every good and bad thing the 1.41 town menu offers, buildable through `build()`;
+   - FEAR: fear level and its popularity term move as the game's own numbers say, and production per worker changes
+     against the counterfactual.
+3. **A playable task:** `tasks/skirmish-ai-real-v5`, v4 plus sdk_level 4. Agent docs list all commands up to level 4
+   only there. Fresh calibration by the existing rule.
+
+End with `GUARD PASS`, REPLAY-SAME on a run that uses the new commands, the findings in a `docs/re-findings-economy.md`
+and in memory, and the work committed. If one item is infeasible after 3 documented approaches, pause and report to
+the manager rather than rewording the rubric. Out of scope: P4's oil smelter, braziers, killing pits, dog cages and
+water pots (G5 castle defences), and anything in G5-G7.
+
+## G5-G7 briefs
 These are written by the manager after each previous goal, from that goal's archive. The starting point for each is
 the plan's phase section and its rubric rows: R3-R7 for G2, R8-R10 and R25 for G3 (whose first spike is the crew order: the user deferred it from G1 on 2026-11-06; see docs/re-findings-siege.md), R11, R12 and R16-R18 for G4,
 R13-R15 for G5, R19 and R20 for G6, and R21-R25 plus the campaign re-check for G7.
