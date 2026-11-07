@@ -81,3 +81,9 @@ queues for the same action. Tribe ids do not occur here.
 G4 adds op 0x7F000004: call a game function inside a frame at the mailbox point, as a UI handler does (p0 address, p1
 this, p2..p5 stack arguments; eax kept at "game call at"). The SDK uses it for the UI's own repair price and enemy check
 and for the decoration height. Module pins were refreshed in every task.
+
+## Open for G7 (refusal matrix)
+
+The sleep handler 0x4660B0 sits in 24 panel layouts. `set_building_active` accepts any of your buildings of a type below
+91 except the keep (the executor's own limit); whether every such type's panel shows the zz button is not mapped yet. If
+some does not, the SDK allows a sleep the UI cannot do there.

@@ -421,14 +421,14 @@ def goodbad_run():
     mark = lambda xy: _short(p, g.TMS + 0x301C80 + 2 * t.tile(*xy)) & 0x1000  # the UI refuses a top with this bit set
     for name in FLAGS + ("heads",):
         f0, gold0 = _fear(p), game._stock()["gold"]
-        res, spot = None, None
+        res, spot, before = None, None, None
         for xy in tops:
+            m0 = mark(xy)  # read before the build: the queued decoration can land before the next memory read
             res = _try(lambda: game.build(name, *xy))
             if res[0] == "accepted":
-                spot = xy
+                spot, before = xy, m0
                 tops.remove(xy)
                 break
-        before = mark(spot) if spot else None
         game.advance(60)
         f1 = _fear(p)
         again = _try(lambda: game.build(name, *spot)) if spot else None
@@ -905,8 +905,13 @@ def _uitap_panel(action):
     rs.ui_clock(game, True)
     opened = _open(game, view, fl)
     n0, _ = g.ui_taps(p)
-    rs._press(*(SLEEP_BTN if action == "sleep" else WEAPON_BTN["crossbows"]))
-    time.sleep(0.5)
+    for _ in range(3):  # a press can be missed under load: wait for the UI's command in the ring, press again if none
+        rs._press(*(SLEEP_BTN if action == "sleep" else WEAPON_BTN["crossbows"]))
+        deadline = time.time() + 5
+        while time.time() < deadline and not _taps(p, n0, {g.SLEEP, g.PRODUCT}):
+            time.sleep(0.2)
+        if _taps(p, n0, {g.SLEEP, g.PRODUCT}):
+            break
     rs.ui_clock(game, False)
     ui = _taps(p, n0, {g.SLEEP, g.PRODUCT})
     game.advance(3)
