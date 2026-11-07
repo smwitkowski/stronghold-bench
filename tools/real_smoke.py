@@ -3821,63 +3821,41 @@ def cmd_shield_one(a):
     subprocess.run(["docker", "rm", "-f", CONTAINER], capture_output=True)
 
 
-FB_SCEN, FB_SITE = "skirmish-pig-real", (190, 206)  # the Pig keeps 12 macemen standing round his keep (153..156, 201..208)
-# early on. A crewed fire ballista fires by itself at enemies that come into its range (G3b: identical launches with and
-# without an order on an invasion), so the check uses targets only the order reaches: the tent goes up ~35 tiles east of
-# the macemen (a ballista crawls ~1 tile per 50 ticks), out of its own range.
+FB_SCEN = "defense-siege-real"  # Castle Builder, no AI lord: the scenario's own invasion event brings the infantry to us
+FB_SIEGE = {"month": 2, "point": 4, "units": {"spearman": 15, "maceman": 10}}
+# A crewed fire ballista fires bolts (effect kind 20) at enemies in its range by itself, so an order adds nothing
+# measurable (G3b probes). Counterfactual (user decision 2026-11-06): the same ballista unmanned.
 
 
-def _fb_run(order, seed=1):
-    """Skirmish vs the Pig at sdk_level 3: 2 engineers (raw recruits: setup) build a fire ballista through build_siege at
-    the first tent site near FB_SITE. Once it spawns, (order) attack on the nearest Pig maceman, re-issued every 50 ticks
-    when that one dies, or (control) no order, for 2,500 ticks. Macemen killed, and fire bolts (effect kind 20)
-    launched within 3 tiles of the ballista, are counted."""
-    game = _host_game(FB_SCEN, seed=seed, sdk_level=3)
+def _fb_run(crewed, seed=1):
+    """Castle Builder save at sdk_level 3 with an infantry-only invasion (FB_SIEGE): a fire ballista built through
+    build_siege by 2 engineers near the keep; (control) then unmanned, so both arms have the same buildings, units and
+    timeline. From when the invaders come within 40 tiles, for 2,000 ticks: invaders killed, and bolts (kind 20)
+    launched within 3 tiles of the ballista."""
+    game = _host_game(FB_SCEN, seed=seed, sdk_level=3, siege=FB_SIEGE, tick_budget=30000)
     p = game.pid
-    game.advance(400)
-    for _ in range(2):
-        g.queue_command(g.RECRUIT, 30, 0, pid=p)
-    game.advance(300)
-    eng = [u["id"] for u in g.units(p) if u["owner"] == 1 and u["type"] == 30]
-    site = game.find_sites("fire_ballista", 1, list(FB_SITE))[0]
-    cost = _costs_bt(p, g.SIEGE_ENGINES["fire_ballista"][1])
-    gold0 = game.state()["gold"]
-    n0, _ = g.ui_taps(p)
-    game.build_siege(eng, "fire_ballista", site["x"], site["y"])
-    tup = next(t for _, t, ret in g.ui_taps(p, n0)[1] if t[0] == g.PLACE_BUILDING)
-    before = {u["uid"] for u in g.units(p)}
-    game.advance(1)
-    gold1 = game.state()["gold"]
-    fb = None
-    while fb is None and g.i32(p, g.TICK) < 5000:
-        game.advance(25)
-        fb = next((u for u in g.units(p) if u["type"] == 77 and u["owner"] == 1 and u["uid"] not in before), None)
-    r = dict(e=fb, tuple=tup, gold=(gold0, gold1), cost=cost)
-    crew = _short(p, fb["id"], g.U_CREW) if fb else None
-    mace = lambda: [u for u in g.units(p) if u["owner"] == 2 and u["type"] == 26 and u["hp"] > 0]
-    m0 = {u["uid"] for u in mace()}
-    dist0 = min(_dist((m["x"], m["y"]), (fb["x"], fb["y"])) for m in mace()) if fb else None
-    orders, bolts, seen, tgt = 0, 0, set(_effects(p)), None
-    for _ in range(50):
-        u = _by_uid(p, {fb["uid"]}).get(fb["uid"]) if fb else None
-        if order and u and (tgt is None or tgt["uid"] not in {m["uid"] for m in mace()}):  # a new order only when its target died
-            alive = [m for m in mace() if m["uid"] in m0]
-            if alive:
-                tgt = min(alive, key=lambda m: _dist((m["x"], m["y"]), (u["x"], u["y"])))
-                try:
-                    game.attack([fb["id"]], tgt["id"])
-                    orders += 1
-                except g.RealGameError:
-                    pass
-        for _ in range(10):
-            g.advance(5, pid=p)
-            if u:
-                fx = _effects(p)
-                bolts += sum(1 for i, f in fx.items() if i not in seen and f[1] == 20 and _dist((f[2], f[3]), (u["x"], u["y"])) <= 3)
-                seen = set(fx)
-    u = _by_uid(p, {fb["uid"]}).get(fb["uid"]) if fb else None
-    return dict(r=r, crew=crew, spot=(fb["x"], fb["y"]) if fb else None, dist0=dist0, at=(u["x"], u["y"], u["hp"]) if u else None,
-                before=len(m0), killed=len(m0 - {m["uid"] for m in mace()}), orders=orders, bolts=bolts)
+    r = _g3_engine("fire_ballista", game=game)
+    fb = r["e"]
+    crew = _short(p, fb["id"], g.U_CREW)
+    if not crewed:
+        game.unman(fb["id"])
+    game.advance(50)
+    crew_now = _short(p, fb["id"], g.U_CREW)
+    foes = lambda: [u for u in g.units(p) if u["owner"] not in (0, 1) and u["type"] in (24, 26) and u["hp"] > 0]
+    for _ in range(200):
+        if [u for u in foes() if _dist((u["x"], u["y"]), (fb["x"], fb["y"])) <= 40]:
+            break
+        g.advance(100, pid=p)
+    m0, tick0 = {u["uid"] for u in foes()}, g.i32(p, g.TICK)
+    bolts, seen = 0, set(_effects(p))
+    for _ in range(400):
+        g.advance(5, pid=p)
+        fx = _effects(p)
+        bolts += sum(1 for i, f in fx.items() if i not in seen and f[1] == 20 and _dist((f[2], f[3]), (fb["x"], fb["y"])) <= 3)
+        seen = set(fx)
+    u = _by_uid(p, {fb["uid"]}).get(fb["uid"])
+    return dict(r=r, crew=crew, crew_now=crew_now, spot=(fb["x"], fb["y"]), at=(u["x"], u["y"], u["hp"]) if u else None,
+                before=len(m0), killed=len(m0 - {m["uid"] for m in foes()}), bolts=bolts, tick0=tick0)
 
 
 def _costs_bt(pid, bt):
@@ -3888,8 +3866,8 @@ def _costs_bt(pid, bt):
 
 def cmd_siege_fballista(a):
     """SIEGE-FBALLISTA (plan R9): a fire ballista built through build_siege pays the game's COSTS row and spawns as unit 77
-    with its crew of 2; ordered (attack) at the Pig's macemen standing out of its own range it closes in, fires (bolts,
-    effect kind 20) and kills more of them in 2,500 ticks than the same ballista with no order (3 seeds per arm, medians)."""
+    with its crew of 2; crewed, it fires bolts at invading spearmen and macemen (the Castle Builder save's own invasion
+    event) and more of them die in 2,000 ticks than with the same ballista unmanned (3 seeds per arm, medians)."""
     import json as _j
     import statistics
     from concurrent.futures import ThreadPoolExecutor
@@ -3904,12 +3882,13 @@ def cmd_siege_fballista(a):
     r = b[0]
     paid = r["paid"] and r["type"] == 77 and r["crew"] == 2
     mb, mc = statistics.median(x["killed"] for x in b), statistics.median(x["killed"] for x in c)
-    ok = paid and mb > mc and all(x["orders"] > 0 for x in b) and statistics.median(x["bolts"] for x in b) > 0
+    ok = (paid and mb > mc and all(x["crew_now"] == 2 for x in b) and all(x["crew_now"] == 0 for x in c)
+          and min(x["bolts"] for x in b) > 0 and max(x["bolts"] for x in c) == 0)
     print(f"SIEGE-FBALLISTA {'PASS' if ok else 'FAIL'} tent tuple {r['tuple']}; gold {r['gold']} cost row {r['cost']}; unit "
-          f"{r['type']} crew {r['crew']} ({paid}) | ordered: invaders killed {[x['killed'] for x in b]} of "
-          f"{[x['before'] for x in b]} (median {mb}; attack orders {[x['orders'] for x in b]}; bolts {[x['bolts'] for x in b]}; "
-          f"start distance {[x['dist0'] for x in b]}) | no order: {[x['killed'] for x in c]} of {[x['before'] for x in c]} "
-          f"(median {mc}; bolts {[x['bolts'] for x in c]})")
+          f"{r['type']} crew {r['crew']} ({paid}) | crewed: invaders killed {[x['killed'] for x in b]} of "
+          f"{[x['before'] for x in b]} (median {mb}; bolts {[x['bolts'] for x in b]}) | unmanned (crew "
+          f"{[x['crew_now'] for x in c]}): killed {[x['killed'] for x in c]} of {[x['before'] for x in c]} (median {mc}; "
+          f"bolts {[x['bolts'] for x in c]})")
     sys.exit(0 if ok else 1)
 
 
@@ -3917,8 +3896,8 @@ def cmd_fb_one(a):
     import json as _j
     x = _fb_run(a.order == 1, a.seed)
     r = x["r"]
-    print(_j.dumps(dict(order=a.order == 1, seed=a.seed, killed=x["killed"], before=x["before"], orders=x["orders"], crew=x["crew"],
-                        bolts=x["bolts"], dist0=x["dist0"],
+    print(_j.dumps(dict(order=a.order == 1, seed=a.seed, killed=x["killed"], before=x["before"], crew=x["crew"],
+                        crew_now=x["crew_now"], bolts=x["bolts"],
                         type=r["e"]["type"] if r["e"] else None, tuple=list(r["tuple"]), gold=list(r["gold"]), cost=list(r["cost"]),
                         paid=r["gold"][0] - r["gold"][1] == r["cost"][4])))
     subprocess.run(["docker", "rm", "-f", CONTAINER], capture_output=True)

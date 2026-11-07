@@ -237,13 +237,12 @@ the tribe id.
   The game's placement check accepts tunnel spots on the Rat save but refuses every spot (reason 0) on the Pig, Snake,
   Saladin and Wolf saves (same map, same availability flags 66/89); cause not found. A raw tunnel command at a refused
   spot places nothing.
-- **Fire ballista: blocked, for the manager.** It builds, crews and costs as in the table, and the UI's attack order on
-  a soldier is the SDK's attack. But a crewed fire ballista fires bolts (effect kind 20, launched within 3 tiles of it,
-  never present without a ballista) at enemies in its range by itself: on an infantry invasion the launches were
-  identical with and without an order, and kills 11/11/11 vs 10/14/10. Ordered at the Pig's macemen out of its range
-  (tent 36 tiles away) it killed none, vs 2 without the order. The rubric's "ordered kills more than no order" cannot
-  separate an engine that fires on its own; a "no ballista" or unmanned counterfactual would. Five approaches are in the
-  goal's decision journal.
+- **Fire ballista** (SIEGE-FBALLISTA PASS). It builds, crews and costs as in the table, and the UI's attack order on a
+  soldier is the SDK's attack. A crewed fire ballista fires bolts (effect kind 20, launched within 3 tiles of it) at
+  enemies in its range by itself: on an infantry invasion the launches were identical with and without an order, so an
+  order adds nothing measurable (ordered at the Pig's macemen out of its range it killed none). The check therefore
+  compares it crewed with the same ballista unmanned (user decision 2026-11-06): on the Castle Builder save's infantry
+  invasion, crewed 14/16/11 invaders killed and 16/16/12 bolts vs unmanned 6/8/9 and no bolts (seeds 1-3).
 
 ## Test setups
 - The Rat's early rush (tick ~2700) and the Pig's macemen at his walls kill laddermen and climbers before they climb.
