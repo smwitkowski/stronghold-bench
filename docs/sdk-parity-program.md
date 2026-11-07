@@ -136,10 +136,36 @@ gate. Plan: docs/sdk-parity-plan.md P3, rows R8-R10; findings: docs/re-findings-
 End with `GUARD PASS`, REPLAY-SAME on a run that uses siege commands, the findings in memory, and the work committed.
 
 ## G3b brief: siege-engines-assault
-Written by the manager after G3a. Draft scope:
-- siege tower, portable shield and fire ballista;
-- `throw_cow`, `set_ladder` and `dig_tunnel`;
-- a gated trail-3 or trail-7 task version that offers sdk_level 3, ready for G7's SDK-only witness.
+Written by the manager from G3a's archive (.ultragoal/goals/archive/siege-engines-core.md). Same rules as G3a:
+- new commands only at `"sdk_level": 3`;
+- everything through G1's menu gate, recorded from the real UI with uitap first;
+- one live check per item with a counterfactual.
+
+G3a's facts to build on:
+- crew is all-or-nothing and the game enforces it;
+- the siege tower is mapper 192 / unit 58 (hp 240000), the ram is 193 / unit 59;
+- buy ammo is GCT 86;
+- the shared game-process lookup is race-safe now;
+- the test scenario is `skirmish-siege-v1`.
+
+Deliver:
+1. **Siege tower:** it docks on an enemy wall, and a swordsman walks onto the wall top over it (his tile gets wall
+   height); a counterfactual without the tower.
+2. **Portable shield:** an escorted unit loses less hp to arrows than in the counterfactual.
+3. **Fire ballista:** kills infantry, against a counterfactual.
+4. **`throw_cow`:** the cow count drops by 1 and a carcass lands, plus the game's refusal with no cows.
+5. **`set_ladder`** (laddermen against a wall tile; a unit climbs it) and **`dig_tunnel`** (tunnelers; the target loses
+   hp when the tunnel collapses).
+6. **A playable siege task:** a gated version (sdk_level 3) of trail-3 or trail-7, whichever better needs siege, plus a
+   level-3 version of skirmish-ai-real.
+   - Agent docs list the siege and G2 commands only in these tasks.
+   - Each gets fresh calibration by the existing rule, nop at least.
+   - The trail task is the one G7's SDK-only witness will use.
+   - Old versions stay byte-identical.
+
+End with `GUARD PASS`, REPLAY-SAME on a run using the new commands, the findings in docs/re-findings-siege.md and
+memory, and the work committed. If any one engine or mechanism is infeasible after 3 documented approaches, pause and
+report to the manager rather than rewording the rubric. Out of scope: tower-mounted engines and anything in G4-G7.
 
 ## G4-G7 briefs
 These are written by the manager after each previous goal, from that goal's archive. The starting point for each is
