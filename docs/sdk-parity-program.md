@@ -200,7 +200,45 @@ and in memory, and the work committed. If one item is infeasible after 3 documen
 the manager rather than rewording the rubric. Out of scope: P4's oil smelter, braziers, killing pits, dog cages and
 water pots (G5 castle defences), and anything in G5-G7.
 
-## G5-G7 briefs
+## G5 brief: castle-defences
+Written by the manager from G1-G4's archives. Plan: docs/sdk-parity-plan.md P5, rows R13-R15.
+
+Same rules as before:
+- record each new command from the real UI with uitap first;
+- route everything through G1's menu gate;
+- new commands only at `"sdk_level": 5`, so every older task version stays byte-identical;
+- one live check per item, each with a counterfactual. When the game acts on its own, the counterfactual is "without
+  the thing" (G3b).
+
+Where the game's raw command skips a check its UI makes, call the game's own check through G4's bench-bridge op, and
+don't copy constants. G4 lessons for the smokes:
+- read the state before the queued command can land;
+- UI taps wait for the button's command to appear in the ring.
+
+Deliver:
+1. **Gates and the drawbridge:** `set_gate` (GATE). Gatehouse orientation as the UI offers it.
+2. **Moat:** `plan_moat` (plan and un-plan), `dig_moat` with the game's diggers only, and `fill_moat` on an enemy moat
+   (MOAT: water tiles appear, the cost is charged, crossing is blocked).
+3. **Walls:** low walls and crenellations through `build_wall(kind=...)`, and `delete_wall` for own walls, moat plans
+   and pitch tiles (the Delete tool).
+4. **Pitch and oil:**
+   - the pitch ditch and `light_pitch` near a brazier (PITCH-FIRE);
+   - the oil smelter, `oil_duty` and `pour_oil` (OIL).
+5. **Killing pits** (KPIT), **dog cages** with `release_dogs`, **braziers** and **water pots**. The last four were
+   deferred from G4.
+6. **Tower-mounted engines:** mangonel and ballista built on a tower and manned (MOUNTED). G1 saw GCT 42 sent from
+   building panels with mangonel and ballista ids.
+7. **The tunnel mystery from G3b:** every save except the Rat's refuses all tunnel spots. Find out why from the game
+   (moats and terrain are this goal's ground), and fix the SDK if it refuses something the UI allows.
+8. **A playable task:** `tasks/skirmish-ai-real-v6`, v5 plus sdk_level 5. Agent docs list commands up to level 5 only
+   there. Fresh calibration by the existing rule.
+
+End with `GUARD PASS`, REPLAY-SAME on a run that uses the new commands, the findings in `docs/re-findings-defences.md`
+and in memory, and the work committed. If one item is infeasible after 3 documented approaches, pause and report to
+the manager rather than rewording the rubric. If the scope will clearly not fit 60 turns, finish items 1-3 and 8
+first, then pause and report rather than rushing the rest. Out of scope: anything in G6-G7.
+
+## G6-G7 briefs
 These are written by the manager after each previous goal, from that goal's archive. The starting point for each is
 the plan's phase section and its rubric rows: R3-R7 for G2, R8-R10 and R25 for G3 (whose first spike is the crew order: the user deferred it from G1 on 2026-11-06; see docs/re-findings-siege.md), R11, R12 and R16-R18 for G4,
 R13-R15 for G5, R19 and R20 for G6, and R21-R25 plus the campaign re-check for G7.
