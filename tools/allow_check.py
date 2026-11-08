@@ -5,7 +5,8 @@ only at sdk_level 3 (skirmish-siege-v1, skirmish-ai-real-v4, trail-3-v3), as are
 dig_tunnel, and the siege tower, portable shield and fire ballista). G4's (repair, set_building_active, set_workshop_product,
 set_food_allowed, and the ox tether, pitch rig, good and bad things) only at sdk_level 4 (skirmish-ai-real-v5). G5's (set_gate,
 plan_moat, dig_moat, fill_moat, delete_wall, light_pitch, oil_duty, pour_oil, the new defence buildings and wall kinds)
-only at sdk_level 5 (skirmish-ai-real-v6).
+only at sdk_level 5 (skirmish-ai-real-v6). G6's (ally_order, ally_send_goods, ally_request_goods, ally_answer, report,
+building_info, and state()['allies']['panel']) only at sdk_level 6 (trail-3-v4).
 python3 tools/allow_check.py"""
 import subprocess
 import sys
@@ -56,13 +57,18 @@ G5_CALLS = {"set_gate": lambda sdk: sdk.set_gate(-1, True), "plan_moat": lambda 
             "dig_moat": lambda sdk: sdk.dig_moat([], 0, 0), "fill_moat": lambda sdk: sdk.fill_moat([], 0, 0),
             "delete_wall": lambda sdk: sdk.delete_wall(-1, -1), "light_pitch": lambda sdk: sdk.light_pitch([], 0, 0),
             "oil_duty": lambda sdk: sdk.oil_duty([], -1), "pour_oil": lambda sdk: sdk.pour_oil([], 0, 0)}
+# G6 (sdk_level 6): allies and information
+G6_CALLS = {"ally_order": lambda sdk: sdk.ally_order(99, "attack", 3), "ally_send_goods": lambda sdk: sdk.ally_send_goods(99, "wood", 5),
+            "ally_request_goods": lambda sdk: sdk.ally_request_goods(99, "wood", 5), "ally_answer": lambda sdk: sdk.ally_answer(99, True),
+            "report": lambda sdk: sdk.report("bogus"), "building_info": lambda sdk: sdk.building_info(-1)}
 G5_NAMES = ("gatehouse_turned", "drawbridge", "killing_pit", "pitch_ditch", "dog_cage", "oil_smelter", "water_pot", "brazier",
             "mangonel", "ballista")
-for task, offered, offered3, offered4, offered5 in (
-        ("skirmish-ai-real", False, False, False, False), ("skirmish-ai-real-v2", False, False, False, False),
-        ("skirmish-ai-real-v3", True, False, False, False), ("skirmish-siege-v1", True, True, False, False),
-        ("skirmish-ai-real-v4", True, True, False, False), ("trail-3-v3", True, True, False, False),
-        ("skirmish-ai-real-v5", True, True, True, False), ("skirmish-ai-real-v6", True, True, True, True)):
+for task, offered, offered3, offered4, offered5, offered6 in (
+        ("skirmish-ai-real", False, False, False, False, False), ("skirmish-ai-real-v2", False, False, False, False, False),
+        ("skirmish-ai-real-v3", True, False, False, False, False), ("skirmish-siege-v1", True, True, False, False, False),
+        ("skirmish-ai-real-v4", True, True, False, False, False), ("trail-3-v3", True, True, False, False, False),
+        ("skirmish-ai-real-v5", True, True, True, False, False), ("skirmish-ai-real-v6", True, True, True, True, False),
+        ("trail-3-v4", True, True, True, True, True)):
     sdk = rs.fresh_bridge(task)
     for names, on in ((G4_NAMES, offered4), (G5_NAMES, offered5)):
         for name in names:
@@ -81,7 +87,7 @@ for task, offered, offered3, offered4, offered5 in (
             got = str(e)
         out.append((f"{task} build_wall {kind} {'offered' if offered5 else 'absent'} ({got[:60]})",
                     got != "accepted" and ("kind must be one of" in got) != offered5))
-    for calls, on in ((G2_CALLS, offered), (G3_CALLS, offered3), (G4_CALLS, offered4), (G5_CALLS, offered5)):
+    for calls, on in ((G2_CALLS, offered), (G3_CALLS, offered3), (G4_CALLS, offered4), (G5_CALLS, offered5), (G6_CALLS, offered6)):
         for name, call in calls.items():
             try:
                 call(sdk)
@@ -92,6 +98,9 @@ for task, offered, offered3, offered4, offered5 in (
             known = "unknown engine" not in got
             out.append((f"{task} {name} {'offered' if on else 'absent'} ({got[:60]})",
                         absent != on and got != "accepted" and (known or not on)))
+    if task.startswith("trail-3"):  # G6: the Allies panel's fields in state() only at level 6
+        panel = "panel" in sdk.state().get("allies", {})
+        out.append((f"{task} state()['allies']['panel'] {'present' if offered6 else 'absent'}", panel == offered6))
     if task == "trail-3-v3":  # the gated siege trail task runs in the image: build_siege offered, the mission's lords listed
         lords = [l["owner"] for l in sdk.state()["enemy"]["lords"]]
         out.append((f"{task} live: build_siege offered, enemy lords {lords}", bool(lords)))

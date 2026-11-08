@@ -285,6 +285,12 @@ class ParityGame(Game):
         return super().set_food_allowed(food, allowed)
 
     # G5: a panel opens with a click on the building (on screen); map clicks and drags need their tiles on screen
+    # G6: a building's panel opens with a click on it (on screen); the scribe's book and the Allies panel need no view
+    def building_info(self, building_id):
+        if type(building_id) is int:
+            self._check(building_id in self._on_screen_buildings(), f"building {building_id} is not on screen")
+        return super().building_info(building_id)
+
     def set_gate(self, building_id, open):
         if type(building_id) is int:
             self._check(building_id in self._on_screen_buildings(), f"building {building_id} is not on screen")

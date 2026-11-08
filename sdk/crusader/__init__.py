@@ -165,6 +165,24 @@ class Game:
     def pour_oil(self, engineer_ids, x, y):
         return self._call("pour_oil", engineer_ids=None if engineer_ids is None else list(engineer_ids), x=x, y=y)
 
+    def report(self, page):
+        return self._call("report", page=page)
+
+    def building_info(self, building_id):
+        return self._call("building_info", building_id=building_id)
+
+    def ally_order(self, ally, order, target=None):
+        return self._call("ally_order", ally=ally, order=order, target=target)
+
+    def ally_send_goods(self, ally, good, qty):
+        return self._call("ally_send_goods", ally=ally, good=good, qty=qty)
+
+    def ally_request_goods(self, ally, good, qty):
+        return self._call("ally_request_goods", ally=ally, good=good, qty=qty)
+
+    def ally_answer(self, ally, accept):
+        return self._call("ally_answer", ally=ally, accept=accept)
+
     def build_wall(self, x1, y1, x2, y2, kind="wall"):
         return self._call("build_wall", x1=x1, y1=y1, x2=x2, y2=y2, kind=kind)
 

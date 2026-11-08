@@ -4135,6 +4135,7 @@ G4_CMDS = ("oxchain", "pitch", "repair", "sleep", "workshop", "foodban", "goodba
 G4_UITAPS = ("build_ox_tether", "build_pitch_rig", "repair", "sleep", "workshop", "food_ban", "goodbad")
 G5_CMDS = ("gate", "moat", "walls5", "pitch-fire", "oil", "kpit", "dogs", "waterpot", "mounted", "tunnel-why", "def-refuse", "def5",
            "crenel-live", "moat-fill", "def5b")
+G6_CMDS = ("ally-attack", "ally-goods", "report", "building-info", "merit", "ally6")  # tools/ally_smoke.py
 G5_UITAPS = ("set_gate", "build_drawbridge", "build_gatehouses", "plan_moat", "unplan_moat", "dig_moat", "fill_moat",
              "low_wall", "crenel", "delete_wall", "pitch_ditch", "build_brazier", "light_pitch", "build_oil_smelter", "oil_duty",
              "pour_oil", "build_killing_pit", "build_dog_cage", "build_water_pot", "mount_mangonel",
@@ -4205,7 +4206,9 @@ if __name__ == "__main__":
     ask.add_argument("--ticks", type=int, default=250)
     sub.add_parser("mission").add_argument("name", choices=sorted(g.MISSIONS))
     sub.add_parser("mission-end")
-    sub.add_parser("uitap").add_argument("--action", choices=sorted({*UI_ACTIONS, *UNIT_UITAPS, *SIEGE_UITAPS, "siege_ram", *G4_UITAPS, *G5_UITAPS}), required=True)
+    ut = sub.add_parser("uitap")
+    ut.add_argument("--action", choices=sorted({*UI_ACTIONS, *UNIT_UITAPS, *SIEGE_UITAPS, "siege_ram", *G4_UITAPS, *G5_UITAPS, "ally"}), required=True)
+    ut.add_argument("--only", help="ally: comma-separated rows to run (default all)")
     co = sub.add_parser("crew-one")
     co.add_argument("engine", choices=CREW_ENGINES)
     co.add_argument("arm", choices=CREW_ARMS)
@@ -4231,6 +4234,8 @@ if __name__ == "__main__":
     for name in G4_CMDS:  # G4 economy and upkeep (tools/econ_smoke.py)
         sub.add_parser(name).add_argument("--replay", action="store_true")
     for name in G5_CMDS:  # G5 castle defences (tools/defence_smoke.py)
+        sub.add_parser(name).add_argument("--replay", action="store_true")
+    for name in G6_CMDS:  # G6 allies and information (tools/ally_smoke.py)
         sub.add_parser(name).add_argument("--replay", action="store_true")
     fo = sub.add_parser("fb-one")
     fo.add_argument("order", type=int)
@@ -4277,6 +4282,9 @@ if __name__ == "__main__":
     if a.cmd in G4_CMDS or (a.cmd == "uitap" and a.action in G4_UITAPS):
         import econ_smoke
         getattr(econ_smoke, "cmd_" + (a.cmd if a.cmd != "uitap" else "uitap").replace("-", "_"))(a)
+    if a.cmd in G6_CMDS or (a.cmd == "uitap" and a.action == "ally"):
+        import ally_smoke
+        getattr(ally_smoke, "cmd_" + a.cmd.replace("-", "_"))(a)
     if a.cmd in G5_CMDS or (a.cmd == "uitap" and a.action in G5_UITAPS):
         import defence_smoke
         getattr(defence_smoke, "cmd_" + a.cmd.replace("-", "_"))(a)

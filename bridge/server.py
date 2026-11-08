@@ -59,7 +59,7 @@ if VIEW:
     from parity import ParityGame as Game
 # A replay re-issues the logged charges as advances, so its bridge must not charge again (tools/real_smoke.py replay).
 CHARGING = bool(PARITY) and not os.environ.get("BENCH_NO_CHARGE")
-READS = {"state", "events", "look", "ascii_map", "find_sites"}  # looking; everything else but advance is clicking
+READS = {"state", "events", "look", "ascii_map", "find_sites", "report", "building_info"}  # looking; everything else but advance is clicking
 game = Game(scenario, seed)
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 log = Log(DATA_DIR / "log.jsonl")
@@ -428,6 +428,40 @@ if LEVEL >= 5:  # G5: castle defences (docs/re-findings-defences.md)
     def pour_oil(engineer_ids: list[int] | None, x: int, y: int) -> dict:
         """Have these engineers, carrying oil, pour it at tile (x, y)."""
         return game.pour_oil(engineer_ids, x, y)
+
+
+if LEVEL >= 6:  # G6: allies (docs/re-findings-allies.md)
+    @command()
+    def ally_order(ally: int, order: str, target: int | None = None) -> dict:
+        """Ask your ally (a player in state()['allies']['players']) to 'attack' an enemy player (target), 'defend' your
+        castle, or 'cancel' his orders. He may refuse; state()['allies']['panel'] shows his order once he agreed."""
+        return game.ally_order(ally, order, target)
+
+    @command()
+    def ally_send_goods(ally: int, good: str, qty: int) -> dict:
+        """Give your ally qty (a multiple of 5) of one of your goods or gold; he gets as much as his stores can take."""
+        return game.ally_send_goods(ally, good, qty)
+
+    @command()
+    def ally_request_goods(ally: int, good: str, qty: int) -> dict:
+        """Ask your ally for qty (a multiple of 5) of a good; refused at once if he will not give it or you have no room."""
+        return game.ally_request_goods(ally, good, qty)
+
+    @command()
+    def report(page: str) -> dict:
+        """The numbers one of the scribe's pages shows: popularity (each factor and the coming month's change, in
+        popularity points), fear, religion, army, food, population, stores, weapons; or merit (the Order of Merit)."""
+        return game.report(page)
+
+    @command()
+    def building_info(building_id: int) -> dict:
+        """What one of your buildings' panel shows when you select it (its numbers and status lines)."""
+        return game.building_info(building_id)
+
+    @command()
+    def ally_answer(ally: int, accept: bool) -> dict:
+        """Answer the goods request your ally made (state()['allies']['panel']): accept sends them, false refuses."""
+        return game.ally_answer(ally, accept)
 
 
 if VIEW:  # logged like commands (they change what later commands may do), so a replay repeats them

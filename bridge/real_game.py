@@ -255,6 +255,39 @@ I_FILL_MOAT, FILLABLE = 7, 0x00500250
 MOAT_LIST, MOAT_COUNT, MOAT_REC = TMS + 0x500870, TMS + 0x53F070, 16
 DIGGERS = {22, 24, 25, 26, 30, 71}  # archers, spearmen, pikemen, macemen, engineers, slaves (manual; the UI taps check two)
 DIGGER_NAMES = "archers, spearmen, pikemen, macemen, engineers and slaves"
+# G6 (sdk_level >= 6), the Allies panel, read from its handlers (docs/re-findings-allies.md): GCT 113 with p0 = kind
+ALLY_REQUEST, ALLY_ORDER, ALLY_ASK, ALLY_SEND, ALLY_REFUSE = 113, 0, 1, 2, 3
+STORE_ROOM, STORE_ROOM_THIS = 0x0040C1F0, 0x00F98520  # free room for a good in a player's stores (-1: no store)
+ALLY_WILLING, AI_PERSONALITIES = 0x004D0520, 0x023FC8E8  # will the AI ally give (ally, good, qty)? 0 = no
+REQ_GOOD, REQ_QTY, REQ_STRIDE = 0x0115F61C, 0x0115F630, 0x1CFA  # word pairs: slot (asked player*0x1CFA + asker)*2
+ALLY_ORDER_KIND, ALLY_ORDER_TARGET = 0x0115F644, 0x0115F648  # + player*STRIDE: 0 none / 1 attack (target) / 2 defend
+# G6 information panels (scribe pages 72-79 drawn by 0x43E6C0.. via table 0x449994; merit 0x4AE0F0)
+REC0 = 0x0115BDF8  # player 0's record; player p at REC0 + p*STRIDE (player 1 = 0x0115F7EC)
+GAME_CORE, ALE_COVERAGE = 0x0112B0B8, 0x00458E20  # ale coverage % of a player (thiscall core, player)
+POP_MONTHS, POP_HISTORY, MERIT_ACTIVE = 0x0117EAA8, 0x0117D590, 0x01A27056  # graph length, shorts [player*0x258], byte per player
+GAME_TEXT, GAME_TEXT_THIS = 0x0046A050, 0x02157578  # (group, id) -> the string a panel draws
+HP_BAR_PANELS = frozenset(("large_gatehouse", "gatehouse", "lookout_tower", "perimeter_tower", "defense_turret",
+                           "square_tower", "round_tower"))  # the only panels with a health bar (0x43E350)
+WORKER_CASES, WORKER_CLASSIFY = 0x00447A0C, 0x00537F60  # widget case per (type - 5); the worker classifier (thiscall UNITS_STATE)
+WORKER_GOOD_SLOT = 0x01997FCC  # the classifier's out-int: the game's own command-parameter scratch (p5), rewritten per command
+WORKSHOP_LINE1 = {17: 7, 18: 8, 19: 9, 20: 10, 21: 6, 22: 5}  # building +0x2A2 state -> text id (table 0x4396F8)
+WORKSHOP_LINE2 = {17: 5, 18: 6, 19: 7, 20: 8, 21: 9, 22: 10}  # building +0x2A4 state -> text id (table 0x439710)
+TAX_POP = (175, 125, 75, 25, -50, -100, -150, -200, -300, -400, -500, -600)  # popularity per tax level (0..11, 3 = none)
+REPORT_PAGES = ("popularity", "fear", "religion", "army", "food", "population", "stores", "weapons", "merit")
+STORE_GOODS = ("wood", "hops", "stone", "iron", "pitch", "wheat", "ale", "flour")
+WEAPON_GOODS = ("bows", "crossbows", "spears", "pikes", "maces", "swords", "leather_armor", "metal_armor")
+ARMY_PAGE_TYPES = frozenset((22, 24, 26, 23, 25, 27, 28, 30, 37, 29, 60, 59, 58, 39, 40, 41, 61, 5, *range(70, 78)))
+
+
+def RELIGION_POP(blessed):
+    return 0 if blessed < 25 else 50 if blessed < 50 else 100 if blessed < 75 else 150 if blessed < 95 else 200
+
+
+def _pop_drawn(v):
+    """0x433C20 draws a popularity amount as trunc(v*4/100), i.e. v/25 rounded toward zero."""
+    return -((-v * 4) // 100) if v < 0 else (v * 4) // 100
+
+
 # G3a siege engines (sdk_level >= 3), recorded from the real UI (docs/re-findings-siege.md): with engineers selected, the
 # unit panel's mallet opens six engine icons; an icon then a map click queues PLACE_BUILDING (28, x, y, mapper, 3, 15, the
 # engineers' tribe). The selected engineers walk to the tent, build the engine (a unit) there and crew it. Price: the
@@ -331,6 +364,12 @@ def i32(pid, addr):
     with open(f"/proc/{pid}/mem", "rb") as mem:
         mem.seek(addr)
         return int.from_bytes(mem.read(4), "little", signed=True)
+
+
+def read_bytes(pid, addr, n):
+    with open(f"/proc/{pid}/mem", "rb") as mem:
+        mem.seek(addr)
+        return mem.read(n)
 
 
 def write_i32(pid, addr, value):
@@ -1340,6 +1379,251 @@ class Game:
         ui_write(LAST_GATE, state, pid=self.pid)
         return {"queued": "set_gate", "building_id": building_id, "open": open, "note": "when game time next moves"}
 
+    # G6 (sdk_level >= 6; docs/re-findings-allies.md): the Allies panel. Every button is GCT 113 (kind, ...), executed by
+    # 0x486140; the checks below are the ones the panel's own handlers (0x4B1410, 0x4B14C0) make before queuing.
+    def _ally(self, ally):
+        self._check(ally in self.allies, f"player {ally} is not your ally; allies: {sorted(self.allies)}")
+        self._check(any(l["owner"] == ally and l["alive"] for l in self._lords(self.ally_lords, units(self.pid))),
+                    f"your ally (player {ally}) has no lord left")
+
+    def _goods_amount(self, good, qty):
+        self._check(good in GOODS, f"unknown good {good!r}; one of {sorted(GOODS)}")
+        # the panel's amount buttons add 5, 10, 25, 100 or 500: every multiple of 5 and nothing else
+        self._check(type(qty) is int and qty > 0 and qty % 5 == 0, "qty must be a positive multiple of 5")
+        return GOODS[good]
+
+    def ally_order(self, ally, order, target=None):
+        """Set Orders (0x4B1410): attack an enemy lord (his portrait), defend my castle (11) or cancel orders (10). The ally
+        answers when time next moves (0x4AD2F0: an AI agrees only when its army is strong enough); state()["allies"]
+        shows his order if he agreed."""
+        self._check_budget()
+        self._ally(ally)
+        self._check(order in ("attack", "defend", "cancel"), "order must be 'attack', 'defend' or 'cancel'")
+        if order == "attack":
+            alive = [l["owner"] for l in self._lords(self.enemy_lords, units(self.pid)) if l["alive"]]
+            self._check(target in alive, f"target must be an enemy player with a lord; one of {sorted(alive)}")
+            button, target = sorted(alive).index(target) + 1, target  # the Set Orders portraits, one per enemy lord
+        else:
+            self._check(target is None, "only an attack order takes a target")
+            button, target = (11 if order == "defend" else 10), 0
+        queue_command(ALLY_REQUEST, ALLY_ORDER, target, ally, 1, button, pid=self.pid)
+        return {"queued": "ally_order", "ally": ally, "order": order, **({"target": target} if order == "attack" else {}),
+                "note": "your ally answers when game time next moves; state()['allies'] shows his order if he agreed"}
+
+    def _room(self, player, gid):
+        return game_call(STORE_ROOM, STORE_ROOM_THIS, player, gid, pid=self.pid)
+
+    def _send(self, ally, gid, qty, what):
+        if gid == GOODS["gold"]:
+            self._check(self._stock()["gold"] >= qty, f"you have {self._stock()['gold']} gold, not {qty}")
+        else:
+            have = self._stock()[what]  # 0x115C2C8 + (me*0xE7D + good)*4, as the panel reads it
+            self._check(have >= qty, f"you have {have} {what}, not {qty}")
+            room = self._room(ally, gid)
+            self._check(room >= 0, f"your ally has no store for {what}")
+            self._check(room > 0, f"your ally has no room for {what}")
+            qty = min(qty, room)  # the panel sends only what fits (0x4B1870)
+        queue_command(ALLY_REQUEST, ALLY_SEND, ally, gid, qty, 1, pid=self.pid)
+        return qty
+
+    def ally_send_goods(self, ally, good, qty):
+        """Send Goods (0x4B14C0, thumbs up): goods leave your stock and enter your ally's when time next moves, as much as
+        his stores can take."""
+        self._check_budget()
+        self._ally(ally)
+        gid = self._goods_amount(good, qty)
+        sent = self._send(ally, gid, qty, good)
+        return {"queued": "ally_send_goods", "ally": ally, "good": good, "qty": sent, "note": "when game time next moves"}
+
+    def ally_request_goods(self, ally, good, qty):
+        """Request Goods (0x4B14C0 on the request modal): your stores need room for them, then the ally decides at once
+        (0x4D0520: he never gives gold, and keeps a reserve of each good); if he agrees they arrive when time next moves."""
+        self._check_budget()
+        self._ally(ally)
+        gid = self._goods_amount(good, qty)
+        if gid != GOODS["gold"]:
+            room = self._room(1, gid)
+            self._check(room >= 0, f"you have no store for {good}")
+            self._check(room >= qty, f"you have room for {room} {good}, not {qty}")
+        self._check(game_call(ALLY_WILLING, AI_PERSONALITIES, ally, gid, qty, pid=self.pid) != 0,
+                    f"your ally refuses to give {qty} {good}")
+        queue_command(ALLY_REQUEST, ALLY_ASK, ally, gid - 1, qty, 1, pid=self.pid)
+        return {"queued": "ally_request_goods", "ally": ally, "good": good, "qty": qty, "note": "when game time next moves"}
+
+    def _ally_request(self, ally):
+        """The goods this ally asked us for (word pair 0x115F61C/0x115F630, slot us*0x1CFA + ally), or None."""
+        at = 2 * (1 * REQ_STRIDE + ally)
+        gid, qty = i32(self.pid, REQ_GOOD + at) & 0xFFFF, i32(self.pid, REQ_QTY + at) & 0xFFFF
+        name = next((n for n, i in GOODS.items() if i == gid), None)
+        return {"good": name, "qty": qty} if gid >= 2 and name else None
+
+    def ally_answer(self, ally, accept):
+        """Answer the ally's goods request: accept sends what he asked for (as Send Goods does), refuse tells him no
+        (0x4AE010)."""
+        self._check_budget()
+        self._ally(ally)
+        self._check(type(accept) is bool, "accept must be true or false")
+        req = self._ally_request(ally)
+        self._check(req is not None, f"your ally (player {ally}) has not asked you for anything")
+        if accept:
+            sent = self._send(ally, GOODS[req["good"]], req["qty"], req["good"])
+            return {"queued": "ally_answer", "ally": ally, "accept": True, "good": req["good"], "qty": sent,
+                    "note": "when game time next moves"}
+        queue_command(ALLY_REQUEST, ALLY_REFUSE, ally, 0, 0, 1, pid=self.pid)
+        return {"queued": "ally_answer", "ally": ally, "accept": False, "note": "when game time next moves"}
+
+    def _allies_panel(self):
+        """What the Allies panel shows per ally (0x4ACA98..0x4ACE50): his goods request of you and his current order."""
+        out = []
+        for p in sorted(self.allies):
+            kind, target = i32(self.pid, ALLY_ORDER_KIND + STRIDE * p), i32(self.pid, ALLY_ORDER_TARGET + STRIDE * p)
+            order = {"attack": target} if kind == 1 else "defend" if kind == 2 else None
+            out.append({"player": p, "request": self._ally_request(p), "order": order})
+        return out
+
+    # G6 information panels (docs/re-findings-allies.md): each scribe page's draw function recomputes its numbers from raw
+    # player state (it does not read the weekly stored factors); these mirror that arithmetic field for field.
+    def _rec(self, off, p=1):
+        return i32(self.pid, REC0 + STRIDE * p + off)
+
+    def _popularity_page(self):
+        r = self._rec
+        gated = r(0x2180) != 0  # food, tax and crowding show 0 until the town has started (0x43E6C0)
+        food = (-200 if r(0x20A0) == 0 else {0: -200, 1: -100, 2: 0, 3: 100, 4: 200}.get(r(0x218C), 0)) \
+            + {2: 25, 3: 50, 4: 75}.get(r(0x20A8), 0)
+        tax = 25 if r(0x14) < 3 and r(0x50C) <= 0 else TAX_POP[min(max(r(0x2188), 0), 11)]
+        crowd = r(0x80)
+        crowding = 0 if crowd <= 100 else -50 * min((crowd - 81) // 20, 5)
+        blessed = r(0x240)
+        religion = RELIGION_POP(blessed) + (25 if r(0x28C) else 0) + (50 if r(0x290) else 0)
+        ale_pct = game_call(ALE_COVERAGE, GAME_CORE, 1, pid=self.pid)
+        ale = 0 if ale_pct < 25 else 50 * min(ale_pct // 25, 4)
+        factors = {"food": food if gated else 0, "tax": tax if gated else 0, "crowding": crowding if gated else 0,
+                   "fear_factor": 25 * r(0x2134), "religion": religion, "ale_coverage": ale}
+        raw = dict(factors)
+        for i, off in enumerate((0x2318, 0x231A, 0x2310, 0x2312, 0x2314, 0x2316)):  # optional event lines (shorts)
+            v = struct.unpack("<h", struct.pack("<i", r(off))[:2])[0]
+            if v:
+                raw[f"event_{i}"] = v
+        if r(0x2228):
+            raw["event_flag"] = 400
+        out = {k: _pop_drawn(v) for k, v in raw.items()}
+        out["coming_month"] = _pop_drawn(sum(raw.values()))
+        return out
+
+    def report(self, page):
+        """One scribe page, the numbers it draws (overview book, then a page button). Pages: popularity, fear, religion,
+        army, food, population, stores, weapons; and 'merit' (the crown's Order of Merit)."""
+        self._check(page in REPORT_PAGES, f"unknown page {page!r}; one of {list(REPORT_PAGES)}")
+        r = self._rec
+        if page == "popularity":
+            return self._popularity_page()
+        if page == "fear":
+            lvl = r(0x2134)
+            return {"good_things": r(0x212C), "bad_things": r(0x2130), "popularity_effect": lvl,
+                    **({"next_level_in": r(0x2138)} if abs(lvl) < 5 else {}), "efficiency_pct": r(0x211C)}
+        if page == "religion":
+            b = r(0x240)
+            return {"priests": r(0x2298), "blessed_pct": b, "popularity_effect": RELIGION_POP(b) // 25,
+                    **({"next_level_at": 25 if b < 25 else 50 if b < 50 else 75 if b < 75 else 100} if b < 95 else {})}
+        if page == "food":
+            st = self._stock()
+            return {f: st[f] for f in ("meat", "cheese", "bread", "apples")}  # 0x43FAC0: stock indexes 12, 11, 10, 13
+        if page in ("stores", "weapons"):
+            st = self._stock()
+            return {k: st[k] for k in (STORE_GOODS if page == "stores" else WEAPON_GOODS)}
+        if page == "army":
+            mine = [u for u in units(self.pid) if u["owner"] == 1 and u["hp"] > 0]
+            counts = {}
+            for u in mine:
+                name = self.unit_names.get(u["type"])
+                if name and name not in ("lord", "peasant") and u["type"] in ARMY_PAGE_TYPES:
+                    counts[name] = counts.get(name, 0) + 1
+            return {"troops": counts, "fear_bonus": 5 * r(0x2134)}
+        if page == "population":  # a graph of the population, one point per month (0x43F6A0)
+            n = min(i32(self.pid, POP_MONTHS), 300)
+            raw = read_bytes(self.pid, POP_HISTORY + 0x258, 2 * n) if n else b""
+            return {"history": list(struct.unpack(f"<{n}h", raw))}
+        return self._merit()
+
+    def _game_text(self, group, idx):
+        """A string from the game's own text table (0x46A050, thiscall on 0x2157578), as the panels draw it."""
+        ptr = game_call(GAME_TEXT, GAME_TEXT_THIS, group, idx, pid=self.pid) & 0xFFFFFFFF
+        return read_bytes(self.pid, ptr, 200).split(b"\0")[0].decode("latin-1") if ptr else None
+
+    def building_info(self, building_id):
+        """What one of your buildings' panel prints (select it): its numbers and status lines, per panel
+        (docs/re-findings-allies.md). Other players' buildings have no panel."""
+        self._check(type(building_id) is int, "building_id must be an integer")
+        b = next((b for b in buildings(self.pid, Terrain(self.pid), self.bt_names) if b["id"] == building_id), None)
+        self._check(b is not None and b["owner"] == 1, f"building {building_id} is not one of yours")
+        kind, r = b["type"], self._rec
+        out = {"id": building_id, "type": kind}
+        if kind == "hovel":  # 0x43BD60: a fixed text
+            out["houses"] = 8
+        elif kind == "granary":  # 0x43B3B0: the town's food, not this granary's
+            months = r(0x2190)
+            out.update(food_units=r(0x209C), months_supply=None if months < 0 else months, food_types_eaten=r(0x20A8),
+                       rations=RATION_NAMES[r(0x18)] if 0 <= r(0x18) <= 4 else r(0x18))
+        elif kind == "keep":  # 0x43A9F0
+            out.update(peasants=r(0x2180), tax=r(0x14) - 3)
+        elif kind in HP_BAR_PANELS:  # 0x43E350: "cur/max", gatehouses and towers only
+            out.update(hp=b["hp"], max_hp=b["max_hp"])
+        worker = self._worker_line(building_id)
+        if worker:
+            out["worker"] = worker
+        if kind in ("fletcher", "blacksmith", "poleturner"):  # 0x439440: two status lines by state shorts
+            # ponytail: the product-icon branch (a type-8 worker the game says is busy) is not mirrored
+            base = BUILDINGS_BASE - 0x14 + building_id * BUILDING_SIZE  # the record proper starts 0x14 earlier
+            for label, off, table in ((3, 0x2A2, WORKSHOP_LINE1), (4, 0x2A4, WORKSHOP_LINE2)):
+                st = struct.unpack("<h", read_bytes(self.pid, base + off, 2))[0]
+                if st in table:
+                    out.setdefault("status", []).append(f"{self._game_text(0x21, label)} {self._game_text(0x21, table[st])}")
+        return out
+
+    def _worker_line(self, building_id):
+        """The panel's "Worker:" line (widget 0x4476B0, drawn under every building panel), branch for branch; the
+        activity comes from the game's own classifier of the worker (0x537F60 -> text group 0x56). Branches the widget
+        dispatches elsewhere (its cases 0..3) are not mirrored and return None."""
+        base = BUILDINGS_BASE - 0x14 + building_id * BUILDING_SIZE
+        h = lambda off: struct.unpack("<h", read_bytes(self.pid, base + off, 2))[0]
+        bt = h(0xE6)
+        if 0x24 <= bt <= 0x26 or 0x28 <= bt <= 0x2C or h(0x1AC) <= 0:
+            return None
+        text = lambda grp, i: self._game_text(grp, i)
+        if h(0x2D0) == 0:
+            return text(0x12, 9)
+        if read_bytes(self.pid, base + 0x2C7, 1)[0]:
+            return text(0x12, 7)
+        if h(0x1B0):
+            return text(0x12, 3 if h(0x1AE) == 0 else 4 + h(0x1B0))
+        n = h(0x1AE)
+        workers = [h(0x1B2 + 2 * i) for i in range(max(n, 0))]
+        if n > 0 and any(struct.unpack("<h", read_bytes(self.pid, UNITS + u * UNIT_SIZE + 0x8E, 2))[0] == 1 for u in workers):
+            return text(0x12, 4)
+        case = read_bytes(self.pid, WORKER_CASES + bt - 5, 1)[0] if 0 <= bt - 5 <= 0x1D else 4
+        if case != 4 or not workers:
+            return None
+        ui_write(WORKER_GOOD_SLOT, 0, pid=self.pid)
+        code = game_call(WORKER_CLASSIFY, UNITS_STATE, workers[-1], WORKER_GOOD_SLOT, pid=self.pid)
+        if code <= 0:
+            return text(0x12, 0xA)
+        good = i32(self.pid, WORKER_GOOD_SLOT)
+        if code in (10, 6, 9) and good > 0:
+            act = f"{text(0x56, {10: 0x65, 6: 0x64, 9: 0x67}[code])} {text(2, good)}" + (f" {text(0x56, 0x66)}" if code == 10 else "")
+        else:
+            act = text(0x56, code)
+        return f"{text(0x12, 0xA)} {act}"
+
+    def _merit(self):
+        """The Order of Merit (0x4AE0F0): per lord still in the game, his treasury (never below 0) and troops."""
+        rows = []
+        for p in range(1, 9):
+            if not read_bytes(self.pid, MERIT_ACTIVE + p, 1)[0]:
+                continue
+            rows.append({"player": p, "gold": max(0, self._rec(0x50C, p)), "troops": self._rec(0x53C, p)})
+        return {"lords": rows}
+
     def _line(self, x1, y1, x2, y2, most=100):
         self._check(all(type(v) is int for v in (x1, y1, x2, y2)), "x1, y1, x2, y2 must be integers")
         self._check(x1 == x2 or y1 == y2, "a line runs straight: x1 == x2 or y1 == y2")
@@ -2325,7 +2609,8 @@ class Game:
             "lord_alive": not self.lord_died,
             **({"enemy": self._enemy_state(t, live), "game_score": skirmish_score(self.pid)} if self.vs_ai else {}),
             **({"mission": self.mission} if self.mission else {}),
-            **({"allies": {"players": sorted(self.allies), "lords": self._lords(self.ally_lords, live)}} if self.allies else {}),
+            **({"allies": {"players": sorted(self.allies), "lords": self._lords(self.ally_lords, live),
+                           **({"panel": self._allies_panel()} if self.level >= 6 else {})}} if self.allies else {}),
         }
 
     def _lords(self, lords, live):
