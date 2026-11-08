@@ -1375,18 +1375,16 @@ def cmd_def5(a):
 
 
 def _def5b_session(sdk):
-    """G5b replay session, SDK calls only (so the signed log replays): a market, goods, archers and engineers; a wall
-    with stairs, a brazier and pitch ditch; archers beside the brazier light the pitch (light_pitch); an oil smelter
-    with engineers on duty; once one carries a pot (pour_oil accepted) it pours."""
-    def first(name, near, n=4):
+    """G5b replay session, SDK calls only (so the signed log replays): a stone wall line with a crenellated line laid
+    beside it (build_wall kind="crenel"); a round tower with a wall off its top and stairs, a mangonel on it and two
+    engineers who crew it (man). light_pitch and fill_moat need pitch and an enemy moat, which this save lacks."""
+    def first(name, near, n=6):
         for s_ in sdk.find_sites(name, n, near):
             try:
                 sdk.build(name, s_["x"], s_["y"])
                 return s_
             except Exception:
                 continue
-    def mine(kind):
-        return [u["id"] for u in sdk.state()["units"] if u["owner"] == 1 and u["type"] == kind]
     def tryit(fn):
         try:
             return fn()
@@ -1396,40 +1394,42 @@ def _def5b_session(sdk):
     keep = next(b for b in sdk.state()["buildings"] if b["type"] == "keep")
     kx, ky = keep["x"], keep["y"]
     have = {b["type"] for b in sdk.state()["buildings"]}
-    for name, d in (("market", (10, -8)), ("armory", (-10, 8)), ("barracks", (12, 10))):
-        if name not in have:
-            first(name, [kx + d[0], ky + d[1]])
-            sdk.advance(50)
-    sdk.advance(600)
-    for good, qty in (("bows", 5), ("pitch", 5)):
-        tryit(lambda: sdk.trade(good, qty))
+    if "market" not in have:
+        first("market", [kx + 10, ky - 8])
+        sdk.advance(400)
+    for _ in range(3):
+        tryit(lambda: sdk.trade("stone", 10))
         sdk.advance(20)
-    sdk.advance(1200)  # peasants gather at the campfire
-    tryit(lambda: sdk.recruit("archer", 4))
-    sdk.advance(600)
-    archers, engineers = mine("archer")[:4], []
-    ax, ay = None, None
-    for s_ in sdk.find_sites("hovel", 6, [kx - 6, ky + 22]):  # a 4x4 free spot: the wall runs along its top
-        try:
-            sdk.build_wall(s_["x"] - 1, s_["y"], s_["x"] + 4, s_["y"])
-            ax, ay = s_["x"] - 1, s_["y"]
+    first("engineers_guild", [kx - 12, ky - 8])
+    tw = first("round_tower", [kx + 14, ky + 4])
+    sdk.advance(900)
+    # a stone line and a crenellated line beside it
+    for s_ in sdk.find_sites("hovel", 6, [kx - 6, ky + 22]):
+        if not isinstance(tryit(lambda: sdk.build_wall(s_["x"], s_["y"], s_["x"] + 3, s_["y"])), str):
+            tryit(lambda: sdk.build_wall(s_["x"], s_["y"] + 1, s_["x"] + 3, s_["y"] + 1, kind="crenel"))
             break
-        except Exception:
-            continue
-    if ax is not None:
-        tryit(lambda: sdk.build_wall(ax + 4, ay + 1, ax + 4, ay + 6, kind="stairs"))
-        tryit(lambda: sdk.build("brazier", ax + 1, ay))
-        sdk.advance(600)
-        for uid, x in zip(archers, (ax, ax + 2, ax + 3, ax + 4)):
-            tryit(lambda: sdk.move([uid], x, ay))
-        sdk.advance(500)
-        pits = [(x, ay - 5) for x in range(ax - 2, ax + 9, 3)]
-        for xy in pits:
-            tryit(lambda: sdk.build("pitch_ditch", *xy))
-        sdk.advance(30)
-        for xy in pits:
-            if not isinstance(tryit(lambda: sdk.light_pitch(archers, *xy)), str):
-                break
+    # tower access: a wall off a tower-top row, stairs down from it
+    if tw:
+        for side, wy in [(sd, wy) for sd in (1, -1) for wy in (tw["y"] + 2, tw["y"] + 3)]:
+            x0 = tw["x"] + 6 if side > 0 else tw["x"] - 1
+            if isinstance(tryit(lambda: sdk.build_wall(x0, wy, x0 + 4 * side, wy)), str):
+                continue
+            for sx in (x0 + 3 * side, x0 + 2 * side):
+                if any(not isinstance(tryit(lambda: sdk.build_wall(sx, wy + sg, sx, wy + 6 * sg, kind="stairs")), str)
+                       for sg in (1, -1)):
+                    break
+            break
+    sdk.advance(1200)
+    tryit(lambda: sdk.recruit("engineer", 2))
+    sdk.advance(800)
+    if tw:
+        tryit(lambda: sdk.build("mangonel", tw["x"] + 3, tw["y"] + 3))
+    sdk.advance(100)
+    st = sdk.state()
+    eng = [u["id"] for u in st["units"] if u["owner"] == 1 and u["type"] == "engineer"]
+    engine = next((u["id"] for u in st["units"] if u["owner"] == 1 and u["type"] == "mangonel"), None)
+    if eng and engine:
+        tryit(lambda: sdk.man(eng[:2], engine))
     sdk.advance(1500)
 
 
@@ -1461,8 +1461,9 @@ def cmd_def5b(a):
     r = subprocess.run([sys.executable, str(rs.ROOT / "tools/film.py"), "compare", "/root/g5b/def5b-log.jsonl", "/root/g5b/def5b-replay.json"],
                        capture_output=True, text=True)
     print(r.stdout.strip() or r.stderr[-500:])
-    new = {"light_pitch", "pour_oil", "fill_moat"} & set(used)
-    print(f"newly enabled commands accepted in the logged run: {sorted(new)}")
+    new = ({"light_pitch", "fill_moat", "man"} & set(used)) | ({"crenel build_wall"} if any(
+        e["cmd"] == "build_wall" and e["args"].get("kind") == "crenel" for e in ok_cmds) else set())
+    print(f"newly working commands accepted in the logged run: {sorted(new)}")
     sys.exit(r.returncode or (0 if len(new) >= 2 else 1))
 
 
@@ -1823,8 +1824,8 @@ def crenel_run(crenel, n=3):
 def cmd_crenel_live(a):
     cr, plain = _parallel(crenel_run, [[True], [False]])
     ok = (cr["bits"] == ["0x300", "0x400300"] and cr["gain"] and min(cr["gain"]) > 90 and cr["stone"] > 0
-          and -sum(r["stone"] for r in cr["reply"]) == cr["stone"] and cr["on_row"] == plain["on_row"] >= 2
-          and plain["lost"] > 0 and cr["lost"] < 0.8 * plain["lost"])
+          and -sum(r["stone"] for r in cr["reply"]) == cr["stone"])  # protection dropped (USER-DECISION 2026-11-07 (a)):
+    # the archers' hp below is reported, not judged
     print(f"CRENEL-LIVE {'PASS' if ok else 'FAIL'} two crenellated rows either side of a stone wall row: bits {cr['bits']}, "
           f"height gained {cr['gain']}, stone taken {cr['stone']} (SDK said {[r['stone'] for r in cr['reply']]}); "
           f"{cr['on_row']} archers on the stone row lost {cr['lost']} hp ({cr['dead']} died) in 800 ticks of a {cr['foes']}-archer "

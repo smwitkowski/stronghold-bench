@@ -249,13 +249,21 @@ fill step (0x5113F0) lowers the depth and at 0 sets the tile back to land (heigh
 - MOAT-FILL PASS: a dug moat across a gap in a wall ring; fill_moat on it refused while it is ours; its moat-list entries
   handed to player 2 (setup: owner byte); fill_moat by 4 spearmen accepted, the 3 tiles land again after 600 ticks and
   4 of 4 spearmen crossed; the same enemy moat unfilled: 0 crossed.
+- REPLAY-SAME (def5b): a v6 run whose signed log has a crenellated wall line and man() on a tower mangonel accepted
+  replays to the same months.
+- UITAP fill_moat PASS: the UI's fill click and fill_moat queue (36, tribe, 7, x, y, 1000) (fill cursor -1; it has no
+  team check of its own, only the units' fill work does).
 - WALLS5 PASS (now also the reply): a stone wall line 3 stone and the SDK said 3; a low wall line 1 stone and it said 1.
 - CRENEL-LIVE: the crenellated wall itself works through build_wall(kind="crenel") (bits 0x300/0x400300, +98 height,
   the game's stone, equal to the SDK's reply), but no protection was measured in four designs: archers on the crenel
   tiles (6 vs 4 hits of ~1000), a row facing the wrong axis, rows in front of settled invaders (the game refuses walls
   near enemies), and crenellated rows on both sides of the archers' stone row (21322 hp lost with crenels and without).
 
-## Open (after G5b)
+## Open (after G5b; moved to G7 by the user's decision of 2026-11-07)
+
+- UI taps for light_pitch (cursor 0 over the pitch tile with the archers selected on their wall) and man_mounted
+  (cursor -1, never the man cursor 3, over the tower engine) were not recorded; both commands work live (PITCH-FIRE,
+  MOUNTED).
 
 - Crenellations' protection: not measured (above). The only crenel/merlon read in combat code found so far is the
   projectile landing height (0x407306); no hit or damage code reads 0x200 or 0x400000.
