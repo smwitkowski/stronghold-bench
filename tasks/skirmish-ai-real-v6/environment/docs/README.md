@@ -149,7 +149,7 @@ Every illegal command raises `CrusaderError` with the reason. The same commands 
   closed gate or raised drawbridge stops every unit, yours too. `build_wall(..., kind="low_wall")` is a lower wall
   (60 instead of 90 high) for a quarter stone a tile; `kind="crenel"` is the castle menu's crenellated wall, a taller
   wall line laid beside an existing wall (every tile must touch a wall that is not a keep's; tiles that are already wall
-  stay as they are), which shelters the soldiers on it. `delete_wall(x, y)` removes one of your wall tiles (the game refunds part of its stone).
+  stay as they are). `delete_wall(x, y)` removes one of your wall tiles (the game refunds part of its stone).
 - Moats: `plan_moat(x1, y1, x2, y2, dig=True)` marks a straight line of moat (free; `dig=False` removes the plan there),
   and `dig_moat(unit_ids, x, y)` sends archers, spearmen, pikemen, macemen, engineers or slaves to dig the plan; a dug
   moat stops ground units.
