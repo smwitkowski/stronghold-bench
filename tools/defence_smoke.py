@@ -1274,7 +1274,7 @@ def cmd_walls5(a):
     p = game.pid
     _supply(game, buy=(("stone", 30),), stockpiles=3)
     keep = es._keep(p)
-    rows, taken = {}, set()
+    rows, taken = {}, set()  # (stone: 30 lots of 5 cover every line below)
     for k, kind in enumerate(("wall", "low_wall")):
         a_, b_ = _free_line(p, [keep["x"] - 8, keep["y"] + 26 + 5 * k], n=6, avoid=taken)
         taken |= {(x, a_[1] + e) for x in range(a_[0] - 1, b_[0] + 2) for e in (-2, -1, 0, 1, 2)}
@@ -1292,6 +1292,21 @@ def cmd_walls5(a):
         report[kind] = {"tiles": len(bits), "bits": sorted({hex(v) for v in bits}), "height_gain": sorted(set(gain)), "stone": cost,
                         "sdk_said": said}
         ok &= all(v == g.L_WALL for v in bits) and set(gain) == {90 if kind == "wall" else 60} and cost > 0 and -said == cost
+    # G5b (verifier finding): two lines of one kind queued in the same pause; the replies must add up to what the game takes
+    pairs = {}
+    for k, kind in enumerate(("low_wall", "wall")):
+        lines = []
+        for e in range(2):
+            a2, b2 = _free_line(p, [keep["x"] + 12, keep["y"] - 12 + 5 * (2 * k + e)], n=7, avoid=taken)
+            taken |= {(x, a2[1] + d) for x in range(a2[0] - 1, b2[0] + 2) for d in (-2, -1, 0, 1, 2)}
+            lines.append((a2, b2))
+        st0, c0 = game._stock()["stone"], g.i32(p, g.HALF_STONE)
+        said = [game.build_wall(*a2, *b2, kind=kind)["stone"] for a2, b2 in lines]
+        g.advance(5, pid=p)
+        built = [sum(1 for x in range(a2[0], b2[0] + 1) if _logic(p, x, a2[1]) & g.L_WALL) for a2, b2 in lines]
+        pairs[kind] = {"lines": lines, "built": built, "carry_before": c0, "sdk_said": said, "stone": st0 - game._stock()["stone"]}
+        ok &= -sum(said) == pairs[kind]["stone"]
+    report["two_lines_one_pause"] = pairs
     wa = rows["wall"][0]
     game.delete_wall(*wa)
     g.advance(5, pid=p)

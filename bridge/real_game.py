@@ -1697,8 +1697,13 @@ class Game:
             near = [t.tile(x + a, y + b) for a, b in ((1, 0), (-1, 0), (0, 1), (0, -1))]
             self._check(any(i is not None and t.logic[i] & L_WALL and not t.logic[i] & L_STAIRS and self._wall_owner(i) == 1
                             for i in near), f"stairs must start next to one of your walls; ({x},{y}) is not")
-        carry = i32(self.pid, HALF_STONE)
-        half = 2 * self._stock()["stone"] - (1 if carry else 0)
+        stone, carry = self._stock()["stone"], i32(self.pid, HALF_STONE)
+        sim = getattr(self, "_wall_sim", None)
+        if self.level >= 5 and sim and sim[0] == len(self._pending_walls) > 0:
+            # G5b: earlier lines of this pause have not run yet, so the stock and carry in memory are stale; continue from
+            # the bridge's own account of what those lines will take
+            stone, carry = sim[1], sim[2]
+        half = 2 * stone - (1 if carry else 0)
         self._check(half >= new, f"{new} tiles of {kind} cost {new / 2:g} stone; you have {half / 2:g}")
         queue_command(PLACE_WALL, x1, y1, x2, y2, self.wall_kinds[kind], min(half, 250), pid=self.pid)
         self._pending_walls.append((kind, line))
@@ -1706,8 +1711,9 @@ class Game:
             return {"queued": kind, "tiles": n, "stone": -n / 2, "note": "built when game time next moves"}
         # G5b: the executor charges quarter stones through 0x41C190 (a low-wall tile 1, every other kind 2), carrying
         # the remainder at player +0x2150, so this is the stone the game takes
-        return {"queued": kind, "tiles": new, "stone": -(((1 if kind == "low_wall" else 2) * new + carry) >> 2),
-                "note": "built when game time next moves"}
+        quarters = (1 if kind == "low_wall" else 2) * new + carry
+        self._wall_sim = (len(self._pending_walls), stone - (quarters >> 2), quarters & 3)
+        return {"queued": kind, "tiles": new, "stone": -(quarters >> 2), "note": "built when game time next moves"}
 
     def _wall_owner(self, i):
         with open(f"/proc/{self.pid}/mem", "rb") as mem:
