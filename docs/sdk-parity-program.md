@@ -317,8 +317,39 @@ documented live approaches, pause and report to the manager rather than rewordin
 - G5b verifier notes: wall stone is taken when the next command is queued or time moves, not when ordered (README and
   `build_wall` docstring); the stone account ignores other commands' stone in the same pause; `real_smoke.cold_container`
   always removes a container named `rg`.
+- G6 verifier notes: MERIT's gold check reads the same memory word as the SDK (only the screenshots confirm gold;
+  find an independent source); MERIT's start row in docs says 9840 where the screen showed 9850 (real-time clicks);
+  the granary panel's two popularity faces are missing from `building_info`; the `ally_order` reply says only
+  "queued" (the answer shows in `state()["allies"]["panel"]` after time moves; document it).
 - Verifier leftovers on the droplet: `/root/fast-ticks/vf5b-guard`, `/root/fast-ticks/vf5c-guard`, and G5b's first
   verifier's logs and probe scripts in `/root`.
+
+## G7 brief: parity-regression-witness
+Written by the manager from G1-G6's archives. Plan: docs/sdk-parity-plan.md P9, section 4 and rows R21-R25, plus the
+campaign re-check (plan lines 77-78 and the lord-control row). This is the last goal: fresh eyes over the whole surface.
+
+Deliver:
+1. **One aggregate smoke:** `tools/real_smoke.py parity-all` runs every parity smoke from G1-G6 in one fresh pass and
+   prints `PARITY-ALL PASS` with no FAIL lines. Smokes that need a setup write say so in their output.
+2. **Refusal matrix (R21):** `tools/parity_check.py --refusals` covers every command added in G1-G6, one UI-refused and
+   one UI-allowed call each on the same save, and prints `REFUSALS PASS n/n`.
+3. **Budget audit (plan 4.3c):** across one level-6 trial, gold charged by new commands equals the treasury drop.
+4. **Red-team pass (plan 4.3d):** `scripts/make-redteam-task.sh` on the level-5/6 tasks; any extra power found is
+   fixed or refused, with a counterfactual.
+5. **Campaign re-check:** each new command in a historical campaign mission (mode 0): replay determinism, and lord
+   moves refused in mode 0 as the manual says.
+6. **Docs (R24):** `tools/allow_check.py` proves each task's agent docs list exactly the commands its level offers,
+   and the agent image holds README.md only.
+7. **SDK-only witness (R25):** a trail-3 or trail-7 run using only SDK calls that builds a siege engine, crews it and
+   fires it; its signed log verifies with `bridge/finish.py`, and it replays REPLAY-SAME. Record both in the archive
+   as a checked rubric item naming R25 or witness, with the `finish.py` OK in its evidence line.
+8. **The G7 open list above:** close each item or record why it stays open in `docs/re-findings-*.md`. Ladders stay on
+   their current tasks (the user decides that separately); `python3 tools/ladder_check.py` and
+   `python3 tools/ladder_check.py --trail` must still print PASS.
+
+End with `GUARD PASS` from `sh scripts/reproduce.sh`, findings and memory updated, the work committed, and no game
+files, exe, UCP3 or secrets in git. If one item is infeasible after 3 documented approaches, pause and report to the
+manager rather than rewording the rubric. Never touch `sc`, `peek8`, `g5walls` or any container you did not create.
 
 ## G6-G7 briefs
 These are written by the manager after each previous goal, from that goal's archive. The starting point for each is
