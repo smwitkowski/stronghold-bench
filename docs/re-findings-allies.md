@@ -130,7 +130,7 @@ ally made none in 24 months of trail-3) shows as `{"good": "wood", "qty": 5}`; a
 refusing clears it and moves nothing; answering with no request is refused. The panel entry has exactly the Allies
 panel's fields (player, request, order).
 
-### ALLY-ATTACK (`ally_order`) - the order works, the AI never marches (OPEN)
+### ALLY-ATTACK (`ally_order`) - the order works, the AI never marches
 UI taps (attack, defend, cancel) equal the SDK's tuples. The game's answer is deterministic (no RNG): Richard refuses
 until his army reaches his threshold (strength 0x115EEE8 - 0x115E9A0 >= 10, about month 9 on trail-3), then agrees and
 the panel shows the order. What an accepted attack order changes (static read + probe tools/probes/g6_aistate.py):
@@ -145,12 +145,14 @@ target or damage it alone causes:
 3. orders on the Jackal, the Scorpion and none, 15 months, soldiers away from home: never closer than ~110 tiles
    to any keep; Jackal untouched in every arm.
 4. 5000 gold sent to him first, then the order asked monthly until he agreed (month 9), 18 months: same.
-`real_smoke.py ally-attack` records this (FAIL against the brief's bar: agreed, AI retargeted, no march).
+Bar (user decision 2026-11-08): the game's answer is recorded and returned, and once he agrees his AI target
+switches to the ordered enemy and his attack routine starts earlier than without the order, on the same seed; the
+march is game behaviour, not an SDK gap. `real_smoke.py ally-attack` -> ALLY-ATTACK PASS (agreed; target 3 -> 4;
+routine from tick 7472 vs 8272 without the order).
 
 ## Open (after G6)
-- ALLY-ATTACK's live bar (army moves on the target, the target takes damage) is not reached on trail-3: the ally AI
-  agrees and retargets, then stalls gathering its army whether ordered or not. Reported to the manager; `ally_order`
-  stays enabled because it sends exactly the UI's command and the game takes it.
+- On trail-3 the ally AI never marches (it stalls gathering its army, ordered or not), so an ally attack's damage is
+  unmeasured; ALLY-ATTACK checks the order's effect on the AI instead (user decision 2026-11-08).
 - `building_info` mirrors the Worker widget's default case and the workshop lines; the widget's cases 0..3 (other
   building families) and the workshop product icon are not mirrored (no line returned).
 - An AI ally's own goods requests: none seen in 24 months; the answer path was checked on a written request.

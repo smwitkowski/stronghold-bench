@@ -193,28 +193,25 @@ def attack_arm(target, months_before=9, window=15, step=400, gold=0, retry=False
 
 
 def cmd_ally_attack(a):
-    """ALLY-ATTACK on trail-3 (sdk_level 6): order the Lionheart to attack the Jackal (player 4, whom he does not pick
-    himself) at month 9, against the same seed with no order. Recorded: his answer (the panel's order), the AI's own
-    target slot and attack-machine state (0x115E9D0 / 0x115E99C) for 2 months, and over 15 months his soldiers away from
-    home, their distance to each enemy keep and the damage on each enemy's buildings. PASS (the brief's bar) needs the
-    army to close on the Jackal's keep and the Jackal to take damage, neither without the order; or a refusal."""
-    ai_o, ai_n, at_o, at_n = _parallel(lambda_arm, [["ai_arm", 4], ["ai_arm", None], ["attack_arm", 4], ["attack_arm", None]])
+    """ALLY-ATTACK on trail-3 (sdk_level 6; bar per USER-DECISION 2026-11-08): order the Lionheart to attack the Jackal
+    (player 4, whom he does not pick himself) at month 9, against the same seed with no order. The game's answer is
+    recorded (the Allies panel's order: agreed or not); once agreed, the AI's own target slot (0x115E9D0) must switch to
+    4 and its attack routine (state 0x115E99C leaving 0) must start earlier than without the order. A refusal passes when
+    the panel shows no order. (His army does not march in either arm: the AI stalls gathering, game behaviour.)"""
+    ai_o, ai_n = _parallel(lambda_arm, [["ai_arm", 4], ["ai_arm", None]])
     agreed = ai_o["panel"][0]["order"] == {"attack": 4}
     tgt = lambda r: sorted({row[1] for row in r["rows"]})
     states = lambda r: sorted({row[2] for row in r["rows"]})
+    start = lambda r: next((row[0] for row in r["rows"] if row[2] != 0), None)  # first tick the attack routine runs
+    so, sn = start(ai_o), start(ai_n)
     print(f"answer: panel {ai_o['panel']} (no order: {ai_n['panel']})")
-    print(f"AI target slot after the order {tgt(ai_o)} (last {ai_o['rows'][-1][1]}), states {states(ai_o)}; "
-          f"no order: targets {tgt(ai_n)} (last {ai_n['rows'][-1][1]}), states {states(ai_n)}; first state 2 at tick "
-          f"{next((r[0] for r in ai_o['rows'] if r[2] == 2), None)} vs {next((r[0] for r in ai_n['rows'] if r[2] == 2), None)}")
-    near = lambda r, e: min((x[f"to{e}"] for x in r["samples"] if x[f"to{e}"] is not None), default=None)
-    dmg = lambda r, e: max(x[f"dmg{e}"] for x in r["samples"])
-    for name, r in (("order", at_o), ("no order", at_n)):
-        print(f"{name}: closest mean distance of his away soldiers to the Jackal's keep {near(r, '4')}, to the Scorpion's "
-              f"{near(r, '3')}; damage Jackal {dmg(r, '4')}, Scorpion {dmg(r, '3')}; max away {max(x['away'] for x in r['samples'])}")
-    marched = near(at_o, "4") is not None and near(at_o, "4") < 60 and dmg(at_o, "4") > dmg(at_n, "4")
-    ok = marched if agreed else ai_o["panel"][0]["order"] is None
-    print(f"ALLY-ATTACK {'PASS' if ok else 'FAIL'} agreed {agreed}; AI target switched to 4: {ai_o['rows'][-1][1] == 4} "
-          f"(no order {ai_n['rows'][-1][1]}); army closed on the Jackal and damaged him: {marched}")
+    print(f"order: AI targets {tgt(ai_o)} (last {ai_o['rows'][-1][1]}), states {states(ai_o)}, routine starts at tick {so}; "
+          f"no order: targets {tgt(ai_n)} (last {ai_n['rows'][-1][1]}), states {states(ai_n)}, starts at tick {sn}")
+    switched = ai_o["rows"][-1][1] == 4 and ai_n["rows"][-1][1] != 4
+    earlier = so is not None and (sn is None or so < sn)
+    ok = (switched and earlier) if agreed else ai_o["panel"][0]["order"] is None
+    print(f"ALLY-ATTACK {'PASS' if ok else 'FAIL'} answer recorded: agreed {agreed}; AI target switched to 4: {switched} "
+          f"(no order {ai_n['rows'][-1][1]}); attack routine earlier: {earlier} ({so} vs {sn})")
     sys.exit(0 if ok else 1)
 
 
