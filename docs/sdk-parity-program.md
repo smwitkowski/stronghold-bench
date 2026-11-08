@@ -275,6 +275,51 @@ End with `GUARD PASS`, REPLAY-SAME on a run that uses the newly enabled commands
 handler spike plus 3 documented live approaches, keep its command refusing, document it, and pause and report to the
 manager rather than rewording the rubric. Out of scope: anything in G6-G7. Never touch containers you did not create.
 
+## G6 brief: allies-and-information
+Written by the manager from G1-G5b's archives. Plan: docs/sdk-parity-plan.md P7 and P8, rows R19-R20.
+
+Same rules as G2-G5b: uitap first, G1's menu gate, one live check per item with a "without the thing" counterfactual,
+the game's own checks through G4's bench-bridge op rather than copied constants. New commands only at
+`"sdk_level": 6`, so every older task version stays byte-identical (GUARD PASS 24/24, ALLOW-CHECK). Lessons to reuse:
+- read the game's handler before live tries (G5b's spike unblocked what G5 stalled on after 3 live tries each);
+- read the state before a queued command can land, and wait for the panel button's command in the ring (G4);
+- pass the container name through every tool; never touch `sc`, `peek8`, `g5walls` or any container you did not create.
+
+First, a spike: the ally handler is not decompiled. Find the Allies panel's commands (attack, defend, request goods,
+send goods, answer a request) with uitap and read their handlers before writing SDK code.
+
+Deliver:
+1. **Ally orders (ALLY-ATTACK):** `ally_order(ally, "attack"|"defend", target)` on a trail mission with an AI ally.
+   After an attack order the ally's army moves toward the target's keep and the target takes damage within the
+   window; without the order it does not. If the AI refuses, record the game's answer; acceptance is not required.
+2. **Ally goods (ALLY-GOODS):** `ally_send_goods` takes goods from our stock into the ally's;
+   `ally_request_goods` and `ally_answer` follow the game's answer. `state()["allies"]` shows only what the Allies
+   panel shows (requests, needs help, attacking or defending).
+3. **Reports (REPORT):** `report(page)` for each scribe page the UI has. Every popularity factor equals the number
+   drawn on the panel, checked by screenshot (`tools/shot.sh`) on one save at three moments (crowding, tax, food).
+4. **Building info:** `building_info(id)` returns only fields the building panel prints, gated to buildings on screen
+   as the parity view rules say.
+5. **Merit (MERIT):** merit gold and troop counts equal an independent unit scan.
+6. **Playable task:** a level-6 trail task (e.g. `tasks-dev/trail-3-v4`, v3 plus sdk_level 6) so allies exist; agent
+   docs list commands up to level 6 only there. Fresh calibration by the existing rule (G3b's nop-count rule for trails).
+
+End with `GUARD PASS`, ALLOW-CHECK PASS, REPLAY-SAME on a run that uses an ally command, findings in
+`docs/re-findings-allies.md` and memory, and the work committed. If one item is infeasible after the spike plus 3
+documented live approaches, pause and report to the manager rather than rewording the rubric. Out of scope: G7's list.
+
+## G7 open list (collected by the manager)
+- Sleep-button panel scope (G4).
+- allow_check's level-3 engine-name rows are refused at the unit-id check before the name is read (G3).
+- Ladder and tower smokes use an ownership write (G3b).
+- Ladders still sit on v2 tasks without the G2+ commands; the user decides later.
+- From G5b (user decision "Go"): the water-pot fire-fighting check, the oil pour click (click an enemy in reach, then
+  aim), and the `light_pitch` and `man_mounted` UI taps; `pour_oil` stays refused until then.
+- G5b verifier notes: wall stone is taken when the next command is queued or time moves, not when ordered (README and
+  `build_wall` docstring); the stone account ignores other commands' stone in the same pause; `real_smoke.cold_container`
+  always removes a container named `rg`.
+- Verifier leftovers on the droplet: `/root/fast-ticks/vf5b-guard`, `/root/fast-ticks/vf5c-guard`, and G5b's first
+  verifier's logs and probe scripts in `/root`.
+
 ## G6-G7 briefs
 These are written by the manager after each previous goal, from that goal's archive. The starting point for each is
 the plan's phase section and its rubric rows: R3-R7 for G2, R8-R10 and R25 for G3 (whose first spike is the crew order: the user deferred it from G1 on 2026-11-06; see docs/re-findings-siege.md), R11, R12 and R16-R18 for G4,
