@@ -48,6 +48,13 @@ def check_actual_view():
     hidden = mvm_view.redact_state({}, 1, Camera(), raw_units, raw_buildings, {7: "archer"}, set())
     assert not hidden["enemy"]["buildings"]
 
+    visible = mvm_view.look_result(Camera(), raw_units, raw_buildings, {7: "archer"}, {20})
+    assert set(visible) == {"center", "units", "buildings"} and "rows" not in str(visible)
+    assert [u["id"] for u in visible["units"]] == [51]
+    assert visible["units"][0]["health"] == 100 and "hp" not in visible["units"][0]
+    assert visible["buildings"][0]["health"] == 100 and "hp" not in visible["buildings"][0]
+    assert not mvm_view.look_result(Camera(), raw_units, raw_buildings, {7: "archer"}, set())["buildings"]
+
 
 def main():
     check_actual_view()

@@ -204,7 +204,8 @@ simultaneous forfeits are a void. `BENCH_TURN_TIMEOUT` overrides the 180-second 
 with an optional maximum-tick hint.
 
 Alerts sample game state each tick, not actual game announcement text. The current proxies are
-enemy units entering the camera or the keep-bisector half, own unit or building damage or disappearance, own lord
-damage, food stock reaching zero, and a newly appearing own siege engine. Some transitions can have noncombat causes.
+enemy soldiers entering the camera, own soldier HP loss, building damage or disappearance, own lord damage,
+food stock reaching zero, and a newly appearing own siege engine. Soldier disappearance alone is ignored; some remaining
+transitions can have noncombat causes.
 Events without a confirmed player tag are suppressed. Per-player camera and alert behavior has not yet been live
 verified. TODO: record supervisor live results, measured map values, and replay results.

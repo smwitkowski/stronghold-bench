@@ -112,6 +112,31 @@ def game_state(game, player, camera, full_hp=None):
                         camera.building_ids(terrain), full_hp)
 
 
+def look_result(camera, live_units, live_buildings, unit_names, seen_buildings, full_hp=None):
+    """Return only objects visible in the current camera, with parity health bars."""
+    full_hp = full_hp if full_hp is not None else {}
+    shown = []
+    for u in live_units:
+        if u["type"] not in unit_names or not camera.contains(u["x"], u["y"]):
+            continue
+        full = full_hp[u["type"]] = max(full_hp.get(u["type"], 0), u["hp"])
+        shown.append({"id": u["id"], "type": unit_names[u["type"]], "owner": u["owner"],
+                      "x": u["x"], "y": u["y"], "health": bar(u["hp"], full)})
+    visible_buildings = [
+        {**{k: b[k] for k in ("id", "type", "x", "y", "owner")},
+         **({"health": bar(b["hp"], b["max_hp"])} if b["max_hp"] > 0 else {})}
+        for b in live_buildings if b["id"] in seen_buildings]
+    return {"center": camera.info()["center"], "units": shown, "buildings": visible_buildings}
+
+
+def game_look(game, camera, x, y, full_hp=None):
+    """Move one virtual camera and return its filtered visible objects while paused."""
+    camera.look(x, y)
+    terrain = Terrain(game.pid)
+    return look_result(camera, units(game.pid), buildings(game.pid, terrain, game.bt_names),
+                       game.unit_names, camera.building_ids(terrain), full_hp)
+
+
 def game_map(game, player):
     """Render terrain and anonymous other-player buildings, as in parity mode.
 

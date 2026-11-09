@@ -565,35 +565,32 @@ class MatchReferee:
         terrain = real.Terrain(game.pid)
         live = real.units(game.pid)
         buildings = real.buildings(game.pid, terrain, game.bt_names)
-        own = { (u["id"], u["uid"]): u for u in live if u["owner"] == player and u["hp"] > 0 }
+        own = {(u["id"], u["uid"]): u for u in live
+               if u["owner"] == player and u["type"] in real.UNIT_NAMES}
         own_buildings = {(b["id"], b["uid"]): b for b in buildings if b["owner"] == player}
-        home, enemy_home = self.keeps[player], self.keeps[3 - player]
-        def in_home_half(u):
-            return ((u["x"] - home[0]) ** 2 + (u["y"] - home[1]) ** 2 <=
-                    (u["x"] - enemy_home[0]) ** 2 + (u["y"] - enemy_home[1]) ** 2)
-        threats = {(u["id"], u["uid"]) for u in live if u["owner"] == 3 - player and u["hp"] > 0
-                   and (self.cameras[player].contains(u["x"], u["y"]) or in_home_half(u))}
+        threats = {(u["id"], u["uid"]): u for u in live
+                   if u["owner"] == 3 - player and u["hp"] > 0
+                   and u["type"] in real.UNIT_NAMES
+                   and self.cameras[player].contains(u["x"], u["y"])}
         stock = real.read_state(game.pid, player=player)["stock"]
         lord = real.lord(game.pid, player=player)
         return {"units": own, "buildings": own_buildings, "threats": threats,
                 "lord": lord, "food": sum(stock[f] for f in real.FOODS),
-                "engines": {key for key, u in own.items() if u["type"] in real.ENGINE_NAMES}}
+                "engines": {(u["id"], u["uid"]) for u in live
+                            if u["owner"] == player and u["hp"] > 0 and u["type"] in real.ENGINE_NAMES}}
 
     @staticmethod
     def _alerts(previous, now):
         alerts = []
-        if now["threats"] - previous["threats"]:
-            alerts.append("Enemy unit entered view or own half")
+        for key in now["threats"].keys() - previous["threats"].keys():
+            unit = now["threats"][key]
+            alerts.append(f"Enemy soldier entered view: id {unit['id']} type {unit['type']}")
         old_lord, lord = previous["lord"], now["lord"]
         if old_lord and (not lord or lord["hp"] < old_lord["hp"]):
             alerts.append("Own lord damaged")
         for key, unit in previous["units"].items():
-            if key not in now["units"]:
-                alerts.append("Own unit lost")
-                break
-            if now["units"][key]["hp"] < unit["hp"]:
-                alerts.append("Own unit damaged")
-                break
+            if key in now["units"] and now["units"][key]["hp"] < unit["hp"]:
+                alerts.append(f"Own soldier damaged: id {unit['id']} type {unit['type']}")
         for key, building in previous["buildings"].items():
             if key not in now["buildings"]:
                 alerts.append("Own building destroyed")
@@ -715,9 +712,10 @@ class MatchReferee:
             if "player" in args or "tribe" in args or "tribe_id" in args:
                 raise ToolError("player and tribe identifiers cannot be supplied")
             if cmd == "look":
+                from mvm_view import game_look
                 try:
                     self.inspect.signature(self.cameras[player].look).bind(**args)
-                    return self.cameras[player].look(**args)
+                    return game_look(game, self.cameras[player], args["x"], args["y"], self.full_hp[player])
                 except (TypeError, GameError) as exc:
                     raise ToolError(str(exc)) from None
             if cmd == "events":
@@ -751,15 +749,24 @@ class MatchReferee:
             if method is None or "player" not in self.inspect.signature(method).parameters:
                 raise ToolError(f"{cmd} does not yet support player-aware execution")
             if cmd == "find_sites":
+                import real_game as real
                 if set(args) - {"building", "limit", "near_x", "near_y"} or "building" not in args:
                     raise ToolError("find_sites accepts building, limit, near_x and near_y")
                 x, y = args.get("near_x"), args.get("near_y")
                 if (x is None) != (y is None) or (x is not None and (type(x) is not int or type(y) is not int)):
                     raise ToolError("near_x and near_y must be a pair of integers")
                 try:
+                    home, enemy = self.keeps[player], self.keeps[3 - player]
+                    region = {}
+                    for row in range(real.MAP_SIDE):
+                        xs = [col for col in range(real.MAP_SIDE)
+                              if (col - home[0]) ** 2 + (row - home[1]) ** 2 <=
+                                 (col - enemy[0]) ** 2 + (row - enemy[1]) ** 2]
+                        if xs:
+                            region[row] = (xs[0], xs[-1])
                     return game.find_sites(args["building"], args.get("limit", 5),
-                                           None if x is None else (x, y), player=player,
-                                           region=self.cameras[player].region)
+                                           home if x is None else (x, y), player=player,
+                                           region=region)
                 except (GameError, TypeError) as exc:
                     raise ToolError(str(exc)) from None
             args = dict(args)

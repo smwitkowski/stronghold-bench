@@ -34,13 +34,15 @@ def run(name):
     def check(label, ok, detail):
         checks.append(bool(ok))
         print(f"{label} {'PASS' if ok else 'FAIL'} {detail}", flush=True)
-    container_id = None
-    try:
+    container_ids = []
+    failed = True
+
+    def start_container(container_name):
         existing = subprocess.run(["docker", "ps", "-a", "--format", "{{.Names}}"],
                                   check=True, capture_output=True, text=True).stdout.splitlines()
-        if side in existing:
-            raise RuntimeError(f"container name {side!r} is already in use")
-        created = subprocess.run(["docker", "run", "-d", "--name", side, "-p", "127.0.0.1::8000",
+        if container_name in existing:
+            raise RuntimeError(f"container name {container_name!r} is already in use")
+        created = subprocess.run(["docker", "run", "-d", "--name", container_name, "-p", "127.0.0.1::8000",
                         "-e", "SCENARIO=mvm-rush-v1", "-e", "SEED=1", "-e", "BENCH_LOG_KEY=smoke-key",
                         "-e", "BENCH_TURN_TIMEOUT=" + ("10" if name == "mvm-turns" else "180"),
                         "-e", "BENCH_P1_TOKEN=" + TOKENS[0], "-e", "BENCH_P2_TOKEN=" + TOKENS[1],
@@ -48,17 +50,21 @@ def run(name):
         container_id = created.stdout.strip()
         if not container_id:
             raise RuntimeError("docker did not return a container ID")
+        container_ids.append(container_id)
         port = subprocess.run(["docker", "port", container_id, "8000"], capture_output=True, text=True, check=True).stdout.split()[0]
         url = "http://" + port
         deadline = time.monotonic() + 240
         while True:
             try:
                 with urllib.request.urlopen(url + "/health", timeout=2):
-                    break
+                    return url
             except (OSError, urllib.error.URLError):
                 if time.monotonic() >= deadline:
-                    raise RuntimeError("bridge health did not start")
+                    raise RuntimeError(f"bridge health did not start for {container_name} within 240s")
                 time.sleep(1)
+
+    try:
+        url = start_container(side)
         unauth = call(url, "state")
         bad = call(url, "state", "incorrect-token")
         one = call(url, "state", TOKENS[0])
@@ -83,8 +89,11 @@ def run(name):
             camera = []
             for token, lord in zip(TOKENS, lords):
                 camera.append(call(url, "look", token, x=lord["x"], y=lord["y"]) if lord else None)
-            check("PLAYER-CAMERAS", all(c and c[0] == 200 for c in camera),
-                  f"own-lord cameras={camera}; counterfactual missing independent look")
+            views = [c[1].get("result", {}) if c and c[0] == 200 else {} for c in camera]
+            check("PLAYER-CAMERAS", all(isinstance(v, dict) and "rows" not in v
+                                        and isinstance(v.get("units"), list)
+                                        and isinstance(v.get("buildings"), list) for v in views),
+                  f"own-lord views={views}; counterfactual internal camera rows or missing view objects")
             # Point each view at the other lord and require the enemy unit to
             # become visible; an implementation that hides every enemy is not
             # a working fog-of-war view. Opposing coordinates come from that
@@ -103,12 +112,14 @@ def run(name):
 
             # Use the game's placement probe, and require an actual successful
             # result plus a newly visible own building, not merely queue acceptance.
-            if lords[1]:
-                call(url, "look", TOKENS[1], x=lords[1]["x"], y=lords[1]["y"])
+            # Leave P2's camera at the enemy lord: site finding must search
+            # P2's home territory independently of the current camera.
             sites = call(url, "find_sites", TOKENS[1], building="granary", limit=5)
             choices = sites[1].get("result", []) if sites[0] == 200 else []
             site = choices[0] if isinstance(choices, list) and choices else None
             before_ids = {b["id"] for b in states[1].get("buildings", [])}
+            if site:
+                call(url, "look", TOKENS[1], x=site["x"], y=site["y"])
             queued = call(url, "build", TOKENS[1], building="granary", x=site["x"], y=site["y"]) if isinstance(site, dict) and "x" in site and "y" in site else None
             first_turn = turn()
             after_build = call(url, "state", TOKENS[1])
@@ -165,6 +176,13 @@ def run(name):
         if name == "mvm-turns":
             rejected = call(url, "advance", TOKENS[0], ticks=1)
             check("NO-ADVANCE", rejected[0] >= 400, f"advance response {rejected} (counterfactual direct advance)")
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                quiet = [f.result() for f in [pool.submit(call, url, "end_turn", token) for token in TOKENS]]
+            quiet_results = [r[1].get("result", {}) for r in quiet]
+            check("QUIET-SLICE", all(r[0] == 200 for r in quiet)
+                  and all(r.get("ticks_run") == 200 and not r.get("early_stop") for r in quiet_results),
+                  f"returns={quiet}; counterfactual civilian transitions or half-map trigger early stop")
+            t0 = call(url, "state", TOKENS[0])[1]["result"]["tick"]
             q1 = call(url, "set_tax", TOKENS[0], level=1)
             q2 = call(url, "set_tax", TOKENS[1], level=2)
             check("BUFFER", q1[0] == q2[0] == 200, f"player commands {q1}/{q2}")
@@ -214,16 +232,7 @@ def run(name):
 
             # A new match with neither player calling end_turn must not award
             # either seat a win when both reach the forfeit threshold together.
-            subprocess.run(["docker", "restart", side], check=True, capture_output=True)
-            deadline = time.monotonic() + 240
-            while True:
-                try:
-                    with urllib.request.urlopen(url + "/health", timeout=2):
-                        break
-                except (OSError, urllib.error.URLError):
-                    if time.monotonic() >= deadline:
-                        raise RuntimeError("restarted bridge health did not start")
-                    time.sleep(1)
+            url = start_container(side + "-simultaneous")
             time.sleep(32)
             simultaneous = call(url, "state", TOKENS[0])
             report = json.dumps(simultaneous).lower()
@@ -232,9 +241,14 @@ def run(name):
         print(f"{name.upper()} {'PASS' if all(checks) else 'FAIL'} {sum(checks)}/{len(checks)} checks")
         if not all(checks):
             raise SystemExit(1)
+        failed = False
     except Exception as exc:
         print(f"{name.upper()} FAIL {type(exc).__name__}: {exc}")
         raise SystemExit(1)
     finally:
-        if container_id:
+        for container_id in reversed(container_ids):
+            if failed:
+                tail = subprocess.run(["docker", "logs", "--tail", "100", container_id],
+                                      capture_output=True, text=True)
+                print(f"CONTAINER-LOG {container_id}\n{tail.stdout}{tail.stderr}", flush=True)
             subprocess.run(["docker", "rm", "-f", container_id], capture_output=True)
