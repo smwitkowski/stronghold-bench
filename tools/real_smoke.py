@@ -4163,6 +4163,7 @@ G5_CMDS = ("gate", "moat", "walls5", "pitch-fire", "oil", "kpit", "waterpot", "m
            "crenel-live", "moat-fill", "def5b")
 G6_CMDS = ("ally-attack", "ally-goods", "report", "building-info", "merit", "ally6")  # tools/ally_smoke.py
 G7_CMDS = ("parity-all", "budget", "redteam7", "campaign7", "campaign-lord", "witness", "author-campaign2")  # tools/g7_smoke.py
+MVM_CMDS = ("p2-aioff",)  # M0 mvm-spike, player 2 through the game's command path (tools/mvm_smoke.py)
 G5_UITAPS = ("set_gate", "build_drawbridge", "build_gatehouses", "plan_moat", "unplan_moat", "dig_moat", "fill_moat",
              "low_wall", "crenel", "delete_wall", "pitch_ditch", "build_brazier", "light_pitch", "build_oil_smelter", "oil_duty",
              "pour_oil", "build_killing_pit", "build_dog_cage", "build_water_pot", "mount_mangonel",
@@ -4269,6 +4270,8 @@ if __name__ == "__main__":
         x.add_argument("--replay", action="store_true")
         x.add_argument("--only", help="parity-all: comma-separated smoke names")
         x.add_argument("--jobs", type=int, default=3)
+    for name in MVM_CMDS:  # M0 mvm-spike (tools/mvm_smoke.py)
+        sub.add_parser(name)
     fo = sub.add_parser("fb-one")
     fo.add_argument("order", type=int)
     fo.add_argument("seed", type=int)
@@ -4317,6 +4320,9 @@ if __name__ == "__main__":
     if a.cmd in G6_CMDS or (a.cmd == "uitap" and a.action == "ally"):
         import ally_smoke
         getattr(ally_smoke, "cmd_" + a.cmd.replace("-", "_"))(a)
+    if a.cmd in MVM_CMDS:
+        import mvm_smoke
+        mvm_smoke.MVM_CMDS[a.cmd](a)
     if a.cmd in G7_CMDS:
         import g7_smoke
         getattr(g7_smoke, "cmd_" + a.cmd.replace("-", "_"))(a)
