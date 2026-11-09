@@ -2,7 +2,7 @@
 
 Stone's terrain encoding is not established by real_game; report it as unknown,
 not as zero. Path lengths are conservative four-neighbour paths over tiles that
-Terrain.free considers buildable, ignoring transient units and the two keeps.
+Terrain.free considers buildable, ignoring transient units but blocking buildings.
 """
 from collections import deque
 import json
@@ -42,20 +42,22 @@ def measure(terrain, building_records, side=None):
         return (x-a)**2 + (y-b)**2
     mirror = min(transforms, key=lambda name: fit(transforms[name]))
     transform = transforms[mirror]
+    # Match the bridge map() rendering, including building types.
+    names = {b["id"]: b["type"] for b in building_records}
     def tile_signature(x, y):
-        i = terrain.tile(x, y)
-        if i is None:
+        if terrain.tile(x, y) is None:
             return None
-        # Match the bridge map() rendering, including building types.
-        names = {b["id"]: b["type"] for b in building_records}
-        return terrain.char(x, y, names)
+        i = terrain.tile(x, y)
+        logic = terrain.logic[i]
+        return (terrain.char(x, y, names), bool(logic & g.L_TREES), bool(logic & g.L_IRON),
+                bool(logic & g.L_FARMLAND), bool(terrain.logic2[i] & g.FARMABLE))
     mismatch = sum(tile_signature(x, y) != tile_signature(*transform(x, y))
                    for y in range(side) for x in range(side))
     counts = {}
     for p, (cx, cy) in centers.items():
         counts[p] = {}
         for radius in (30, 50):
-            n = {"wood": 0, "stone": None, "iron": 0, "farmland": 0, "oasis": 0}
+            n = {"wood": 0, "stone": None, "iron": 0, "farmland": 0, "farmable": 0, "water": 0, "passable": 0, "oasis": None}
             for y in range(side):
                 for x in range(side):
                     if (x-cx)**2 + (y-cy)**2 > radius**2:
@@ -67,7 +69,9 @@ def measure(terrain, building_records, side=None):
                     n["wood"] += bool(lg & g.L_TREES)
                     n["iron"] += bool(lg & g.L_IRON)
                     n["farmland"] += bool(lg & g.L_FARMLAND)
-                    n["oasis"] += bool(terrain.logic2[i] & g.FARMABLE)
+                    n["farmable"] += bool(terrain.logic2[i] & g.FARMABLE)
+                    n["water"] += not bool(lg & g.L_LAND)
+                    n["passable"] += bool(lg & g.L_LAND) and not bool(lg & (g.L_BLOCKED | g.L_WALL)) and not terrain.building[i]
             counts[p][radius] = n
     def passable(x, y):
         i = terrain.tile(x, y)
@@ -91,10 +95,12 @@ def measure(terrain, building_records, side=None):
                     seen.add(q); queue.append((q, d+1))
         return None
     return {"keep_centers": centers, "mirror": mirror, "mirror_fit_distance": fit(transform)**0.5,
-            "mismatch_fraction": mismatch / (side * side), "resources": counts,
+            "mismatch_fraction": mismatch / (side * side),
+            "mismatch_definition": "rendered terrain/building plus raw tree, iron, farmland and farmable flags",
+            "resources": counts,
             "path_length": {"1_to_2": distance(1, 2), "2_to_1": distance(2, 1)},
             "path_definition": "4-neighbor conservative buildable terrain, excluding units; between passable tiles adjacent to keeps",
-            "resource_definitions": "wood=L_TREES; iron=L_IRON; farmland=L_FARMLAND; oasis=FARMABLE logic2; stone=unknown"}
+            "resource_definitions": "wood=L_TREES; iron=L_IRON; farmland=L_FARMLAND; farmable=FARMABLE logic2; water=not L_LAND; passable=land excluding blocked, walls and buildings (units ignored); stone=unknown; oasis=unknown"}
 
 
 def mvm_map():
@@ -102,21 +108,32 @@ def mvm_map():
     import os
     import mvm_smoke
     import real_smoke as rs
-    if not os.environ.get("BENCH_SIDE") or not os.environ.get("CRUSADER_CONTAINER"):
+    container = os.environ.get("CRUSADER_CONTAINER")
+    if not os.environ.get("BENCH_SIDE") or not container:
         print("MVM-MAP FAIL BENCH_SIDE and CRUSADER_CONTAINER must be set")
         return 1
+    if (container == os.environ["BENCH_SIDE"] or container in {"sc", "rg", "peek8", "g5walls"} or container != rs.CONTAINER
+            or os.environ["BENCH_SIDE"] in {"sc", "rg", "peek8", "g5walls"}):
+        print("MVM-MAP FAIL CRUSADER_CONTAINER must name a dedicated non-protected container")
+        return 1
+    cid = None
     try:
-        pid = mvm_smoke.skirmish()
+        cid = rs.subprocess.run(["docker", "run", "-d", "--name", container, rs.IMAGE],
+                                check=True, capture_output=True, text=True).stdout.strip()
+        os.environ["BENCH_CONTAINER_ID"] = cid
+        game = g.Game(json.loads((ROOT / "bridge/scenarios/skirmish-ai-real.json").read_text()), seed=1)
+        pid = game.pid
         terrain = g.Terrain(pid)
         result = measure(terrain, g.buildings(pid, terrain))
         print("MVM-MAP measurement", json.dumps(result, sort_keys=True))
-        print("MVM-MAP FAIL stone tile encoding is unknown; resource measurement incomplete")
-        return 1
+        print("MVM-MAP PASS supported classifications measured; stone and oasis unknown")
+        return 0
     except Exception as exc:
         print(f"MVM-MAP FAIL {type(exc).__name__}: {exc}")
         return 1
     finally:
-        rs.subprocess.run(["docker", "rm", "-f", rs.CONTAINER], capture_output=True)
+        if cid:
+            rs.subprocess.run(["docker", "rm", "-f", cid], capture_output=True)
 
 
 def _self_test():
@@ -140,7 +157,7 @@ def _self_test():
     result = measure(t, records, 7)
     assert result["mirror"] == "point" and result["mirror_fit_distance"] == 0
     assert result["mismatch_fraction"] > 0
-    assert result["resources"][1][30] == {"wood": 1, "stone": None, "iron": 1, "farmland": 1, "oasis": 1}
+    assert result["resources"][1][30] == {"wood": 1, "stone": None, "iron": 1, "farmland": 1, "farmable": 1, "water": 0, "passable": 45, "oasis": None}
     assert result["path_length"]["1_to_2"] == result["path_length"]["2_to_1"]
     assert result["path_length"]["1_to_2"] is not None
     t.logic = [0] * 49

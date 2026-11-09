@@ -40,10 +40,6 @@ def run(name):
         else:
             cid = None
             try:
-                existing = subprocess.run(["docker", "ps", "-a", "--format", "{{.Names}}"], check=True,
-                                          capture_output=True, text=True).stdout.splitlines()
-                if side in existing:
-                    raise RuntimeError(f"container name {side!r} is already in use")
                 cid = subprocess.run(["docker", "run", "-d", "--name", side, "-p", "127.0.0.1::8000",
                     "-e", "SCENARIO=mvm-rush-v1", "-e", "SEED=1", "-e", "BENCH_LOG_KEY=smoke-key",
                     "-e", "BENCH_P1_TOKEN=" + TOKENS[0], "-e", "BENCH_P2_TOKEN=" + TOKENS[1],

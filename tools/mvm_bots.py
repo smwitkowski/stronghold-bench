@@ -3,8 +3,9 @@ from crusader import CrusaderError
 
 
 class RushBot:
-    def __init__(self):
+    def __init__(self, player=1):
         self.turn = 0
+        self.player = player
 
     def step(self, game):
         state = game.state()
@@ -23,11 +24,16 @@ class RushBot:
         self.turn += 1
 
     def attack(self, game, state):
-        units = [u["id"] for u in state.get("units", []) if u.get("type") == "arabian_swordsman"]
-        lords = state.get("enemy", {}).get("lords", [])
-        target = next((lord for lord in lords if lord.get("alive") and "id" in lord), None)
+        units = [u["id"] for u in state.get("units", [])
+                 if u.get("owner") == self.player and u.get("type") == "arabian_swordsman"]
+        # Enemy lords are shown among visible units, not in enemy.lords.
+        enemies = [u for u in state.get("units", []) if u.get("owner") not in (None, 0, self.player)]
+        target = next((u for u in enemies if u.get("type") == "lord"), None)
         if units and target:
             game.attack(units, target["id"])
+        elif units and state.get("minimap"):
+            x, y, _ = state["minimap"][0]
+            game.move(units, x, y)
 
 
 class EconomyBot(RushBot):

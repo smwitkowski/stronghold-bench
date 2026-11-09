@@ -27,7 +27,8 @@ def call(url, command, token=None, **args):
 
 def run(name):
     side, container = os.environ.get("BENCH_SIDE"), os.environ.get("CRUSADER_CONTAINER")
-    if not side or not container or side == container or {side, container} & {"sc", "rg", "peek8", "g5walls"}:
+    generated = {side, container, side + "-simultaneous"} if side and container else set()
+    if not side or not container or len(generated) != 3 or generated & {"sc", "rg", "peek8", "g5walls"}:
         print(f"{name.upper()} FAIL explicitly set distinct BENCH_SIDE and CRUSADER_CONTAINER, not reserved names")
         raise SystemExit(1)
     checks = []
@@ -38,10 +39,6 @@ def run(name):
     failed = True
 
     def start_container(container_name):
-        existing = subprocess.run(["docker", "ps", "-a", "--format", "{{.Names}}"],
-                                  check=True, capture_output=True, text=True).stdout.splitlines()
-        if container_name in existing:
-            raise RuntimeError(f"container name {container_name!r} is already in use")
         created = subprocess.run(["docker", "run", "-d", "--name", container_name, "-p", "127.0.0.1::8000",
                         "-e", "SCENARIO=mvm-rush-v1", "-e", "SEED=1", "-e", "BENCH_LOG_KEY=smoke-key",
                         "-e", "BENCH_MVM_DIAGNOSTICS=1",
@@ -107,6 +104,13 @@ def run(name):
                        for i in (0, 1)]
             check("ENEMY-IN-VIEW", all(v and enemy_looks[i] and enemy_looks[i][0] == 200 for i, v in enumerate(visible)),
                   f"looks={enemy_looks}, visible={visible}; counterfactual suppressing all enemy units")
+            # Looking at stationary enemies must not itself generate a new alert.
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                idle = [f.result() for f in [pool.submit(call, url, "end_turn", token) for token in TOKENS]]
+            idle_results = [r[1].get("result", {}) for r in idle]
+            check("IDLE-ENEMY-VIEW", all(visible) and all(r[0] == 200 for r in idle)
+                  and all(r.get("ticks_run") == 200 and not r.get("early_stop") for r in idle_results),
+                  f"visible={visible}, turns={idle}; counterfactual camera movement triggers an alert")
             ev = [call(url, "events", token, since=0) for token in TOKENS]
             check("PLAYER-EVENT-READS", all(e[0] == 200 and isinstance(e[1].get("result"), list) for e in ev),
                   f"events={ev}; counterfactual missing per-player events")
@@ -274,12 +278,36 @@ def run(name):
             # A new match with neither player calling end_turn must not award
             # either seat a win when both reach the forfeit threshold together.
             url = start_container(side + "-simultaneous")
-            time.sleep(32)
-            simultaneous = call(url, "end_turn", TOKENS[0])
+            # Do not call end_turn while the third deadline is still open: that
+            # would reset one seat's consecutive timeout count. Observe the log.
+            deadline = time.monotonic() + 90
+            timeout_slices = {1: set(), 2: set()}
+            timeout_history = []
+            while time.monotonic() < deadline:
+                raw = subprocess.run(["docker", "exec", container_ids[-1], "cat", "/var/lib/bench/log.jsonl"],
+                                     capture_output=True, text=True)
+                if raw.returncode == 0:
+                    for line in raw.stdout.splitlines():
+                        try:
+                            entry = json.loads(line)
+                        except json.JSONDecodeError:
+                            continue  # A concurrent append may leave a partial final line.
+                        if entry.get("kind") == "timeout" and entry.get("player") in timeout_slices:
+                            timeout_slices[entry["player"]].add(entry.get("slice"))
+                            detail = (entry.get("slice"), entry["player"], entry.get("timeouts"))
+                            if detail not in timeout_history:
+                                timeout_history.append(detail)
+                if all(len(slices) >= 3 for slices in timeout_slices.values()):
+                    break
+                time.sleep(1)
+            recorded_both = (all(len(slices) >= 3 and None not in slices for slices in timeout_slices.values())
+                             and timeout_slices[1] == timeout_slices[2])
+            simultaneous = call(url, "end_turn", TOKENS[0]) if recorded_both else None
             report = json.dumps(simultaneous).lower()
-            check("SIMULTANEOUS-TIMEOUT-VOID", simultaneous[0] >= 400 and "match over" in report
-                  and "void" in report and "winner" not in report,
-                  f"response={simultaneous}; counterfactual either player wins a double timeout")
+            check("SIMULTANEOUS-TIMEOUT-VOID", recorded_both and simultaneous[0] >= 400
+                  and "match over" in report and "void" in report and "winner" not in report,
+                  f"per-seat timeout slices={timeout_slices}, counter history={timeout_history}, response={simultaneous}; "
+                  "counterfactual fewer than three timeouts per seat or either player wins")
         print(f"{name.upper()} {'PASS' if all(checks) else 'FAIL'} {sum(checks)}/{len(checks)} checks")
         if not all(checks):
             raise SystemExit(1)
@@ -293,4 +321,9 @@ def run(name):
                 tail = subprocess.run(["docker", "logs", "--tail", "100", container_id],
                                       capture_output=True, text=True)
                 print(f"CONTAINER-LOG {container_id}\n{tail.stdout}{tail.stderr}", flush=True)
-            subprocess.run(["docker", "rm", "-f", container_id], capture_output=True)
+            removed = subprocess.run(["docker", "rm", "-f", container_id], capture_output=True, text=True)
+            if removed.returncode:
+                print(f"CONTAINER-CLEANUP FAIL {container_id}: {removed.stderr}", flush=True)
+                failed = True
+        if failed:
+            raise SystemExit(1)

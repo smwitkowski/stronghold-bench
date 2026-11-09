@@ -4273,7 +4273,8 @@ if __name__ == "__main__":
         x.add_argument("--jobs", type=int, default=3)
     for name in MVM_CMDS:  # M0 mvm-spike (tools/mvm_smoke.py)
         sub.add_parser(name)
-    for name in ("mvm-referee", "mvm-turns", "mvm-log", "mvm-llm-dry"):
+    for name in ("mvm-referee", "mvm-turns", "mvm-log", "mvm-llm-dry", "mvm-cap",
+                 "mvm-visibility", "mvm-rules", "mvm-map", "mvm-result", "mvm-pair"):
         sub.add_parser(name)
     fo = sub.add_parser("fb-one")
     fo.add_argument("order", type=int)
@@ -4333,6 +4334,21 @@ if __name__ == "__main__":
     if a.cmd in ("mvm-log", "mvm-llm-dry"):
         import mvm_match_checks
         mvm_match_checks.run(a.cmd)
+        sys.exit(0)
+    if a.cmd in ("mvm-cap", "mvm-visibility", "mvm-rules"):
+        import mvm_more_smokes
+        getattr(mvm_more_smokes, "cmd_" + a.cmd.replace("-", "_"))(a)
+        sys.exit(0)
+    if a.cmd == "mvm-map":
+        import mvm_map
+        sys.exit(mvm_map.mvm_map())
+    if a.cmd == "mvm-result":
+        import mvm_result_smoke
+        mvm_result_smoke.cmd_mvm_result(a)
+        sys.exit(0)
+    if a.cmd == "mvm-pair":
+        import mvm_pair_smoke
+        mvm_pair_smoke.cmd_mvm_pair(a)
         sys.exit(0)
     if a.cmd in G7_CMDS:
         import g7_smoke
