@@ -196,6 +196,33 @@ with every tagged smoke acting for player 2].
   identically (see the determinism result), so the spike's kill criterion (recommendations 1.4) did not fire and
   option B (networked copies) is not needed.
 
+## LLM cost estimate (prices checked 2026-11-09)
+
+The runner resets model conversation history at the start of every slice, but resends the growing tool-call
+history on each request within a slice. For an illustrative full 72-slice match, assume both players use
+four requests per slice, with 3,000 input tokens in the first request, 750 more input tokens per subsequent
+request, and 250 output tokens per request. This gives 576 requests, 2,376,000 input tokens and 144,000
+output tokens for the match. These are planning assumptions, not measured usage; tool results, batching,
+reasoning tokens, early stops, retries and timeouts can change them. The runner caps requests at 24 per turn.
+No prompt caching, batch discounts, taxes or other provider fees are assumed. Check provider terms and actual
+usage before budgeting. Different models on the two seats require calculating each seat separately.
+
+Illustrative same-model match costs, using standard text prices in USD per million tokens from
+[Anthropic's official pricing](https://platform.claude.com/docs/en/about-claude/pricing), checked
+2026-11-09:
+
+| Model | Input | Output | Estimated match |
+| --- | ---: | ---: | ---: |
+| Claude Haiku 5.5 (inputs up to 100k tokens) | $0.10 | $0.50 | $0.31 |
+| Claude Sonnet 5.5 | $2.00 | $10.00 | $6.19 |
+| Claude Opus 5.5 | $4.00 | $20.00 | $12.38 |
+
+These are pricing comparisons only: the runner requires a compatible Chat Completions endpoint; direct
+Anthropic API compatibility is not asserted. For other rates use `--input-price` and `--output-price` together;
+without both the estimate reports `null` cost instead of suggesting a free match. Override the token and request
+assumptions with `--prompt-tokens`, `--output-tokens`, `--requests-per-turn`, and `--history-growth`.
+No model was called to obtain these estimates.
+
 ## M1 implementation notes (live verification pending)
 
 The opt-in referee uses bearer-token seats, a shared lockstep clock, independent virtual cameras, and per-seat

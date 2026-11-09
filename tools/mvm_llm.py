@@ -33,12 +33,17 @@ def schemas():
     return result
 
 
-def estimate(slices, prompt_tokens=3000, output_tokens=500, input_per_million=0.0, output_per_million=0.0):
-    """Estimate one model request per player per slice; excludes extra tool-loop requests."""
-    requests = 2 * slices
-    return {"requests": requests, "input_tokens": requests * prompt_tokens, "output_tokens": requests * output_tokens,
-            "cost": requests * (prompt_tokens * input_per_million + output_tokens * output_per_million) / 1_000_000,
-            "assumption": "one request per player per slice; extra tool-loop requests and growing history excluded"}
+def estimate(slices, prompt_tokens=3000, output_tokens=250, input_per_million=None, output_per_million=None,
+             requests_per_turn=4, history_growth=750):
+    """Estimate two players, including repeated input and growing tool history within each turn."""
+    turns = 2 * slices
+    requests = turns * requests_per_turn
+    input_tokens = turns * (requests_per_turn * prompt_tokens + history_growth * requests_per_turn * (requests_per_turn - 1) // 2)
+    output_total = requests * output_tokens
+    cost = None if input_per_million is None or output_per_million is None else (
+        input_tokens * input_per_million + output_total * output_per_million) / 1_000_000
+    return {"requests": requests, "input_tokens": input_tokens, "output_tokens": output_total,
+            "cost_usd": cost, "assumption": "two players; history grows within each turn and resets between slices; no caching"}
 
 
 def model_turn(game, url, key, model):
@@ -87,7 +92,9 @@ def dry_run():
         game.end_turn()
     assert games[0].calls == ["state", "find_sites", "build", "end_turn"]
     assert games[1].calls == ["state", "set_tax", "end_turn"]
-    assert estimate(2)["requests"] == 4
+    example = estimate(2, input_per_million=2, output_per_million=10)
+    assert example["requests"] == 16 and example["input_tokens"] == 66000
+    assert example["output_tokens"] == 4000 and abs(example["cost_usd"] - 0.172) < 1e-9
     print("MVM-LLM-DRY PASS scripted SDK stand-ins differ; no network; estimate checked")
 
 
@@ -96,13 +103,19 @@ def main():
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--slices", type=int, default=72)
     parser.add_argument("--prompt-tokens", type=int, default=3000)
-    parser.add_argument("--output-tokens", type=int, default=500)
-    parser.add_argument("--input-price", type=float, default=0, help="USD per million input tokens")
-    parser.add_argument("--output-price", type=float, default=0, help="USD per million output tokens")
+    parser.add_argument("--output-tokens", type=int, default=250, help="output tokens per model request")
+    parser.add_argument("--requests-per-turn", type=int, default=4, help="model requests per player per slice")
+    parser.add_argument("--history-growth", type=int, default=750, help="additional input tokens per subsequent request")
+    parser.add_argument("--input-price", type=float, help="USD per million input tokens")
+    parser.add_argument("--output-price", type=float, help="USD per million output tokens")
     args = parser.parse_args()
-    if args.slices < 1 or min(args.prompt_tokens, args.output_tokens, args.input_price, args.output_price) < 0:
-        parser.error("slices must be positive and estimates non-negative")
-    print(json.dumps(estimate(args.slices, args.prompt_tokens, args.output_tokens, args.input_price, args.output_price)))
+    if (args.slices < 1 or args.requests_per_turn < 1 or
+            min(args.prompt_tokens, args.output_tokens, args.history_growth) < 0 or
+            any(x is not None and x < 0 for x in (args.input_price, args.output_price)) or
+            (args.input_price is None) != (args.output_price is None)):
+        parser.error("slices and requests must be positive, token counts and prices non-negative, and prices supplied together")
+    print(json.dumps(estimate(args.slices, args.prompt_tokens, args.output_tokens, args.input_price, args.output_price,
+                              args.requests_per_turn, args.history_growth)))
     if args.dry_run:
         dry_run()
         return

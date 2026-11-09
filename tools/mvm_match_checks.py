@@ -63,17 +63,39 @@ def run(name):
                         if time.monotonic() >= deadline:
                             raise RuntimeError("bridge health did not start within 240s")
                         time.sleep(1)
-                queued = call(url, "set_tax", TOKENS[0], level=0)
+                queued = [call(url, "set_tax", token, level=level)
+                          for token, level in zip(TOKENS, (0, 1))]
                 with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
                     turns = list(pool.map(lambda token: call(url, "end_turn", token), TOKENS))
-                check("LOG-LIVE-TURN", queued[0] == 200 and all(t[0] == 200 for t in turns),
-                      f"queued={queued} turns={turns}; counterfactual no accepted command or completed slice")
+                check("LOG-LIVE-TURN", all(q[0] == 200 for q in queued) and all(t[0] == 200 for t in turns),
+                      f"queue_status={[q[0] for q in queued]} turn_status={[t[0] for t in turns]}; counterfactual no accepted command or completed slice")
                 raw = subprocess.run(["docker", "exec", cid, "cat", "/var/lib/bench/log.jsonl"], check=True,
                                      capture_output=True, text=True).stdout
                 entries = [json.loads(line) for line in raw.splitlines() if line.strip()]
                 check("LOG-CONTENT", any(e.get("kind") == "slice" for e in entries) and
                       any(e.get("kind") == "command" and e.get("player") == 1 for e in entries),
                       f"entries={len(entries)} kinds={[e.get('kind') for e in entries]}; counterfactual start-only chain")
+                from mvm_logic import transcript
+                commands = [e for e in entries if e.get("kind") == "command" and e.get("slice") == 0]
+                ends = [e for e in entries if e.get("kind") == "end_turn" and e.get("slice") == 0]
+                check("LOG-QUEUE-ORDER", all(any(e.get("player") == p and e.get("queue_order") == 0
+                                                   and e.get("cmd") == "set_tax" for e in commands)
+                                             for p in (1, 2)),
+                      "both first queued commands record queue_order=0; counterfactual missing or incorrect order")
+                check("LOG-THINK-TIME", all(any(e.get("player") == p and
+                                                type(e.get("think_time")) in (int, float) and
+                                                e["think_time"] >= 0 for e in ends) for p in (1, 2)),
+                      "each player's end_turn has a nonnegative think time; counterfactual missing player or timing")
+                for player in (1, 2):
+                    view = transcript(entries, player)
+                    own_command = any(e.get("kind") == "command" and e.get("player") == player
+                                      and e.get("cmd") == "set_tax" for e in view)
+                    own_end = any(e.get("kind") == "end_turn" and e.get("player") == player
+                                  and "think_time" in e for e in view)
+                    no_private = all(e.get("player") != 3 - player and "mac" not in e and "prev" not in e
+                                     for e in view)
+                    check(f"LOG-TRANSCRIPT-P{player}", own_command and own_end and no_private,
+                          f"own_command={own_command} own_end={own_end} no_opponent_or_chain={no_private}; counterfactual opponent data leaks")
                 with tempfile.TemporaryDirectory() as temp:
                     path = Path(temp) / "match.jsonl"
                     path.write_text(raw)
