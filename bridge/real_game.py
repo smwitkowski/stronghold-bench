@@ -1050,9 +1050,9 @@ def select(unit_ids, pid=None, player=1):
     return i32(pid, int(re.findall(r"selected tribe at 0x([0-9A-F]+)", _ucp_log(pid))[-1], 16))
 
 
-def demolish(building_id, uid, pid=None):
+def demolish(building_id, uid, pid=None, player=1):
     """GCT_DESTROY_BUILDING: the game checks only that uid matches the building; ownership is ours to check."""
-    queue_command(DESTROY_BUILDING, building_id, DEMOLISH_REFUND, uid, pid=pid)
+    queue_command(DESTROY_BUILDING, building_id, DEMOLISH_REFUND, uid, pid=pid, player=player)
 
 
 def set_tax(level, pid=None, player=1):
@@ -1293,14 +1293,14 @@ class Game:
         self._pending.append((building, x, y))
         return {"queued": building, "x": x, "y": y, "note": "placed when game time next moves"}
 
-    def demolish(self, building_id):
+    def demolish(self, building_id, player=1):
         self._check_budget()
         self._check(type(building_id) is int, "building_id must be an integer")
-        own = {b["id"]: b for b in buildings(self.pid, Terrain(self.pid), self.bt_names) if b["owner"] == 1}
+        own = {b["id"]: b for b in buildings(self.pid, Terrain(self.pid), self.bt_names) if b["owner"] == player}
         b = own.get(building_id)
         self._check(b is not None, f"no building of yours has id {building_id}; see state()['buildings']")
         self._check(b["type"] != "keep", "the keep cannot be demolished")
-        demolish(building_id, b["uid"], self.pid)
+        demolish(building_id, b["uid"], self.pid, player=player)
         self._pending_demolish.append((building_id, b["uid"], b["type"]))
         return {"queued": "demolish", "building_id": building_id, "type": b["type"],
                 "note": "removed when game time next moves; part of its cost is refunded"}
@@ -1856,14 +1856,15 @@ class Game:
         set_rations(RATION_NAMES.index(level), self.pid, player=player)
         return {"rations": level}
 
-    def find_sites(self, building, limit=5, near=None, player=1):
+    def find_sites(self, building, limit=5, near=None, player=1, region=None):
         self._check(building in self.building_names or building == "keep" or (self.level >= 3 and building in SIEGE_ENGINES),
                     f"unknown building {building!r}")
         self._check(type(limit) is int and 1 <= limit <= 50, "limit must be 1..50")
         self._check(not self.menu or game_refuses(building, 200, 200, self.pid, menu=True, player=player) != HIDDEN,
                     f"cannot build {building}: this mission's build menu does not offer it")
         return Terrain(self.pid).find_sites(building, limit, near or self._home(player), self._taken(),
-                                            lambda x, y: game_refuses(building, x, y, self.pid, menu=self.menu, player=player) is None)
+                                            lambda x, y: game_refuses(building, x, y, self.pid, menu=self.menu, player=player) is None,
+                                            region=region)
 
     def _home(self, player=1):
         """find_sites' default centre: your keep in missions (their maps put it anywhere), else the econ maps' (235,230)."""
@@ -1883,7 +1884,7 @@ class Game:
             out.update({p: f"a queued {kind}" for p in line})
         return out
 
-    def trade(self, good, qty):
+    def trade(self, good, qty, player=1):
         """GCT_BUY_OR_SELL (38): the game buys in lots of 5 and sells 5/10/20/50 at a time depending on stock, and checks
         neither the marketplace nor the gold (re-findings §3); the bridge does."""
         self._check_budget()
@@ -1892,31 +1893,33 @@ class Game:
         self._check(i32(self.pid, TRADEABLE + 4 * (8 if res == 7 else res)) != 0, f"{good} cannot be traded")
         self._check(type(qty) is int and qty != 0 and qty % 5 == 0 and abs(qty) <= 500,
                     "qty must be a non-zero multiple of 5 (at most 500): > 0 buys, < 0 sells")
-        self._check(i32(self.pid, MARKET_ID) > 0, "you need a market to trade")
+        self._check(i32(self.pid, MARKET_ID + STRIDE * (player - 1)) > 0, "you need a market to trade")
         buy, sell = i32(self.pid, PRICES + 8 * res), i32(self.pid, PRICES + 8 * res + 4)
-        stock = self._stock()
+        stock = self._stock(player)
         if qty > 0:
             lots = qty // 5
-            gold = stock["gold"] - self._reserved.get("gold", 0)
+            gold = stock["gold"] - self._reserved.setdefault(player, {}).get("gold", 0)
             self._check(gold >= lots * buy, f"{qty} {good} cost {lots * buy} gold ({buy} per 5); you have {gold} not yet spent")
-            self._reserved["gold"] = self._reserved.get("gold", 0) + lots * buy
+            self._reserved.setdefault(player, {})["gold"] = self._reserved.setdefault(player, {}).get("gold", 0) + lots * buy
             for _ in range(lots):
-                queue_command(BUY_OR_SELL, 0, res, pid=self.pid)
+                queue_command(BUY_OR_SELL, 0, res, pid=self.pid, player=player)
             return {"queued": "buy", "good": good, "qty": qty, "gold": -lots * buy, "note": "bought when game time next moves"}
         # The game sells all of a stock below 5, else 5 below 50, 10 below 100, 20 below 200, otherwise 50 (0x458940).
-        have, left, plan = stock[good], -qty, []
+        reserved = self._reserved.setdefault(player, {})
+        have, left, plan = stock[good] - reserved.get(good, 0), -qty, []
         while left > 0:
             lot = have if have < 5 else 5 if have < 50 else 10 if have < 100 else 20 if have < 200 else 50
             self._check(0 < lot <= left, f"cannot sell exactly {-qty} {good} from {stock[good]}: the game sells "
                                          "5 at a time below 50 in stock, 10 below 100, 20 below 200, else 50")
             plan.append(lot)
             have, left = have - lot, left - lot
+        reserved[good] = reserved.get(good, 0) - qty
         for _ in plan:
-            queue_command(BUY_OR_SELL, 1, res, pid=self.pid)
+            queue_command(BUY_OR_SELL, 1, res, pid=self.pid, player=player)
         return {"queued": "sell", "good": good, "qty": qty, "gold": sum(plan) * sell // 5,
                 "note": "sold when game time next moves"}
 
-    def recruit(self, unit, count=1):
+    def recruit(self, unit, count=1, player=1):
         """GCT_RECRUIT_UNIT (31) once per soldier. The game takes the gold and the weapons on the next tick and the
         soldier appears when the peasant has walked to the barracks (~20-40 ticks, seen live), but it does not check for a
         barracks (re-findings §4); the bridge checks everything the game checks first, so queued recruits happen."""
@@ -1926,50 +1929,51 @@ class Game:
         self._check(type(count) is int and 1 <= count <= 50, "count must be 1..50")
         self._check(not self.menu or troop_offered(unit, self.pid), f"this mission does not offer {unit}")
         if unit in MERCENARIES:
-            return self._recruit_mercenary(unit, count)
+            return self._recruit_mercenary(unit, count, player)
         if unit in G2_RECRUITS:
-            return self._recruit_guild(unit, count)
-        barracks = i32(self.pid, BARRACKS_ID)
+            return self._recruit_guild(unit, count, player)
+        barracks = i32(self.pid, BARRACKS_ID + STRIDE * (player - 1))
         self._check(barracks > 0, "you need a barracks to recruit")
         t = UNIT_TYPE[unit]
         gold = i32(self.pid, RECRUIT_GOLD + 4 * (t - 22))
         goods = [r for r in (i32(self.pid, RECRUIT_GOODS + 16 * (t - 22) + 4 * k) for k in range(4)) if r > 0]
         names = {v: k for k, v in GOODS.items()}
-        stock, res = self._stock(), self._reserved  # what this pause's queued commands have not yet spent
+        stock, res = self._stock(player), self._reserved.setdefault(player, {})  # what this pause's queued commands have not yet spent
         have = stock["gold"] - res.get("gold", 0)
         self._check(have >= count * gold, f"{count} {unit} cost {count * gold} gold; you have {have} not yet spent")
         for r in goods:
             have = stock[names[r]] - res.get(names[r], 0)
             self._check(have >= count, f"each {unit} needs one {names[r]}; you have {have} not yet used")
         if unit == "knight" and self.level >= 2:  # the barracks greys the knight out without a horse (fail reason 4)
-            horses = (i32(self.pid, HORSES) & 0xFFFF) - res.get("horses", 0)
+            horses = (i32(self.pid, HORSES + STRIDE * (player - 1)) & 0xFFFF) - res.get("horses", 0)
             self._check(horses >= count, f"each knight needs a horse from your stables; you have {horses} not yet used")
-            res["horses"] = res.get("horses", 0) + count
-        idle = idle_peasants(self.pid) - res.get("peasants", 0)
+        idle = idle_peasants(self.pid, player=player) - res.get("peasants", 0)
         self._check(idle >= count, f"each recruit needs an idle peasant at the campfire; you have {idle} not yet used")
+        if unit == "knight" and self.level >= 2:
+            res["horses"] = res.get("horses", 0) + count
         for _ in range(count):
-            queue_command(RECRUIT, t, barracks, pid=self.pid)
+            queue_command(RECRUIT, t, barracks, pid=self.pid, player=player)
         for k, v in (("gold", count * gold), ("peasants", count), *((names[r], count) for r in goods)):
             res[k] = res.get(k, 0) + v
         return {"queued": unit, "count": count, "gold": -count * gold,
                 "note": "paid when game time next moves; each soldier appears at the barracks ~40 ticks later"}
 
-    def _recruit_mercenary(self, unit, count):
+    def _recruit_mercenary(self, unit, count, player=1):
         """Arabian mercenaries: the same command (31) from the mercenary post, for gold and an idle peasant only."""
-        post = i32(self.pid, MERC_POST_ID)
+        post = i32(self.pid, MERC_POST_ID + STRIDE * (player - 1))
         self._check(post > 0, "you need a mercenary post to hire mercenaries")
-        gold, res = MERCENARIES[unit] * count, self._reserved
-        have = self._stock()["gold"] - res.get("gold", 0)
+        gold, res = MERCENARIES[unit] * count, self._reserved.setdefault(player, {})
+        have = self._stock(player)["gold"] - res.get("gold", 0)
         self._check(have >= gold, f"{count} {unit} cost {gold} gold; you have {have} not yet spent")
-        idle = idle_peasants(self.pid) - res.get("peasants", 0)
+        idle = idle_peasants(self.pid, player=player) - res.get("peasants", 0)
         self._check(idle >= count, f"each recruit needs an idle peasant at the campfire; you have {idle} not yet used")
         for _ in range(count):
-            queue_command(RECRUIT, UNIT_TYPE[unit], post, pid=self.pid)
+            queue_command(RECRUIT, UNIT_TYPE[unit], post, pid=self.pid, player=player)
         res["gold"], res["peasants"] = res.get("gold", 0) + gold, res.get("peasants", 0) + count
         return {"queued": unit, "count": count, "gold": -gold,
                 "note": "paid when game time next moves; each mercenary appears at the post shortly after"}
 
-    def _recruit_guild(self, unit, count):
+    def _recruit_guild(self, unit, count, player=1):
         """G2: engineers and laddermen at the engineers' guild, tunnelers at the tunnelers' guild, monks at a cathedral (the
         same command 31; the engineers' guild and cathedral portraits put the selected building in p1 (asm 0x466E71), the
         tunnelers' guild's sets p0 only (0x466FB1) and the game finds the guild itself). The game recruits them with no such building (G1);
@@ -1977,19 +1981,19 @@ class Game:
         §4), so the bridge refuses."""
         if unit == "monk":
             home = next((b["id"] for b in buildings(self.pid, Terrain(self.pid), self.bt_names)
-                         if b["owner"] == 1 and b["type"] == "cathedral"), 0)
+                         if b["owner"] == player and b["type"] == "cathedral"), 0)
             self._check(home > 0, "you need a cathedral to train monks")
         else:
-            home = i32(self.pid, G2_HOME[unit])
+            home = i32(self.pid, G2_HOME[unit] + STRIDE * (player - 1))
             guild = "a tunnelers' guild" if unit == "tunneler" else "an engineers' guild"
             self._check(home > 0, f"you need {guild} to recruit {unit}")
-        gold, res = G2_RECRUITS[unit] * count, self._reserved
-        have = self._stock()["gold"] - res.get("gold", 0)
+        gold, res = G2_RECRUITS[unit] * count, self._reserved.setdefault(player, {})
+        have = self._stock(player)["gold"] - res.get("gold", 0)
         self._check(have >= gold, f"{count} {unit} cost {gold} gold; you have {have} not yet spent")
-        idle = idle_peasants(self.pid) - res.get("peasants", 0)
+        idle = idle_peasants(self.pid, player=player) - res.get("peasants", 0)
         self._check(idle >= count, f"each recruit needs an idle peasant at the campfire; you have {idle} not yet used")
         for _ in range(count):
-            queue_command(RECRUIT, UNIT_TYPE[unit], 0 if unit == "tunneler" else home, pid=self.pid)
+            queue_command(RECRUIT, UNIT_TYPE[unit], 0 if unit == "tunneler" else home, pid=self.pid, player=player)
         res["gold"], res["peasants"] = res.get("gold", 0) + gold, res.get("peasants", 0) + count
         return {"queued": unit, "count": count, "gold": -gold,
                 "note": "paid when game time next moves; each recruit walks from the campfire to its building"}
@@ -2080,7 +2084,7 @@ class Game:
         further marker (71) walked in order."""
         self._check_budget()
         live = self._own_army(unit_ids, player)
-        self._campaign_lord(unit_ids, live, x, y, waypoints is None)
+        self._campaign_lord(unit_ids, live, x, y, waypoints is None, player=player)
         if waypoints is not None:
             self._check(self.level >= 2, "waypoints are not available in this task")
             pts = self._markers([(x, y), *self._points(waypoints, "waypoints")], 2)
@@ -2096,12 +2100,12 @@ class Game:
         self._note_order("move", {"x": x, "y": y}, unit_ids)
         return {"queued": "move", "units": len(unit_ids), "x": x, "y": y, "note": "they set off when game time next moves"}
 
-    def _campaign_lord(self, unit_ids, live, x=None, y=None, home_ok=True):
+    def _campaign_lord(self, unit_ids, live, x=None, y=None, home_ok=True, player=1):
         """G7 (plan section 4, manual 5.8): in a historical campaign (game mode 0) your lord can only be sent back to his
         keep or ordered to attack; a move to anywhere else (markers, patrols too) is refused."""
         if i32(self.pid, GAME_MODE) != 0 or not any(live[i]["type"] == UNIT_TYPE["lord"] for i in unit_ids):
             return
-        keeps = [b for b in buildings(self.pid, Terrain(self.pid), self.bt_names) if b["owner"] == 1 and b["type"] == "keep"]
+        keeps = [b for b in buildings(self.pid, Terrain(self.pid), self.bt_names) if b["owner"] == player and b["type"] == "keep"]
         home = home_ok and type(x) is int and type(y) is int and any(abs(x - k["x"]) <= 6 and abs(y - k["y"]) <= 6 for k in keeps)
         self._check(home, "in a historical campaign your lord can only go back to his keep or attack")
 
@@ -2122,69 +2126,69 @@ class Game:
         """Missions: a new instruction replaces an earlier move or attack these soldiers had (_check_orders)."""
         self._orders = [o for o in self._orders if not set(o["last"]) & set(unit_ids)]
 
-    def set_stance(self, unit_ids, stance):
+    def set_stance(self, unit_ids, stance, player=1):
         """The unit panel's stance buttons: command 70 (tribe, stance) for a tribe of exactly these soldiers."""
         self._check_budget()
-        self._own_army(unit_ids)
+        self._own_army(unit_ids, player)
         self._check(stance in STANCES, f"stance must be one of {list(STANCES)}")
-        queue_command(STANCE, select(unit_ids, self.pid), STANCES[stance], pid=self.pid)
+        queue_command(STANCE, select(unit_ids, self.pid, player=player), STANCES[stance], pid=self.pid, player=player)
         return {"queued": "stance", "units": len(unit_ids), "stance": stance}
 
-    def stop(self, unit_ids):
+    def stop(self, unit_ids, player=1):
         """The unit panel's stop button: instruction 31."""
         self._check_budget()
-        self._own_army(unit_ids)
-        self._order(unit_ids, I_STOP)
+        self._own_army(unit_ids, player)
+        self._order(unit_ids, I_STOP, player=player)
         self._drop_orders(unit_ids)
         return {"queued": "stop", "units": len(unit_ids), "note": "they stop when game time next moves"}
 
-    def disband(self, unit_ids):
+    def disband(self, unit_ids, player=1):
         """The unit panel's disband button: instruction 30. The soldiers walk back to the campfire as peasants; the gold
         and weapons they cost are not refunded. The lord cannot be disbanded."""
         self._check_budget()
-        live = self._own_army(unit_ids)
+        live = self._own_army(unit_ids, player)
         self._check(all(live[i]["type"] != UNIT_TYPE["lord"] for i in unit_ids), "your lord cannot be disbanded")
-        self._order(unit_ids, I_DISBAND)
+        self._order(unit_ids, I_DISBAND, player=player)
         self._drop_orders(unit_ids)
         return {"queued": "disband", "units": len(unit_ids), "note": "they turn back into peasants when game time next moves"}
 
-    def patrol(self, unit_ids, points):
+    def patrol(self, unit_ids, points, player=1):
         """The patrol button, then a click per marker (the first a move with p3 = 1, the rest Shift+clicks, command 71):
         the soldiers walk the markers in order and back, over and over."""
         self._check_budget()
-        self._campaign_lord(unit_ids, self._own_army(unit_ids), home_ok=False)
+        self._campaign_lord(unit_ids, self._own_army(unit_ids, player), home_ok=False, player=player)
         pts = self._markers(self._points(points, "points"), 1)
-        tribe = select(unit_ids, self.pid)
-        queue_command(MOVE, tribe, pts[0][0], pts[0][1], 1, 1, pid=self.pid)
+        tribe = select(unit_ids, self.pid, player=player)
+        queue_command(MOVE, tribe, pts[0][0], pts[0][1], 1, 1, pid=self.pid, player=player)
         for n, (x, y) in enumerate(pts[1:], 2):
-            queue_command(MARKER, tribe, x, y, n, pid=self.pid)
+            queue_command(MARKER, tribe, x, y, n, pid=self.pid, player=player)
         self._drop_orders(unit_ids)
         return {"queued": "patrol", "units": len(unit_ids), "points": [list(p) for p in pts]}
 
-    def attack_ground(self, unit_ids, x, y):
+    def attack_ground(self, unit_ids, x, y, player=1):
         """The unit panel's "attack here" (ranged soldiers only): a move to (x, y) with p3 = p4 = 0, then instruction 5
         (x, y, the UI's radius); they shoot at whatever comes inside it."""
         self._check_budget()
-        live = self._own_army(unit_ids)
+        live = self._own_army(unit_ids, player)
         self._check(all(live[i]["type"] in RANGED for i in unit_ids), "only ranged soldiers (archers, crossbowmen, "
                     "slingers, horse archers, Arabian archers, fire throwers) can attack the ground")
         self._check(type(x) is int and type(y) is int and Terrain(self.pid).tile(x, y) is not None, f"({x},{y}) is off the map")
-        tribe = select(unit_ids, self.pid)
-        queue_command(MOVE, tribe, x, y, 0, 0, pid=self.pid)
-        queue_command(ATTACK, tribe, I_ATTACK_GROUND, x, y, GROUND_RADIUS, pid=self.pid)
+        tribe = select(unit_ids, self.pid, player=player)
+        queue_command(MOVE, tribe, x, y, 0, 0, pid=self.pid, player=player)
+        queue_command(ATTACK, tribe, I_ATTACK_GROUND, x, y, GROUND_RADIUS, pid=self.pid, player=player)
         self._drop_orders(unit_ids)
         return {"queued": "attack_ground", "units": len(unit_ids), "x": x, "y": y}
 
-    def attack_wall(self, unit_ids, x, y):
+    def attack_wall(self, unit_ids, x, y, player=1):
         """A click on an enemy wall tile with soldiers selected: instruction 23 with the tile's index."""
         self._check_budget()
-        self._own_army(unit_ids)
+        self._own_army(unit_ids, player)
         t = Terrain(self.pid)
         i = t.tile(x, y) if type(x) is int and type(y) is int else None
         self._check(i is not None and t.logic[i] & L_WALL, f"({x},{y}) is not a wall tile")
         owner = self._wall_owner(i)
-        self._check(owner != 1 and owner not in self.allies, f"the wall at ({x},{y}) is not an enemy's (player {owner})")
-        self._order(unit_ids, I_ATTACK_WALL, i)
+        self._check(owner not in (0, player) and owner not in self.allies, f"the wall at ({x},{y}) is not an enemy's (player {owner})")
+        self._order(unit_ids, I_ATTACK_WALL, i, player=player)
         self._drop_orders(unit_ids)
         return {"queued": "attack_wall", "units": len(unit_ids), "x": x, "y": y}
 
@@ -2353,6 +2357,25 @@ class Game:
         self._check(self.tick < self.budget, "tick budget exhausted")
         ticks = min(ticks, self.budget - self.tick)
         self._run(ticks)
+        self._resolve_pending()
+        return {"tick": self.tick, "ticks_left": self.budget - self.tick, "game_over": self.game_over}
+
+    def advance_observed(self, ticks, observe):
+        """Advance one tick at a time, calling observe after each paused tick.
+
+        A truthy observer result stops the advance. Pending command outcomes are
+        resolved once, after the observed interval, as in advance().
+        """
+        self._check(type(ticks) is int and 1 <= ticks <= 3000, "ticks must be 1..3000")
+        self._check(self.tick < self.budget, "tick budget exhausted")
+        end = self.tick + min(ticks, self.budget - self.tick)
+        while self.tick < end:
+            before = self.tick
+            self._run(1)
+            if self.tick != before + 1:
+                raise RealGameError(f"advance requested 1 tick but ran {self.tick - before}")
+            if observe() or self.match_over:
+                break
         self._resolve_pending()
         return {"tick": self.tick, "ticks_left": self.budget - self.tick, "game_over": self.game_over}
 
