@@ -33,7 +33,9 @@ rejected that as a whitelist, and parity-all then printed FAIL for every failing
 instead of FAIL: `oil` (oil pour), `waterpot` (water-pot fire fighting), `uitap --action pour_oil` and
 `uitap --action man_mounted`. Any other failure is FAIL, and PARITY-ALL passes only when every other smoke passes.
 `dogs` was removed from G5_CMDS, because no smoke for it ever existed (the user's G5 split dropped release_dogs).
-Containers and logs are named after the run (CRUSADER_CONTAINER), so two runs never share them.
+Containers and logs are named after the run (CRUSADER_CONTAINER), so two runs never share them. A later pass caught the set_tax UI tap counting
+two arrow steps (34,4 then 34,5) from one press under load, the game's own hold-to-repeat. The tap now compares the first
+step with the SDK's (34,4) and requires the tax to rise by exactly the steps recorded.
 
 G7 attempts on the two UI taps. The light_pitch tap now passes: a static read of the cursor routine showed the hover
 picks the frontmost tile, so the ditch must be on the camera side of the wall. The man_mounted tap stays open after

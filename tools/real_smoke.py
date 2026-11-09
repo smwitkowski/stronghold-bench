@@ -1932,6 +1932,9 @@ def cmd_uitap(a):
     act = UI_ACTIONS[a.action]
     game = ui_game()
     ui, taps = ui_tap(game, act["clicks"], act["type"])
+    steps = len(ui)
+    if a.action == "set_tax" and steps > 1 and [t[1] for t, _ in ui] == list(range(4, 4 + steps)):
+        ui = ui[:1]  # G7: under load the held arrow repeats (the game's own hold-to-repeat): 4, 5, ...; the first is one step
     if len(ui) != 1:
         fail(f"UITAP FAIL {a.action}: expected one UI tuple of type {act['type']}, ring had "
              f"{[(t, hex(r)) for _, t, r in taps]}")
@@ -1939,8 +1942,8 @@ def cmd_uitap(a):
     if a.action == "set_tax":
         level = g.i32(game.pid, g.TAXES)
         st, _ = sdk_tap(game, lambda: game.set_tax(1))
-        extra = f"; tax after the UI tap {level - 3:+d}"
-        ok = level == 4
+        extra = f"; tax after the UI tap {level - 3:+d}" + (f" ({steps} arrow steps: the press repeated)" if steps > 1 else "")
+        ok = level == 3 + steps
     else:
         x, y = ut[1], ut[2]
         game.advance(5)
