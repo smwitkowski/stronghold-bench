@@ -3,6 +3,15 @@ tools/real_smoke.py. Run on the droplet from the repo root (docs/re-findings-mvm
 
   python3 tools/real_smoke.py p2-aioff      player 2's AI switched off in-frame: 3 months with no commands, P2 builds and
                                            recruits nothing; the counterfactual (AI left on) builds
+  python3 tools/real_smoke.py p2-place      P2 places a granary (owner 2, P2's stock pays, P1's unchanged); an illegal spot is
+                                           refused for P2 by checkPlacement(2, ...); untagged, the same spot is refused for P1
+  python3 tools/real_smoke.py p2-tax        a tagged tax change moves P2's record, not P1's (untagged moves P1's)
+  python3 tools/real_smoke.py p2-rations    the same for rations
+  python3 tools/real_smoke.py p2-recruit    P2's mercenary post hires owner-2 Arabian swordsmen (untagged: not P2's)
+  python3 tools/real_smoke.py p2-move       a P2 tribe (getAvailableTribeID(2)) walks; a P1 unit in the same bitset stays
+  python3 tools/real_smoke.py p2-attack     P2 soldiers ordered at P1's lord hurt it (untagged order: they stay idle)
+  python3 tools/real_smoke.py p2-siege      P2's engineers build a catapult tent; the catapult spawns with owner 2
+  python3 tools/real_smoke.py both-same-tick  P1 and P2 place on the same tile at the same tick; prints the winner
 """
 import json
 import sys
@@ -68,4 +77,272 @@ def cmd_p2_aioff(a):
     sys.exit(0 if ok else 1)
 
 
-MVM_CMDS = {"p2-aioff": cmd_p2_aioff}
+# ---- player-2 commands (each on the skirmish save with P2's AI off, so only our commands move P2)
+
+STOCK = 0x0115FCBC                 # player 1's stock int32[] (wood 2, stone 4, gold 15); player p at + (p-1)*STRIDE
+WOOD, STONE, GOLD = 2, 4, 15
+
+
+def rec(p, addr):
+    """A player-1 record address moved to player p."""
+    return addr + (p - 1) * g.STRIDE
+
+
+def stock(pid, p):
+    return [g.i32(pid, rec(p, STOCK) + 4 * i) for i in range(25)]
+
+
+def q(kind, *params, pid, player):
+    """One game command for `player` through the mailbox (1 = untagged, today's path)."""
+    g.queue_command(kind, *params, pid=pid, player=player)
+
+
+def p2_start(settle=400):
+    """Skirmish save, P2's AI off, then `settle` ticks so the starting goods have reached both stockpiles."""
+    pid = skirmish()
+    ai_off(pid)
+    if settle:
+        g.advance(settle, pid=pid)
+    return pid
+
+
+def keep_of(pid, p):
+    return next(b for b in g.buildings(pid, g.Terrain(pid)) if b["owner"] == p and b["type"] == "keep")
+
+
+def site_for(pid, name, p, near, r=14, taken=()):
+    """First spot by distance from `near` that the game's own check accepts for player p."""
+    cx, cy = near
+    spots = sorted(((x, y) for x in range(cx - r, cx + r + 1) for y in range(cy - r, cy + r + 1)),
+                   key=lambda t: abs(t[0] - cx) + abs(t[1] - cy))
+    for x, y in spots:
+        if (x, y) not in taken and g.game_refuses(name, x, y, pid, player=p) is None:
+            return x, y
+    return None
+
+
+def new_buildings(pid, before):
+    return [b for b in g.buildings(pid, g.Terrain(pid)) if b["id"] not in before]
+
+
+def done(name, ok, msg):
+    print(f"{name} {'PASS' if ok else 'FAIL'} {msg}")
+    rs.subprocess.run(["docker", "rm", "-f", rs.CONTAINER], capture_output=True)
+    sys.exit(0 if ok else 1)
+
+
+def cmd_p2_place(a):
+    pid = p2_start()
+    k2 = keep_of(pid, 2)
+    site = site_for(pid, "granary", 2, (k2["x"] + 6, k2["y"] + 6))
+    if not site:
+        done("P2-PLACE", False, f"no spot near P2's keep {k2} accepted for P2")
+    kind, size = g.BUILDINGS["granary"]
+    bt = 19
+    with open(f"/proc/{pid}/mem", "rb") as mem:
+        mem.seek(g.COSTS + bt * 20)
+        cost = rs.struct.unpack("<5i", mem.read(20))  # wood, stone, iron, pitch, gold
+    # counterfactual first: the same spot, untagged (player 1): the game refuses it for P1 and places nothing
+    p1_refused = g.game_refuses("granary", *site, pid, player=1)
+    ids0 = {b["id"] for b in g.buildings(pid, g.Terrain(pid))}
+    q(g.PLACE_BUILDING, site[0], site[1], kind, size, 15, 0, pid=pid, player=1)
+    g.advance(5, pid=pid)
+    cf_new = new_buildings(pid, ids0)
+    s1a, s2a = stock(pid, 1), stock(pid, 2)
+    q(g.PLACE_BUILDING, site[0], site[1], kind, size, 15, 0, pid=pid, player=2)
+    g.advance(5, pid=pid)
+    s1b, s2b = stock(pid, 1), stock(pid, 2)
+    new = new_buildings(pid, ids0)
+    placed = [b for b in new if b["type"] == "granary" and (b["x"], b["y"]) == site]
+    paid = (s2a[WOOD] - s2b[WOOD], s2a[STONE] - s2b[STONE], s2a[GOLD] - s2b[GOLD])
+    # illegal: on top of P2's own keep, refused for P2 by the game's check, and nothing placed
+    illegal = g.game_refuses("granary", k2["x"], k2["y"], pid, player=2)
+    ids1 = {b["id"] for b in g.buildings(pid, g.Terrain(pid))}
+    q(g.PLACE_BUILDING, k2["x"], k2["y"], kind, size, 15, 0, pid=pid, player=2)
+    g.advance(5, pid=pid)
+    ill_new = new_buildings(pid, ids1)
+    ok = (len(placed) == 1 and placed[0]["owner"] == 2 and paid == (cost[0], cost[1], cost[4]) and s1a == s1b
+          and illegal is not None and not ill_new and p1_refused is not None and not cf_new)
+    done("P2-PLACE", ok, f"site {site} placed {placed} paid (wood, stone, gold) {paid} cost {cost}; P1 stock unchanged "
+         f"{s1a == s1b}; illegal on P2's keep refused for P2 reason {illegal}, placed {ill_new}; counterfactual untagged: "
+         f"P1 check {p1_refused}, placed {cf_new}")
+
+
+def _record_cmd(name, kind, off_name, a):
+    pid = p2_start(settle=0)
+    addr = getattr(g, off_name)
+    v1, v2 = g.i32(pid, rec(1, addr)), g.i32(pid, rec(2, addr))
+    new = 0 if v2 != 0 and v1 != 0 else 1
+    q(kind, new, pid=pid, player=2)
+    g.advance(1, pid=pid)
+    t1, t2 = g.i32(pid, rec(1, addr)), g.i32(pid, rec(2, addr))
+    q(kind, v1, pid=pid, player=1)
+    q(kind, new, pid=pid, player=1)  # counterfactual: untagged moves P1
+    g.advance(1, pid=pid)
+    c1, c2 = g.i32(pid, rec(1, addr)), g.i32(pid, rec(2, addr))
+    ok = t2 == new != v2 and t1 == v1 and c1 == new and c2 == t2
+    done(name, ok, f"P1/P2 before {v1}/{v2}; tagged P2 -> {new}: {t1}/{t2}; counterfactual untagged -> {new}: {c1}/{c2}")
+
+
+def cmd_p2_tax(a):
+    _record_cmd("P2-TAX", g.CHANGE_TAXES, "TAXES", a)
+
+
+def cmd_p2_rations(a):
+    _record_cmd("P2-RATIONS", g.CHANGE_RATIONS, "RATIONS", a)
+
+
+def p2_post(pid):
+    """A mercenary post for P2 near its keep (2-tile clear border like the barracks), placed by a tagged command."""
+    k2 = keep_of(pid, 2)
+    site = site_for(pid, "mercenary_post", 2, (k2["x"] + 8, k2["y"]), r=16)
+    kind, size = g.BUILDINGS["mercenary_post"]
+    q(g.PLACE_BUILDING, site[0], site[1], kind, size, 15, 0, pid=pid, player=2)
+    g.advance(10, pid=pid)
+    return g.i32(pid, rec(2, g.MERC_POST_ID))
+
+
+def hire(pid, p, n, unit="arabian_swordsman", post=None, player=None):
+    post = post or g.i32(pid, rec(p, g.MERC_POST_ID))
+    for _ in range(n):
+        q(g.RECRUIT, g.UNIT_TYPE[unit], post, pid=pid, player=p if player is None else player)
+
+
+def soldiers(pid, p, kind="arabian_swordsman"):
+    return [u for u in g.units(pid) if u["owner"] == p and u["type"] == g.UNIT_TYPE[kind]]
+
+
+def cmd_p2_recruit(a):
+    pid = p2_start()
+    post = p2_post(pid)
+    if post <= 0:
+        done("P2-RECRUIT", False, "P2 has no mercenary post")
+    g2 = stock(pid, 2)[GOLD]
+    hire(pid, 2, 1, post=post, player=1)  # counterfactual: untagged, P2's post id -> not P2's unit
+    g.advance(200, pid=pid)
+    cf = len(soldiers(pid, 2))
+    hire(pid, 2, 3, post=post)
+    g.advance(300, pid=pid)
+    got = soldiers(pid, 2)
+    paid = g2 - stock(pid, 2)[GOLD]
+    ok = cf == 0 and len(got) == 3 and paid == 3 * g.MERCENARIES["arabian_swordsman"]
+    done("P2-RECRUIT", ok, f"post {post}; P2 swordsmen {len(got)} owners {sorted({u['owner'] for u in got})} gold paid {paid}; "
+         f"counterfactual untagged hire -> P2 swordsmen {cf}")
+
+
+def p2_army(pid, n=3):
+    post = p2_post(pid)
+    hire(pid, 2, n, post=post)
+    g.advance(400, pid=pid)
+    return soldiers(pid, 2)
+
+
+def select_for(pid, ids, p):
+    return g.select(ids, pid=pid, player=p)
+
+
+def cmd_p2_move(a):
+    pid = p2_start()
+    mine = p2_army(pid)
+    p1u = next(u for u in g.units(pid) if u["owner"] == 1 and u["type"] != PEASANT)
+    ids = [u["id"] for u in mine]
+    pos = {u["id"]: (u["x"], u["y"]) for u in g.units(pid)}
+    tx, ty = mine[0]["x"] + 12, mine[0]["y"]
+    # counterfactual: the same select + move untagged (P1's tribe): the owner filter drops P2's units
+    tribe1 = select_for(pid, ids + [p1u["id"]], 1)
+    q(g.MOVE, tribe1, tx, ty, 0, 1, pid=pid, player=1)
+    g.advance(200, pid=pid)
+    cf_moved = [i for i in ids if (lambda u: (u["x"], u["y"]))(next(u for u in g.units(pid) if u["id"] == i)) != pos[i]]
+    p1_after_cf = next(u for u in g.units(pid) if u["id"] == p1u["id"])
+    pos = {u["id"]: (u["x"], u["y"]) for u in g.units(pid)}
+    tribe2 = select_for(pid, ids + [p1u["id"]], 2)
+    q(g.MOVE, tribe2, tx, ty, 0, 1, pid=pid, player=2)
+    g.advance(400, pid=pid)
+    now = {u["id"]: u for u in g.units(pid)}
+    d0 = sum(abs(pos[i][0] - tx) + abs(pos[i][1] - ty) for i in ids)
+    d1 = sum(abs(now[i]["x"] - tx) + abs(now[i]["y"] - ty) for i in ids)
+    p1_still = (now[p1u["id"]]["x"], now[p1u["id"]]["y"]) == pos[p1u["id"]]
+    ok = d1 < d0 and p1_still and not cf_moved and tribe2 > 0
+    done("P2-MOVE", ok, f"P2 tribe {tribe2} (untagged tribe {tribe1}); P2 distance to target {d0} -> {d1}; P1 unit "
+         f"{p1u['id']} type {p1u['type']} stayed {p1_still}; counterfactual untagged moved P2 units {cf_moved} "
+         f"(P1 unit then at {(p1_after_cf['x'], p1_after_cf['y'])})")
+
+
+def cmd_p2_attack(a):
+    pid = p2_start()
+    mine = p2_army(pid, 5)
+    ids = [u["id"] for u in mine]
+    lid, luid = g.i32(pid, g.LORD_ID), g.i32(pid, g.LORD_UID)
+    hp = lambda: next((u["hp"] for u in g.units(pid) if u["id"] == lid), 0)  # noqa: E731
+    h0 = hp()
+    tribe1 = select_for(pid, ids, 1)  # counterfactual: untagged attack order on P1's own lord
+    q(36, tribe1, 4, lid, luid, 0, pid=pid, player=1)
+    g.advance(1200, pid=pid)
+    h_cf = hp()
+    tribe2 = select_for(pid, ids, 2)
+    q(36, tribe2, 4, lid, luid, 0, pid=pid, player=2)
+    g.advance(2400, pid=pid)
+    h1 = hp()
+    ok = h_cf == h0 and h1 < h0
+    done("P2-ATTACK", ok, f"P1 lord {lid} hp {h0}; after untagged order (1200 ticks) {h_cf}; after P2's tagged attack "
+         f"(2400 ticks) {h1}")
+
+
+def cmd_p2_siege(a):
+    pid = p2_start()
+    for _ in range(2):
+        q(g.RECRUIT, 30, 0, pid=pid, player=2)  # engineers (the game needs no guild; the bridge checks one later)
+    g.advance(300, pid=pid)
+    eng = [u["id"] for u in g.units(pid) if u["owner"] == 2 and u["type"] == 30]
+    k2 = keep_of(pid, 2)
+    g.BUILDINGS.setdefault("catapult_tent", (190, 3))
+    site = site_for(pid, "catapult_tent", 2, (k2["x"] + 10, k2["y"] + 4), r=16)
+    tribe = select_for(pid, eng, 2)
+    g0 = stock(pid, 2)[GOLD]
+    q(g.PLACE_BUILDING, site[0], site[1], 190, 3, 15, tribe, pid=pid, player=2)
+    g.advance(900, pid=pid)
+    cats = [u for u in g.units(pid) if u["type"] == 39]
+    paid = g0 - stock(pid, 2)[GOLD]
+    ok = len(eng) == 2 and any(u["owner"] == 2 for u in cats) and not any(u["owner"] == 1 for u in cats) and paid >= 150
+    done("P2-SIEGE", ok, f"P2 engineers {eng} tribe {tribe} tent at {site}; catapults {[(u['id'], u['owner']) for u in cats]}; "
+         f"P2 gold paid {paid}")
+
+
+def cmd_both_same_tick(a):
+    pid = p2_start()
+    k1, k2 = keep_of(pid, 1), keep_of(pid, 2)
+    mid = ((k1["x"] + k2["x"]) // 2, (k1["y"] + k2["y"]) // 2)
+    both = None
+    for name in ("hovel", "woodcutter", "granary"):
+        cx, cy = mid
+        for r in range(0, 60):
+            for x, y in ((x, y) for x in range(cx - r, cx + r + 1) for y in (cy - r, cy + r)):
+                if g.game_refuses(name, x, y, pid, player=1) is None and g.game_refuses(name, x, y, pid, player=2) is None:
+                    both = (name, x, y)
+                    break
+            if both:
+                break
+        if both:
+            break
+    if not both:
+        done("BOTH-SAME-TICK", False, f"no spot near {mid} the game accepts for both players")
+    name, x, y = both
+    kind, size = g.BUILDINGS[name]
+    ids0 = {b["id"] for b in g.buildings(pid, g.Terrain(pid))}
+    t0 = g.i32(pid, g.TICK)
+    q(g.PLACE_BUILDING, x, y, kind, size, 15, 0, pid=pid, player=2)  # P2 queued FIRST, in an earlier frame
+    q(g.PLACE_BUILDING, x, y, kind, size, 15, 0, pid=pid, player=1)
+    same_tick = g.i32(pid, g.TICK) == t0
+    g.advance(5, pid=pid)
+    new = [b for b in new_buildings(pid, ids0) if (b["x"], b["y"]) == (x, y)]
+    winner = new[0]["owner"] if len(new) == 1 else None
+    ok = same_tick and winner in (1, 2)
+    print(f"BOTH-SAME-TICK {'PASS' if ok else 'FAIL'} winner={winner} {name} at {(x, y)} queued P2 then P1 at tick {t0} "
+          f"(same tick {same_tick}); placed {new}")
+    rs.subprocess.run(["docker", "rm", "-f", rs.CONTAINER], capture_output=True)
+    sys.exit(0 if ok else 1)
+
+
+MVM_CMDS = {"p2-aioff": cmd_p2_aioff, "p2-place": cmd_p2_place, "p2-tax": cmd_p2_tax, "p2-rations": cmd_p2_rations,
+            "p2-recruit": cmd_p2_recruit, "p2-move": cmd_p2_move, "p2-attack": cmd_p2_attack, "p2-siege": cmd_p2_siege,
+            "both-same-tick": cmd_both_same_tick}
