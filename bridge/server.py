@@ -517,7 +517,6 @@ class MatchReferee:
         if hmac.compare_digest(self.tokens[1], self.tokens[2]):
             raise ValueError("player tokens must differ")
         self.slice = 0
-        self.opened = time.monotonic()
         self.queues = {1: [], 2: []}
         self.ready = set()
         self.hints = {1: 200, 2: 200}
