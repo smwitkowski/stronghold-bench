@@ -46,6 +46,10 @@ Every traced process now also appends its SETUP-WRITE line to a per-smoke file (
 subprocesses), and parity-all reports the writes of the whole process tree. ui_clock's direct code patch (the
 ticks-due store, which undoes the tick cap for real-time UI taps) is listed too.
 
+Final fresh pass with that trace (2026-11-09): **PARITY-ALL PASS 101/105 passed, 4 open by USER-DECISION 2026-11-08**.
+It has no FAIL line, 151 SETUP-WRITE lines, and one documented retry (the siege_catapult UI tap). The 22 smokes
+without a SETUP-WRITE line write nothing (checked against a static call-graph read).
+
 Earlier fresh pass (2026-11-09): **PARITY-ALL PASS 101/105 passed, 4 open by USER-DECISION 2026-11-08** (oil, waterpot,
 and the pour_oil and man_mounted UI taps). The log has no FAIL line and no retry, and 120 SETUP-WRITE lines. The
 light_pitch UI tap passes in the pass.
