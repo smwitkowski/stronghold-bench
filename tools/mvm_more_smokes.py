@@ -139,17 +139,29 @@ def cmd_mvm_rules(a):
             keep = next(b for b in own["buildings"] if b["type"] == "keep")
             foreign = next(b for b in other["buildings"] if b["type"] == "keep")
             test(f"p{n}-gold", own.get("gold") == 2000, f"initial gold={own.get('gold')}")
+            sites = p.find_sites("hovel", limit=1)
+            test(f"p{n}-own-site", bool(sites), f"own-half legal hovel sites: {sites}")
+            # Keep result positions fixed even when no candidate was found.
+            site = sites[0] if sites else {"x": keep["x"], "y": keep["y"]}
+            p.build("hovel", site["x"], site["y"])
             p.build("hovel", foreign["x"], foreign["y"])
             p.demolish(foreign["id"])
             p.demolish(keep["id"])
-            p.repair(foreign["id"])
+            for label, building in (("foreign-repair", foreign), ("own-keep-repair", keep)):
+                error = _refused(lambda: p.repair(building["id"]))
+                test(f"p{n}-{label}", "not supported" in error.lower(),
+                     f"repair refused symmetrically at submission: {error}")
             units = [u for u in other.get("units", []) if u.get("owner") == 3-n]
             error = _refused(lambda: p.select([units[0]["id"]])) if units else ""
             test(f"p{n}-foreign-unit", bool(error), f"foreign selection rejected: {error}" if units else "no foreign unit exposed; cannot test")
+            error = _refused(lambda: p._call("state", tribe_id=3-n))
+            test(f"p{n}-tribe-id", "tribe" in error.lower(), f"client tribe_id rejected: {error}")
         results = _turn(players)
         for n, result in enumerate(results, 1):
             rs = result.get("results", [])
-            for i, name in enumerate(("enemy-half", "foreign-building", "own-keep", "foreign-repair")):
+            entry = rs[0] if rs else {}
+            test(f"p{n}-own-build", entry.get("ok") is True, str(entry))
+            for i, name in enumerate(("enemy-half", "foreign-building", "own-keep"), 1):
                 entry = rs[i] if i < len(rs) else {}
                 test(f"p{n}-{name}", entry.get("ok") is False, str(entry))
     _run("MVM-RULES", check)
