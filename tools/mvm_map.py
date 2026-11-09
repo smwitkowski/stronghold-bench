@@ -1,118 +1,161 @@
-#!/usr/bin/env python3
-"""Measure a paused game's public 400x400 SDK map; use --self-check offline.
+"""Live map measurement for M1. No game is started by importing this module.
 
-Keep centres are supplied explicitly: map() cannot reliably identify both keeps.
-Counts describe visible map characters, not hidden terrain below buildings. The
-bridge renders trees, stone and iron as the same ^, so their counts are unknown.
-Paths are four-neighbour estimates on visible terrain, not game pathfinding.
+Stone's terrain encoding is not established by real_game; report it as unknown,
+not as zero. Path lengths are conservative four-neighbour paths over tiles that
+Terrain.free considers buildable, ignoring transient units and the two keeps.
 """
-import argparse
 from collections import deque
 import json
-import math
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sdk"))
-from crusader import Game
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "bridge"))
+import real_game as g
 
 
-def parse_grid(raw):
-    rows = raw.split("\n")
-    if len(rows) != 400 or any(len(row) != 400 for row in rows):
-        raise ValueError("expected a complete 400x400 map, including spaces")
-    return rows
-
-
-def transforms(n):
-    return {"point": lambda x, y: (n - 1 - x, n - 1 - y),
-            "vertical_axis": lambda x, y: (n - 1 - x, y),
-            "horizontal_axis": lambda x, y: (x, n - 1 - y)}
-
-
-def measure(rows, keep1, keep2, radius):
-    n = len(rows)
-    if not n or any(len(row) != n for row in rows):
-        raise ValueError("map must be square")
-    if not math.isfinite(radius) or radius < 0:
-        raise ValueError("radius must be a finite nonnegative number")
-    for x, y in (keep1, keep2):
-        if not (0 <= x < n and 0 <= y < n):
-            raise ValueError("keep coordinates outside map")
-    choices = transforms(n)
-    # Fit to both keep positions. Ties retain the stated point-first order.
-    name = min(choices, key=lambda k: sum((a-b)**2 for a, b in zip(choices[k](*keep1), keep2)))
-    transform = choices[name]
-    mismatches = sum(rows[y][x] != rows[ty][tx]
-                     for y in range(n) for x in range(n)
-                     for tx, ty in [transform(x, y)])
-
-    def resources(keep):
-        counts = {"wood": None, "stone": None, "iron": None, "farmland": 0, "oasis": 0}
-        for y in range(n):
-            for x in range(n):
-                if (x-keep[0])**2 + (y-keep[1])**2 <= radius**2:
-                    c = rows[y][x]
-                    if c == "f": counts["farmland"] += 1
-                    if c == ",": counts["oasis"] += 1
-        return counts
-
-    def bfs(start, end):
-        # Both keep centres are allowed as endpoints even if building tiles.
-        queue = deque([(start, 0)])
-        seen = {start}
+def measure(terrain, building_records, side=None):
+    side = g.MAP_SIDE if side is None else side
+    keeps = {}
+    for player in (1, 2):
+        records = [b for b in building_records if b["owner"] == player and b["type"] == "keep"]
+        if len(records) != 1:
+            raise ValueError(f"expected one keep for player {player}, got {len(records)}")
+        bid = records[0]["id"]
+        tiles = {(x, y) for y in range(side) for x in range(side)
+                 if (i := terrain.tile(x, y)) is not None and terrain.building[i] == bid}
+        if not tiles:
+            raise ValueError(f"keep {bid} has no terrain footprint")
+        keeps[player] = tiles
+    centers = {p: (sum(x for x, _ in ts) / len(ts), sum(y for _, y in ts) / len(ts))
+               for p, ts in keeps.items()}
+    # Fit the supported grid symmetries to the actual footprint centres.
+    transforms = {
+        "point": lambda x, y: (side - 1 - x, side - 1 - y),
+        "vertical-axis": lambda x, y: (side - 1 - x, y),
+        "horizontal-axis": lambda x, y: (x, side - 1 - y),
+        "diagonal-axis": lambda x, y: (y, x),
+        "anti-diagonal-axis": lambda x, y: (side - 1 - y, side - 1 - x),
+    }
+    def fit(transform):
+        x, y = transform(*centers[1]); a, b = centers[2]
+        return (x-a)**2 + (y-b)**2
+    mirror = min(transforms, key=lambda name: fit(transforms[name]))
+    transform = transforms[mirror]
+    def tile_signature(x, y):
+        i = terrain.tile(x, y)
+        if i is None:
+            return None
+        # Match the bridge map() rendering, including building types.
+        names = {b["id"]: b["type"] for b in building_records}
+        return terrain.char(x, y, names)
+    mismatch = sum(tile_signature(x, y) != tile_signature(*transform(x, y))
+                   for y in range(side) for x in range(side))
+    counts = {}
+    for p, (cx, cy) in centers.items():
+        counts[p] = {}
+        for radius in (30, 50):
+            n = {"wood": 0, "stone": None, "iron": 0, "farmland": 0, "oasis": 0}
+            for y in range(side):
+                for x in range(side):
+                    if (x-cx)**2 + (y-cy)**2 > radius**2:
+                        continue
+                    i = terrain.tile(x, y)
+                    if i is None:
+                        continue
+                    lg = terrain.logic[i]
+                    n["wood"] += bool(lg & g.L_TREES)
+                    n["iron"] += bool(lg & g.L_IRON)
+                    n["farmland"] += bool(lg & g.L_FARMLAND)
+                    n["oasis"] += bool(terrain.logic2[i] & g.FARMABLE)
+            counts[p][radius] = n
+    def passable(x, y):
+        i = terrain.tile(x, y)
+        if i is None:
+            return False
+        lg = terrain.logic[i]
+        return bool(lg & g.L_LAND) and not lg & (g.L_BLOCKED | g.L_WALL) and not terrain.building[i]
+    def distance(src, dst):
+        # Start/end just outside each footprint; the keeps themselves are blocked.
+        def neighbors(x, y):
+            return ((x+1,y), (x-1,y), (x,y+1), (x,y-1))
+        starts = {q for t in keeps[src] for q in neighbors(*t) if passable(*q)}
+        ends = {q for t in keeps[dst] for q in neighbors(*t) if passable(*q)}
+        queue = deque((q, 0) for q in starts); seen = set(starts)
         while queue:
-            (x, y), distance = queue.popleft()
-            if (x, y) == end:
-                return distance
-            for nx, ny in ((x+1,y),(x-1,y),(x,y+1),(x,y-1)):
-                p = (nx, ny)
-                if (0 <= nx < n and 0 <= ny < n and p not in seen
-                        and (p == end or rows[ny][nx] in ".,f")):
-                    seen.add(p)
-                    queue.append((p, distance+1))
+            (x, y), d = queue.popleft()
+            if (x, y) in ends:
+                return d
+            for q in neighbors(x, y):
+                if q not in seen and passable(*q):
+                    seen.add(q); queue.append((q, d+1))
         return None
-
-    return {"mirror": name, "keep_fit_squared_error": sum((a-b)**2 for a,b in zip(transform(*keep1), keep2)),
-            "mismatch_fraction": mismatches / (n*n), "radius": radius,
-            "resources": {"keep1": resources(keep1), "keep2": resources(keep2)},
-            "bfs_steps": {"keep1_to_keep2": bfs(keep1, keep2), "keep2_to_keep1": bfs(keep2, keep1)},
-            "assumptions": ["Mismatch compares rendered characters, including buildings and off-map spaces.",
-                            "Resources under buildings are hidden; ^ conflates trees, stone, iron and other obstacles.",
-                            "f is farmland; comma is farmable ground (oasis proxy); categories are visible-only.",
-                            "BFS uses four directions and only . , f tiles plus endpoint centres; it is not game pathfinding."]}
+    return {"keep_centers": centers, "mirror": mirror, "mirror_fit_distance": fit(transform)**0.5,
+            "mismatch_fraction": mismatch / (side * side), "resources": counts,
+            "path_length": {"1_to_2": distance(1, 2), "2_to_1": distance(2, 1)},
+            "path_definition": "4-neighbor conservative buildable terrain, excluding units; between passable tiles adjacent to keeps",
+            "resource_definitions": "wood=L_TREES; iron=L_IRON; farmland=L_FARMLAND; oasis=FARMABLE logic2; stone=unknown"}
 
 
-def self_check():
-    rows = [".....", ".f,f.", "..^..", ".f,f.", "....."]
-    result = measure(rows, (0, 0), (4, 4), 2)
-    assert result["mirror"] == "point" and result["mismatch_fraction"] == 0
-    assert result["bfs_steps"] == {"keep1_to_keep2": 8, "keep2_to_keep1": 8}
-    assert result["resources"]["keep1"]["farmland"] == 1
-    assert result["resources"]["keep1"]["iron"] is None
-    changed = rows.copy(); changed[0] = "^...."
-    assert measure(changed, (0, 0), (4, 4), 2)["mismatch_fraction"] == 2/25
-    blocked = [".....", "^^^^^", ".....", ".....", "....."]
-    assert measure(blocked, (0, 0), (4, 4), 1)["bfs_steps"]["keep1_to_keep2"] is None
-    assert measure(rows, (0, 1), (4, 1), 1)["mirror"] == "vertical_axis"
-    print("MVM-MAP-SELF-CHECK PASS")
+def mvm_map():
+    """Cold live smoke; caller must configure dedicated container names."""
+    import os
+    import mvm_smoke
+    import real_smoke as rs
+    if not os.environ.get("BENCH_SIDE") or not os.environ.get("CRUSADER_CONTAINER"):
+        print("MVM-MAP FAIL BENCH_SIDE and CRUSADER_CONTAINER must be set")
+        return 1
+    try:
+        pid = mvm_smoke.skirmish()
+        terrain = g.Terrain(pid)
+        result = measure(terrain, g.buildings(pid, terrain))
+        print("MVM-MAP measurement", json.dumps(result, sort_keys=True))
+        print("MVM-MAP FAIL stone tile encoding is unknown; resource measurement incomplete")
+        return 1
+    except Exception as exc:
+        print(f"MVM-MAP FAIL {type(exc).__name__}: {exc}")
+        return 1
+    finally:
+        rs.subprocess.run(["docker", "rm", "-f", rs.CONTAINER], capture_output=True)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--self-check", action="store_true")
-    parser.add_argument("--url", help="bridge URL (or CRUSADER_URL)")
-    parser.add_argument("--keep1", nargs=2, type=int, metavar=("X", "Y"))
-    parser.add_argument("--keep2", nargs=2, type=int, metavar=("X", "Y"))
-    parser.add_argument("--radius", type=float, default=50)
-    args = parser.parse_args()
-    if args.self_check:
-        self_check(); return
-    if args.keep1 is None or args.keep2 is None:
-        parser.error("--keep1 and --keep2 centres are required")
-    grid = parse_grid(Game.connect(url=args.url).map())
-    print(json.dumps(measure(grid, tuple(args.keep1), tuple(args.keep2), args.radius), indent=2))
+def _self_test():
+    class Synthetic:
+        def __init__(self):
+            self.logic = [g.L_LAND] * 49
+            self.logic2 = [0] * 49
+            self.building = [0] * 49
+            self.building[8] = 1
+            self.building[40] = 2
+            self.logic[9] |= g.L_TREES
+            self.logic[10] |= g.L_IRON | g.L_FARMLAND
+            self.logic2[11] = g.FARMABLE
+        def tile(self, x, y):
+            return y * 7 + x if 0 <= x < 7 and 0 <= y < 7 else None
+        def char(self, x, y, names):
+            i = self.tile(x, y)
+            return names[self.building[i]] if self.building[i] else str(self.logic[i]) + ":" + str(self.logic2[i])
+    t = Synthetic()
+    records = [{"id": 1, "owner": 1, "type": "keep"}, {"id": 2, "owner": 2, "type": "keep"}]
+    result = measure(t, records, 7)
+    assert result["mirror"] == "point" and result["mirror_fit_distance"] == 0
+    assert result["mismatch_fraction"] > 0
+    assert result["resources"][1][30] == {"wood": 1, "stone": None, "iron": 1, "farmland": 1, "oasis": 1}
+    assert result["path_length"]["1_to_2"] == result["path_length"]["2_to_1"]
+    assert result["path_length"]["1_to_2"] is not None
+    t.logic = [0] * 49
+    assert measure(t, records, 7)["path_length"] == {"1_to_2": None, "2_to_1": None}
+    try:
+        measure(t, records[:1], 7)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("missing keep accepted")
+    print("MVM-MAP-OFFLINE PASS")
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--self-test"]:
+        _self_test()
+    else:
+        raise SystemExit("Use --self-test, or run the registered live smoke")
