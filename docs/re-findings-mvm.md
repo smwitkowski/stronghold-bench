@@ -142,6 +142,56 @@ A narrower direct-read audit identifies the conditional destroy calls at `0x4821
 
 AI chat explicitly calls `queueCommand`. Inspected AI movement routines directly call `TribesState::commandUnitsToLocation` (`0x00526F00`); its downstream implementation was not established, so this does not prove whether that work later enters the queue. The hook only recognizes synthetic `0xBE000001`–`0xBE000008` senders in modes 0 and 99, otherwise preserving translation. AI handle collisions and all AI gameplay paths have not been exhaustively verified.
 
-## Supervisor-reported live checks
+## Live checks (mvm-spike, crusader-bench, 2026-11-09)
 
-The supervisor reports that the hook mapped `0xBE000002` to 2 and mapped -1, 0 and `0xBE000009` to local player 1. Player-2 granary placement produced owner 2, charged player 2 five wood, left player 1 stock unchanged, and refused an illegal placement with reason 7. Tagged tax and rations changed player 2 only. These are reported results, not runs performed during this audit.
+Every check below is a `tools/real_smoke.py` command (code in `tools/mvm_smoke.py`), run on the skirmish save
+bench-skirmish-v1 (Inches Apart vs the Rat, seed 1) with player 2's AI switched off, each with a counterfactual.
+Each smoke's `adv()` asserts that the requested ticks really ran and the match did not end.
+
+| Check | Result | Counterfactual |
+| --- | --- | --- |
+| MVM-HOOK | `translateMultiplayerIDsIntoPlayerIDs` called in-frame in mode 99: 0xBE000002 -> 2, 0xBE000001 -> 1, 0xBE000008 -> 8 | the real DirectPlay handle (-1), 0 and 0xBE000009 -> local player 1 (original path) |
+| P2-AIOFF | AI off: 0 new buildings, 0 new soldiers in 3 months, no game over | AI on: 10 buildings, 14 soldiers |
+| P2-PLACE | granary owner 2; P2 paid (wood, stone, iron, pitch) (5, 0, 0, 0) = buildingCosts; P1 goods unchanged; on P2's keep refused for P2 (checkPlacement reason 7), nothing placed | the same spot untagged: refused for P1 (reason 17, too close to the enemy), nothing placed |
+| P2-TAX, P2-RATIONS | P2's record 4 -> 0 (tax), 2 -> 0 (rations); P1's unchanged | untagged moves P1's (3 -> 0, 2 -> 0) |
+| P2-RECRUIT | P2's mercenary post (placed by a tagged command) hires 3 Arabian swordsmen, owner 2, 240 gold from P2 | untagged hire at P2's post: no P2 unit |
+| P2-MOVE | P2 tribe 1248 from getAvailableTribeID(2); P2 units' distance to the target 15 -> 4; a P1 spearman in the same bitset stays | the same order untagged: P2 units stay (15 -> 15) |
+| P2-ATTACK | P2 soldiers ordered at P1's lord: hp 150000 -> 138800 in 2400 ticks | untagged order: 150000 after 1200 ticks |
+| P2-SIEGE | P2 recruits 2 engineers, their tribe places a catapult tent (mapper 190); the catapult spawns with owner 2; P2 paid 150 gold | - |
+| BOTH-SAME-TICK | a hovel tile both players may build on, both commands queued while paused (same tick): **the command queued first wins** (P2 first -> owner 2; P1 first -> owner 1) | the two queue orders are each other's counterfactual |
+| P2-READS | `read_state(pid, player)`, `gold`, `lord`, `army`, `own_buildings` match each player's record and units; P1's `read_state` is byte-identical to the pre-spike code; a tagged P2 tax change moves only P2's read | P1 vs P2 values differ (lords 3 vs 5) |
+| MVM-SYMMETRY | rush bot as P1 vs nop: enemy lord dead at tick 4666, 12.168 months left; as P2 vs nop: tick 4783, 12.021 months left | - |
+| Speed | real time at game speed 50 (every frame drawn, one-tick cap undone): 46.6 ticks/s, so a 200-tick slice is ~4.3 s; bench speed (cap on, drawing off): 493-675 ticks/s on a loaded droplet | - |
+
+Determinism (MVM-DETERMINISM) and the guard are recorded in the goal archive.
+
+### Turning P2's AI off
+
+Writing `currentAIArray[2]` (0x0191DE84) and P2's `aiType` (+0x2300) to 0 alone is not enough: one tick later the game
+sets `gameOver` (0x0117D500), because player 2 is then neither AI nor human (`currentPlayerFullIDArray[2]` = -1). Also
+write `currentPlayerFullIDArray[2]` (0x0191DE14) = 2 (player 1 holds 1 there). All three are in-frame writes
+(`mvm_smoke.ai_off`). A first AI-OFF "pass" without that write was vacuous: no tick ran after the game ended.
+
+### Immediate dispatch is not reachable for bench commands
+
+`queueCommand`'s direct-execution branch (`0x4892CD`, invoker = local slot, no translation) needs a timestamp `<= 0`
+(`0x48920D`). The timestamp is max(GSS+0x109E9C, tick) plus the command delay, and every bench command is queued after
+tick 0 (skirmish saves load at tick 252), so it never takes that branch [INFERRED from the disassembly above; consistent
+with every tagged smoke acting for player 2].
+
+## Findings for M1
+
+- **Contested actions go to the first-queued command, not to player 1.** Recommendations 1.1 / 3.3 expected the game's
+  sort by player id to favour player 1; in mode 99 the queue order decides. The referee controls that order, so it owns
+  the bias: alternate (or seed-randomise) which player's batch is queued first each slice, and log it.
+- **Unit orders trust the tribe id.** A P2-tagged move with player 1's tribe id walked player 1's units (probe on the
+  live game): the move executor does not check the tribe's owner. A P2-tagged *selection* does filter out P1 units.
+  The bridge must always issue select(player) and the order(player) together and never accept a tribe id from a player.
+- **No local-slot swap needed.** Executors act for the invoker; the local-player reads gate feedback (sounds, messages,
+  selection UI) and were left as they are. Placement, tax, rations, recruit, move, attack and siege all act for P2.
+- **P2's views.** `read_state`, `gold`, `lord`, `army`, `own_buildings` take a player. Still player-1-only: the class
+  `Game` (bridge refusals: owner checks, keep check, repair radius, find_sites' home, budget), the shared placement and
+  score probe result slots (two concurrent probes would race), and the map's troop flags (`troop_offered`).
+- **Kill criterion: not fired.** No group-c read changed P2's game state in the live checks, and P2's commands replay
+  identically (see the determinism result), so the spike's kill criterion (recommendations 1.4) did not fire and
+  option B (networked copies) is not needed.
