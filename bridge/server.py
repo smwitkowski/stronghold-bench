@@ -492,8 +492,19 @@ command()(advance)
 
 
 
+def match_order_cap(ticks):
+    """Maximum orders for a requested slice length."""
+    return max(2, (12 * ticks + 199) // 200)
+
+
+def match_own_half(keeps, player, x, y):
+    home, enemy = keeps[player], keeps[3 - player]
+    return ((x - home[0]) ** 2 + (y - home[1]) ** 2 <=
+            (x - enemy[0]) ** 2 + (y - enemy[1]) ** 2)
+
+
 class MatchReferee:
-    """Stage-a lockstep referee. Unsupported operations fail closed."""
+    """Lockstep referee. Unsupported operations fail closed."""
     def __init__(self):
         import real_game as real
         import inspect
@@ -604,6 +615,32 @@ class MatchReferee:
             alerts.append("Siege engine appeared")
         return alerts
 
+    def _validate_build_half(self, player, cmd, args):
+        import real_game as real
+        if cmd == "build":
+            try:
+                size = real.footprint(args["building"])[1]
+            except KeyError:
+                raise ToolError("building footprint is unavailable in referee mode") from None
+            x, y = args["x"], args["y"]
+            points = ((x, y), (x + size - 1, y), (x, y + size - 1),
+                      (x + size - 1, y + size - 1))
+        elif cmd == "build_wall":
+            points = ((args["x1"], args["y1"]), (args["x2"], args["y2"]))
+        elif cmd in ("build_siege", "dig_tunnel"):
+            name = args["engine"] if cmd == "build_siege" else "tunnel"
+            try:
+                size = real.footprint(name)[1]
+            except KeyError:
+                raise ToolError("building footprint is unavailable in referee mode") from None
+            x, y = args["x"], args["y"]
+            points = ((x, y), (x + size - 1, y), (x, y + size - 1),
+                      (x + size - 1, y + size - 1))
+        else:
+            return
+        if not all(match_own_half(self.keeps, player, x, y) for x, y in points):
+            raise ToolError("building footprint must be entirely in your own half")
+
     def _validate_target(self, player, cmd, args):
         if cmd not in ("attack", "attack_building"):
             return
@@ -625,10 +662,17 @@ class MatchReferee:
         current = self.slice
         first = 1 + ((seed + current) % 2)
         results = {1: [], 2: []}
+        requested = min(*self.hints.values(), max(0, game.budget - game.tick))
+        cap = match_order_cap(requested)
         try:
             for p in (first, 3 - first):
-                for cmd, args, _ in self.queues[p]:
+                used = 0
+                for cmd, args, count in self.queues[p]:
+                    used += count
                     try:
+                        if used > cap:
+                            raise ToolError(f"order cap exceeded ({cap} for {requested} ticks)")
+                        self._validate_build_half(p, cmd, args)
                         self._validate_target(p, cmd, args)
                         method = game.attack if cmd == "attack_building" else getattr(game, cmd)
                         value = method(**args, player=p)
@@ -748,6 +792,26 @@ class MatchReferee:
             method = getattr(game, "attack" if cmd == "attack_building" else cmd, None)
             if method is None or "player" not in self.inspect.signature(method).parameters:
                 raise ToolError(f"{cmd} does not yet support player-aware execution")
+            if cmd == "mvm_diagnostics":
+                if os.environ.get("BENCH_MVM_DIAGNOSTICS") != "1":
+                    raise ToolError("diagnostics disabled")
+                import real_game as real
+                if args == {"action": "units"}:
+                    return {"units": real.units(game.pid)}
+                if set(args) != {"action", "building"} or args["action"] != "placement":
+                    raise ToolError("invalid diagnostics request")
+                home, enemy = self.keeps[player], self.keeps[3 - player]
+                region = {}
+                for row in range(real.MAP_SIDE):
+                    xs = [col for col in range(real.MAP_SIDE)
+                          if (col-home[0])**2 + (row-home[1])**2 <= (col-enemy[0])**2 + (row-enemy[1])**2]
+                    if xs:
+                        region[row] = (xs[0], xs[-1])
+                diagnostic = {}
+                sites = game.find_sites(args["building"], 5, home, player=player,
+                                        region=region, diagnostics=diagnostic)
+                return {"home": home, "enemy": enemy, "half": "tiles no farther from home than enemy",
+                        "diagnostics": diagnostic, "sites": sites}
             if cmd == "find_sites":
                 import real_game as real
                 if set(args) - {"building", "limit", "near_x", "near_y"} or "building" not in args:
@@ -808,8 +872,9 @@ class MatchReferee:
                 return game_state(game, player, self.cameras[player], self.full_hp[player])
             count = 1 + (len(args.get("waypoints") or []) if cmd == "move" else 0)
             used = sum(n for _, _, n in self.queues[player])
-            if used + count > 12:
-                raise ToolError("order cap exceeded (12 per slice)")
+            cap = match_order_cap(min(*self.hints.values(), max(0, game.budget - game.tick)))
+            if used + count > cap:
+                raise ToolError(f"order cap exceeded ({cap} for the current slice limit)")
             self.queues[player].append((cmd, args, count))
             return {"queued": True, "queue_order": len(self.queues[player]) - 1}
 

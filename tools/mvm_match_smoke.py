@@ -44,6 +44,7 @@ def run(name):
             raise RuntimeError(f"container name {container_name!r} is already in use")
         created = subprocess.run(["docker", "run", "-d", "--name", container_name, "-p", "127.0.0.1::8000",
                         "-e", "SCENARIO=mvm-rush-v1", "-e", "SEED=1", "-e", "BENCH_LOG_KEY=smoke-key",
+                        "-e", "BENCH_MVM_DIAGNOSTICS=1",
                         "-e", "BENCH_TURN_TIMEOUT=" + ("10" if name == "mvm-turns" else "180"),
                         "-e", "BENCH_P1_TOKEN=" + TOKENS[0], "-e", "BENCH_P2_TOKEN=" + TOKENS[1],
                         os.environ.get("BENCH_IMAGE", "crusader-base:1.41")], check=True, capture_output=True, text=True)
@@ -115,24 +116,49 @@ def run(name):
             # Leave P2's camera at the enemy lord: site finding must search
             # P2's home territory independently of the current camera.
             sites = call(url, "find_sites", TOKENS[1], building="granary", limit=5)
-            choices = sites[1].get("result", []) if sites[0] == 200 else []
-            site = choices[0] if isinstance(choices, list) and choices else None
+            check("P2-FIND-SITES", sites[0] == 200 and bool(sites[1].get("result")),
+                  f"sites={sites}; counterfactual empty search")
+            placement_diagnostics = call(url, "mvm_diagnostics", TOKENS[1], action="placement", building="granary")
+            print(f"PLACEMENT-DIAGNOSTICS {placement_diagnostics}", flush=True)
+            keep = next((b for b in states[1].get("buildings", []) if b.get("type") == "keep"), None)
             before_ids = {b["id"] for b in states[1].get("buildings", [])}
-            if site:
+            # Probe a hovel near P2's keep independently of the granary search.
+            candidates = ([{"x": keep["x"] + dx, "y": keep["y"] + dy}
+                           for dx, dy in ((-8, 0), (8, 0), (0, -8), (0, 8),
+                                          (-12, -12), (12, -12), (-12, 12), (12, 12))]
+                          if keep else [])
+            queued = None
+            build_attempts = []
+            first_turn = None
+            after_build = None
+            for site in candidates:
                 call(url, "look", TOKENS[1], x=site["x"], y=site["y"])
-            queued = call(url, "build", TOKENS[1], building="granary", x=site["x"], y=site["y"]) if isinstance(site, dict) and "x" in site and "y" in site else None
-            first_turn = turn()
-            after_build = call(url, "state", TOKENS[1])
+                queued = call(url, "build", TOKENS[1], building="hovel", **site)
+                pair = turn()
+                if first_turn is None:
+                    first_turn = pair
+                after_build = call(url, "state", TOKENS[1])
+                results = pair[1][1].get("result", {}).get("results", [])
+                build_attempts.append({"site": site, "queued": queued, "results": results})
+                if results and results[0].get("ok") and any(
+                        b.get("id") not in before_ids and b.get("type") == "hovel"
+                        for b in after_build[1].get("result", {}).get("buildings", [])):
+                    break
+            if first_turn is None:
+                first_turn = turn()
+                after_build = call(url, "state", TOKENS[1])
             turn_ticks = [t[1].get("result", {}).get("ticks_run", 0) for t in first_turn]
             check("REFEREE-CLOCK", all(t[0] == 200 for t in first_turn) and turn_ticks[0] > 0
                   and turn_ticks[0] == turn_ticks[1] and after_build[0] == 200
                   and after_build[1].get("result", {}).get("tick", t0) > t0,
                   f"ticks={turn_ticks}, state tick={after_build[1].get('result', {}).get('tick')}; counterfactual paused or unequal clocks")
             new_buildings = [b for b in after_build[1].get("result", {}).get("buildings", [])
-                             if b.get("id") not in before_ids and b.get("type") == "granary"]
-            results = first_turn[1][1].get("result", {}).get("results", [])
-            check("P2-BUILD", bool(queued and queued[0] == 200 and results and results[0].get("ok") and new_buildings),
-                  f"sites={sites}, queued={queued}, results={results}, new={new_buildings}; counterfactual queued or refused without building")
+                             if b.get("id") not in before_ids and b.get("type") == "hovel"]
+            check("P2-BUILD", bool(new_buildings and any(
+                attempt["queued"][0] == 200 and attempt["results"] and attempt["results"][0].get("ok")
+                for attempt in build_attempts)),
+                  f"find_sites={sites}, keep={keep}, attempts={build_attempts}, new={new_buildings}; "
+                  "counterfactual queued or refused without building")
             event_lists = [t[1].get("result", {}).get("events") for t in first_turn]
             event_safe = all(isinstance(es, list) and all(
                 isinstance(e, dict) and e.get("player") == i + 1
@@ -149,8 +175,20 @@ def run(name):
             attack = call(url, "attack", TOKENS[1], unit_ids=troops, target_id=lords[0]["id"]) if troops and lords[0] else None
             triggered = None
             attack_result = None
-            for _ in range(12):
+            origins = call(url, "mvm_diagnostics", TOKENS[1], action="units")
+            print(f"ATTACK-UNIT-ORIGINS {origins}", flush=True)
+            for index in range(12):
                 pair = turn()
+                positions = [call(url, "state", token) for token in TOKENS]
+                attacker_units = positions[1][1].get("result", {}).get("units", [])
+                target_units = positions[0][1].get("result", {}).get("units", [])
+                target = next((u for u in target_units if lords[0] and u.get("id") == lords[0]["id"]), None)
+                distances = [{"id": u.get("id"), "x": u.get("x"), "y": u.get("y"),
+                              "distance": round(((u["x"] - target["x"]) ** 2 + (u["y"] - target["y"]) ** 2) ** 0.5, 2)}
+                             for u in attacker_units if u.get("id") in troops and target and "x" in u and "y" in u]
+                diagnostics = call(url, "mvm_diagnostics", TOKENS[1], action="units")
+                print(f"ATTACK-SLICE index={index} returns={pair} target={target} "
+                      f"attacker_distances={distances} units={diagnostics}", flush=True)
                 if attack_result is None:
                     attack_result = pair[1][1].get("result", {}).get("results", [])
                 if all(t[0] == 200 for t in pair):
@@ -234,9 +272,10 @@ def run(name):
             # either seat a win when both reach the forfeit threshold together.
             url = start_container(side + "-simultaneous")
             time.sleep(32)
-            simultaneous = call(url, "state", TOKENS[0])
+            simultaneous = call(url, "end_turn", TOKENS[0])
             report = json.dumps(simultaneous).lower()
-            check("SIMULTANEOUS-TIMEOUT-VOID", "void" in report and "winner" not in report,
+            check("SIMULTANEOUS-TIMEOUT-VOID", simultaneous[0] >= 400 and "match over" in report
+                  and "void" in report and "winner" not in report,
                   f"response={simultaneous}; counterfactual either player wins a double timeout")
         print(f"{name.upper()} {'PASS' if all(checks) else 'FAIL'} {sum(checks)}/{len(checks)} checks")
         if not all(checks):

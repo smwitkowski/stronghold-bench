@@ -207,5 +207,5 @@ Alerts sample game state each tick, not actual game announcement text. The curre
 enemy soldiers entering the camera, own soldier HP loss, building damage or disappearance, own lord damage,
 food stock reaching zero, and a newly appearing own siege engine. Soldier disappearance alone is ignored; some remaining
 transitions can have noncombat causes.
-Events without a confirmed player tag are suppressed. Per-player camera and alert behavior has not yet been live
-verified. TODO: record supervisor live results, measured map values, and replay results.
+Events without a confirmed player tag are suppressed. The supervisor observed a quiet 200-tick slice without alerts
+and visible enemy detail through look; other alert behavior remains under investigation. TODO: record supervisor live results, measured map values, and replay results.
