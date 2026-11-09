@@ -308,21 +308,37 @@ End with `GUARD PASS`, ALLOW-CHECK PASS, REPLAY-SAME on a run that uses an ally 
 documented live approaches, pause and report to the manager rather than rewording the rubric. Out of scope: G7's list.
 
 ## G7 open list (collected by the manager)
-- Sleep-button panel scope (G4).
-- allow_check's level-3 engine-name rows are refused at the unit-id check before the name is read (G3).
-- Ladder and tower smokes use an ownership write (G3b).
-- Ladders still sit on v2 tasks without the G2+ commands; the user decides later.
-- From G5b (user decision "Go"): the water-pot fire-fighting check, the oil pour click (click an enemy in reach, then
-  aim), and the `light_pitch` and `man_mounted` UI taps; `pour_oil` stays refused until then.
-- G5b verifier notes: wall stone is taken when the next command is queued or time moves, not when ordered (README and
-  `build_wall` docstring); the stone account ignores other commands' stone in the same pause; `real_smoke.cold_container`
-  always removes a container named `rg`.
-- G6 verifier notes: MERIT's gold check reads the same memory word as the SDK (only the screenshots confirm gold;
-  find an independent source); MERIT's start row in docs says 9840 where the screen showed 9850 (real-time clicks);
-  the granary panel's two popularity faces are missing from `building_info`; the `ally_order` reply says only
-  "queued" (the answer shows in `state()["allies"]["panel"]` after time moves; document it).
-- Verifier leftovers on the droplet: `/root/fast-ticks/vf5b-guard`, `/root/fast-ticks/vf5c-guard`, and G5b's first
-  verifier's logs and probe scripts in `/root`.
+Status after G7 (2026-11-09; details and evidence in docs/re-findings-g7.md, "G7 open list"):
+- Sleep-button panel scope (G4): **closed**. Only 25 building types carry the zz button, and `set_building_active`
+  now refuses the rest (it used to sleep granaries, hovels, guilds, towers and gatehouses).
+- allow_check's level-3 engine-name rows (G3): **closed**. The engine name is read before the unit ids, and a
+  bogus-engine row proves it.
+- Ladder and tower smokes use an ownership write (G3b): **closed by disclosure**. parity-all prints a SETUP-WRITE line
+  for every smoke that writes game memory.
+- Ladders still sit on v2 tasks without the G2+ commands: **open**, for the user. Both ladder checks still PASS.
+- Water-pot fire fighting: **open** (no fire reached a building). parity-all prints it OPEN by USER-DECISION
+  2026-11-08 (1).
+- Oil pour click, and `pour_oil` staying refused: **open** after G5b's five approaches. Its smoke and UI tap print OPEN
+  in parity-all.
+- `light_pitch` UI tap: **closed**. The light cursor needs the hovered frontmost tile to be the pitch tile, so the
+  ditch must be on the camera side of the wall; the UI tap now passes.
+- `man_mounted` UI tap: **open** after three approaches (the occlusion filter 0x4347F0 is the lead). It prints OPEN in
+  parity-all. The command works live.
+- Wall stone timing (README and `build_wall` docstring): **closed in code** and in defense-siege-real-v2's docs.
+  **Open** in the other frozen task READMEs (46 of them), until their next versions.
+- The wall stone account ignores other commands' stone in the same pause: **open, documented**. The game stops a line
+  short, which is not an extra power.
+- `real_smoke.cold_container` removed `rg`: **closed**.
+- MERIT gold check reads the same word as the SDK: **closed**. There is no second gold word; screenshots and the
+  budget audit are the independent sources.
+- MERIT start row 9840 vs 9850: **closed** (the docs note the run-to-run variation).
+- Granary panel's popularity faces missing from `building_info`: **closed** (rations_popularity, variety_popularity).
+- `ally_order` reply says only "queued": **closed**. The reply's note points to `state()["allies"]`.
+- Verifier leftovers on the droplet: **closed** (removed).
+- Added by G7: defense-siege-real (frozen) never documented `attack_building` and `build_wall`. **Closed by
+  versioning**: defense-siege-real-v2 ships the same game with complete docs (USER-DECISION 2026-11-08 (2)).
+- Added by G7: the campaign lord's attack order is proved by a code read, not a live run, because campaign mission 2
+  has no enemies (USER-DECISION 2026-11-08 (3)). A later campaign mission with enemies would let it run live.
 
 ## G7 brief: parity-regression-witness
 Written by the manager from G1-G6's archives. Plan: docs/sdk-parity-plan.md P9, section 4 and rows R21-R25, plus the

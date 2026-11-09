@@ -30,8 +30,9 @@ PARITY_SMOKES = {
 }
 
 
-# Smokes the G7 open list keeps open (docs/re-findings-g7.md). A failing one is still a failure (PARITY-ALL FAIL); this
-# only adds the open-list reason next to its own verdict line (G7 verifier: a whitelist would reword the rubric).
+# The four smokes the G7 open list keeps open (USER-DECISION 2026-11-08 (1); docs/re-findings-g7.md): when one of exactly
+# these does not pass, parity-all prints OPEN with its open-list reason and its log instead of FAIL. Any other failure is
+# FAIL, and PARITY-ALL passes only when every other smoke passes.
 KNOWN_OPEN = {"uitap --action man_mounted": "G5b open list: the UI man cursor never showed over a tower engine (command works live, MOUNTED)",
               "oil": "G5b open list: pouring oil (the UI's pour click on an enemy unit was never reproduced; pour_oil stays refused)",
               "waterpot": "G5b open list: no fire reached a building, so the water pot's fire fighting is not measured",
@@ -77,12 +78,18 @@ def cmd_parity_all(a):
         for r in ex.map(lambda x: _child(x[0], *x[1]), enumerate(todo)):
             goal, smoke, ok, line, writes, dt, code = r
             res.append(r)
-            note = f" [open list: {KNOWN_OPEN[smoke]}]" if not ok and smoke in KNOWN_OPEN else ""
-            print(f"{'ok  ' if ok else 'BAD '} {goal} {smoke} ({dt:.0f} s, exit {code}): {line}{note}", flush=True)
+            if not ok and smoke in KNOWN_OPEN:
+                log = f"/root/fast-ticks/{RUN}/{todo.index((goal, smoke)):03d}-{smoke.replace(' ', '_')}.log"
+                print(f"OPEN {goal} {smoke} ({dt:.0f} s, exit {code}): {KNOWN_OPEN[smoke]}; its own output: {log}", flush=True)
+            else:
+                print(f"{'ok  ' if ok else 'BAD '} {goal} {smoke} ({dt:.0f} s, exit {code}): {line}", flush=True)
             for w in writes:
                 print("  " + w, flush=True)
-    bad = [s for _, s, ok, *_ in res if not ok]
-    print(f"PARITY-ALL {'PASS' if not bad else 'FAIL'} {len(res) - len(bad)}/{len(res)}" + (f" not passing: {', '.join(bad)}" if bad else ""))
+    bad = [s for _, s, ok, *_ in res if not ok and s not in KNOWN_OPEN]
+    opened = [s for _, s, ok, *_ in res if not ok and s in KNOWN_OPEN]
+    print(f"PARITY-ALL {'PASS' if not bad else 'FAIL'} {len(res) - len(bad) - len(opened)}/{len(res)} passed"
+          + (f", {len(opened)} open by USER-DECISION 2026-11-08 ({', '.join(opened)})" if opened else "")
+          + (f"; not passing: {', '.join(bad)}" if bad else ""))
     sys.exit(0 if not bad else 1)
 
 
@@ -556,7 +563,8 @@ def cmd_campaign_lord(a):
     for name, o, why, want in rows:
         print(f"{'ok  ' if o == want else 'BAD '} {name}: {o} ({str(why)[:110]})")
     print(f"campaign-2-p6 game mode {mode}; foes {len(foes)}; keeps {len(keeps)}; {raw}")
-    attacked = any(n.startswith("lord attack") for n, *_ in rows)
-    ok = mode == 0 and all(o == want for _, o, _, want in rows) and len(rows) >= 5 and attacked
+    # USER-DECISION 2026-11-08 (3): attack and return-to-keep stay allowed by a code read (_campaign_lord is called only from
+    # Game.move and Game.patrol; attack/attack_building never call it); the live rows above must all hold
+    ok = mode == 0 and all(o == want for _, o, _, want in rows) and len(rows) >= 5
     print(f"CAMPAIGN-LORD {'PASS' if ok else 'FAIL'} {sum(o == w for _, o, _, w in rows)}/{len(rows)}")
     sys.exit(0 if ok else 1)

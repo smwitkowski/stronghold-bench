@@ -138,9 +138,12 @@ BASE = {"state", "ascii_map", "find_sites", "events", "build", "demolish", "set_
         "attack", "attack_building", "build_wall", "advance"}  # registered for every scenario (server.py, top level)
 READS = {"state", "events", "look", "ascii_map", "find_sites", "report", "building_info", "advance"}
 LEVELS = dict(level_commands())
-# No exemptions (G7 verifier): defense-siege-real's README never named attack_building and build_wall, which reached every
-# scenario with f1150c9 after it shipped; the task is frozen, so this row fails until the user decides (docs/re-findings-g7.md).
-KNOWN = {}
+docs_rows = set()
+# Recorded, versioned gap (USER-DECISION 2026-11-08 (2), docs/re-findings-g7.md): defense-siege-real (frozen) never named
+# attack_building and build_wall, which reached every scenario with f1150c9 after it shipped; defense-siege-real-v2 ships
+# the same game with complete docs and must be exact. Only this frozen row may carry the gap, and only these commands.
+KNOWN = {"defense-siege-real": {"attack_building", "build_wall"}}
+FIXED_IN = {"defense-siege-real": "defense-siege-real-v2"}
 for readme in sorted(glob.glob(str(rs.ROOT / "tasks*/*/environment/docs/README.md"))):
     task = Path(readme).parts[-4]
     if task.endswith(("-redteam", "-probe")):
@@ -157,9 +160,15 @@ for readme in sorted(glob.glob(str(rs.ROOT / "tasks*/*/environment/docs/README.m
     if re.search(r"g\.move\([^)]*waypoints=", txt):
         docs.add("move waypoints")
     extra, missing = sorted(docs - offered), sorted(offered - docs - KNOWN.get(task, set()))
+    gap_ok = task not in KNOWN or (KNOWN[task] <= offered - docs  # the gap is real and recorded, and its v2 exists
+                                   and (rs.ROOT / "tasks" / FIXED_IN[task] / "environment/docs/README.md").exists())
     out.append((f"{task} docs exact ({m.group(1)}, level {sc.get('sdk_level', 1)}: {len(docs)} documented"
-                + (f"; known gap {sorted(KNOWN[task])}" if task in KNOWN else "") + (f"; extra {extra}" if extra else "")
-                + (f"; undocumented {missing}" if missing else "") + ")", not extra and not missing))
+                + (f"; recorded versioned gap {sorted(KNOWN[task])}, fixed in {FIXED_IN[task]}" if task in KNOWN else "")
+                + (f"; extra {extra}" if extra else "") + (f"; undocumented {missing}" if missing else "") + ")",
+                not extra and not missing and gap_ok))
+    docs_rows.add(task)
+if "defense-siege-real-v2" not in docs_rows:
+    out.append(("defense-siege-real-v2 docs exact row present", False))
 for name, v in out:
     print("ok  " if v else "FAIL", name)
 ok = all(v for _, v in out)
