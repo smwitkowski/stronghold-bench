@@ -66,6 +66,22 @@ def check_diagnostics():
             except ToolError as e: assert "disabled" in str(e)
             else: raise AssertionError("disabled diagnostics accepted")
 
+def check_ration_validation():
+    r = referee({1: 0, 2: 0}); r.opened = 100
+    r.hints = {1: 200, 2: 200}
+    r.selections = {1: [], 2: []}
+    namespace["game"] = SimpleNamespace(tick=7, budget=1000,
+        set_rations=lambda level, player=1: None)
+    namespace["API"] = {"set_rations": True}
+    namespace["READS"] = set()
+    namespace["match_order_cap"] = lambda ticks: 12
+    r._validate_target = lambda *args: None
+    with patch.object(namespace["time"], "monotonic", return_value=100):
+        assert r.call(1, "set_rations", {"level": "normal"})["queued"]
+        try: r.call(1, "set_rations", {"level": 1})
+        except ToolError as e: assert "ration name" in str(e)
+        else: raise AssertionError("numeric ration level accepted")
+
 if __name__ == "__main__":
-    check_deadlines(); check_diagnostics()
+    check_deadlines(); check_diagnostics(); check_ration_validation()
     print("MVM-TIMEOUT PASS: simultaneous and single forfeits, late call, gated diagnostics")

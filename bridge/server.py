@@ -884,8 +884,11 @@ class MatchReferee:
                 raise ToolError(str(exc)) from None
             # Reject malformed JSON arguments before they consume the order cap.
             integer_fields = {"x", "y", "x1", "x2", "y1", "y2", "target_id", "building_id",
-                              "engine_id", "count", "qty", "level", "limit", "near_x", "near_y"}
+                              "engine_id", "count", "qty", "limit", "near_x", "near_y"}
             for key, value in args.items():
+                if key == "level" and ((cmd == "set_rations" and not isinstance(value, str)) or
+                                       (cmd != "set_rations" and type(value) is not int)):
+                    raise ToolError("level must be a ration name" if cmd == "set_rations" else "level must be an integer")
                 if key in integer_fields and value is not None and type(value) is not int:
                     raise ToolError(f"{key} must be an integer")
                 if key in {"unit_ids", "engineer_ids"} and (not isinstance(value, list) or
