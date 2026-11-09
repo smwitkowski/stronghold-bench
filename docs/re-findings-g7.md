@@ -35,9 +35,9 @@ to its own FAIL verdict. `dogs` was removed from G5_CMDS, because no smoke for i
 dropped release_dogs). This item waits for a manager decision: the brief lets the open list stay open (item 8) but
 asks every smoke to pass (item 1).
 
-G7 attempts on the two UI taps: a hover-state sweep (light_pitch: 7 x 19 pixels around the pitch tile, archers on the
-wall beside a lit brazier; man_mounted: 7 x 23 pixels over the tower engine). It found only cursors -1 and 0, never the
-light cursor 12 or the man cursor 3.
+G7 attempts on the two UI taps. The light_pitch tap now passes: a static read of the cursor routine showed the hover
+picks the frontmost tile, so the ditch must be on the camera side of the wall. The man_mounted tap stays open after
+three approaches (see the open list).
 
 ## REFUSALS (R21)
 `tools/parity_check.py --refusals` (tools/refusal_matrix.py). The command list comes from bridge/server.py (every
@@ -136,8 +136,8 @@ with verifier/score.py's read_log. `witness --replay` re-issues the 31 accepted 
 | Ladders on v2 tasks without G2+ commands | open | the user decides separately (brief); `ladder_check.py` (now --all when given no task) and `--trail` still PASS |
 | Water-pot fire-fighting check (G5b) | open | burning pitch does not set buildings alight, so no fire reached a building in G5b's runs (a pot's hovel lost 1 hp, without 0); measuring it needs a fire source that burns buildings (fire ballista or fire throwers on a town) - not attempted in G7; the build_water_pot UI tap and the pot's three water carriers are proven (G5b) |
 | Oil pour click; pour_oil stays refused (G5b) | open | the UI pours by a click on an ENEMY unit within the carrier's reach (cursor 11, 0x4357FD -> 0x537160, aiming mode 20); five approaches in G5b failed (docs/re-findings-defences.md, Open). pour_oil stays refused (REFUSALS row: both calls refused by design; REDTEAM7 'pour oil' refused) |
-| light_pitch UI tap (G5b) | open | the command works live (PITCH-FIRE: a lit ditch burns invaders) and its acceptance rule mirrors the UI's light cursor checks; the real UI click was not recorded (cursor 0 over the pitch tile in G5b). parity-all reports this tap as a known-open item |
-| man_mounted UI tap (G5b) | open | the command works live (MOUNTED: a tower mangonel crewed and firing); the UI click on the tower engine never showed the man cursor (cursor -1) in G5b. parity-all reports this tap as a known-open item |
+| light_pitch UI tap (G5b) | closed | the cursor routine 0x4348D0 shows the light cursor (12) only when the hover pick (0x4E8430, tile pick 0x4E5ED0: the frontmost tile whose height column reaches the pixel) lands on a pitch tile, so a ditch behind the wall is hidden by the wall; with the ditches on the camera side, `uitap --action light_pitch` -> UITAP PASS: UI (36, tribe, 34, 1, 4606), SDK (36, tribe, 34, 2, 4607), each the tile's own pitch-list entry (static read by a read-only agent, then live) |
+| man_mounted UI tap (G5b) | open | the command works live (MOUNTED). Static read: the man cursor 3 (0x435866) needs the unit pick 0x53D9C0 to find the engine under the mouse and passes an occlusion filter 0x4347F0 (a raised hover tile in front of the engine rejects it); no branch excludes tower engines. Three approaches failed: G5b hover; G7 7 x 23 sweep (cursor -1 only); G7 sweep inside the engine's pick rectangle (the fields read did not decode as a screen rectangle). Next: decode the unit pick rectangle, or put the engine on the tower's front corner |
 | Wall stone taken when the next command is queued or time moves (README, docstring) | closed (code) / open (README) | build_wall's docstring in bridge/real_game.py now says when the stone is taken; the README sentence ('takes its stone as soon as you order it') is in 46 frozen task READMEs, so it changes only with the next task versions |
 | Wall stone account ignores other commands' stone in the same pause | open | no command reserves stone (build, buy_ammo, repair, walls); in one pause their checks all see the same stock, and the game then drops a building or stops a wall short, which is not an extra power (a human cannot even queue placements while paused). Documented in build_wall's docstring; reserving stone would change frozen tasks' refusals |
 | cold_container always removes a container named `rg` | closed | tools/real_smoke.py removes only its own CONTAINER |

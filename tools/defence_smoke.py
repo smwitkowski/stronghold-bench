@@ -489,7 +489,7 @@ def _recruit(game, kind, n, ticks=300):
     return [u["id"] for u in g.units(p) if u["owner"] == 1 and u["type"] == kind and u["id"] not in before]
 
 
-def _ui_order(game, view, ids, tile, dys=(0, -8, -16, 8), want=None, dxs=(0,)):
+def _ui_order(game, view, ids, tile, dys=(0, -8, -16, 8), want=None, dxs=(0,), rect_of=None):
     """Select `ids` with a mouse drag, hover `tile` (trying a few pixel offsets for a cursor other than plain move), click.
     Returns (UI tuples other than selection, [(dy, cursor)])."""
     p = game.pid
@@ -519,14 +519,23 @@ def _ui_order(game, view, ids, tile, dys=(0, -8, -16, 8), want=None, dxs=(0,)):
     view.center(*tile)
     time.sleep(0.6)
     tx, ty = view.px(*tile)
+    if rect_of is not None:  # G7: sweep inside a unit's own screen rectangle (unit +0x628.., the UI's unit pick 0x53D9C0)
+        r = rect_of()
+        print(f"hover rect {r} (tile pixel {(tx, ty)})", flush=True)
+        if r:
+            x0, y0, x1, y1 = r
+            dxs = tuple(range(x0 - tx + 2, x1 - tx - 1, max(2, (x1 - x0) // 6)))
+            dys = tuple(range(y0 - ty + 2, y1 - ty - 1, max(2, (y1 - y0) // 10)))
     curs = []
     best = None
     for dy in dys:
         for dx in dxs:
             rs._xdo("mousemove", tx + dx, ty + dy, "sleep", 0.3)
             c = g.i32(p, CURSOR)
+            if want == 12 and g.i32(p, 0x021AEC1C):  # G7: the hover's pitch index (0 unless the picked tile is pitch)
+                c = (c, "pitch", g.i32(p, 0x021AEC1C))
             curs.append((dx, dy, c) if len(dxs) > 1 else (dy, c))
-            if want is not None and c == want:
+            if want is not None and (c == want or (isinstance(c, tuple) and c[0] == want)):
                 best = (dx, dy)
                 break
         if best:
@@ -535,7 +544,7 @@ def _ui_order(game, view, ids, tile, dys=(0, -8, -16, 8), want=None, dxs=(0,)):
         best = next(((0, cc[0]) for cc in curs if len(cc) == 2 and want is None and cc[1] not in (0, 1, -1)), (0, dys[0]))
     rs._xdo("mousemove", tx + best[0], ty + best[1], "sleep", 0.4, "mousedown", 1, "sleep", 0.3, "mouseup", 1, "sleep", 1.2)
     if len(dxs) > 1:
-        curs = sorted({c for *_, c in curs}) + [("hit", best)]
+        curs = sorted({c for *_, c in curs}, key=str) + [("hit", best)]
     rs._press(400, 600, 3)
     rs.ui_clock(game, False)
     return [t for t in es._taps(p, n0) if t[0] not in (15, 16)], curs, selected
@@ -717,7 +726,9 @@ def uitap_light_pitch():
     a, side = _brazier_post(game, [keep["x"] - 6, keep["y"] + 30], archers)
     pits = []
     for x in range(a[0] - 2, a[0] + 9, 3):
-        y = a[1] - 5 * (side or 1)
+        # G7 (static read of the cursor routine 0x4348D0): the hover pick takes the frontmost tile whose height column
+        # reaches the pixel, so a ditch behind the wall is hidden by it; the ditches go on the camera side (larger y)
+        y = a[1] + 5
         if es._try(lambda: game.build("pitch_ditch", x, y))[0] == "accepted":
             pits.append((x, y))
     g.advance(30, pid=p)
@@ -1867,8 +1878,18 @@ def uitap_man_mounted():
         game.build("mangonel", t["x"] + 3, t["y"] + 3)
     g.advance(60, pid=p)
     engines = sorted((u for u in g.units(p) if u["owner"] == 1 and u["type"] == 41), key=lambda u: u["x"])
+    def rect():  # the engine's screen rectangle as the unit pick 0x53D9C0 reads it: +0x628..+0x638 from the units array
+        # header 0x1387F38, i.e. unit record +0x14..+0x24 (records start at +0x614)
+        b = es_blob(p, engines[0]["id"])
+        a, c, d, e = struct.unpack_from("<4i", b, 0x14)
+        print(f"engine rect fields {a, c, d, e}", flush=True)
+        if d > a and e > c:
+            return (a, c, d, e)
+        if d > 0 and e > 0:  # x, y, width, height
+            return (a, c, a + d, c + e)
+        return None
     ui, curs, sel = _ui_order(game, view, eng[:2], (engines[0]["x"], engines[0]["y"]),
-                              dys=tuple(range(8, -128, -6)), dxs=tuple(range(-24, 25, 8)), want=3)  # G7: wider sweep
+                              dys=tuple(range(8, -128, -6)), dxs=tuple(range(-24, 25, 8)), want=3, rect_of=rect)
     try:
         st, _ = rs.sdk_tap(game, lambda: game.man(eng[2:4], engines[1]["id"]))
         st = [tuple(t) for t in st if t[0] == g.ATTACK]

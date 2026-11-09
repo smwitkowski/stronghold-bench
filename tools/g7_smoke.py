@@ -32,8 +32,7 @@ PARITY_SMOKES = {
 
 # Smokes the G7 open list keeps open (docs/re-findings-g7.md). A failing one is still a failure (PARITY-ALL FAIL); this
 # only adds the open-list reason next to its own verdict line (G7 verifier: a whitelist would reword the rubric).
-KNOWN_OPEN = {"uitap --action light_pitch": "G5b open list: the UI light click was not recorded (command works live, PITCH-FIRE)",
-              "uitap --action man_mounted": "G5b open list: the UI man cursor never showed over a tower engine (command works live, MOUNTED)",
+KNOWN_OPEN = {"uitap --action man_mounted": "G5b open list: the UI man cursor never showed over a tower engine (command works live, MOUNTED)",
               "oil": "G5b open list: pouring oil (the UI's pour click on an enemy unit was never reproduced; pour_oil stays refused)",
               "waterpot": "G5b open list: no fire reached a building, so the water pot's fire fighting is not measured",
               "uitap --action pour_oil": "G5b open list: the UI's pour click on an enemy unit in reach was never recorded (pour_oil refused)"}
