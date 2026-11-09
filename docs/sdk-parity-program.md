@@ -371,3 +371,34 @@ manager rather than rewording the rubric. Never touch `sc`, `peek8`, `g5walls` o
 These are written by the manager after each previous goal, from that goal's archive. The starting point for each is
 the plan's phase section and its rubric rows: R3-R7 for G2, R8-R10 and R25 for G3 (whose first spike is the crew order: the user deferred it from G1 on 2026-11-06; see docs/re-findings-siege.md), R11, R12 and R16-R18 for G4,
 R13-R15 for G5, R19 and R20 for G6, and R21-R25 plus the campaign re-check for G7.
+
+## Follow-up brief: ladders-level6
+Written by the manager after the program closed (2026-11-09). The user asked to move both ladders onto the full SDK
+("make everything v6", meaning sdk_level 6, the level that has every G1-G6 command).
+
+Today the ladders admit only v2 tasks, which have none of the new commands: skirmish pig, ai (the Rat), snake, saladin
+and wolf (`tasks/skirmish-*-real-v2`), and trail 1, 2, 4 and 6 (`tasks-dev/trail-N-v2`). Caliph, trail-3, 5, 7 and 8
+were rejected candidates.
+
+Deliver:
+1. **A level-6 version of every rung**, named with that task's next version number: `skirmish-ai-real-v7`,
+   `skirmish-{pig,snake,saladin,wolf}-real-v3`, `trail-{1,2,4,6}-v3` (trail tasks stay in tasks-dev). Each is its v2
+   plus `"sdk_level": 6` and whatever the newer versions changed (`skirmish-ai-real-v6` and `tasks-dev/trail-3-v4` are
+   the templates). The v2 tasks and every other existing task stay byte-identical (GUARD PASS 24/24).
+2. **Agent docs:** each new README lists exactly the level-6 commands (ALLOW-CHECK PASS), says which commands are
+   refused and why (the G5b/G7 open list: `pour_oil`), and is generous: costs, refusals, timing, the ally reply note on
+   trail tasks. Copy from v6/trail-3-v4's README and adjust to the mission.
+3. **Calibration** of every new rung by `tools/ladder_check.py`'s admission rule: nop 0 on >= 5 runs, the winning bot
+   identical on seed 1 (>= 3 runs), winning >= 4 of seeds 1-5, naive's median below the bot's. The v2 bots should
+   still win; if a rung's bot no longer wins at level 6 (for example the AI uses the same new powers), improve the bot
+   with level-6 commands rather than dropping the rung, and record why.
+4. **Ladder switch:** `tools/ladder_check.py --all` and `--trail` check the level-6 rungs (the Rat rule becomes
+   `skirmish-ai-real-v7`), and a `--v2` flag keeps the old ladders checkable as a fixed baseline. Both new ladders print
+   PASS with >= 4 admitted rungs each, and the v2 ladders still pass.
+5. **Build script:** `scripts/build-real-image.sh` writes the log key into the new tasks.
+6. **Docs:** the program doc, `docs/` findings and memory say which tasks the ladders now use and why.
+
+End with GUARD PASS, ALLOW-CHECK PASS, a REPLAY-SAME on one level-6 rung's bot run, and the work committed. Use
+parallel containers where the droplet allows (median of >= 3 runs; CPU steal makes single runs noisy). If a rung
+cannot be admitted after 3 documented bot improvements, pause and report to the manager. Never touch `sc`, `peek8`,
+`g5walls` or any container you did not create. No model spend; no droplet resize without asking.
