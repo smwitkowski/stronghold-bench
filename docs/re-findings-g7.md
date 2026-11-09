@@ -35,7 +35,10 @@ instead of FAIL: `oil` (oil pour), `waterpot` (water-pot fire fighting), `uitap 
 `dogs` was removed from G5_CMDS, because no smoke for it ever existed (the user's G5 split dropped release_dogs).
 Containers and logs are named after the run (CRUSADER_CONTAINER), so two runs never share them. A later pass caught the set_tax UI tap counting
 two arrow steps (34,4 then 34,5) from one press under load, the game's own hold-to-repeat. The tap now compares the first
-step with the SDK's (34,4) and requires the tax to rise by exactly the steps recorded.
+step with the SDK's (34,4) and requires the tax to rise by exactly the steps recorded. Another pass lost the goodbad UI tap in the load dialog ("gave up waiting for row 16 selected": a click not taken under
+the droplet's load), while the same tap passed alone. parity-all now applies the spec's rule: at most one retry of a
+whole child (never for the four open smokes), shown on its verdict line with the first try's output kept as
+`<log>.try1`.
 
 G7 attempts on the two UI taps. The light_pitch tap now passes: a static read of the cursor routine showed the hover
 picks the frontmost tile, so the ditch must be on the camera side of the wall. The man_mounted tap stays open after

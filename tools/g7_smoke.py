@@ -75,7 +75,15 @@ def cmd_parity_all(a):
     print(f"PARITY-ALL running {len(todo)} smokes, {a.jobs} at a time", flush=True)
     res = []
     with ThreadPoolExecutor(a.jobs) as ex:
-        for r in ex.map(lambda x: _child(x[0], *x[1]), enumerate(todo)):
+        def once_more(x):  # the spec's rule: at most one documented retry of a whole child, shown in the output
+            r = _child(x[0], *x[1])
+            if not r[2] and x[1][1] not in KNOWN_OPEN:
+                log = f"/root/fast-ticks/{RUN}/{x[0]:03d}-{x[1][1].replace(' ', '_')}.log"
+                os.replace(log, log + ".try1")
+                r = _child(x[0], *x[1])
+                r = (*r[:3], f"{r[3]} [RETRY: a first try did not pass; its output is {log}.try1]", *r[4:])
+            return r
+        for r in ex.map(once_more, enumerate(todo)):
             goal, smoke, ok, line, writes, dt, code = r
             res.append(r)
             if not ok and smoke in KNOWN_OPEN:
