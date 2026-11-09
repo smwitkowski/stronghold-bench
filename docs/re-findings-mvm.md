@@ -223,15 +223,23 @@ without both the estimate reports `null` cost instead of suggesting a free match
 assumptions with `--prompt-tokens`, `--output-tokens`, `--requests-per-turn`, and `--history-growth`.
 No model was called to obtain these estimates.
 
-## M1 implementation and f-series live observations
+## M1 final live results
 
-The opt-in referee uses bearer-token seats, a shared lockstep clock, independent virtual cameras, and per-seat command batches. The seed selects the first seat and it alternates each slice. Three consecutive timeouts forfeit; simultaneous third timeouts void the match. `BENCH_TURN_TIMEOUT` overrides the 180-second default. The SDK offers `end_turn` with an optional maximum-tick hint. See `mvm-match.md` for the protocol and rule details.
+The f-series checks ran on `d29e610`. The supervisor reported the g-series results on `c9584f9`; the g-series log files were not available in the local status folder when this table was written, so their details below are limited to the supervisor's report.
 
-Alerts sample game state each tick, not actual game announcement text. The territory proxy requires an existing enemy soldier to move into the owner's keep-bisector half within 20 tiles of an own building; it is not the game's territory boundary. Other proxies are own soldier HP loss, building damage or disappearance, own lord damage, food stock transitioning to zero, and a newly appearing own siege engine. Soldier disappearance alone is ignored; some transitions can have noncombat causes. Events without a confirmed player tag are suppressed. The f-series referee smoke observed a staged attack stopping both players after 149 ticks, with an own-soldier-damaged alert only for the affected player. The turns smoke also observed a quiet 200-tick slice with no alert. These observations do not establish coverage of all proxies.
+| Smoke | Final result | Key observations |
+| --- | --- | --- |
+| Turns | `MVM-TURNS PASS 11/11` | Quiet slice ran 200 ticks; both seats timed out on slices 0, 1 and 2, producing a void. |
+| Referee | `MVM-REFEREE PASS 13/13` | A staged attack stopped both seats after 149 ticks; the damage alert was private to the affected seat. |
+| Cap | `MVM-CAP PASS 14/14` | A move with 10 waypoints counted as 11 orders; the thirteenth order was refused for each seat. |
+| Visibility | `MVM-VISIBILITY PASS 9/9` | Independent views and enemy economy filtering passed. |
+| Log | `MVM-LOG PASS 9/9` | Signed log verification passed and tampering was rejected. |
+| Map | `MVM-MAP PASS` | Point-mirror mismatch 2.83%; conservative four-neighbour keep-to-keep paths 74 tiles each way. |
+| Rules | `MVM-RULES PASS 21/21` | Supervisor-reported g-series result. |
+| Result | `MVM-RESULT PASS 4/4` | Supervisor reported both lord deaths and the market-sales counterfactual passed. |
+| Pair | `MVM-PAIR PASS` | Supervisor reported RushBot beat EconomyBot by lord death from both seats; both bots had 100% submission acceptance and both matches reported `REPLAY-SAME`. |
 
-On commit `d29e610`, the live checks reported `MVM-REFEREE PASS 13/13`, `MVM-TURNS PASS 11/11`, `MVM-CAP PASS 14/14`, `MVM-VISIBILITY PASS 9/9`, `MVM-LOG PASS 9/9`, and `MVM-MAP PASS`.
-
-The f-series map measurement used a point mirror fitted to keep centres (238, 197) and (160, 204), with fit distance 2.236 tiles. The mismatch fraction was **0.0283**, comparing rendered terrain/building plus raw tree, iron, farmland and farmable flags. Four-neighbour conservative buildable-terrain paths between passable tiles adjacent to the keeps measured **74 tiles in each direction**; units were excluded. Resource counts below use the measurement's raw flags within each radius; stone and oasis were unknown, not zero.
+The map's fitted keep centres were (238, 197) and (160, 204), with a 2.236-tile fit distance. Mismatch compares rendered terrain and buildings plus tree, iron, farmland and farmable flags. The path uses conservative buildable terrain, excludes units, and runs between passable tiles adjacent to the keeps. Resource counts use raw terrain flags; unknown does not mean zero.
 
 | Seat | Radius | Wood | Iron | Farmland | Farmable | Stone | Oasis |
 | --- | ---: | ---: | ---: | ---: | ---: | --- | --- |
@@ -240,6 +248,11 @@ The f-series map measurement used a point mirror fitted to keep centres (238, 19
 | P1 | 50 | 94 | 39 | 8 | 2029 | unknown | unknown |
 | P2 | 50 | 154 | 78 | 100 | 2420 | unknown | unknown |
 
-The west estate (P2) is richer in these measurements: within 30 tiles it has 100 farmland tiles versus P1's zero; within 50 tiles it has 154 wood and 78 iron versus 94 and 39. Side swaps are therefore required.
+### Findings for M2
 
-In the f-series side-swapped pair, both matches ended at the tick cap with seat 1 winning. Each signed log verified and each replay reported `REPLAY-SAME`, but repeated bot submission failures made the pair vacuous; it is not evidence of competitive matches or balanced seats. The visibility smoke passed 9/9 assertions and turns passed 11/11. The result smoke failed 3 of 4 assertions: its market-sales counterfactual did not distinguish decisions, and both lord-death cases reached the cap with both lords alive. The rules smoke verified P1's 2,000 gold but failed when repair was refused as unsupported; it did not establish the remaining rules checks. These failures remain open.
+- Repair is refused for both seats in this scenario. Port and verify the per-player repair radius before enabling it.
+- Stone and exact oasis terrain classes remain unknown.
+- The 20-tile enemy-territory alert is a state-derived proxy, not the game's own territory or announcement. Other alert transitions are proxies too.
+- The west estate is richer: P2 has 100 versus 0 farmland tiles within radius 30, and 154 versus 94 wood and 78 versus 39 iron tiles within radius 50. Side swaps are mandatory.
+- The LLM runner requires a Chat Completions-compatible endpoint; direct Anthropic API compatibility is not asserted.
+- Referee `find_sites` explicitly searches without the old probe limit. Existing non-referee callers retain the legacy `10 * limit` probe budget.
