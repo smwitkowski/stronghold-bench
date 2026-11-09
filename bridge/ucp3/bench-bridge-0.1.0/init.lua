@@ -165,12 +165,36 @@ return {
     log(INFO, string.format("[bench-bridge]: drawn frames at 0x%X", drawn))
     log(INFO, string.format("[bench-bridge]: draw every at 0x%X", draw_every))
 
-    -- Command mailbox: {commandType, p0..p5}. Every frame (paused or not) the code at FRAME_HOOK runs;
+    -- Translate only reserved bridge senders in single-player and skirmish. Other senders and modes
+    -- execute the original entry instructions and continue in the original function.
+    local TRANSLATE = 0x0047EAF0
+    local player_stub = core.allocateCode(96)
+    local player_code = bytes(
+      0x8B, 0x91, le32(0x618),                  -- mov edx, [ecx+0x618] (original)
+      0x85, 0xD2,                               -- test edx, edx (mode check)
+      0x74, 5,                                  -- jz check sender
+      0x83, 0xFA, 0x63,                         -- cmp edx, 99
+      0x75, 24,                                 -- jne original
+      0x8B, 0x44, 0x24, 0x04,                   -- mov eax, [esp+4]
+      0x2D, le32(0xBE000000),                   -- sub eax, 0xBE000000
+      0x83, 0xF8, 0x01,                         -- cmp eax, 1
+      0x72, 10,                                 -- jb original
+      0x83, 0xF8, 0x08,                         -- cmp eax, 8
+      0x77, 5,                                  -- ja original
+      0xC2, 0x04, 0x00,                         -- ret 4
+      0x90, 0x90,                               -- padding
+      0x31, 0xC0)                               -- original: xor eax, eax
+    player_code = bytes(player_code, 0xE9, le32((TRANSLATE + 8) - (player_stub + #player_code + 5)))
+    core.writeCode(player_stub, player_code)
+    core.writeCode(TRANSLATE, bytes(0xE9, le32(player_stub - (TRANSLATE + 5)), 0x90, 0x90, 0x90))
+    log(INFO, string.format("[bench-bridge]: player hook at 0x%X", player_stub))
+
+    -- Command mailbox: {commandType, p0..p5, player}. Every frame (paused or not) the code at FRAME_HOOK runs;
     -- if commandType is set we copy p0..p5 into the game's command parameter slots and call the game's
     -- own GameSynchronyState::queueCommand(commandType), exactly as its UI does, then clear the mailbox.
     -- The bridge writes p0..p5 first and commandType last.
-    local mailbox = core.allocate(28)
-    for i = 0, 6 do core.writeInteger(mailbox + 4 * i, 0) end
+    local mailbox = core.allocate(32)
+    for i = 0, 7 do core.writeInteger(mailbox + 4 * i, 0) end
     local fstub = core.allocateCode(640)
     local fcode = bytes(
       0x60,                                     -- pushad
@@ -186,6 +210,15 @@ return {
     local function call(target)                 -- call rel32 at the current end of fcode
       return bytes(0xE8, le32(target - (fstub + #fcode + 5)))
     end
+    -- Push the requested player, or the local player for an untagged mailbox.
+    local function push_player()
+      return bytes(
+        0x83, 0x3D, le32(mailbox + 28), 0x00,  -- cmp dword [player], 0
+        0x75, 8,                                -- jne tagged
+        0xFF, 0x35, le32(0x01A275DC),           -- push [localPlayer]
+        0xEB, 6,                                -- jmp done
+        0xFF, 0x35, le32(mailbox + 28))         -- tagged: push [player]
+    end
     -- GCT_UNITS_SELECT (16): like the UI (UnitsState::createTribeFromSelectedUnits 0x535B00), take a free tribe id
     -- for the local player (TribesState::getAvailableTribeID 0x522720, thiscall on 0x01667F78, which marks it used)
     -- into p0 and TribesState's current tribe, and leave it in `tribe` for the bridge's move/attack orders. The
@@ -194,9 +227,9 @@ return {
     core.writeInteger(tribe, 0)
     fcode = bytes(fcode,
       0x83, 0xF8, 0x10,                         -- cmp eax, 16
-      0x75, 33,                                 -- jne +33
+      0x75, 50,                                 -- jne past selection
       0x50,                                     -- push eax
-      0xFF, 0x35, le32(0x01A275DC),             -- push dword [localPlayer]
+      push_player(),                            -- push tagged player or local player
       0xB9, le32(0x01667F78))                   -- mov ecx, TribesState
     fcode = bytes(fcode, call(0x00522720))      -- call getAvailableTribeID (ret 4)
     fcode = bytes(fcode,
@@ -233,13 +266,13 @@ return {
     core.writeInteger(place + 8, 0)
     fcode = bytes(fcode,
       0x3D, le32(0x7F000002),                   -- cmp eax, 0x7F000002
-      0x75, 96,                                 -- jne +96 (not this probe)
+      0x75, 113,                                -- jne past probe
       0xC7, 0x05, le32(0x01A93208 + 0x554938), le32(0),  -- mov dword [reason], 0 (the check sets it only on some paths)
       0xFF, 0x35, le32(mailbox + 16),           -- push dword [p3] size
       0xFF, 0x35, le32(mailbox + 12),           -- push dword [p2] mapper
       0xFF, 0x35, le32(mailbox + 8),            -- push dword [p1] y
       0xFF, 0x35, le32(mailbox + 4),            -- push dword [p0] x
-      0xFF, 0x35, le32(0x01A275DC),             -- push dword [localPlayer]
+      push_player(),                            -- push tagged player or local player
       0xB9, le32(0x01A93208))                   -- mov ecx, TileMapState
     fcode = bytes(fcode, call(0x005037B0))      -- call checkPlacement
     fcode = bytes(fcode,
@@ -300,16 +333,30 @@ return {
     core.writeInteger(score, 0)
     fcode = bytes(fcode,
       0x3D, le32(0x7F000001),                   -- cmp eax, 0x7F000001
-      0x75, 21,                                 -- jne +21 (a game command)
-      0xFF, 0x35, le32(0x01A275DC))             -- push dword [localPlayer]
+      0x75, 41,                                 -- jne past score probe
+      push_player())                            -- push tagged player or local player
     fcode = bytes(fcode, call(0x004D5780))      -- call ComputeSkMasterScore
     fcode = bytes(fcode,
       0x83, 0xC4, 0x04,                         -- add esp, 4
       0xA3, le32(score),                        -- mov [score], eax
-      0xEB, 11,                                 -- jmp +11 (past queueCommand)
+      0xE9, 0, 0, 0, 0)                         -- jmp past queueCommand (patched below)
+    local score_jmp = #fcode
+    fcode = bytes(fcode,
+      0x8B, 0x1D, le32(0x0191DE0C),             -- mov ebx, [DPLAYX_PlayerHandle]
+      0x83, 0x3D, le32(mailbox + 28), 0x00,     -- cmp dword [player], 0
+      0x74, 18,                                 -- je queue unchanged
+      0x8B, 0x15, le32(mailbox + 28),            -- mov edx, [player]
+      0x81, 0xCA, le32(0xBE000000),             -- or edx, 0xBE000000
+      0x89, 0x15, le32(0x0191DE0C),             -- mov [DPLAYX_PlayerHandle], edx
       0x50,                                     -- push eax (commandType)
       0xB9, le32(SYNC_STATE))                   -- mov ecx, GameSynchronyState
     fcode = bytes(fcode, call(QUEUE_COMMAND))   -- call queueCommand (thiscall, pops its arg)
+    fcode = bytes(fcode,
+      0x83, 0x3D, le32(mailbox + 28), 0x00,     -- cmp dword [player], 0
+      0x74, 6,                                  -- je unchanged
+      0x89, 0x1D, le32(0x0191DE0C))             -- restore [DPLAYX_PlayerHandle]
+    local score_rel = le32(#fcode - score_jmp)
+    for i = 1, 4 do fcode[score_jmp - 4 + i] = score_rel[i] end
     local rel3 = le32(#fcode - place_jmp)       -- the placement probe jumps to the mailbox clear below
     for i = 1, 4 do fcode[place_jmp - 4 + i] = rel3[i] end
     local rel4 = le32(#fcode - write_jmp)       -- the write op jumps there too
