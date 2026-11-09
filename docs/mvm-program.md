@@ -79,6 +79,51 @@ End with findings in `docs/re-findings-mvm.md` and memory, and the work committe
 commands do not replay identically after 3 documented approaches, set the goal paused and report to the manager. Do
 not start option B. Out of scope: the referee, endpoints, views and match rules (M1).
 
-## M1-M2 briefs
+## M1 brief: mvm-match
+Written by the manager from M0's archive (mvm-spike PASS; kill criterion not fired). Plan: recommendations 1.3, 2, 3,
+4 and stage 1 of section 8. Start from `docs/re-findings-mvm.md` ("Findings for M1"), the M0 smokes in
+`tools/mvm_smoke.py` and the per-player reads M0 added.
+
+M0 findings that change the design:
+- **Queue order is the fairness knob.** A contested same-tick action goes to the first-queued command, not player 1.
+  The referee alternates which player's batch is queued first each slice (derived from the match seed) and logs it.
+- **Never trust a player's tribe id.** Orders execute for whatever tribe id they carry. The referee always issues a
+  player's selection and order together from that player's own unit ids, and no endpoint accepts a tribe id.
+- **AI off takes three in-frame writes** (`ai_off` in `tools/mvm_smoke.py`); with two the game ends the match at once.
+  Every check must confirm that game time actually ran.
+- **Still player-1-only** in `bridge/real_game.py`: the class-level bridge refusals (owner and keep checks, repair
+  radius, find_sites' home, budget), the shared placement and score probe result slots (two concurrent probes race:
+  serialize them), and the map's troop flags. Make each per-player or serialized.
+- Droplet load: count every game container on the droplet, including other sessions' idle ones (`sc`, `peek8`,
+  `g5walls`), against the 5-game limit.
+
+Deliver:
+1. **Referee mode** of `bridge/server.py`: it alone advances the game; collects one `end_turn()` per player per slice;
+   queues both batches in the same paused frame, first player alternating by seed; runs 200 ticks or stops early, for
+   both, on a game-announced alert after at least 25 ticks; splits events by player.
+2. **Two player endpoints** with their own bearer tokens; the token alone decides the player. The SDK keeps the same
+   `Game` class; `advance(ticks)` becomes `end_turn()` there. Turn timeout (setting, default 180 s) skips the turn;
+   three timeouts in a row or a crashed client forfeit.
+3. **Order cap:** 12 game commands per player per 200-tick slice (pro-rata for short slices, at least 2), counted as
+   queued game commands; over-cap commands refused with a clear error.
+4. **Per-player view:** each player sees its own economy and units; enemy detail only inside its own camera view
+   (`look`), minimap-level dots elsewhere; never enemy gold, popularity, stock or score. A visibility test proves it.
+5. **Rush rules:** 2000 gold, no peace, 18-month cap, building only in your own half (refused like any illegal
+   command), win by killing the enemy lord, tie-break at the cap by the game's skirmish score without market sales
+   (within 5% = draw). The referee decides the result from both lords' health, not the game's local-player end screen.
+6. **One signed match log** (HMAC chain) whose entries carry player, slice, tick, command, result and think time; each
+   player's transcript is a filtered view; replay checks the whole chain.
+7. **The map, measured:** mirror the map grid and compare resources near each keep and keep-to-keep path lengths on
+   the chosen map; record the numbers. M0 measured the bot's months left as P1 12.17 vs P2 12.02.
+8. **Checks:** two scripted bots play a full side-swapped pair through the referee and SDK, each match's log verifies
+   and replays REPLAY-SAME; visibility, order-cap, own-half and tribe-id refusal tests pass; GUARD PASS.
+9. **LLM proof:** prepare a runner for one LLM-vs-LLM pair and a cost estimate, then pause and report to the manager.
+   Do not run any LLM match without the user's approved cap.
+
+Prime workers as in Shared context (one named `mvm-match`). End with findings in `docs/re-findings-mvm.md`, agent docs
+for the match mode (be generous), memory, and the work committed. If the scope won't fit 60 turns, finish 1-6 and 8
+with scripted bots first, then pause and report.
+
+## M2 brief
 Written by the manager after each previous goal, from its archive. Starting points: recommendations sections 1.3, 2, 3,
 4 and stage 1 of section 8 for M1; sections 5, 6 and stage 2 of section 8 plus the league runner for M2.
