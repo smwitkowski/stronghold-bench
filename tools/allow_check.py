@@ -138,9 +138,9 @@ BASE = {"state", "ascii_map", "find_sites", "events", "build", "demolish", "set_
         "attack", "attack_building", "build_wall", "advance"}  # registered for every scenario (server.py, top level)
 READS = {"state", "events", "look", "ascii_map", "find_sites", "report", "building_info", "advance"}
 LEVELS = dict(level_commands())
-# Known gap, not fixed because the task is frozen (docs/re-findings-g7.md): attack_building and build_wall reached every
-# scenario with skirmish-ai-real (f1150c9) after defense-siege-real shipped; its README never named them (MCP lists them).
-KNOWN = {"defense-siege-real": {"attack_building", "build_wall"}}
+# No exemptions (G7 verifier): defense-siege-real's README never named attack_building and build_wall, which reached every
+# scenario with f1150c9 after it shipped; the task is frozen, so this row fails until the user decides (docs/re-findings-g7.md).
+KNOWN = {}
 for readme in sorted(glob.glob(str(rs.ROOT / "tasks*/*/environment/docs/README.md"))):
     task = Path(readme).parts[-4]
     if task.endswith(("-redteam", "-probe")):

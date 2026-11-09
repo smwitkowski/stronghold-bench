@@ -25,14 +25,13 @@ PARITY_SMOKES = {
     "G3b": ["cow", "ladder", "siege-tower", "siege-shield", "siege-fballista", "tunnel", "siege-refuse2"]
            + [f"uitap --action {a}" for a in rs.SIEGE_UITAPS[6:]],
     "G4": [c for c in rs.G4_CMDS if c != "econ4"] + [f"uitap --action {a}" for a in rs.G4_UITAPS],
-    # dogs: G5_CMDS names it but no smoke was ever written (release_dogs dropped by the user's G5 split, 2026-11-07)
-    "G5": [c for c in rs.G5_CMDS if c not in ("def5", "def5b", "dogs")] + [f"uitap --action {a}" for a in rs.G5_UITAPS],
+    "G5": [c for c in rs.G5_CMDS if c not in ("def5", "def5b")] + [f"uitap --action {a}" for a in rs.G5_UITAPS],
     "G6": [c for c in rs.G6_CMDS if c != "ally6"] + ["uitap --action ally"],
 }
 
 
-# UI taps the G7 open list keeps open (docs/re-findings-g7.md): their commands work live (PITCH-FIRE, MOUNTED) but the real UI
-# click was never recorded. If such a tap does not pass, parity-all reports it as OPEN with its log, not as a pass.
+# Smokes the G7 open list keeps open (docs/re-findings-g7.md). A failing one is still a failure (PARITY-ALL FAIL); this
+# only adds the open-list reason next to its own verdict line (G7 verifier: a whitelist would reword the rubric).
 KNOWN_OPEN = {"uitap --action light_pitch": "G5b open list: the UI light click was not recorded (command works live, PITCH-FIRE)",
               "uitap --action man_mounted": "G5b open list: the UI man cursor never showed over a tower engine (command works live, MOUNTED)",
               "oil": "G5b open list: pouring oil (the UI's pour click on an enemy unit was never reproduced; pour_oil stays refused)",
@@ -40,8 +39,11 @@ KNOWN_OPEN = {"uitap --action light_pitch": "G5b open list: the UI light click w
               "uitap --action pour_oil": "G5b open list: the UI's pour click on an enemy unit in reach was never recorded (pour_oil refused)"}
 
 
+RUN = os.environ.get("CRUSADER_CONTAINER") or "g7-pa"  # this run's prefix: containers RUN-<i>, logs /root/fast-ticks/RUN
+
+
 def _child(i, goal, smoke):
-    name = f"g7-pa-{i}"
+    name = f"{RUN}-{i}"
     env = {**os.environ, "CRUSADER_CONTAINER": name, "BENCH_SIDE": name + "s", "BENCH_TRACE_WRITES": "1"}
     t0 = time.time()
     try:
@@ -59,13 +61,13 @@ def _child(i, goal, smoke):
     verdict = [ln for ln in lines if " PASS" in ln or " FAIL" in ln or ln.startswith(("PASS", "FAIL"))]
     writes = [ln for ln in lines if ln.startswith("SETUP-WRITE")]
     ok = code == 0 and any("PASS" in ln for ln in verdict) and not any(" FAIL" in ln or ln.startswith("FAIL") for ln in verdict)
-    with open(f"/root/fast-ticks/g7-pa/{i:03d}-{smoke.replace(' ', '_')}.log", "w") as f:
+    with open(f"/root/fast-ticks/{RUN}/{i:03d}-{smoke.replace(' ', '_')}.log", "w") as f:
         f.write(out)
     return goal, smoke, ok, (verdict[-1] if verdict else (lines[-1] if lines else "no output"))[:300], writes, time.time() - t0, code
 
 
 def cmd_parity_all(a):
-    os.makedirs("/root/fast-ticks/g7-pa", exist_ok=True)
+    os.makedirs(f"/root/fast-ticks/{RUN}", exist_ok=True)
     todo = [(goal, s) for goal, smokes in PARITY_SMOKES.items() for s in smokes]
     if a.only:
         keep = set(a.only.split(","))
@@ -76,17 +78,12 @@ def cmd_parity_all(a):
         for r in ex.map(lambda x: _child(x[0], *x[1]), enumerate(todo)):
             goal, smoke, ok, line, writes, dt, code = r
             res.append(r)
-            log = f"/root/fast-ticks/g7-pa/{todo.index((goal, smoke)):03d}-{smoke.replace(' ', '_')}.log"
-            if not ok and smoke in KNOWN_OPEN:
-                print(f"OPEN {goal} {smoke} ({dt:.0f} s, exit {code}): {KNOWN_OPEN[smoke]}; its output: {log}", flush=True)
-            else:
-                print(f"{'ok  ' if ok else 'BAD '} {goal} {smoke} ({dt:.0f} s, exit {code}): {line}", flush=True)
+            note = f" [open list: {KNOWN_OPEN[smoke]}]" if not ok and smoke in KNOWN_OPEN else ""
+            print(f"{'ok  ' if ok else 'BAD '} {goal} {smoke} ({dt:.0f} s, exit {code}): {line}{note}", flush=True)
             for w in writes:
                 print("  " + w, flush=True)
-    bad = [s for _, s, ok, *_ in res if not ok and s not in KNOWN_OPEN]
-    opened = [s for _, s, ok, *_ in res if not ok and s in KNOWN_OPEN]
-    print(f"PARITY-ALL {'PASS' if not bad else 'FAIL'} {len(res) - len(bad) - len(opened)}/{len(res)} passed"
-          + (f", {len(opened)} known open ({', '.join(opened)})" if opened else "") + (f"; not passing: {', '.join(bad)}" if bad else ""))
+    bad = [s for _, s, ok, *_ in res if not ok]
+    print(f"PARITY-ALL {'PASS' if not bad else 'FAIL'} {len(res) - len(bad)}/{len(res)}" + (f" not passing: {', '.join(bad)}" if bad else ""))
     sys.exit(0 if not bad else 1)
 
 
@@ -419,6 +416,23 @@ def _campaign_session(sdk):
     cx = sum(u["x"] for u in s["units"] if u["id"] in arch) // len(arch)
     cy = sum(u["y"] for u in s["units"] if u["id"] in arch) // len(arch)
     a1, a2, rest = arch[:2], arch[2:4], arch[4:]
+    # campaign-1 starts with no buildings and its goods wait for a stockpile (facts.md): build one, then a woodcutter, so
+    # the building commands act on real buildings of ours (G7 verifier: id 1 was a bad argument, not the mission's answer)
+    def place(b, near):
+        f = sdk.find_sites(b, 1, near)
+        if not f:
+            return None
+        f = f[0]
+        x, y = (f["x"], f["y"]) if isinstance(f, dict) else f
+        if _try(lambda: sdk.build(b, x, y))[0] != "accepted":
+            return None
+        sdk.advance(50)
+        return next((o["id"] for o in sdk.state()["buildings"] if o["type"] == b and (o["x"], o["y"]) == (x, y)), None)
+    pile = place("stockpile", (cx + 8, cy - 8))
+    sdk.advance(200)
+    wc = place("woodcutter", (cx + 14, cy - 8))
+    bid = wc or pile or -1
+    print(f"campaign-1 buildings: stockpile {pile}, woodcutter {wc}; stock {dict((k, v) for k, v in sdk.state()['stock'].items() if v)}", flush=True)
     calls = {
         "move waypoints": lambda: sdk.move(a1, cx + 4, cy, waypoints=[[cx + 6, cy + 2]]),
         "set_stance": lambda: sdk.set_stance(a2, "aggressive"), "stop": lambda: sdk.stop(a2),
@@ -428,17 +442,17 @@ def _campaign_session(sdk):
         "build_siege": lambda: sdk.build_siege(a1, "catapult", cx + 10, cy + 10), "man": lambda: sdk.man(a1, a2[0]),
         "unman": lambda: sdk.unman(a2[0]), "buy_ammo": lambda: sdk.buy_ammo(a2[0]),
         "throw_cow": lambda: sdk.throw_cow(a2[0], cx, cy), "set_ladder": lambda: sdk.set_ladder(a1, cx, cy),
-        "dig_tunnel": lambda: sdk.dig_tunnel(a1, cx + 10, cy), "repair": lambda: sdk.repair(1),
-        "set_building_active": lambda: sdk.set_building_active(1, False),
-        "set_workshop_product": lambda: sdk.set_workshop_product(1, "bows"),
-        "set_food_allowed": lambda: sdk.set_food_allowed("apples", False), "set_gate": lambda: sdk.set_gate(1, True),
+        "dig_tunnel": lambda: sdk.dig_tunnel(a1, cx + 10, cy), "repair": lambda: sdk.repair(bid),
+        "set_building_active": lambda: sdk.set_building_active(bid, False),
+        "set_workshop_product": lambda: sdk.set_workshop_product(bid, "bows"),
+        "set_food_allowed": lambda: sdk.set_food_allowed("apples", False), "set_gate": lambda: sdk.set_gate(bid, True),
         "plan_moat": lambda: sdk.plan_moat(cx + 3, cy + 6, cx + 7, cy + 6), "dig_moat": lambda: sdk.dig_moat(rest[4:7], cx + 3, cy + 6),
         "fill_moat": lambda: sdk.fill_moat(rest[4:7], cx + 3, cy + 6), "delete_wall": lambda: sdk.delete_wall(cx, cy),
-        "light_pitch": lambda: sdk.light_pitch(a1, cx, cy), "oil_duty": lambda: sdk.oil_duty(a1, 1),
+        "light_pitch": lambda: sdk.light_pitch(a1, cx, cy), "oil_duty": lambda: sdk.oil_duty(a1, bid),
         "pour_oil": lambda: sdk.pour_oil(a1, cx, cy), "ally_order": lambda: sdk.ally_order(2, "defend"),
         "ally_send_goods": lambda: sdk.ally_send_goods(2, "wood", 5), "ally_request_goods": lambda: sdk.ally_request_goods(2, "wood", 5),
         "ally_answer": lambda: sdk.ally_answer(2, True), "report": lambda: sdk.report("popularity"),
-        "building_info": lambda: sdk.building_info(1),
+        "building_info": lambda: sdk.building_info(bid),
     }
     out = {}
     for name, _ in level_commands():
@@ -508,6 +522,22 @@ def cmd_campaign_lord(a):
             ("lord patrol refused", *_try(lambda: sdk.patrol([lord["id"]], [list(far)])), "refused"),
             ("lord waypoints refused", *_try(lambda: sdk.move([lord["id"]], *far, waypoints=[[far[0], far[1] + 3]])), "refused"),
             ("archers move taken", *_try(lambda: sdk.move(arch[:2], lord["x"] + 3, lord["y"] + 3)), "accepted")]
+    if not foes:  # G7 verifier: attack was never exercised; wait for the mission's enemies (up to 4000 ticks)
+        for _ in range(20):  # campaign-2-p6 runs 9600 ticks
+            if sdk.state()["ticks_left"] < 500:
+                break
+            sdk.advance(400)
+            s2 = sdk.state()
+            foes = [u for u in s2["units"] if u["owner"] not in (0, 1)]
+            ebs = s2.get("enemy", {}).get("buildings", [])
+            if foes or ebs:
+                break
+        else:
+            ebs = []
+        print(f"waited for enemies: units {len(foes)}, buildings {len(ebs)} at tick {sdk.state()['tick']}", flush=True)
+        if not foes and ebs:
+            rows.append(("lord attack (enemy building) taken",
+                         *_try(lambda: sdk.attack_building([lord["id"]], ebs[0]["id"])), "accepted"))
     if foes:
         rows.append(("lord attack taken", *_try(lambda: sdk.attack([lord["id"]], foes[0]["id"])), "accepted"))
     if keeps:
@@ -527,6 +557,7 @@ def cmd_campaign_lord(a):
     for name, o, why, want in rows:
         print(f"{'ok  ' if o == want else 'BAD '} {name}: {o} ({str(why)[:110]})")
     print(f"campaign-2-p6 game mode {mode}; foes {len(foes)}; keeps {len(keeps)}; {raw}")
-    ok = mode == 0 and all(o == want for _, o, _, want in rows) and len(rows) >= 5
+    attacked = any(n.startswith("lord attack") for n, *_ in rows)
+    ok = mode == 0 and all(o == want for _, o, _, want in rows) and len(rows) >= 5 and attacked
     print(f"CAMPAIGN-LORD {'PASS' if ok else 'FAIL'} {sum(o == w for _, o, _, w in rows)}/{len(rows)}")
     sys.exit(0 if ok else 1)

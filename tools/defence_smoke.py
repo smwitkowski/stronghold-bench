@@ -725,7 +725,8 @@ def uitap_light_pitch():
     pits = [xy for xy in pits if xy in spots]
     if len(pits) < 2:
         return [("light_pitch", False, [], [], f"setup: pitch tiles {pits}, side {side}")]
-    ui, curs, sel = _ui_order(game, view, archers[:2], pits[0], dys=(0, -4, 4, -8), want=12)
+    # G7: a hover-state sweep over a wider pixel grid (patterns.md: the drawbridge's two valid tiles were found this way)
+    ui, curs, sel = _ui_order(game, view, archers[:2], pits[0], dys=tuple(range(-36, 37, 4)), want=12, dxs=tuple(range(-24, 25, 8)))
     st, _ = rs.sdk_tap(game, lambda: game.light_pitch(archers[2:4], *pits[1]))
     st = [tuple(t) for t in st if t[0] == g.ATTACK]
     ok = len(ui) == 1 and len(st) == 1 and ui[0][2] == st[0][2] == g.I_LIGHT \
@@ -1867,7 +1868,7 @@ def uitap_man_mounted():
     g.advance(60, pid=p)
     engines = sorted((u for u in g.units(p) if u["owner"] == 1 and u["type"] == 41), key=lambda u: u["x"])
     ui, curs, sel = _ui_order(game, view, eng[:2], (engines[0]["x"], engines[0]["y"]),
-                              dys=tuple(range(0, -120, -8)), dxs=(0, -8, 8), want=3)
+                              dys=tuple(range(8, -128, -6)), dxs=tuple(range(-24, 25, 8)), want=3)  # G7: wider sweep
     try:
         st, _ = rs.sdk_tap(game, lambda: game.man(eng[2:4], engines[1]["id"]))
         st = [tuple(t) for t in st if t[0] == g.ATTACK]

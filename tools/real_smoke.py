@@ -4147,7 +4147,7 @@ def cmd_siege3b(a):
 
 G4_CMDS = ("oxchain", "pitch", "repair", "sleep", "workshop", "foodban", "goodbad", "fear", "econ-refuse", "econ4")
 G4_UITAPS = ("build_ox_tether", "build_pitch_rig", "repair", "sleep", "workshop", "food_ban", "goodbad")
-G5_CMDS = ("gate", "moat", "walls5", "pitch-fire", "oil", "kpit", "dogs", "waterpot", "mounted", "tunnel-why", "def-refuse", "def5",
+G5_CMDS = ("gate", "moat", "walls5", "pitch-fire", "oil", "kpit", "waterpot", "mounted", "tunnel-why", "def-refuse", "def5",
            "crenel-live", "moat-fill", "def5b")
 G6_CMDS = ("ally-attack", "ally-goods", "report", "building-info", "merit", "ally6")  # tools/ally_smoke.py
 G7_CMDS = ("parity-all", "budget", "redteam7", "campaign7", "campaign-lord", "witness", "author-campaign2")  # tools/g7_smoke.py
