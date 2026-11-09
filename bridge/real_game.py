@@ -817,13 +817,17 @@ def bribes_paid(pid, player=1):
     return _counter_row(pid, "bribes paid", 0, 9)[player]
 
 
-def queue_command(command_type, *params, pid=None, timeout=5):
+def queue_command(command_type, *params, pid=None, timeout=5, player=None):
     """Hand a command to the game's own command queue (bench-bridge picks it up on the next frame).
     It runs when game time next moves, like a click in the UI."""
+    if player is not None and (type(player) is not int or not 1 <= player <= 8):
+        raise ValueError("player must be an integer from 1 to 8")
     pid = pid or game_pid()
     box = mailbox_address(pid)
     for i, v in enumerate((list(params) + [0] * 6)[:6]):
         write_i32(pid, box + 4 + 4 * i, v)
+    tag = 0 if player is None or (player == 1 and i32(pid, 0x01A275DC) == 1) else player
+    write_i32(pid, box + 28, tag)
     write_i32(pid, box, command_type)
     wait_for(lambda: i32(pid, box) == 0, timeout, "the game to pick up the command", every=0.002)
 
@@ -861,9 +865,9 @@ def game_call(fn, this=0, *args, pid=None):
     return i32(pid, int(re.findall(r"game call at 0x([0-9A-F]+)", _ucp_log(pid))[-1], 16))
 
 
-def build(name, x, y, pid=None, p4=15):
+def build(name, x, y, pid=None, p4=15, player=1):
     kind, size = BUILDINGS[name]
-    queue_command(PLACE_BUILDING, x, y, kind, size, p4, 0, pid=pid)
+    queue_command(PLACE_BUILDING, x, y, kind, size, p4, 0, pid=pid, player=player)
 
 
 _PLACE_SLOT = {}
@@ -897,7 +901,7 @@ def place_reason(code):
     return PLACE_REASONS.get(code, f"game reason code {code}")
 
 
-def game_refuses(name, x, y, pid=None, menu=False):
+def game_refuses(name, x, y, pid=None, menu=False, player=1):
     """The game's own placement check, the one placeBuilding runs before it places anything (bench-bridge probe
     0x7F000002, on the next frame; nothing is queued): None if the game would place `name` at (x, y) now, else the
     game's reason code (PLACE_REASONS). With menu=True, HIDDEN first when the map's build menu does not offer `name`
@@ -906,7 +910,7 @@ def game_refuses(name, x, y, pid=None, menu=False):
     if pid not in _PLACE_SLOT:
         _PLACE_SLOT[pid] = int(re.findall(r"placement check at 0x([0-9A-F]+)", _ucp_log(pid))[-1], 16)
     kind, size = footprint(name)
-    queue_command(0x7F000002, x, y, kind, size, pid=pid)
+    queue_command(0x7F000002, x, y, kind, size, pid=pid, player=player)
     slot = _PLACE_SLOT[pid]
     if menu and i32(pid, slot + 8) == 0:
         return HIDDEN
@@ -992,10 +996,10 @@ def market_sales(pid, player=1):
     return _counter_row(pid, "market sales", 0, 9)[player]
 
 
-def game_computed_score(pid):
-    """The game's own ComputeSkMasterScore for the local player, called by bench-bridge on the next frame (probe command
+def game_computed_score(pid, player=1):
+    """The game's own ComputeSkMasterScore for the player, called by bench-bridge on the next frame (probe command
     0x7F000001; it queues nothing). For checks of skirmish_score's re-done formula."""
-    queue_command(0x7F000001, pid=pid)
+    queue_command(0x7F000001, pid=pid, player=player)
     return i32(pid, int(re.findall(r"game score at 0x([0-9A-F]+)", _ucp_log(pid))[-1], 16))
 
 
@@ -1025,18 +1029,18 @@ def lord_alive(pid, uid, live=None, player=1):
     return u is not None and u["uid"] == uid and u["hp"] > 0
 
 
-def select(unit_ids, pid=None):
+def select(unit_ids, pid=None, player=1):
     """GCT_ESCAPE (15) deselects the player's units, then GCT_UNITS_SELECT (16) makes a tribe of exactly
     unit_ids; bench-bridge takes the tribe id the way the UI does and leaves it in its tribe slot."""
     pid = pid or game_pid()
-    queue_command(15, pid=pid)  # without it, units selected earlier would join the new tribe
+    queue_command(15, pid=pid, player=player)  # without it, units selected earlier would join the new tribe
     bits = bytearray(400)
     for i in unit_ids:
         bits[i >> 3] |= 1 << (i & 7)
     with open(f"/proc/{pid}/mem", "r+b") as mem:
         mem.seek(SELECTION)
         mem.write(bytes(bits))
-    queue_command(16, 0, pid=pid)
+    queue_command(16, 0, pid=pid, player=player)
     return i32(pid, int(re.findall(r"selected tribe at 0x([0-9A-F]+)", _ucp_log(pid))[-1], 16))
 
 
@@ -1219,7 +1223,7 @@ class Game:
         self.events.append({"type": kind, "tick": self.tick, **data})
 
     # commands
-    def build(self, building, x, y):
+    def build(self, building, x, y, player=1):
         self._check_budget()
         if building in self.decorations:
             return self._decorate(building, x, y)
@@ -1229,7 +1233,7 @@ class Game:
         self._check(type(x) is int and type(y) is int, "x and y must be integers")
         err = Terrain(self.pid).site_error(building, x, y, self._taken())
         self._check(err is None, f"cannot place {building} at ({x},{y}): {err}")
-        reason = game_refuses(building, x, y, self.pid, menu=self.menu)
+        reason = game_refuses(building, x, y, self.pid, menu=self.menu, player=player)
         self._check(reason != HIDDEN, f"cannot build {building}: this mission's build menu does not offer it")
         self._check(reason is None, f"cannot place {building} at ({x},{y}): the game refuses it ({place_reason(reason)})")
         with open(f"/proc/{self.pid}/mem", "rb") as mem:
@@ -1248,7 +1252,7 @@ class Game:
             self._check(i32(self.pid, DB_REFUSED) == 0,
                         f"a drawbridge goes in front of the gate of one of your gatehouses; ({x},{y}) is not such a spot")
             p4 = i32(self.pid, DB_SIDE)
-        build(building, x, y, self.pid, p4)
+        build(building, x, y, self.pid, p4, player=player)
         self._pending.append((building, x, y))
         return {"queued": building, "x": x, "y": y, "note": "placed when game time next moves"}
 
