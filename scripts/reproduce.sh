@@ -11,7 +11,8 @@ mkdir -p $out; cd /root/crusader-bench
 run() { BENCH_SIDE=$(basename $out)-$1-$2 python3 tools/real_smoke.py run $2 --task $1 --out $out/$1-$2.json > $out/$1-$2.log 2>&1 || echo "RUN FAILED $1 $2"; }
 # The skirmish ladder rungs (goal ladder-and-learning) joined the guard on 2026-11-05.
 for t in econ-food-rate-real crisis-recovery-real econ-tax-floor-real defense-siege-real skirmish-ai-real $LADDER; do
-  run $t oracle & run $t naive & run $t nop & wait
+  # GUARD_JOBS=2 (mvm-match): at most 2 games at once when other sessions' games share the droplet (limit 5)
+  if [ "${GUARD_JOBS:-3}" = 2 ]; then run $t oracle & run $t naive & wait; run $t nop; else run $t oracle & run $t naive & run $t nop & wait; fi
 done
 # Fields added after the reference (G4: bribes_paid; G5: army, enemy_army, lord_alive) are left out: every field the reference has must match,
 # except seq (the entry's index in the log, which counts the bot's commands too; G6's stricter idle-peasant count makes the
