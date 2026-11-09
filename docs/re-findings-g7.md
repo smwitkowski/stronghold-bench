@@ -40,6 +40,10 @@ the droplet's load), while the same tap passed alone. parity-all now applies the
 whole child (never for the four open smokes), shown on its verdict line with the first try's output kept as
 `<log>.try1`.
 
+Final fresh pass (2026-11-09): **PARITY-ALL PASS 101/105 passed, 4 open by USER-DECISION 2026-11-08** (oil, waterpot,
+and the pour_oil and man_mounted UI taps). The log has no FAIL line and no retry, and 120 SETUP-WRITE lines. The
+light_pitch UI tap passes in the pass.
+
 G7 attempts on the two UI taps. The light_pitch tap now passes: a static read of the cursor routine showed the hover
 picks the frontmost tile, so the ditch must be on the camera side of the wall. The man_mounted tap stays open after
 three approaches (see the open list).
