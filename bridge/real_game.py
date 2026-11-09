@@ -1071,16 +1071,45 @@ def advance(ticks, pid=None, timeout=600):
     return i32(pid, TICK)
 
 
-def read_state(pid=None):
+def read_state(pid=None, player=1):
+    """Read shared time and one player's economy. The player-1 default preserves the old behaviour."""
     pid = pid or game_pid()
+    offset = (player - 1) * STRIDE
     with open(f"/proc/{pid}/mem", "rb") as mem:
         def rd(addr):
             mem.seek(addr)
             return int.from_bytes(mem.read(4), "little", signed=True)
         return {"tick": rd(TICK), "paused": bool(rd(PAUSED)), "month": rd(MONTH), "year": rd(YEAR),
-                "tax": rd(TAXES), "rations": rd(RATIONS), "popularity": rd(POPULARITY_X100) / 100,
-                "population": rd(POPULATION), "housing": rd(HOUSING),
-                "stock": {g: rd(STOCK + 4 * i) for g, i in GOODS.items()}}
+                "tax": rd(TAXES + offset), "rations": rd(RATIONS + offset), "popularity": rd(POPULARITY_X100 + offset) / 100,
+                "population": rd(POPULATION + offset), "housing": rd(HOUSING + offset),
+                "stock": {g: rd(STOCK + offset + 4 * i) for g, i in GOODS.items()}}
+
+
+def gold(pid, player=1):
+    """Read a player's gold. The player-1 default preserves the old player-1 behaviour."""
+    return i32(pid, STOCK + (player - 1) * STRIDE + 4 * 15)
+
+
+def lord(pid, player=1):
+    """Read a player's lord, if present. The player-1 default preserves the old player-1 behaviour."""
+    offset = (player - 1) * STRIDE
+    lid = i32(pid, LORD_ID + offset)
+    uid = i32(pid, LORD_UID + offset)
+    unit = next((u for u in units(pid) if u["id"] == lid and u["uid"] == uid), None)
+    if lid <= 0 or unit is None:
+        return None
+    return {"id": lid, "uid": uid, "alive": unit["hp"] > 0, "hp": unit["hp"], "x": unit["x"], "y": unit["y"]}
+
+
+def army(pid, player=1):
+    """Read a player's non-lord army. The player-1 default preserves the old player-1 behaviour."""
+    return [u for u in units(pid) if u["owner"] == player and u["type"] in UNIT_NAMES and u["type"] != UNIT_TYPE["lord"]]
+
+
+def own_buildings(pid, player=1, terrain=None):
+    """Read a player's buildings. The player-1 default preserves the old player-1 behaviour."""
+    terrain = terrain if terrain is not None else Terrain(pid)
+    return [b for b in buildings(pid, terrain) if b["owner"] == player]
 
 
 
