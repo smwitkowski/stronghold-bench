@@ -509,9 +509,20 @@ class MatchReferee:
         self.opened = time.monotonic()
         self.queues = {1: [], 2: []}
         self.ready = set()
+        self.hints = {1: 200, 2: 200}
         self.timeouts = {1: 0, 2: 0}
         self.results = {}
         self.over = None
+        from mvm_view import Camera
+        terrain = real.Terrain(game.pid)
+        keeps = {b["owner"]: (b["x"], b["y"]) for b in real.buildings(game.pid, terrain, game.bt_names)
+                 if b["type"] == "keep" and b["owner"] in (1, 2)}
+        if set(keeps) != {1, 2}:
+            raise RuntimeError("referee requires a keep for each player")
+        self.keeps = keeps
+        self.cameras = {p: Camera.from_game(game, keeps[p]) for p in (1, 2)}
+        self.full_hp = {1: {}, 2: {}}
+        self.selections = {1: [], 2: []}
         real.ui_write(0x0191DE7C + 8, 0, pid=game.pid)
         real.ui_write(0x0115BDF8 + 2 * real.STRIDE + 0x2300, 0, pid=game.pid)
         real.ui_write(0x0191DE10 + 8, 2, pid=game.pid)
@@ -532,6 +543,7 @@ class MatchReferee:
                 if remaining > 0:
                     self.condition.wait(remaining)
                     continue
+                expired = []
                 for p in (1, 2):
                     if p not in self.ready:
                         self.queues[p] = []
@@ -539,11 +551,78 @@ class MatchReferee:
                         self.ready.add(p)
                         log.write("timeout", player=p, slice=self.slice, tick=game.tick)
                         if self.timeouts[p] >= 3:
-                            self.over = {"forfeit": p}
+                            expired.append(p)
+                if expired:
+                    self.over = ({"reason": "simultaneous timeout", "result": "void"} if len(expired) == 2
+                                 else {"forfeit": expired[0]})
                 if self.over:
                     self.condition.notify_all()
                 else:
                     self._resolve()
+
+    def _observation(self, player):
+        import real_game as real
+        terrain = real.Terrain(game.pid)
+        live = real.units(game.pid)
+        buildings = real.buildings(game.pid, terrain, game.bt_names)
+        own = { (u["id"], u["uid"]): u for u in live if u["owner"] == player and u["hp"] > 0 }
+        own_buildings = {(b["id"], b["uid"]): b for b in buildings if b["owner"] == player}
+        home, enemy_home = self.keeps[player], self.keeps[3 - player]
+        def in_home_half(u):
+            return ((u["x"] - home[0]) ** 2 + (u["y"] - home[1]) ** 2 <=
+                    (u["x"] - enemy_home[0]) ** 2 + (u["y"] - enemy_home[1]) ** 2)
+        threats = {(u["id"], u["uid"]) for u in live if u["owner"] == 3 - player and u["hp"] > 0
+                   and (self.cameras[player].contains(u["x"], u["y"]) or in_home_half(u))}
+        stock = real.read_state(game.pid, player=player)["stock"]
+        lord = real.lord(game.pid, player=player)
+        return {"units": own, "buildings": own_buildings, "threats": threats,
+                "lord": lord, "food": sum(stock[f] for f in real.FOODS),
+                "engines": {key for key, u in own.items() if u["type"] in real.ENGINE_NAMES}}
+
+    @staticmethod
+    def _alerts(previous, now):
+        alerts = []
+        if now["threats"] - previous["threats"]:
+            alerts.append("Enemy unit entered view or own half")
+        old_lord, lord = previous["lord"], now["lord"]
+        if old_lord and (not lord or lord["hp"] < old_lord["hp"]):
+            alerts.append("Own lord damaged")
+        for key, unit in previous["units"].items():
+            if key not in now["units"]:
+                alerts.append("Own unit lost")
+                break
+            if now["units"][key]["hp"] < unit["hp"]:
+                alerts.append("Own unit damaged")
+                break
+        for key, building in previous["buildings"].items():
+            if key not in now["buildings"]:
+                alerts.append("Own building destroyed")
+                break
+            if now["buildings"][key]["hp"] < building["hp"]:
+                alerts.append("Own building damaged")
+                break
+        if previous["food"] > 0 and now["food"] <= 0:
+            alerts.append("Granary empty")
+        if now["engines"] - previous["engines"]:
+            alerts.append("Siege engine appeared")
+        return alerts
+
+    def _validate_target(self, player, cmd, args):
+        if cmd not in ("attack", "attack_building"):
+            return
+        from mvm_view import game_state
+        visible = game_state(game, player, self.cameras[player], self.full_hp[player])
+        target, building = args.get("target_id"), args.get("building_id")
+        if (target is None) == (building is None):
+            raise ToolError("give exactly one of target_id or building_id")
+        if target is not None:
+            allowed = {u["id"] for u in visible.get("units", []) if u.get("owner") not in (0, player)}
+            if type(target) is not int or target not in allowed:
+                raise ToolError("target is not a visible enemy unit")
+        else:
+            allowed = {b["id"] for b in visible.get("enemy", {}).get("buildings", []) if b.get("owner") not in (0, player)}
+            if type(building) is not int or building not in allowed:
+                raise ToolError("target is not a visible enemy building")
 
     def _resolve(self):
         current = self.slice
@@ -553,34 +632,53 @@ class MatchReferee:
             for p in (first, 3 - first):
                 for cmd, args, _ in self.queues[p]:
                     try:
-                        value = getattr(game, cmd)(**args, player=p)
+                        self._validate_target(p, cmd, args)
+                        method = game.attack if cmd == "attack_building" else getattr(game, cmd)
+                        value = method(**args, player=p)
                         result = {"ok": True, "result": value}
                     except Exception as exc:
                         result = {"ok": False, "error": str(exc)}
                     results[p].append(result)
                     log.write("command", player=p, slice=current, tick=game.tick, cmd=cmd, args=args, result=result)
             before = game.tick
-            requested = min(200, game.budget - before)
+            alert_cursor = len(log.events)
+            requested = min(*self.hints.values(), game.budget - before)
             if requested <= 0:
                 self.over = {"reason": "tick budget exhausted"}
                 ran = 0
             else:
-                game.advance(requested)
+                observations = {p: self._observation(p) for p in (1, 2)}
+                alerts = {1: None, 2: None}
+                def observe():
+                    for p in (1, 2):
+                        now = self._observation(p)
+                        for text in self._alerts(observations[p], now):
+                            if alerts[p] is None:
+                                alerts[p] = text
+                            log.write("event", type="match_alert", tick=game.tick, player=p, text=text)
+                        observations[p] = now
+                    return game.tick - before >= 25 and any(alerts.values())
+
+                game.advance_observed(requested, observe)
                 ran = game.tick - before
-                if ran <= 0 or (ran != requested and not (game.game_over or game.match_over)):
-                    raise RuntimeError(f"advance requested {requested} ticks but ran {ran}")
                 if game.game_over or game.match_over or game.tick >= game.budget:
                     self.over = {"reason": "game ended or tick budget exhausted"}
+            pending_events = list(game.events)
             flush()
             for p in (1, 2):
-                self.results[(current, p)] = {"slice": current, "ticks_run": ran, "early_stop": False,
-                                               "alert": None, "results": results[p], "events": [], "match_over": self.over}
+                own_events = [{k: e[k] for k in ("type", "tick", "player") if k in e}
+                              for e in pending_events if e.get("player") == p]
+                own_events.extend({k: e[k] for k in ("seq", "type", "tick", "player", "text")}
+                                  for e in log.events[alert_cursor:] if e.get("type") == "match_alert" and e.get("player") == p)
+                self.results[(current, p)] = {"slice": current, "ticks_run": ran, "early_stop": ran < requested and not self.over,
+                                               "alert": alerts.get(p) if requested > 0 else None, "results": results[p], "events": own_events, "match_over": self.over}
             log.write("slice", slice=current, tick=game.tick, ticks_run=ran, first_player=first)
         except Exception as exc:
             self.over = {"error": str(exc)}
         self.slice += 1
         self.queues = {1: [], 2: []}
         self.ready = set()
+        self.hints = {1: 200, 2: 200}
         self.opened = time.monotonic()
         self.condition.notify_all()
 
@@ -591,8 +689,12 @@ class MatchReferee:
             if cmd == "advance":
                 raise ToolError("advance is unavailable in referee matches; use end_turn")
             if cmd == "end_turn":
-                if args:
-                    raise ToolError("end_turn takes no arguments")
+                if set(args) - {"max_ticks"}:
+                    raise ToolError("end_turn accepts only max_ticks")
+                hint = args.get("max_ticks", 200)
+                if type(hint) is not int or not 1 <= hint <= 200:
+                    raise ToolError("max_ticks must be an integer from 1 to 200")
+                self.hints[player] = hint
                 if player in self.ready:
                     raise ToolError("turn already ended")
                 current = self.slice
@@ -610,24 +712,93 @@ class MatchReferee:
                 return self.results.pop((current, player))
             if player in self.ready:
                 raise ToolError("turn already ended")
-            if cmd not in ("state", "set_tax", "build", "move"):
-                raise ToolError(f"{cmd} is not supported in stage-a referee mode")
-            method = getattr(game, cmd, None)
-            if method is None or "player" not in self.inspect.signature(method).parameters:
-                raise ToolError(f"{cmd} does not yet support player-aware execution")
             if "player" in args or "tribe" in args or "tribe_id" in args:
                 raise ToolError("player and tribe identifiers cannot be supplied")
+            if cmd == "look":
+                try:
+                    self.inspect.signature(self.cameras[player].look).bind(**args)
+                    return self.cameras[player].look(**args)
+                except (TypeError, GameError) as exc:
+                    raise ToolError(str(exc)) from None
+            if cmd == "events":
+                from mvm_view import redact_event
+                if set(args) - {"since"} or type(args.get("since", 0)) is not int:
+                    raise ToolError("events accepts an integer since")
+                return [safe for event in log.events if event["seq"] >= args.get("since", 0)
+                        if (safe := ({k: event[k] for k in ("seq", "type", "tick", "player", "text")}
+                                     if event.get("type") == "match_alert" and event.get("player") == player
+                                     else redact_event(event, player))) is not None]
+            if cmd == "ascii_map":
+                from mvm_view import game_map
+                if set(args) - {"x0", "y0", "x1", "y1"} or any(type(v) is not int for v in args.values()):
+                    raise ToolError("ascii_map bounds must be integers")
+                x0, y0 = max(0, args.get("x0", 0)), max(0, args.get("y0", 0))
+                x1, y1 = args.get("x1", 399), args.get("y1", 399)
+                rows = game_map(game, player).splitlines()
+                return "\n".join(row[x0:x1 + 1] for row in rows[y0:y1 + 1])
+            if cmd == "select":
+                if set(args) != {"unit_ids"} or not isinstance(args["unit_ids"], list):
+                    raise ToolError("select requires a list of own unit_ids")
+                ids = args["unit_ids"]
+                owned = {u["id"] for u in game.state(player=player).get("units", []) if u.get("owner") == player}
+                if any(type(uid) is not int or uid not in owned for uid in ids):
+                    raise ToolError("selection contains a unit not owned by this player")
+                self.selections[player] = list(ids)
+                return {"selected": list(ids)}
+            if cmd not in API or cmd == "advance":
+                raise ToolError(f"{cmd} is not supported in referee mode")
+            method = getattr(game, "attack" if cmd == "attack_building" else cmd, None)
+            if method is None or "player" not in self.inspect.signature(method).parameters:
+                raise ToolError(f"{cmd} does not yet support player-aware execution")
+            if cmd == "find_sites":
+                if set(args) - {"building", "limit", "near_x", "near_y"} or "building" not in args:
+                    raise ToolError("find_sites accepts building, limit, near_x and near_y")
+                x, y = args.get("near_x"), args.get("near_y")
+                if (x is None) != (y is None) or (x is not None and (type(x) is not int or type(y) is not int)):
+                    raise ToolError("near_x and near_y must be a pair of integers")
+                try:
+                    return game.find_sites(args["building"], args.get("limit", 5),
+                                           None if x is None else (x, y), player=player,
+                                           region=self.cameras[player].region)
+                except (GameError, TypeError) as exc:
+                    raise ToolError(str(exc)) from None
+            args = dict(args)
+            for key in ("unit_ids", "engineer_ids"):
+                if key in args and args[key] is None:
+                    args[key] = list(self.selections[player])
             try:
                 self.inspect.signature(method).bind(**args, player=player)
             except TypeError as exc:
                 raise ToolError(str(exc)) from None
+            # Reject malformed JSON arguments before they consume the order cap.
+            integer_fields = {"x", "y", "x1", "x2", "y1", "y2", "target_id", "building_id",
+                              "engine_id", "count", "qty", "level", "limit", "near_x", "near_y"}
+            for key, value in args.items():
+                if key in integer_fields and value is not None and type(value) is not int:
+                    raise ToolError(f"{key} must be an integer")
+                if key in {"unit_ids", "engineer_ids"} and (not isinstance(value, list) or
+                        any(type(item) is not int for item in value)):
+                    raise ToolError(f"{key} must be a list of integer ids")
+                if key in {"waypoints", "points"} and value is not None and (
+                        not isinstance(value, list) or any(not isinstance(point, (list, tuple)) or
+                        len(point) != 2 or any(type(v) is not int or not 0 <= v < 400 for v in point)
+                        for point in value)):
+                    raise ToolError(f"{key} must be a list of map coordinate pairs")
+                if key in {"x", "y", "x1", "x2", "y1", "y2"} and (type(value) is not int or not 0 <= value < 400):
+                    raise ToolError(f"{key} must be a map coordinate")
+                if key in {"building", "unit", "good", "stance"} and not isinstance(value, str):
+                    raise ToolError(f"{key} must be a string")
+                if key == "count" and value is not None and value < 1:
+                    raise ToolError("count must be positive")
+            self._validate_target(player, cmd, args)
+            if cmd in READS and cmd != "state":
+                try:
+                    return method(**args, player=player)
+                except GameError as exc:
+                    raise ToolError(str(exc)) from None
             if cmd == "state":
-                state = method(player=player)
-                state.pop("enemy", None)
-                state.pop("allies", None)
-                state.pop("game_score", None)
-                state["units"] = [u for u in state.get("units", []) if u.get("owner") == player]
-                return state
+                from mvm_view import game_state
+                return game_state(game, player, self.cameras[player], self.full_hp[player])
             count = 1 + (len(args.get("waypoints") or []) if cmd == "move" else 0)
             used = sum(n for _, _, n in self.queues[player])
             if used + count > 12:

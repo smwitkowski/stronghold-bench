@@ -195,6 +195,6 @@ class Game:
         """Advance a single-player game; referee matches must use end_turn()."""
         return self._call("advance", ticks=ticks)
 
-    def end_turn(self):
-        """Submit this player's turn and wait for the referee's result."""
-        return self._call("end_turn")
+    def end_turn(self, max_ticks=200):
+        """Submit this player's turn and wait for up to max_ticks of game time."""
+        return self._call("end_turn", max_ticks=max_ticks)
