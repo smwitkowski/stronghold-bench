@@ -154,7 +154,7 @@ Each smoke's `adv()` asserts that the requested ticks really ran and the match d
 | P2-AIOFF | AI off: 0 new buildings, 0 new soldiers in 3 months, no game over | AI on: 10 buildings, 14 soldiers |
 | P2-PLACE | granary owner 2; P2 paid (wood, stone, iron, pitch) (5, 0, 0, 0) = buildingCosts; P1 goods unchanged; on P2's keep refused for P2 (checkPlacement reason 7), nothing placed | the same spot untagged: refused for P1 (reason 17, too close to the enemy), nothing placed |
 | P2-TAX, P2-RATIONS | P2's record 4 -> 0 (tax), 2 -> 0 (rations); P1's unchanged | untagged moves P1's (3 -> 0, 2 -> 0) |
-| P2-RECRUIT | P2's mercenary post (placed by a tagged command) hires 3 Arabian swordsmen, owner 2, 240 gold from P2 | untagged hire at P2's post: no P2 unit |
+| P2-RECRUIT | P2's mercenary post (placed by a tagged command) hires 3 Arabian swordsmen, owner 2, 240 gold from P2; at P2's barracks (P2-tagged market buys of 20 stone and 5 spears, then armory and barracks) 3 spearmen, owner 2, 3 spears used | untagged hire at P2's post or barracks: no P2 unit |
 | P2-MOVE | P2 tribe 1248 from getAvailableTribeID(2); P2 units' distance to the target 15 -> 4; a P1 spearman in the same bitset stays | the same order untagged: P2 units stay (15 -> 15) |
 | P2-ATTACK | P2 soldiers ordered at P1's lord: hp 150000 -> 138800 in 2400 ticks | untagged order: 150000 after 1200 ticks |
 | P2-SIEGE | P2 recruits 2 engineers, their tribe places a catapult tent (mapper 190); the catapult spawns with owner 2; P2 paid 150 gold | - |

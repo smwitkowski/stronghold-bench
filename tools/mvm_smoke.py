@@ -107,6 +107,8 @@ def cmd_p2_aioff(a):
 STOCK = 0x0115FCBC                 # player 1's stock int32[] (wood 2, stone 4, gold 15); player p at + (p-1)*STRIDE
 WOOD, STONE, GOLD = 2, 4, 15
 COST_GOODS = (2, 4, 6, 7)          # wood, stone, iron, pitch: what buildingCosts charges besides gold
+SPEARS = 19
+PLAYER_BARRACKS = 0x0115F7EC + 0x15C  # player 1's barracks id (player record +0x15C); rec() moves it to player p
 
 
 def rec(p, addr):
@@ -256,9 +258,47 @@ def cmd_p2_recruit(a):
     paid = g2 - stock(pid, 2)[GOLD]
     adv(pid, 300)
     got = soldiers(pid, 2)
-    ok = cf == 0 and len(got) == 3 and paid == 3 * g.MERCENARIES["arabian_swordsman"]
-    done("P2-RECRUIT", ok, f"post {post}; P2 swordsmen {len(got)} owners {sorted({u['owner'] for u in got})} gold paid {paid}; "
-         f"counterfactual untagged hire -> P2 swordsmen {cf}")
+    merc_ok = cf == 0 and len(got) == 3 and paid == 3 * g.MERCENARIES["arabian_swordsman"]
+    barracks = _p2_barracks_recruit(pid)
+    done("P2-RECRUIT", merc_ok and barracks["ok"], f"mercenary post {post}; P2 swordsmen {len(got)} owners "
+         f"{sorted({u['owner'] for u in got})} gold paid {paid}; counterfactual untagged hire -> P2 swordsmen {cf} | "
+         f"barracks {barracks}")
+
+
+def _p2_barracks_recruit(pid):
+    """P2's barracks path, every step a P2-tagged command: buy stone and spears at the market price (GCT 38; the game
+    has no market check), place an armory and a barracks, recruit spearmen there (GCT 31 type 24, barracks id at player
+    +0x15C). Counterfactual: the same recruit untagged with P2's barracks id gives P2 no spearman."""
+    k2 = keep_of(pid, 2)
+    for _ in range(4):
+        q(g.BUY_OR_SELL, 0, STONE, pid=pid, player=2)  # a lot of 5
+    adv(pid, 20)
+    taken = []
+    for name, near in (("armory", (k2["x"] - 6, k2["y"] + 8)), ("barracks", (k2["x"] + 6, k2["y"] + 10))):
+        site = site_for(pid, name, 2, near, r=16, taken=taken)
+        if not site:
+            return {"ok": False, "why": f"no {name} site for P2"}
+        taken += [(site[0] + dx, site[1] + dy) for dx in range(-6, 7) for dy in range(-6, 7)]
+        kind, size = g.BUILDINGS[name]
+        q(g.PLACE_BUILDING, site[0], site[1], kind, size, 15, 0, pid=pid, player=2)
+        adv(pid, 20)
+    bar = g.i32(pid, rec(2, PLAYER_BARRACKS))
+    q(g.BUY_OR_SELL, 0, SPEARS, pid=pid, player=2)
+    adv(pid, 20)
+    spears = stock(pid, 2)[SPEARS]
+    before = {u["uid"] for u in soldiers(pid, 2, "spearman")}
+    q(g.RECRUIT, g.UNIT_TYPE["spearman"], bar, pid=pid, player=1)  # counterfactual: untagged
+    adv(pid, 200)
+    cf = len({u["uid"] for u in soldiers(pid, 2, "spearman")} - before)
+    before = {u["uid"] for u in soldiers(pid, 2, "spearman")}
+    for _ in range(3):
+        q(g.RECRUIT, g.UNIT_TYPE["spearman"], bar, pid=pid, player=2)
+    adv(pid, 300)
+    new = [u for u in soldiers(pid, 2, "spearman") if u["uid"] not in before]
+    spent = spears - stock(pid, 2)[SPEARS]
+    return {"ok": bar > 0 and cf == 0 and len(new) == 3 and spent == 3, "barracks id": bar, "spears bought": spears,
+            "new P2 spearmen": len(new), "owners": sorted({u["owner"] for u in new}), "spears used": spent,
+            "counterfactual untagged recruit -> P2 spearmen": cf}
 
 
 def p2_army(pid, n=3):
