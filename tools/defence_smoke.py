@@ -272,6 +272,7 @@ def uitap_walls(kinds):
             s1, s2 = (run[0], a2[1]), (run[-1], a2[1])
         else:
             s1, s2 = (a2[0], a2[1]), (a2[0] + len(line) - 1, a2[1])
+        game._resolve_pending()  # G7: time ran by raw advances; close the pause's wall account as Game.advance does
         half = 2 * game._stock()["stone"] - (1 if g.i32(p, g.HALF_STONE) else 0)
         st, _ = rs.sdk_tap(game, lambda: game.build_wall(*s1, *s2, kind=kind))
         st = [tuple(t) for t in st if t[0] == g.PLACE_WALL]

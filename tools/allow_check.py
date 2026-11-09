@@ -143,8 +143,8 @@ LEVELS = dict(level_commands())
 KNOWN = {"defense-siege-real": {"attack_building", "build_wall"}}
 for readme in sorted(glob.glob(str(rs.ROOT / "tasks*/*/environment/docs/README.md"))):
     task = Path(readme).parts[-4]
-    if subprocess.run(["git", "check-ignore", "-q", readme], cwd=rs.ROOT).returncode == 0:
-        continue  # generated red-team/probe copies (gitignored) are not shipped tasks
+    if task.endswith(("-redteam", "-probe")):
+        continue  # generated red-team/probe copies (scripts/make-redteam-task.sh, gitignored) are not shipped tasks
     m = re.search(r"SCENARIO:\s*(\S+)", (Path(readme).parents[1] / "docker-compose.yaml").read_text())
     sc = json.loads((rs.ROOT / f"bridge/scenarios/{m.group(1)}.json").read_text())
     par = sc.get("parity")

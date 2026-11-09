@@ -25,7 +25,8 @@ PARITY_SMOKES = {
     "G3b": ["cow", "ladder", "siege-tower", "siege-shield", "siege-fballista", "tunnel", "siege-refuse2"]
            + [f"uitap --action {a}" for a in rs.SIEGE_UITAPS[6:]],
     "G4": [c for c in rs.G4_CMDS if c != "econ4"] + [f"uitap --action {a}" for a in rs.G4_UITAPS],
-    "G5": [c for c in rs.G5_CMDS if c not in ("def5", "def5b")] + [f"uitap --action {a}" for a in rs.G5_UITAPS],
+    # dogs: G5_CMDS names it but no smoke was ever written (release_dogs dropped by the user's G5 split, 2026-11-07)
+    "G5": [c for c in rs.G5_CMDS if c not in ("def5", "def5b", "dogs")] + [f"uitap --action {a}" for a in rs.G5_UITAPS],
     "G6": [c for c in rs.G6_CMDS if c != "ally6"] + ["uitap --action ally"],
 }
 
@@ -33,7 +34,10 @@ PARITY_SMOKES = {
 # UI taps the G7 open list keeps open (docs/re-findings-g7.md): their commands work live (PITCH-FIRE, MOUNTED) but the real UI
 # click was never recorded. If such a tap does not pass, parity-all reports it as OPEN with its log, not as a pass.
 KNOWN_OPEN = {"uitap --action light_pitch": "G5b open list: the UI light click was not recorded (command works live, PITCH-FIRE)",
-              "uitap --action man_mounted": "G5b open list: the UI man cursor never showed over a tower engine (command works live, MOUNTED)"}
+              "uitap --action man_mounted": "G5b open list: the UI man cursor never showed over a tower engine (command works live, MOUNTED)",
+              "oil": "G5b open list: pouring oil (the UI's pour click on an enemy unit was never reproduced; pour_oil stays refused)",
+              "waterpot": "G5b open list: no fire reached a building, so the water pot's fire fighting is not measured",
+              "uitap --action pour_oil": "G5b open list: the UI's pour click on an enemy unit in reach was never recorded (pour_oil refused)"}
 
 
 def _child(i, goal, smoke):

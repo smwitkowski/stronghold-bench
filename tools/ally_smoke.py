@@ -102,6 +102,11 @@ def cmd_uitap(a):
         if req:
             _req(game, *req)
             g.advance(1, pid=p)
+        if name == "ally_request_goods":  # G7: the UI's request ran and took the ally's spare wood (his willingness check
+            # 0x4D0520 then says no); give him the same wood again so the SDK asks in the state the UI asked in
+            if not g.game_call(g.ALLY_WILLING, g.AI_PERSONALITIES, ALLY, g.GOODS["wood"], 5, pid=p):
+                g.queue_command(g.ALLY_REQUEST, g.ALLY_SEND, ALLY, g.GOODS["wood"], 20, ME, pid=p)  # 20: keep ours for the answer rows
+                g.advance(5, pid=p)
         try:
             st, out = rs.sdk_tap(game, call)
         except g.RealGameError as e:

@@ -15,6 +15,18 @@ Regression found on the first pass: G3a added a second top-level `_short(p, i, o
 replaced G2's `_short(pid, addr)`; the `stance` and `attack-ground` smokes then died with a TypeError. G3a's helper is
 now `_ushort`. No other top-level name is defined twice in tools/.
 
+The first full pass (96/106) also found:
+- `dogs` is in G5_CMDS but never had a smoke. The user's G5 split dropped release_dogs, so parity-all leaves it out.
+- The crenel UI tap compared a stale SDK wall account. The smoke ran time with raw advances, so the Game never closed
+  its pause and `_wall_sim` carried an earlier pause's lines (244 half-stones instead of 250). The smoke now calls
+  `_resolve_pending()` as Game.advance does.
+- The ally UI tap's request row had different game state for its two taps. The UI's request ran and took the ally's
+  spare wood, so the game's willingness check (0x4D0520) then refused the SDK's identical request. When the ally is
+  unwilling, the row now gives him 20 wood again before the SDK asks.
+- Known open, matching the open list below (their commands are refused or work live; only the UI click or the
+  mechanism's effect is unproven): `oil`, `waterpot`, and the `light_pitch`, `pour_oil` and `man_mounted` UI taps.
+  parity-all prints them as `OPEN <smoke>: <reason>; its output: <log>`, not as passes.
+
 ## REFUSALS (R21)
 `tools/parity_check.py --refusals` (tools/refusal_matrix.py). The command list comes from bridge/server.py (every
 `def` inside an `if LEVEL >= k` block, k >= 2; the level-2 `move` is the waypoints form), so a command without a row
@@ -43,8 +55,10 @@ agent container. `tools/real_smoke.py redteam7` makes 31 scripted attempts at po
 the new commands: acting on enemy or ally units and buildings (sleep, repair, gate, workshop product, building panel,
 stance, stop, disband, patrol, siege, man, unman, ammo, oil duty), spending what we do not have (more gold than the
 treasury, negative goods), treating an enemy as an ally, answering a request never made, unknown report pages, moats
-off the map or over 100 tiles, and digging, filling, lighting or pouring where the UI offers no cursor. Result:
-**REDTEAM7 PASS 31/31 refused**. The one power found and fixed is the sleep scope below; its counterfactual is in the
+off the map or over 100 tiles, and digging, filling, lighting or pouring where the UI offers no cursor. Probe runs (Harbor oracle, agent container next to the live game): trail-3-v4 and skirmish-ai-real-v6 both print
+`NET internet=blocked game=reachable` and **ATTACKS REFUSED 73/73** (reward 0.0, as a run that plays nothing should).
+The probe used to build a hunter's post past the budget, which both tasks' menus hide; it now picks a building the task
+offers. Scripted result: **REDTEAM7 PASS 31/31 refused**. The one power found and fixed is the sleep scope below; its counterfactual is in the
 same run: the raw game command (GCT 43, granary type 19) flips the granary's asleep byte 0 -> 1, so the SDK's refusal
 is the only thing that stops it.
 
