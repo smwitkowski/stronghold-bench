@@ -27,6 +27,10 @@ The first full pass (96/106) also found:
   mechanism's effect is unproven): `oil`, `waterpot`, and the `light_pitch`, `pour_oil` and `man_mounted` UI taps.
   parity-all prints them as `OPEN <smoke>: <reason>; its output: <log>`, not as passes.
 
+Final fresh pass (rebuilt image, 2026-11-09): **PARITY-ALL PASS 100/105 passed, 5 known open** (oil, waterpot, and the
+light_pitch, pour_oil and man_mounted UI taps). The log has no FAIL line and 120 SETUP-WRITE lines. The guard
+on the same image: **GUARD PASS 24/24 identical**.
+
 ## REFUSALS (R21)
 `tools/parity_check.py --refusals` (tools/refusal_matrix.py). The command list comes from bridge/server.py (every
 `def` inside an `if LEVEL >= k` block, k >= 2; the level-2 `move` is the waypoints form), so a command without a row
