@@ -1,0 +1,13 @@
+# Model-vs-model match mode (in progress)
+
+`mvm-rush-v1` opts into a two-player referee on one bridge. Each player connects to the same REST API with a separate bearer token. Set `BENCH_P1_TOKEN` and `BENCH_P2_TOKEN` in the game container and give each client only its own token. If absent, the server derives tokens from its log key; never publish either token or the key. Use `Game.connect(url, token=...)` or set `CRUSADER_TOKEN` for the SDK. MCP and `/finish` are disabled in match mode.
+
+Both players submit game commands while the game is paused, then each calls `end_turn()`. The call waits until the other player ends their turn or the deadline expires. Commands resolve in seed-alternating player order in the same paused frame; results return with the slice number and actual ticks run. `advance()` is unavailable: call `end_turn()` instead. Reads are free. The default timeout is 180 seconds; `BENCH_TURN_TIMEOUT` changes it. Three consecutive timeouts forfeit.
+
+The current player-aware command set includes `build`, `demolish`, `set_tax`, `set_rations`, `trade`, `recruit`, `move`, `attack`, `attack_building`, `set_stance`, `stop`, `disband`, `patrol`, `attack_ground`, and `attack_wall`. Commands without a player-aware implementation are refused for both seats. P2 troop availability and player-strided recruitment addresses still need live verification.
+
+The maximum is 12 queued game commands per 200-tick turn. Waypoints count as extra commands. `end_turn(max_ticks=...)` supplies a shorter maximum; the referee uses the smaller hint. The pro-rata cap is not implemented yet. Each player's virtual camera is moved with `look(x, y)`. Own economy and units remain visible; enemy unit detail appears only on camera, with anonymous owner dots elsewhere. The map shows enemy buildings as anonymous blocks. Player events and alert text are private.
+
+The referee samples changes every tick and stops no earlier than 25 ticks. An alert may reflect an enemy unit entering the camera or the keep-bisector half, damage or disappearance of an own unit or building, an own lord losing health, food reaching zero, or a new own siege engine. These are memory-derived proxies, not confirmed game announcements; disappearance can include non-combat events. Alerts are returned only to the affected player. Untagged legacy events are suppressed because their ownership is unclear.
+
+This implementation is under construction. Match result adjudication, Rush economy and half-map rules, replay, and full log verification are not complete. Match-mode commands without safe player-aware implementations are refused for both players.

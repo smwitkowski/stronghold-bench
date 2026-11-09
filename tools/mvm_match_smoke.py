@@ -19,7 +19,8 @@ def call(url, command, token=None, **args):
                                      headers=headers, method="POST")
     try:
         with urllib.request.urlopen(request, timeout=240) as response:
-            return response.status, json.load(response)
+            payload = json.load(response)
+            return (400 if "error" in payload else response.status), payload
     except urllib.error.HTTPError as error:
         return error.code, json.load(error)
 
@@ -33,13 +34,21 @@ def run(name):
     def check(label, ok, detail):
         checks.append(bool(ok))
         print(f"{label} {'PASS' if ok else 'FAIL'} {detail}", flush=True)
+    container_id = None
     try:
-        subprocess.run(["docker", "rm", "-f", side], capture_output=True)
-        subprocess.run(["docker", "run", "-d", "--name", side, "-p", "127.0.0.1::8000",
+        existing = subprocess.run(["docker", "ps", "-a", "--format", "{{.Names}}"],
+                                  check=True, capture_output=True, text=True).stdout.splitlines()
+        if side in existing:
+            raise RuntimeError(f"container name {side!r} is already in use")
+        created = subprocess.run(["docker", "run", "-d", "--name", side, "-p", "127.0.0.1::8000",
                         "-e", "SCENARIO=mvm-rush-v1", "-e", "SEED=1", "-e", "BENCH_LOG_KEY=smoke-key",
+                        "-e", "BENCH_TURN_TIMEOUT=" + ("10" if name == "mvm-turns" else "180"),
                         "-e", "BENCH_P1_TOKEN=" + TOKENS[0], "-e", "BENCH_P2_TOKEN=" + TOKENS[1],
-                        os.environ.get("BENCH_IMAGE", "crusader-base:1.41")], check=True, capture_output=True)
-        port = subprocess.run(["docker", "port", side, "8000"], capture_output=True, text=True, check=True).stdout.split()[0]
+                        os.environ.get("BENCH_IMAGE", "crusader-base:1.41")], check=True, capture_output=True, text=True)
+        container_id = created.stdout.strip()
+        if not container_id:
+            raise RuntimeError("docker did not return a container ID")
+        port = subprocess.run(["docker", "port", container_id, "8000"], capture_output=True, text=True, check=True).stdout.split()[0]
         url = "http://" + port
         deadline = time.monotonic() + 240
         while True:
@@ -60,6 +69,99 @@ def run(name):
             raise RuntimeError("cannot read both players")
         t0, t2 = one[1]["result"]["tick"], two[1]["result"]["tick"]
         check("INITIAL-TICK", t0 == t2, f"player ticks {t0}/{t2}")
+        if name == "mvm-referee":
+            def turn():
+                with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                    fs = [pool.submit(call, url, "end_turn", token) for token in TOKENS]
+                    return [f.result() for f in fs]
+
+            # Both seats must have an independent camera and event stream. Camera
+            # movement is checked with actual own-unit positions, not fixed map coordinates.
+            states = [one[1]["result"], two[1]["result"]]
+            lords = [next((u for u in s.get("units", []) if u.get("type") == "lord"), None)
+                     for s in states]
+            camera = []
+            for token, lord in zip(TOKENS, lords):
+                camera.append(call(url, "look", token, x=lord["x"], y=lord["y"]) if lord else None)
+            check("PLAYER-CAMERAS", all(c and c[0] == 200 for c in camera),
+                  f"own-lord cameras={camera}; counterfactual missing independent look")
+            # Point each view at the other lord and require the enemy unit to
+            # become visible; an implementation that hides every enemy is not
+            # a working fog-of-war view. Opposing coordinates come from that
+            # player's own state, not from an unredacted spectator endpoint.
+            enemy_looks = [call(url, "look", TOKENS[i], x=lords[1-i]["x"], y=lords[1-i]["y"])
+                           if lords[1-i] else None for i in (0, 1)]
+            seen = [call(url, "state", token) for token in TOKENS]
+            visible = [bool(lords[1-i] and seen[i][0] == 200 and any(
+                u.get("id") == lords[1-i]["id"] for u in seen[i][1].get("result", {}).get("units", [])))
+                       for i in (0, 1)]
+            check("ENEMY-IN-VIEW", all(v and enemy_looks[i] and enemy_looks[i][0] == 200 for i, v in enumerate(visible)),
+                  f"looks={enemy_looks}, visible={visible}; counterfactual suppressing all enemy units")
+            ev = [call(url, "events", token, since=0) for token in TOKENS]
+            check("PLAYER-EVENT-READS", all(e[0] == 200 and isinstance(e[1].get("result"), list) for e in ev),
+                  f"events={ev}; counterfactual missing per-player events")
+
+            # Use the game's placement probe, and require an actual successful
+            # result plus a newly visible own building, not merely queue acceptance.
+            if lords[1]:
+                call(url, "look", TOKENS[1], x=lords[1]["x"], y=lords[1]["y"])
+            sites = call(url, "find_sites", TOKENS[1], building="granary", limit=5)
+            choices = sites[1].get("result", []) if sites[0] == 200 else []
+            site = choices[0] if isinstance(choices, list) and choices else None
+            before_ids = {b["id"] for b in states[1].get("buildings", [])}
+            queued = call(url, "build", TOKENS[1], building="granary", x=site["x"], y=site["y"]) if isinstance(site, dict) and "x" in site and "y" in site else None
+            first_turn = turn()
+            after_build = call(url, "state", TOKENS[1])
+            turn_ticks = [t[1].get("result", {}).get("ticks_run", 0) for t in first_turn]
+            check("REFEREE-CLOCK", all(t[0] == 200 for t in first_turn) and turn_ticks[0] > 0
+                  and turn_ticks[0] == turn_ticks[1] and after_build[0] == 200
+                  and after_build[1].get("result", {}).get("tick", t0) > t0,
+                  f"ticks={turn_ticks}, state tick={after_build[1].get('result', {}).get('tick')}; counterfactual paused or unequal clocks")
+            new_buildings = [b for b in after_build[1].get("result", {}).get("buildings", [])
+                             if b.get("id") not in before_ids and b.get("type") == "granary"]
+            results = first_turn[1][1].get("result", {}).get("results", [])
+            check("P2-BUILD", bool(queued and queued[0] == 200 and results and results[0].get("ok") and new_buildings),
+                  f"sites={sites}, queued={queued}, results={results}, new={new_buildings}; counterfactual queued or refused without building")
+            event_lists = [t[1].get("result", {}).get("events") for t in first_turn]
+            event_safe = all(isinstance(es, list) and all(
+                isinstance(e, dict) and e.get("player") == i + 1
+                for e in es) for i, es in enumerate(event_lists))
+            check("PER-PLAYER-TURN-EVENTS", all(t[0] == 200 for t in first_turn) and event_safe,
+                  f"turn events={event_lists}; counterfactual missing events or opposite player's event")
+
+            # Attack P1's lord with P2's own troops. This makes early stopping
+            # observable rather than accepting an idle, untriggered alert check.
+            troops = [u["id"] for u in states[1].get("units", []) if u.get("type") not in ("lord", "peasant")]
+            if lords[0]:
+                call(url, "look", TOKENS[1], x=lords[0]["x"], y=lords[0]["y"])
+                call(url, "look", TOKENS[0], x=lords[0]["x"], y=lords[0]["y"])
+            attack = call(url, "attack", TOKENS[1], unit_ids=troops, target_id=lords[0]["id"]) if troops and lords[0] else None
+            triggered = None
+            attack_result = None
+            for _ in range(12):
+                pair = turn()
+                if attack_result is None:
+                    attack_result = pair[1][1].get("result", {}).get("results", [])
+                if all(t[0] == 200 for t in pair):
+                    a, b = (t[1].get("result", {}) for t in pair)
+                    if a.get("early_stop") and b.get("early_stop") and 25 <= a.get("ticks_run", 0) < 200 and a.get("ticks_run") == b.get("ticks_run") and bool(a.get("alert")) != bool(b.get("alert")):
+                        triggered = (a, b)
+                        break
+                else:
+                    break
+            event_observed = bool(triggered and any(
+                e.get("type") == "match_alert" and e.get("player") == i + 1
+                for i, result in enumerate(triggered) for e in result.get("events", [])))
+            check("ATTACK-EARLY-ALERT", bool(attack and attack[0] == 200 and attack_result and attack_result[0].get("ok") and triggered and event_observed),
+                  f"attack={attack}, result={attack_result}, triggered={triggered}; counterfactual no staged attack or shared early stop")
+
+            # Logs are the authority on which seat was executed first.
+            raw_log = subprocess.run(["docker", "exec", side, "cat", "/var/lib/bench/log.jsonl"], capture_output=True, text=True, check=True).stdout
+            entries = [json.loads(line) for line in raw_log.splitlines() if line.strip()]
+            slices = [e for e in entries if e.get("kind") == "slice"]
+            alternating = len(slices) >= 2 and all(e.get("first_player") == 1 + ((1 + e["slice"]) % 2) for e in slices)
+            check("FIRST-PLAYER-ALTERNATION", alternating,
+                  f"seed=1 slices={[(e.get('slice'), e.get('first_player')) for e in slices]}; counterfactual fixed first player")
         if name == "mvm-turns":
             rejected = call(url, "advance", TOKENS[0], ticks=1)
             check("NO-ADVANCE", rejected[0] >= 400, f"advance response {rejected} (counterfactual direct advance)")
@@ -84,6 +186,49 @@ def run(name):
             moved = after[0] == 200 and after[1]["result"]["tick"] > t0
             check("TURN-ADVANCE", r1[0] == r2[0] == 200 and moved,
                   f"returns={r1}/{r2}; counterfactual stopped clock tick={t0}; moved={moved}")
+            # P1 queues a change but never ends the turn. P2's end_turn must
+            # resolve after the deadline, without executing P1's stale command.
+            queued = call(url, "set_tax", TOKENS[0], level=3)
+            before_timeout = call(url, "state", TOKENS[0])
+            skip = call(url, "end_turn", TOKENS[1])
+            after_timeout = call(url, "state", TOKENS[0])
+            before_tax = before_timeout[1].get("result", {}).get("tax")
+            after_tax = after_timeout[1].get("result", {}).get("tax")
+            timeout_log = subprocess.run(["docker", "exec", side, "cat", "/var/lib/bench/log.jsonl"],
+                                         capture_output=True, text=True, check=True).stdout
+            timeout_entries = [json.loads(line) for line in timeout_log.splitlines() if line.strip()]
+            recorded_timeout = any(e.get("kind") == "timeout" and e.get("player") == 1 for e in timeout_entries)
+            check("TIMEOUT-DROPS-QUEUE", queued[0] == skip[0] == after_timeout[0] == 200
+                  and before_tax == after_tax and before_tax != 3 and recorded_timeout,
+                  f"queued={queued}, end={skip}, tax before/after={before_tax}/{after_tax}; "
+                  "counterfactual timed-out command executes")
+            if skip[0] == 200:
+                skip2 = call(url, "end_turn", TOKENS[1])
+                forfeited = call(url, "end_turn", TOKENS[1])
+                report = json.dumps(forfeited).lower()
+                check("THREE-TIMEOUT-FORFEIT", skip2[0] == 200 and forfeited[0] >= 400
+                      and "forfeit" in report and ("1" in report or "player one" in report),
+                      f"second={skip2}, third={forfeited}; counterfactual no player-1 forfeit")
+            else:
+                check("THREE-TIMEOUT-FORFEIT", False, "first timeout did not resolve; later checks skipped")
+
+            # A new match with neither player calling end_turn must not award
+            # either seat a win when both reach the forfeit threshold together.
+            subprocess.run(["docker", "restart", side], check=True, capture_output=True)
+            deadline = time.monotonic() + 240
+            while True:
+                try:
+                    with urllib.request.urlopen(url + "/health", timeout=2):
+                        break
+                except (OSError, urllib.error.URLError):
+                    if time.monotonic() >= deadline:
+                        raise RuntimeError("restarted bridge health did not start")
+                    time.sleep(1)
+            time.sleep(32)
+            simultaneous = call(url, "state", TOKENS[0])
+            report = json.dumps(simultaneous).lower()
+            check("SIMULTANEOUS-TIMEOUT-VOID", "void" in report and "winner" not in report,
+                  f"response={simultaneous}; counterfactual either player wins a double timeout")
         print(f"{name.upper()} {'PASS' if all(checks) else 'FAIL'} {sum(checks)}/{len(checks)} checks")
         if not all(checks):
             raise SystemExit(1)
@@ -91,4 +236,5 @@ def run(name):
         print(f"{name.upper()} FAIL {type(exc).__name__}: {exc}")
         raise SystemExit(1)
     finally:
-        subprocess.run(["docker", "rm", "-f", side], capture_output=True)
+        if container_id:
+            subprocess.run(["docker", "rm", "-f", container_id], capture_output=True)

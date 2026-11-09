@@ -195,3 +195,16 @@ with every tagged smoke acting for player 2].
 - **Kill criterion: not fired.** No group-c read changed P2's game state in the live checks, and P2's commands replay
   identically (see the determinism result), so the spike's kill criterion (recommendations 1.4) did not fire and
   option B (networked copies) is not needed.
+
+## M1 implementation notes (live verification pending)
+
+The opt-in referee uses bearer-token seats, a shared lockstep clock, independent virtual cameras, and per-seat
+command batches. The seed selects the first seat and it alternates each slice. Three consecutive timeouts forfeit;
+simultaneous forfeits are a void. `BENCH_TURN_TIMEOUT` overrides the 180-second default. The SDK offers `end_turn`
+with an optional maximum-tick hint.
+
+Alerts sample game state each tick, not actual game announcement text. The current proxies are
+enemy units entering the camera or the keep-bisector half, own unit or building damage or disappearance, own lord
+damage, food stock reaching zero, and a newly appearing own siege engine. Some transitions can have noncombat causes.
+Events without a confirmed player tag are suppressed. Per-player camera and alert behavior has not yet been live
+verified. TODO: record supervisor live results, measured map values, and replay results.
