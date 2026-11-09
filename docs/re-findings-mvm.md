@@ -223,16 +223,23 @@ without both the estimate reports `null` cost instead of suggesting a free match
 assumptions with `--prompt-tokens`, `--output-tokens`, `--requests-per-turn`, and `--history-growth`.
 No model was called to obtain these estimates.
 
-## M1 implementation notes (live verification pending)
+## M1 implementation and f-series live observations
 
-The opt-in referee uses bearer-token seats, a shared lockstep clock, independent virtual cameras, and per-seat
-command batches. The seed selects the first seat and it alternates each slice. Three consecutive timeouts forfeit;
-simultaneous forfeits are a void. `BENCH_TURN_TIMEOUT` overrides the 180-second default. The SDK offers `end_turn`
-with an optional maximum-tick hint.
+The opt-in referee uses bearer-token seats, a shared lockstep clock, independent virtual cameras, and per-seat command batches. The seed selects the first seat and it alternates each slice. Three consecutive timeouts forfeit; simultaneous third timeouts void the match. `BENCH_TURN_TIMEOUT` overrides the 180-second default. The SDK offers `end_turn` with an optional maximum-tick hint. See `mvm-match.md` for the protocol and rule details.
 
-Alerts sample game state each tick, not actual game announcement text. The current proxies are
-enemy soldiers entering the owner's half within 20 tiles of an own building, own soldier HP loss, building damage or disappearance, own lord damage,
-food stock reaching zero, and a newly appearing own siege engine. Soldier disappearance alone is ignored; some remaining
-transitions can have noncombat causes.
-Events without a confirmed player tag are suppressed. The supervisor observed a quiet 200-tick slice without alerts
-and visible enemy detail through look; other alert behavior remains under investigation. TODO: record supervisor live results, measured map values, and replay results.
+Alerts sample game state each tick, not actual game announcement text. The territory proxy requires an existing enemy soldier to move into the owner's keep-bisector half within 20 tiles of an own building; it is not the game's territory boundary. Other proxies are own soldier HP loss, building damage or disappearance, own lord damage, food stock transitioning to zero, and a newly appearing own siege engine. Soldier disappearance alone is ignored; some transitions can have noncombat causes. Events without a confirmed player tag are suppressed. The f-series referee smoke observed a staged attack stopping both players after 149 ticks, with an own-soldier-damaged alert only for the affected player. The turns smoke also observed a quiet 200-tick slice with no alert. These observations do not establish coverage of all proxies.
+
+On commit `d29e610`, the live checks reported `MVM-REFEREE PASS 13/13`, `MVM-TURNS PASS 11/11`, `MVM-CAP PASS 14/14`, `MVM-VISIBILITY PASS 9/9`, `MVM-LOG PASS 9/9`, and `MVM-MAP PASS`.
+
+The f-series map measurement used a point mirror fitted to keep centres (238, 197) and (160, 204), with fit distance 2.236 tiles. The mismatch fraction was **0.0283**, comparing rendered terrain/building plus raw tree, iron, farmland and farmable flags. Four-neighbour conservative buildable-terrain paths between passable tiles adjacent to the keeps measured **74 tiles in each direction**; units were excluded. Resource counts below use the measurement's raw flags within each radius; stone and oasis were unknown, not zero.
+
+| Seat | Radius | Wood | Iron | Farmland | Farmable | Stone | Oasis |
+| --- | ---: | ---: | ---: | ---: | ---: | --- | --- |
+| P1 | 30 | 0 | 0 | 0 | 229 | unknown | unknown |
+| P2 | 30 | 8 | 0 | 100 | 475 | unknown | unknown |
+| P1 | 50 | 94 | 39 | 8 | 2029 | unknown | unknown |
+| P2 | 50 | 154 | 78 | 100 | 2420 | unknown | unknown |
+
+The west estate (P2) is richer in these measurements: within 30 tiles it has 100 farmland tiles versus P1's zero; within 50 tiles it has 154 wood and 78 iron versus 94 and 39. Side swaps are therefore required.
+
+In the f-series side-swapped pair, both matches ended at the tick cap with seat 1 winning. Each signed log verified and each replay reported `REPLAY-SAME`, but repeated bot submission failures made the pair vacuous; it is not evidence of competitive matches or balanced seats. The visibility smoke passed 9/9 assertions and turns passed 11/11. The result smoke failed 3 of 4 assertions: its market-sales counterfactual did not distinguish decisions, and both lord-death cases reached the cap with both lords alive. The rules smoke verified P1's 2,000 gold but failed when repair was refused as unsupported; it did not establish the remaining rules checks. These failures remain open.

@@ -1,13 +1,41 @@
-# Model-vs-model match mode (in progress)
+# Model-vs-model match mode
 
-`mvm-rush-v1` opts into a two-player referee on one bridge. Each player connects to the same REST API with a separate bearer token. Set `BENCH_P1_TOKEN` and `BENCH_P2_TOKEN` in the game container and give each client only its own token. If absent, the server derives tokens from its log key; never publish either token or the key. Use `Game.connect(url, token=...)` or set `CRUSADER_TOKEN` for the SDK. MCP and `/finish` are disabled in match mode.
+`mvm-rush-v1` opts into a two-player referee on one bridge. Both players use the same REST `/api/<command>` endpoints. Configure distinct `BENCH_P1_TOKEN` and `BENCH_P2_TOKEN` in the game container and give each player only its own bearer token. If absent, the server derives them from its log key. Do not disclose tokens or the key. MCP and `/finish` are disabled in match mode.
 
-Both players submit game commands while the game is paused, then each calls `end_turn()`. The call waits until the other player ends their turn or the deadline expires. Commands resolve in seed-alternating player order in the same paused frame; results return with the slice number and actual ticks run. `advance()` is unavailable: call `end_turn()` instead. Reads are free. The default timeout is 180 seconds; `BENCH_TURN_TIMEOUT` changes it. Three consecutive timeouts forfeit.
+## Turns and orders
 
-The current player-aware command set includes `build`, `demolish`, `set_tax`, `set_rations`, `trade`, `recruit`, `move`, `attack`, `attack_building`, `set_stance`, `stop`, `disband`, `patrol`, `attack_ground`, and `attack_wall`. Commands without a player-aware implementation are refused for both seats. P2 troop availability and player-strided recruitment addresses still need live verification.
+The game is paused while players read and submit orders. Reads are free. A game command returns a queue acknowledgement, not its eventual result. Each player calls `end_turn()`; it waits for the other player or its deadline. Both batches resolve in the same paused frame, with first player alternating from the seed. The game then advances up to 200 ticks or stops early for an alert after at least 25 ticks. Both players receive the same slice number, `ticks_run` and `early_stop`; `alert`, `events` and command `results` are private to that seat. `advance()` is unavailable in match mode.
 
-The maximum is 12 queued game commands per 200-tick turn. Waypoints count as extra commands. `end_turn(max_ticks=...)` supplies a shorter maximum; the referee uses the smaller hint and a proportional cap, with a minimum of two. If a later hint lowers the cap below already queued orders, excess orders are refused during resolution and never executed. Buildings must fit within the owner's half; the bisector is shared. Each player's virtual camera is moved with `look(x, y)`. Own economy and units remain visible; enemy unit detail appears only on camera, with anonymous owner dots elsewhere. The map shows enemy buildings as anonymous blocks. Player events and alert text are private.
+The default deadline is 180 seconds, configurable in the scenario or through `BENCH_TURN_TIMEOUT`. A timed-out turn is empty: its queued orders are discarded. Three consecutive timeouts forfeit; simultaneous third timeouts yield a void match.
 
-The referee samples changes every tick and stops no earlier than 25 ticks. Proxies include an enemy soldier entering the camera, own soldier health loss, own building damage or disappearance, lord damage, food reaching zero, and a new own siege engine. Soldier disappearance alone does not trigger an alert. These are memory-derived proxies, not confirmed game announcements, and can have non-combat causes. Alerts are returned only to the affected player. Untagged legacy events are suppressed because their ownership is unclear.
+At most 12 game commands may be queued per player per 200-tick slice. Waypoints count as additional commands. `end_turn(max_ticks=...)` requests 1–200 ticks; the smaller of the two hints applies and the cap is `max(2, ceil(12 * ticks / 200))`. If a later hint lowers the cap below already queued orders, excess orders are refused during resolution. Over-cap orders are not carried to the next slice.
 
-This implementation is under construction. Match result adjudication, Rush economy and half-map rules, replay, and full log verification are not complete. Match-mode commands without safe player-aware implementations are refused for both players.
+```python
+from crusader import Game, CrusaderError
+
+# Supply each player's own CRUSADER_TOKEN in its environment.
+game = Game.connect()  # CRUSADER_URL, CRUSADER_TOKEN
+print(game.state())
+game.look(238, 197)  # example map coordinates
+queued = game.set_tax(1)
+turn = game.end_turn()  # the other player must also end their turn
+print(queued, turn["ticks_run"], turn["early_stop"], turn["results"])
+if turn["match_over"]:
+    print(turn["match_over"])
+```
+
+Run the example separately for both seats; a single sequential client would wait for the other seat's timeout. Errors are raised as `CrusaderError`. REST clients send JSON in a POST and `Authorization: Bearer <token>`; the response wraps the result in `result` or reports `error`.
+
+The player-aware command set includes `build`, `demolish`, `set_tax`, `set_rations`, `trade`, `recruit`, `move`, `attack`, `attack_building`, `set_stance`, `stop`, `disband`, `patrol`, `attack_ground`, and `attack_wall`. Commands without a safe player-aware implementation are refused for both seats; in particular, repair is currently unsupported.
+
+## View and alerts
+
+Each player has an independent virtual camera controlled by `look(x, y)`. Own economy and units remain visible. Enemy unit detail is limited to the camera footprint, with anonymous owner dots elsewhere; enemy buildings outside the view are anonymous map blocks. Enemy economy, score, camera, think time and command count are not exposed. Untagged legacy events are suppressed.
+
+Alerts are sampled state transitions, not confirmed game announcement text. The territory proxy requires an existing enemy soldier to move into the player's keep-bisector half within 20 tiles of an own building; it is not the game's actual territory boundary. Other proxies are own soldier HP loss, own building damage or disappearance, lord damage, food stock transitioning to zero, and a newly appearing own siege engine. Soldier disappearance alone does not trigger an alert. The proxies can have noncombat causes. Alerts are private to the affected player, although early stopping is public. The f-series live check observed an attack causing a shared stop after 149 ticks with the damaged player's alert; other proxy coverage remains incomplete.
+
+## Rush rules and results
+
+The scenario starts each side at 2,000 gold, with no peace period. Construction must fit in the owner's half, defined by the perpendicular bisector of the two keep centres. The tick cap is 14,400 (18 months). The referee checks both lords: a surviving side wins when the enemy lord dies. At the cap it compares skirmish scores excluding market sales; scores within 5% are a draw. Match results appear in `match_over`.
+
+These are implemented rules, not a claim of full live verification: the f-series result smoke passed the short-cap draw but failed its market-sales counterfactual and both lord-death checks. The rules smoke verified P1 starting gold but stopped at the unsupported repair command. See `re-findings-mvm.md` for measured results and limitations.
