@@ -701,10 +701,12 @@ class Terrain:
                     return f"ground is not flat at ({x + dx},{y + dy})"
         return None
 
-    def find_sites(self, building, limit=5, near=(235, 230), taken=None, accept=None, region=None, diagnostics=None):
+    def find_sites(self, building, limit=5, near=(235, 230), taken=None, accept=None, region=None, diagnostics=None,
+                   probe_limit="legacy"):
         """Up to `limit` top-left corners where the map allows `building`, nearest to `near` first, no two overlapping.
-        taken: tiles of queued builds (as site_error). accept(x, y): a further check (the game's own), tried on at most
-        10 * limit candidates. region {y: (x0, x1)}: the whole footprint inside these tiles."""
+        taken: tiles of queued builds (as site_error). accept(x, y): a further check (the game's own).
+        probe_limit defaults to 10 * limit; None searches all candidates. region {y: (x0, x1)}:
+        the whole footprint inside these tiles."""
         size = side = footprint(building)[1]
         need_grass = building in FARMS
         need_iron = building == "iron_mine"
@@ -745,8 +747,9 @@ class Terrain:
         if diagnostics is not None:
             diagnostics.update(candidates=len(spots), overlap=0, site_errors={}, probes=0, accepted=0,
                                restricted_to_region=region is not None)
-        out, tries = [], 10 * limit
-        while spots and len(out) < limit and tries:  # flatness is rare to fail; check it only on candidates
+        out = []
+        tries = 10 * limit if probe_limit == "legacy" else probe_limit
+        while spots and len(out) < limit and (tries is None or tries > 0):  # check flatness only on candidates
             _, x, y = heapq.heappop(spots)
             if any(abs(x - o["x"]) < side and abs(y - o["y"]) < side for o in out):
                 if diagnostics is not None:
@@ -760,7 +763,8 @@ class Terrain:
                     errors[reason] = errors.get(reason, 0) + 1
                 continue
             if accept:
-                tries -= 1
+                if tries is not None:
+                    tries -= 1
                 if diagnostics is not None:
                     diagnostics["probes"] += 1
                 if not accept(x, y):
@@ -1872,7 +1876,7 @@ class Game:
         set_rations(RATION_NAMES.index(level), self.pid, player=player)
         return {"rations": level}
 
-    def find_sites(self, building, limit=5, near=None, player=1, region=None, diagnostics=None):
+    def find_sites(self, building, limit=5, near=None, player=1, region=None, diagnostics=None, probe_limit="legacy"):
         self._check(building in self.building_names or building == "keep" or (self.level >= 3 and building in SIEGE_ENGINES),
                     f"unknown building {building!r}")
         self._check(type(limit) is int and 1 <= limit <= 50, "limit must be 1..50")
@@ -1889,7 +1893,7 @@ class Game:
         if diagnostics is not None:
             diagnostics["game_refusals"] = {}
         return Terrain(self.pid).find_sites(building, limit, near or self._home(player), self._taken(),
-                                            accept, region=region, diagnostics=diagnostics)
+                                            accept, region=region, diagnostics=diagnostics, probe_limit=probe_limit)
 
     def _home(self, player=1):
         """find_sites' default centre: your keep in missions (their maps put it anywhere), else the econ maps' (235,230)."""

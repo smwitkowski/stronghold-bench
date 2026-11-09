@@ -554,22 +554,25 @@ class MatchReferee:
                 if remaining > 0:
                     self.condition.wait(remaining)
                     continue
-                expired = []
-                for p in (1, 2):
-                    if p not in self.ready:
-                        self.queues[p] = []
-                        self.timeouts[p] += 1
-                        self.ready.add(p)
-                        log.write("timeout", player=p, slice=self.slice, tick=game.tick)
-                        if self.timeouts[p] >= 3:
-                            expired.append(p)
-                if expired:
-                    self.over = ({"reason": "simultaneous timeout", "result": "void"} if len(expired) == 2
-                                 else {"forfeit": expired[0]})
-                if self.over:
-                    self.condition.notify_all()
-                else:
-                    self._resolve()
+                self._expire_turn()
+
+    def _expire_turn(self):
+        """Apply one deadline atomically to both players; caller holds the condition."""
+        expired = []
+        for p in (1, 2):
+            if p not in self.ready:
+                self.queues[p] = []
+                self.timeouts[p] += 1
+                self.ready.add(p)
+                log.write("timeout", player=p, slice=self.slice, tick=game.tick)
+                if self.timeouts[p] >= 3:
+                    expired.append(p)
+        if expired:
+            self.over = ({"reason": "simultaneous timeout", "result": "void"} if len(expired) == 2
+                         else {"forfeit": expired[0]})
+            self.condition.notify_all()
+        else:
+            self._resolve()
 
     def _observation(self, player):
         import real_game as real
@@ -667,7 +670,7 @@ class MatchReferee:
         try:
             for p in (first, 3 - first):
                 used = 0
-                for cmd, args, count in self.queues[p]:
+                for queue_order, (cmd, args, count) in enumerate(self.queues[p]):
                     used += count
                     try:
                         if used > cap:
@@ -680,7 +683,8 @@ class MatchReferee:
                     except Exception as exc:
                         result = {"ok": False, "error": str(exc)}
                     results[p].append(result)
-                    log.write("command", player=p, slice=current, tick=game.tick, cmd=cmd, args=args, result=result)
+                    log.write("command", player=p, slice=current, tick=game.tick, cmd=cmd, args=args,
+                              result=result, queue_order=queue_order)
             before = game.tick
             alert_cursor = len(log.events)
             requested = min(*self.hints.values(), game.budget - before)
@@ -713,7 +717,14 @@ class MatchReferee:
                                   for e in log.events[alert_cursor:] if e.get("type") == "match_alert" and e.get("player") == p)
                 self.results[(current, p)] = {"slice": current, "ticks_run": ran, "early_stop": ran < requested and not self.over,
                                                "alert": alerts.get(p) if requested > 0 else None, "results": results[p], "events": own_events, "match_over": self.over}
-            log.write("slice", slice=current, tick=game.tick, ticks_run=ran, first_player=first)
+            import real_game as real
+            snapshot = sorted((u["id"], u["type"], u["owner"], u["uid"], u["x"], u["y"], u["hp"])
+                              for u in real.units(game.pid))
+            stocks = [[real.i32(game.pid, real.STOCK + (p - 1) * real.STRIDE + 4 * i)
+                       for i in range(25)] for p in (1, 2)]
+            fingerprint = hashlib.sha256(repr((real.i32(game.pid, real.TICK), snapshot, *stocks)).encode()).hexdigest()[:16]
+            log.write("slice", slice=current, tick=game.tick, ticks_run=ran, first_player=first,
+                      fingerprint=fingerprint, match_over=self.over)
         except Exception as exc:
             self.over = {"error": str(exc)}
         self.slice += 1
@@ -725,6 +736,10 @@ class MatchReferee:
 
     def call(self, player, cmd, args):
         with self.condition:
+            if not self.over and time.monotonic() >= self.opened + self.timeout:
+                self._expire_turn()
+                raise ToolError("turn deadline expired; retry in the next slice" if not self.over
+                                else f"match over: {self.over}")
             if self.over:
                 raise ToolError(f"match over: {self.over}")
             if cmd == "advance":
@@ -741,7 +756,7 @@ class MatchReferee:
                 current = self.slice
                 self.ready.add(player)
                 self.timeouts[player] = 0
-                log.write("end_turn", player=player, slice=current, tick=game.tick,
+                log.write("end_turn", player=player, slice=current, tick=game.tick, max_ticks=hint,
                           think_time=time.monotonic() - self.opened)
                 if len(self.ready) == 2:
                     self._resolve()
@@ -759,7 +774,9 @@ class MatchReferee:
                 from mvm_view import game_look
                 try:
                     self.inspect.signature(self.cameras[player].look).bind(**args)
-                    return game_look(game, self.cameras[player], args["x"], args["y"], self.full_hp[player])
+                    view = game_look(game, self.cameras[player], args["x"], args["y"], self.full_hp[player])
+                    log.write("look", player=player, slice=self.slice, tick=game.tick, args=args)
+                    return view
                 except (TypeError, GameError) as exc:
                     raise ToolError(str(exc)) from None
             if cmd == "events":
@@ -787,11 +804,6 @@ class MatchReferee:
                     raise ToolError("selection contains a unit not owned by this player")
                 self.selections[player] = list(ids)
                 return {"selected": list(ids)}
-            if cmd not in API or cmd == "advance":
-                raise ToolError(f"{cmd} is not supported in referee mode")
-            method = getattr(game, "attack" if cmd == "attack_building" else cmd, None)
-            if method is None or "player" not in self.inspect.signature(method).parameters:
-                raise ToolError(f"{cmd} does not yet support player-aware execution")
             if cmd == "mvm_diagnostics":
                 if os.environ.get("BENCH_MVM_DIAGNOSTICS") != "1":
                     raise ToolError("diagnostics disabled")
@@ -809,9 +821,14 @@ class MatchReferee:
                         region[row] = (xs[0], xs[-1])
                 diagnostic = {}
                 sites = game.find_sites(args["building"], 5, home, player=player,
-                                        region=region, diagnostics=diagnostic)
+                                        region=region, diagnostics=diagnostic, probe_limit=None)
                 return {"home": home, "enemy": enemy, "half": "tiles no farther from home than enemy",
                         "diagnostics": diagnostic, "sites": sites}
+            if cmd not in API or cmd == "advance":
+                raise ToolError(f"{cmd} is not supported in referee mode")
+            method = getattr(game, "attack" if cmd == "attack_building" else cmd, None)
+            if method is None or "player" not in self.inspect.signature(method).parameters:
+                raise ToolError(f"{cmd} does not yet support player-aware execution")
             if cmd == "find_sites":
                 import real_game as real
                 if set(args) - {"building", "limit", "near_x", "near_y"} or "building" not in args:
@@ -830,7 +847,7 @@ class MatchReferee:
                             region[row] = (xs[0], xs[-1])
                     return game.find_sites(args["building"], args.get("limit", 5),
                                            home if x is None else (x, y), player=player,
-                                           region=region)
+                                           region=region, probe_limit=None)
                 except (GameError, TypeError) as exc:
                     raise ToolError(str(exc)) from None
             args = dict(args)

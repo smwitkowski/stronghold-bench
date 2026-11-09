@@ -115,6 +115,9 @@ def run(name):
             # result plus a newly visible own building, not merely queue acceptance.
             # Leave P2's camera at the enemy lord: site finding must search
             # P2's home territory independently of the current camera.
+            p1_mercenary = call(url, "find_sites", TOKENS[0], building="mercenary_post", limit=5)
+            check("P1-MERCENARY-SITES", p1_mercenary[0] == 200 and bool(p1_mercenary[1].get("result")),
+                  f"sites={p1_mercenary}; counterfactual legal sites hidden by probe limit")
             sites = call(url, "find_sites", TOKENS[1], building="granary", limit=5)
             check("P2-FIND-SITES", sites[0] == 200 and bool(sites[1].get("result")),
                   f"sites={sites}; counterfactual empty search")
