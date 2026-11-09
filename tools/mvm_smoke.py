@@ -15,6 +15,9 @@ tools/real_smoke.py. Run on the droplet from the repo root (docs/re-findings-mvm
   python3 tools/real_smoke.py p2-attack     P2 soldiers ordered at P1's lord hurt it (untagged order: they stay idle)
   python3 tools/real_smoke.py p2-siege      P2's engineers build a catapult tent; the catapult spawns with owner 2
   python3 tools/real_smoke.py both-same-tick  P1 and P2 place on the same tile at the same tick; prints the winner
+  python3 tools/real_smoke.py p2-reads      real_game's per-player reads (read_state, gold, lord, army, own_buildings) for P1
+                                           and P2: P1 byte-identical to the old read_state, P2 from P2's own record and units,
+                                           a tagged P2 tax change moves only P2's read
   python3 tools/real_smoke.py mvm-determinism  rush bot on both sides for 18 months (both AIs off), 3 runs + 1 with think
                                            pauses: identical state hash every 200-tick slice (REPLAY-SAME)
   python3 tools/real_smoke.py mvm-symmetry  the rush bot as P1 vs nop and as P2 vs nop: months left at the enemy lord's
@@ -374,6 +377,56 @@ def cmd_both_same_tick(a):
     print(f"BOTH-SAME-TICK {'PASS' if ok else 'FAIL'} winner={rule} hovel at {spot}: P2 queued first -> owner {w21}; "
           f"P1 queued first -> owner {w12} (both queued while paused, same tick {s21 and s12}); placed {new21} / {new12}")
     sys.exit(0 if ok else 1)
+
+
+def _old_read_state(pid):
+    """bridge/real_game.read_state before mvm-spike (commit f76e6ee), verbatim, for the byte-identical check."""
+    with open(f"/proc/{pid}/mem", "rb") as mem:
+        def rd(addr):
+            mem.seek(addr)
+            return int.from_bytes(mem.read(4), "little", signed=True)
+        return {"tick": rd(g.TICK), "paused": bool(rd(g.PAUSED)), "month": rd(g.MONTH), "year": rd(g.YEAR),
+                "tax": rd(g.TAXES), "rations": rd(g.RATIONS), "popularity": rd(g.POPULARITY_X100) / 100,
+                "population": rd(g.POPULATION), "housing": rd(g.HOUSING),
+                "stock": {k: rd(g.STOCK + 4 * i) for k, i in g.GOODS.items()}}
+
+
+def cmd_p2_reads(a):
+    pid = p2_start()
+    p2_army(pid, 2)  # P2 hires 2 swordsmen so its army differs from its starting one
+    rows, ok = [], True
+    old, new1 = json.dumps(_old_read_state(pid)), json.dumps(g.read_state(pid))
+    same1 = old == new1 == json.dumps(g.read_state(pid, player=1))
+    rows.append(f"P1 read_state byte-identical to the old code {same1}")
+    us = g.units(pid)
+    for p in (1, 2):
+        st = g.read_state(pid, player=p)
+        raw_stock = stock(pid, p)
+        lord_u = next(u for u in us if u["owner"] == p and u["type"] == LORD)
+        lo = g.lord(pid, p)
+        arm = sorted(u["id"] for u in g.army(pid, p))
+        want_arm = sorted(u["id"] for u in us if u["owner"] == p and u["type"] in g.UNIT_NAMES and u["type"] != LORD)
+        blds = g.own_buildings(pid, p)
+        keep = keep_of(pid, p)
+        checks = {"stock": [st["stock"][k] for k in g.GOODS] == [raw_stock[i] for i in g.GOODS.values()],
+                  "gold": g.gold(pid, p) == raw_stock[GOLD] == st["stock"]["gold"],
+                  "tax": st["tax"] == g.i32(pid, rec(p, g.TAXES)),
+                  "popularity": st["popularity"] == g.i32(pid, rec(p, g.POPULARITY_X100)) / 100,
+                  "lord": lo is not None and lo["id"] == lord_u["id"] and lo["uid"] == lord_u["uid"] and lo["alive"],
+                  "army": arm == want_arm and len(arm) > 0,
+                  "buildings": all(b["owner"] == p for b in blds) and any(b["id"] == keep["id"] for b in blds)}
+        ok &= all(checks.values())
+        rows.append(f"P{p} {checks} tax {st['tax']} pop {st['popularity']} gold {g.gold(pid, p)} lord {lo and lo['id']} "
+                    f"army {len(arm)} buildings {len(blds)}")
+    t1, t2 = g.read_state(pid, 1)["tax"], g.read_state(pid, 2)["tax"]
+    q(g.CHANGE_TAXES, 0 if t2 else 1, pid=pid, player=2)
+    adv(pid, 5)
+    u1, u2 = g.read_state(pid, 1)["tax"], g.read_state(pid, 2)["tax"]
+    moved = u2 != t2 and u1 == t1
+    distinct = g.lord(pid, 1)["id"] != g.lord(pid, 2)["id"]
+    ok = ok and same1 and moved and distinct
+    rows.append(f"tagged P2 tax change: P1 {t1}->{u1}, P2 {t2}->{u2}; lords distinct {distinct}")
+    done("P2-READS", ok, " | ".join(rows))
 
 
 # ---- two-player rush bot (the ladder's mercenary Arabian-swordsman rush, tasks/skirmish-ai-real-v7/solution/solve.py, on

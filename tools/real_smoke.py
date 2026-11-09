@@ -4164,7 +4164,7 @@ G5_CMDS = ("gate", "moat", "walls5", "pitch-fire", "oil", "kpit", "waterpot", "m
 G6_CMDS = ("ally-attack", "ally-goods", "report", "building-info", "merit", "ally6")  # tools/ally_smoke.py
 G7_CMDS = ("parity-all", "budget", "redteam7", "campaign7", "campaign-lord", "witness", "author-campaign2")  # tools/g7_smoke.py
 MVM_CMDS = ("mvm-hook", "p2-aioff", "p2-place", "p2-tax", "p2-rations", "p2-recruit", "p2-move", "p2-attack", "p2-siege",
-            "both-same-tick", "mvm-determinism", "mvm-symmetry")  # M0 mvm-spike, player 2 through the game's command path (tools/mvm_smoke.py)
+            "both-same-tick", "p2-reads", "mvm-determinism", "mvm-symmetry")  # M0 mvm-spike, player 2 through the game's command path (tools/mvm_smoke.py)
 G5_UITAPS = ("set_gate", "build_drawbridge", "build_gatehouses", "plan_moat", "unplan_moat", "dig_moat", "fill_moat",
              "low_wall", "crenel", "delete_wall", "pitch_ditch", "build_brazier", "light_pitch", "build_oil_smelter", "oil_duty",
              "pour_oil", "build_killing_pit", "build_dog_cage", "build_water_pot", "mount_mangonel",
