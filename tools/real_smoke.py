@@ -62,8 +62,15 @@ if os.environ.get("BENCH_TRACE_WRITES"):  # G7 parity-all: every memory write a 
             return fn(*a, **k)
         return w
     g.write_i32, g.ui_write = _traced("host write_i32", g.write_i32, 1), _traced("in-frame ui_write", g.ui_write, 0)
-    atexit.register(lambda: _WRITES and print("SETUP-WRITE " + " ".join(sys.argv[1:]) + ": "
-                                              + "; ".join(f"{k} {sorted(v)}" for k, v in _WRITES.items()), flush=True))
+    def _report():
+        if not _WRITES:
+            return
+        line = "SETUP-WRITE " + " ".join(sys.argv[1:])[:120] + ": " + "; ".join(f"{k} {sorted(v)}" for k, v in _WRITES.items())
+        print(line, flush=True)
+        if os.environ.get("BENCH_TRACE_FILE"):  # G7 verifier: arms run as subprocesses (_parallel's `_one` children) keep only
+            with open(os.environ["BENCH_TRACE_FILE"], "a") as f:  # their RESULT lines, so every traced process also appends
+                f.write(line + "\n")  # here, and parity-all reports the writes of the whole process tree
+    atexit.register(_report)
 
 
 def fail(msg):
@@ -1762,6 +1769,8 @@ def ui_clock(game, on, speed=40):
     """A slowed match a human can click: real-time ticks at the game's default speed 40 with every frame drawn (the
     bridge's one-tick-per-frame cap undone, as rt_begin does), and time running (the UI refuses placements while
     paused). Off: hold the game on the next tick decision and put the cap back."""
+    if "_WRITES" in globals():  # G7 trace: this direct code patch is disclosed too (the UI clock, not game state)
+        _WRITES.setdefault("UI-clock code patch", set()).add(hex(game.TICKS_DUE_STORE))
     with open(f"/proc/{game.pid}/mem", "r+b") as mem:
         if on:
             mem.seek(game.TICKS_DUE_STORE)

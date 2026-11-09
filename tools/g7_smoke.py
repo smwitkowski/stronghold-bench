@@ -44,7 +44,10 @@ RUN = os.environ.get("CRUSADER_CONTAINER") or "g7-pa"  # this run's prefix: cont
 
 def _child(i, goal, smoke):
     name = f"{RUN}-{i}"
-    env = {**os.environ, "CRUSADER_CONTAINER": name, "BENCH_SIDE": name + "s", "BENCH_TRACE_WRITES": "1"}
+    trace = f"/root/fast-ticks/{RUN}/{i:03d}.writes"
+    if os.path.exists(trace):
+        os.remove(trace)
+    env = {**os.environ, "CRUSADER_CONTAINER": name, "BENCH_SIDE": name + "s", "BENCH_TRACE_WRITES": "1", "BENCH_TRACE_FILE": trace}
     t0 = time.time()
     try:
         p = subprocess.run([sys.executable, "tools/real_smoke.py", *smoke.split()], env=env, capture_output=True, text=True,
@@ -59,7 +62,7 @@ def _child(i, goal, smoke):
             subprocess.run(["docker", "rm", "-f", *mine], capture_output=True)
     lines = [ln for ln in out.splitlines() if ln.strip()]
     verdict = [ln for ln in lines if " PASS" in ln or " FAIL" in ln or ln.startswith(("PASS", "FAIL"))]
-    writes = [ln for ln in lines if ln.startswith("SETUP-WRITE")]
+    writes = open(trace).read().splitlines() if os.path.exists(trace) else []  # the whole process tree (arms included)
     ok = code == 0 and any("PASS" in ln for ln in verdict) and not any(" FAIL" in ln or ln.startswith("FAIL") for ln in verdict)
     with open(f"/root/fast-ticks/{RUN}/{i:03d}-{smoke.replace(' ', '_')}.log", "w") as f:
         f.write(out)

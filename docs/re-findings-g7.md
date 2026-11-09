@@ -40,7 +40,13 @@ the droplet's load), while the same tap passed alone. parity-all now applies the
 whole child (never for the four open smokes), shown on its verdict line with the first try's output kept as
 `<log>.try1`.
 
-Final fresh pass (2026-11-09): **PARITY-ALL PASS 101/105 passed, 4 open by USER-DECISION 2026-11-08** (oil, waterpot,
+The second verifier found SETUP-WRITE lines missing for smokes whose arms run as subprocesses (`_parallel`'s `_one`
+children keep only their RESULT lines): repair's tower-hp write and moat-fill's moat-owner write were not reported.
+Every traced process now also appends its SETUP-WRITE line to a per-smoke file (BENCH_TRACE_FILE, inherited by
+subprocesses), and parity-all reports the writes of the whole process tree. ui_clock's direct code patch (the
+ticks-due store, which undoes the tick cap for real-time UI taps) is listed too.
+
+Earlier fresh pass (2026-11-09): **PARITY-ALL PASS 101/105 passed, 4 open by USER-DECISION 2026-11-08** (oil, waterpot,
 and the pour_oil and man_mounted UI taps). The log has no FAIL line and no retry, and 120 SETUP-WRITE lines. The
 light_pitch UI tap passes in the pass.
 
