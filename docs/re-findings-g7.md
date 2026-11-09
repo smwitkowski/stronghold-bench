@@ -161,7 +161,7 @@ with verifier/score.py's read_log. `witness --replay` re-issues the 31 accepted 
 | Sleep-button panel scope (G4) | closed | `SLEEPABLE` (25 types with the button); see REDTEAM above |
 | allow_check level-3 engine-name rows refused at the unit-id check (G3) | closed | build_siege now checks the engine name before the engineers (real_game.build_siege), so the offered-name rows test the name; allow_check adds a `build_siege bogus_engine refused by name` row per level-3+ task as the counterfactual |
 | Ladder and tower smokes use an ownership write (G3b) | closed | kept (no undefended enemy wall is reachable otherwise, failures.md), and now disclosed: parity-all prints a `SETUP-WRITE` line with the written addresses for every smoke that writes game memory (ladder, siege-tower and the rest) |
-| Ladders on v2 tasks without G2+ commands | open | the user decides separately (brief); `ladder_check.py` (now --all when given no task) and `--trail` still PASS |
+| Ladders on v2 tasks without G2+ commands | closed | goal ladders-level6 (2026-11-09): both ladders now use sdk_level 6 rungs (skirmish-ai-real-v7, skirmish-{pig,snake,saladin,wolf}-real-v3, trail-{1,2,4,6}-v3); `--v2` keeps the v2 ladders; see "Ladders at level 6" below |
 | Water-pot fire-fighting check (G5b) | open | burning pitch does not set buildings alight, so no fire reached a building in G5b's runs (a pot's hovel lost 1 hp, without 0); measuring it needs a fire source that burns buildings (fire ballista or fire throwers on a town) - not attempted in G7; the build_water_pot UI tap and the pot's three water carriers are proven (G5b) |
 | Oil pour click; pour_oil stays refused (G5b) | open | the UI pours by a click on an ENEMY unit within the carrier's reach (cursor 11, 0x4357FD -> 0x537160, aiming mode 20); five approaches in G5b failed (docs/re-findings-defences.md, Open). pour_oil stays refused (REFUSALS row: both calls refused by design; REDTEAM7 'pour oil' refused) |
 | light_pitch UI tap (G5b) | closed | the cursor routine 0x4348D0 shows the light cursor (12) only when the hover pick (0x4E8430, tile pick 0x4E5ED0: the frontmost tile whose height column reaches the pixel) lands on a pitch tile, so a ditch behind the wall is hidden by the wall; with the ditches on the camera side, `uitap --action light_pitch` -> UITAP PASS: UI (36, tribe, 34, 1, 4606), SDK (36, tribe, 34, 2, 4607), each the tile's own pitch-list entry (static read by a read-only agent, then live) |
@@ -176,3 +176,42 @@ with verifier/score.py's read_log. `witness --replay` re-issues the 31 accepted 
 | Verifier leftovers on the droplet | closed | removed /root/fast-ticks/vf5b-guard, /root/fast-ticks/vf5c-guard and G5b's first verifier's /root/vf5b* logs and probe scripts (G5's vf5-* files and the second verifier's vf5c-guard.log left alone) |
 | Added by G7: defense-siege-real's README omits attack_building and build_wall | closed | versioned: tasks/defense-siege-real-v2 has complete docs (USER-DECISION 2026-11-08 (2)); v1 frozen, its allow_check row a recorded gap |
 | Added by G7: the campaign lord's attack is not run live | open | mission 2 has no enemies; proved by a code read (USER-DECISION 2026-11-08 (3)); a later campaign mission would let it run live |
+
+## Ladders at level 6 (goal ladders-level6, 2026-11-09)
+The user asked to move both ladders onto the full SDK ("make everything v6": sdk_level 6, every G1-G6 command). Each
+v2 rung got a level-6 sibling with its next version number: skirmish-ai-real-v7 (v3-v6 of the Rat were the parity
+programme's level 2-5 tasks), skirmish-{pig,snake,saladin,wolf}-real-v3, and tasks-dev/trail-{1,2,4,6}-v3. Each
+scenario is its v2 JSON plus `"sdk_level": 6` and nothing else (same save, seed, budget, allies and availability gate);
+each task dir is its v2 copy with the v2 bots (solve.py, naive.py) unchanged.
+
+**Calibration.** 135 runs on crusader-bench, 3 at a time (sidecars `l6-*`): per rung nop x5, the bot x3 on seed 1,
+naive x3, and the bot once on seeds 2-5. Every run reproduced its v2 rung's recorded score exactly, seed for seed:
+
+| Rung | Bot seed 1 (x3) | Seeds 2-5 | Naive | Nop |
+|---|---|---|---|---|
+| skirmish-pig-real-v3 | 12.625 | 12.5625, 12.625, 12.5, 12.625 | 0.0 | 0.0 |
+| skirmish-ai-real-v7 (the Rat) | 12.375 | 12.375, 12.3125, 12.375, 12.375 | 1.5625 | 0.0 |
+| skirmish-snake-real-v3 | 11.875 | 11.8125, 12.125, 12.375, 12.125 | 0.0 | 0.0 |
+| skirmish-saladin-real-v3 | 11.9375 | 12.0, 11.9375, 12.0, 0.0 | 9.375 | 0.0 |
+| skirmish-wolf-real-v3 | 12.1875 | 11.9375, 12.0, 11.875, 11.875 | 0.0 | 0.0 |
+| trail-1-v3 | 16.845 | 16.9575, 16.7737, 16.695, 16.5975 | 12.7837 | 0.0 |
+| trail-2-v3 | 17.3287 | 16.8337, 17.2125, 17.0063, 17.3362 | 14.9887 | 0.0 |
+| trail-4-v3 | 19.0275 | 19.0388, 18.825, 19.1062, 19.0275 | 0.0 | 0.0 |
+| trail-6-v3 | 10.1925 | 9.5062, 11.655, 10.6687, 11.7037 | 0.0 | 0.0 |
+
+Why identical: sdk_level only registers commands and state() fields in the bridge; it writes nothing into the game, and
+the v2 bots never call a level-2+ command. The computer lords run the same game code either way, so no rung needed a
+bot improvement. `python3 tools/ladder_check.py --all` admits all 5 skirmish rungs (Rat rule: skirmish-ai-real-v7) and
+`--trail` all 4 trail rungs; `--v2` and `--v2 --trail` print the old admitted sets unchanged.
+
+**Agent docs.** Each README is its v2 README three-way merged (`git merge-file`, no conflicts) with its template's
+changes up to level 6: skirmish from skirmish-ai-real-v2 to v6 (level 5) plus trail-3-v4's Allies and Information code
+lines and sections; trail from trail-3-v2 to trail-3-v4. Every README lists exactly the level-6 commands
+(`tools/allow_check.py`, which now also runs the nine rungs live) and says `pour_oil` is always refused (G5b/G7 open
+item). The skirmish rungs and trail 1, 2 and 4 have no ally: their READMEs say every `ally_*` call is refused ("player N
+is not your ally; allies: []") and state() has no `allies` key. trail-6-v3 names its ally (Lionheart, player 2) and
+enemy (the Wolf, player 3) and says the ally answers only when game time next moves.
+
+**Gotcha.** The real-game image bakes bridge/scenarios: a run on a new scenario fails in the sidecar
+(`FileNotFoundError: /opt/bench/bridge/scenarios/<name>.json`) until `scripts/build-real-image.sh` is re-run.
+`build-real-image.sh` now also writes the log key into tasks/*-v7.

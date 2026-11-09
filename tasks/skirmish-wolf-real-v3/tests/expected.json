@@ -1,0 +1,20 @@
+{
+ "scenario": "skirmish-wolf-real-v3",
+ "scenario_sha256": "ea3d0bacb037f109458535f7597be3fd18a2044f7cb582b3205a716fca09d98c",
+ "metric": "skirmish_win",
+ "params": {
+  "ticks_per_month": 800
+ },
+ "months": 18,
+ "ticks_per_month": 800,
+ "pins": {
+  "exe_sha256": "3bb0a8c1e72331b3a30a5aa93ed94beca0081b476b04c1960e26d5b45387ac5a",
+  "ucp3_version": "3.0.7-77c6accf14a55fb95434fe6ffd96516e005568b5",
+  "module_sha256": "ba3ac161a8f8a09b1be0c62c8fd195796313eb52efcaece15a0bdd4a66a89715:9700b8db512156c1492337fcdcaf3059bab4483188901a18dcf107526861e1d9",
+  "save_sha256": "774e3d402f36f878df1176c38713e7e9fa6c928c19713e8adc70eded30675d9b"
+ },
+ "baseline": 0.0,
+ "oracle": 12.1875,
+ "reward": "raw",
+ "seed": 1
+}

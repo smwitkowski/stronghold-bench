@@ -7,10 +7,15 @@ skirmish_win (months left at the enemy lord's death). It is admitted when, from 
   - the bot wins on >= 4 of seeds 1-5                                         (tests/seed_sweep.json "oracle@2".."oracle@5")
   - the naive bot's median is below the winning bot's                         (calibration.json "naive")
 The runs come from `real_smoke.py calibrate` (add --seed S for the sweep). The ladder passes with >= 4 admitted rungs,
-the Rat (skirmish-ai-real-v2) among them. Rungs print easy to hard by the bot's median months left on seeds 1-5.
-  python3 tools/ladder_check.py --all     (or: tools/ladder_check.py TASK ...)
-  python3 tools/ladder_check.py --trail   the Crusader Trail ladder (tasks*/trail-N-v2 with a calibration.json; the Rat rule
-                                          does not apply); same admission rule, metric mission_months_left"""
+the Rat among them. Rungs print easy to hard by the bot's median months left on seeds 1-5.
+Goal ladders-level6 (2026-11-09) moved both ladders to sdk_level 6, which offers every G1-G6 command: each rung is its v2
+task plus "sdk_level": 6 (skirmish-ai-real-v7, skirmish-{pig,snake,saladin,wolf}-real-v3, tasks-dev/trail-{1,2,4,6}-v3),
+calibrated afresh with the same v2 bots. The frozen v2 rungs stay checkable as a fixed baseline with --v2.
+  python3 tools/ladder_check.py --all     the level-6 skirmish ladder; the Rat rule names skirmish-ai-real-v7
+  python3 tools/ladder_check.py --trail   the level-6 Crusader Trail ladder (the Rat rule does not apply); same admission
+                                          rule, metric mission_months_left, missions in order
+  python3 tools/ladder_check.py --v2 [--trail]   the same ladders on the frozen v2 rungs (Rat: skirmish-ai-real-v2)
+  python3 tools/ladder_check.py TASK ...  any rungs (the Rat rule then accepts either Rat)"""
 import json
 import statistics
 import sys
@@ -42,24 +47,31 @@ def rung(task):
             "bot": seeds, "won": len(won), "median": statistics.median(v or 0 for v in seeds.values())}
 
 
-def main(tasks, in_order=False):
+SKIRMISH = ("ai", "pig", "snake", "saladin", "wolf")  # the rung names; caliph was rejected (tasks-dev)
+TRAIL = (1, 2, 4, 6)  # trail 3, 5, 7 and 8 were rejected (no winning bot, or nop wins)
+LEVEL6 = {"skirmish": [f"skirmish-{n}-real-{'v7' if n == 'ai' else 'v3'}" for n in SKIRMISH],
+          "trail": [f"trail-{n}-v3" for n in TRAIL], "rat": "skirmish-ai-real-v7"}
+V2 = {"skirmish": [f"skirmish-{n}-real-v2" for n in SKIRMISH], "trail": [f"trail-{n}-v2" for n in TRAIL],
+      "rat": "skirmish-ai-real-v2"}
+RATS = (LEVEL6["rat"], V2["rat"])
+
+
+def main(tasks, in_order=False, rats=RATS):
     rows = [rung(t) for t in tasks] if in_order else sorted((rung(t) for t in tasks), key=lambda r: -r["median"])
     for r in rows:
         print(f"{'RUNG ADMITTED' if r['admitted'] else 'RUNG REJECTED'} {r['task']}: bot seeds 1-5 {r['bot']} "
               f"(won {r['won']}/5, median {r['median']}), naive {r['naive']}, nop {r['nop']}"
               + (f" -- {'; '.join(r['why'])}" if r["why"] else ""))
     ok = [r["task"] for r in rows if r["admitted"]]
-    good = len(ok) >= 4 and ("skirmish-ai-real-v2" in ok or not any(t.startswith("skirmish") for t in tasks))
+    good = len(ok) >= 4 and (any(r in ok for r in rats) or not any(t.startswith("skirmish") for t in tasks))
     print(f"LADDER {'PASS' if good else 'FAIL'} {len(ok)} admitted: {', '.join(ok)}")
     return 0 if good else 1
 
 
 if __name__ == "__main__":
     args = sys.argv[1:] or ["--all"]  # G7: no arguments means the whole skirmish ladder (it used to check an empty list)
-    if args == ["--all"]:
-        args = sorted(p.parent.parent.name for p in ROOT.glob("tasks*/skirmish-*-real-v2/tests/expected.json"))  # tasks-dev: rejected
-    elif args == ["--trail"]:  # the Crusader Trail ladder: missions in order, scored in months left at the win
-        args = sorted((p.parent.parent.name for p in ROOT.glob("tasks*/trail-*-v2/tests/calibration.json")
-                       if p.parent.parent.name.split("-")[1].isdigit() and len(p.parent.parent.name.split("-")) == 3),
-                      key=lambda t: int(t.split("-")[1]))
-    sys.exit(main(args, in_order=sys.argv[1:] == ["--trail"]))
+    lad = V2 if "--v2" in args else LEVEL6
+    trail = "--trail" in args
+    if set(args) <= {"--all", "--trail", "--v2"}:
+        sys.exit(main(lad["trail"], in_order=True) if trail else main(lad["skirmish"], rats=(lad["rat"],)))
+    sys.exit(main(args))

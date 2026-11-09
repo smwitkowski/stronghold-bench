@@ -402,3 +402,11 @@ End with GUARD PASS, ALLOW-CHECK PASS, a REPLAY-SAME on one level-6 rung's bot r
 parallel containers where the droplet allows (median of >= 3 runs; CPU steal makes single runs noisy). If a rung
 cannot be admitted after 3 documented bot improvements, pause and report to the manager. Never touch `sc`, `peek8`,
 `g5walls` or any container you did not create. No model spend; no droplet resize without asking.
+
+### Outcome: ladders-level6 (2026-11-09)
+Both ladders now use sdk_level 6 rungs. `python3 tools/ladder_check.py --all` checks the skirmish ladder
+skirmish-ai-real-v7 (the Rat rule) and skirmish-{pig,snake,saladin,wolf}-real-v3, and `--trail` checks
+tasks-dev/trail-{1,2,4,6}-v3. Each rung is its v2 task plus `"sdk_level": 6`, so agents training on the ladder get every
+G1-G6 command (unit panel, siege engines, upkeep, castle defences, allies and information). The game, the save, the seed
+and the bots are the v2 ones. The frozen v2 rungs stay a fixed baseline: `--v2` and `--v2 --trail` print the same
+admitted sets as before. Every rung reproduced its v2 calibration exactly (the bots use no level-2+ command, and sdk_level writes nothing into the game), so no bot needed changing. Calibration, bot results and doc notes are in docs/re-findings-g7.md ("Ladders at level 6").
