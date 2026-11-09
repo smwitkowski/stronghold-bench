@@ -3,6 +3,9 @@ tools/real_smoke.py. Run on the droplet from the repo root (docs/re-findings-mvm
 
   python3 tools/real_smoke.py p2-aioff      player 2's AI switched off in-frame: 3 months with no commands, P2 builds and
                                            recruits nothing; the counterfactual (AI left on) builds
+  python3 tools/real_smoke.py mvm-hook      bench-bridge's player hook: translateMultiplayerIDsIntoPlayerIDs (0x47EAF0) called
+                                           in-frame maps 0xBE000002 -> 2, the real DirectPlay handle and 0xBE000009 -> the
+                                           local player (the original path), in skirmish mode 99
   python3 tools/real_smoke.py p2-place      P2 places a granary (owner 2, P2's stock pays, P1's unchanged); an illegal spot is
                                            refused for P2 by checkPlacement(2, ...); untagged, the same spot is refused for P1
   python3 tools/real_smoke.py p2-tax        a tagged tax change moves P2's record, not P1's (untagged moves P1's)
@@ -12,6 +15,10 @@ tools/real_smoke.py. Run on the droplet from the repo root (docs/re-findings-mvm
   python3 tools/real_smoke.py p2-attack     P2 soldiers ordered at P1's lord hurt it (untagged order: they stay idle)
   python3 tools/real_smoke.py p2-siege      P2's engineers build a catapult tent; the catapult spawns with owner 2
   python3 tools/real_smoke.py both-same-tick  P1 and P2 place on the same tile at the same tick; prints the winner
+  python3 tools/real_smoke.py mvm-determinism  rush bot on both sides for 18 months (both AIs off), 3 runs + 1 with think
+                                           pauses: identical state hash every 200-tick slice (REPLAY-SAME)
+  python3 tools/real_smoke.py mvm-symmetry  the rush bot as P1 vs nop and as P2 vs nop: months left at the enemy lord's
+                                           death for both sides; ticks/s at the bench speed and real time at game speed 50
 """
 import json
 import sys
@@ -343,6 +350,131 @@ def cmd_both_same_tick(a):
     sys.exit(0 if ok else 1)
 
 
-MVM_CMDS = {"p2-aioff": cmd_p2_aioff, "p2-place": cmd_p2_place, "p2-tax": cmd_p2_tax, "p2-rations": cmd_p2_rations,
+# ---- two-player rush bot (the ladder's mercenary Arabian-swordsman rush, tasks/skirmish-ai-real-v7/solution/solve.py, on
+# raw per-player commands): a mercenary post 17 tiles from the keep on the side away from the enemy, hire from every idle
+# peasant, send the whole army at the enemy lord every 200 ticks.
+
+CAP = 18 * MONTH
+
+
+class Rush:
+    def __init__(self, pid, p):
+        self.pid, self.p, self.e = pid, p, 3 - p
+        self.post = False
+
+    def step(self, think=None):
+        pid, p = self.pid, self.p
+        if not self.post:
+            k, ke = keep_of(pid, p), keep_of(pid, self.e)
+            away = 1 if k["x"] >= ke["x"] else -1
+            site = site_for(pid, "mercenary_post", p, (k["x"] + 17 * away, k["y"]), r=8)
+            if site:
+                kind, size = g.BUILDINGS["mercenary_post"]
+                think and think()
+                q(g.PLACE_BUILDING, site[0], site[1], kind, size, 15, 0, pid=pid, player=p)
+                self.post = True
+        post = g.i32(pid, rec(p, g.MERC_POST_ID))
+        idle, gold = g.idle_peasants(pid, p), stock(pid, p)[GOLD]
+        if post > 0 and idle > 0 and gold >= 80:
+            for _ in range(min(idle, gold // 80)):
+                think and think()
+                q(g.RECRUIT, g.UNIT_TYPE["arabian_swordsman"], post, pid=pid, player=p)
+        lid, luid = g.i32(pid, rec(self.e, g.LORD_ID)), g.i32(pid, rec(self.e, g.LORD_UID))
+        army = [u["id"] for u in g.units(pid) if u["owner"] == p and u["type"] not in (PEASANT, LORD)]
+        if lid > 0 and g.lord_alive(pid, luid, player=self.e) and army:
+            think and think()
+            tribe = select_for(pid, army, p)
+            q(36, tribe, 4, lid, luid, 0, pid=pid, player=p)
+
+
+def fingerprint(pid):
+    import hashlib
+    us = sorted((u["id"], u["type"], u["owner"], u["uid"], u["x"], u["y"], u["hp"]) for u in g.units(pid))
+    return hashlib.sha256(repr((g.i32(pid, g.TICK), us, stock(pid, 1), stock(pid, 2))).encode()).hexdigest()[:16]
+
+
+def match(sides=(1, 2), seed=1, think=None):
+    """One match on the skirmish save, both AIs off (P1 has none), the rush bot playing `sides`: per-slice hashes,
+    the end tick (gameOver or the 18-month cap) and the dead lord's player."""
+    pid = skirmish(seed)
+    ai_off(pid)
+    t0 = g.i32(pid, g.TICK)
+    bots = [Rush(pid, p) for p in sides]
+    hashes, rng = [], __import__("random").Random(seed)
+    sleeper = (lambda: __import__("time").sleep(rng.choice((0, 0, 0.05, 0.3)))) if think else None
+    t1 = __import__("time").time()
+    while g.i32(pid, g.TICK) - t0 < CAP and not g.i32(pid, g.GAME_OVER):
+        for b in bots:
+            b.step(sleeper)
+        g.advance(200, pid=pid)
+        hashes.append(fingerprint(pid))
+    wall = __import__("time").time() - t1
+    end = g.i32(pid, g.TICK) - t0
+    dead = [p for p in (1, 2) if not g.lord_alive(pid, g.i32(pid, rec(p, g.LORD_UID)), player=p)]
+    rs.subprocess.run(["docker", "rm", "-f", rs.CONTAINER], capture_output=True)
+    return {"hashes": hashes, "end": end, "dead": dead, "months_left": round((CAP - end) / MONTH, 3),
+            "tps": round(end / wall, 1)}
+
+
+def cmd_mvm_determinism(a):
+    runs = [match() for _ in range(3)]
+    think = match(think=True)
+    same = all(r["hashes"] == runs[0]["hashes"] for r in runs[1:])
+    same_think = think["hashes"] == runs[0]["hashes"]
+    ok = same and same_think and len(runs[0]["hashes"]) > 0
+    print(f"{'REPLAY-SAME' if same else 'REPLAY-DIFFERS'}; think run {'same' if same_think else 'DIFFERS'}")
+    print(f"MVM-DETERMINISM {'PASS' if ok else 'FAIL'} {sum(r['hashes'] == runs[0]['hashes'] for r in runs)}/3 "
+          f"slices {len(runs[0]['hashes'])} end tick {[r['end'] for r in runs]} dead lords {[r['dead'] for r in runs]} "
+          f"last hash {[r['hashes'][-1] for r in runs + [think]]}")
+    sys.exit(0 if ok else 1)
+
+
+def tps_at_speed(speed=50, secs=20):
+    """Real-time ticks/s at a game speed, as a human match runs: every frame drawn (BENCH_DRAW_EVERY=1 at load), the
+    one-tick cap undone and the speed written (real_smoke.ui_clock)."""
+    import os
+    import time
+    os.environ["BENCH_DRAW_EVERY"] = "1"
+    try:
+        rs.cold_container()
+        game = g.Game(json.loads((ROOT / "bridge/scenarios/skirmish-ai-real.json").read_text()), seed=1)
+    finally:
+        del os.environ["BENCH_DRAW_EVERY"]
+    t0, w0 = g.i32(game.pid, g.TICK), time.time()
+    rs.ui_clock(game, True, speed=speed)
+    time.sleep(secs)
+    rs.ui_clock(game, False)
+    rate = (g.i32(game.pid, g.TICK) - t0) / (time.time() - w0)
+    rs.subprocess.run(["docker", "rm", "-f", rs.CONTAINER], capture_output=True)
+    return round(rate, 1)
+
+
+def cmd_mvm_symmetry(a):
+    p1, p2 = match(sides=(1,)), match(sides=(2,))
+    tps50 = tps_at_speed(50)
+    ok = p1["dead"] == [2] and p2["dead"] == [1]
+    print(f"MVM-SYMMETRY {'PASS' if ok else 'FAIL'} p1={p1['months_left']} p2={p2['months_left']} tps={p1['tps']} "
+          f"tps_speed50={tps50} | P1 bot vs nop end {p1['end']} dead {p1['dead']}; P2 bot vs nop end {p2['end']} "
+          f"dead {p2['dead']}; bench ticks/s {p1['tps']}/{p2['tps']}")
+    sys.exit(0 if ok else 1)
+
+
+TRANSLATE, GSS, DPLAYX, LOCAL, MODE = 0x0047EAF0, 0x0191D768, 0x0191DE0C, 0x01A275DC, 0x0191DD80
+
+
+def cmd_mvm_hook(a):
+    pid = skirmish()
+    hooked = "player hook at 0x" in g._ucp_log(pid)
+    mode, local, handle = g.i32(pid, MODE), g.i32(pid, LOCAL), g.i32(pid, DPLAYX)
+    got = {hex(s & 0xFFFFFFFF): g.game_call(TRANSLATE, GSS, s, pid=pid)
+           for s in (0xBE000002 - 2**32, 0xBE000001 - 2**32, 0xBE000008 - 2**32, handle, 0xBE000009 - 2**32, 0)}
+    want = {hex(0xBE000002): 2, hex(0xBE000001): 1, hex(0xBE000008): 8, hex(handle & 0xFFFFFFFF): local,
+            hex(0xBE000009): local, hex(0): local}
+    ok = hooked and mode == 99 and local == 1 and got == want
+    done("MVM-HOOK", ok, f"hook logged {hooked}; mode {mode} local player {local} DPLAYX handle {handle:#x}; "
+         f"translate(sender) {got} want {want}")
+
+
+MVM_CMDS = {"mvm-hook": cmd_mvm_hook, "mvm-determinism": cmd_mvm_determinism, "mvm-symmetry": cmd_mvm_symmetry, "p2-aioff": cmd_p2_aioff, "p2-place": cmd_p2_place, "p2-tax": cmd_p2_tax, "p2-rations": cmd_p2_rations,
             "p2-recruit": cmd_p2_recruit, "p2-move": cmd_p2_move, "p2-attack": cmd_p2_attack, "p2-siege": cmd_p2_siege,
             "both-same-tick": cmd_both_same_tick}
