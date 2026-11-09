@@ -1,6 +1,6 @@
-# MvM command-path findings (incomplete)
+# MvM command-path findings
 
-**Not a completed executor audit.** The bounded static audit identifies execution-local reads, but their reachability and swap effects are not fully resolved. AI routing and the kill criterion remain undetermined. Do not treat absence from the rows below as evidence that an executor has no local-player reads.
+This is a bounded static audit of SHC 1.41, supplemented by the supervisor's live tests described below. It does not exhaust indirect calls or all game states. The bridge keeps the actual local player unchanged; it does not install an executor swap (B3).
 
 ## Confirmed queue and dispatch facts
 
@@ -10,7 +10,7 @@ The following addresses are from the disassembly of SHC 1.41 at `/root/sc.asm`. 
 
 `processWaitingCommands` (`0x4892F0`) loads entry+4 at `0x48932E`, calls translation at `0x489338`, and stores its result at GSS+`0x109E70` = `0x01A275D8` at `0x489349`. It indexes the command byte into the function-pointer array at `0x00B38E10`, four bytes per entry (`0x48937F`–`0x48938E`), then calls the selected function. OpenSHC identifies the enclosing `DAT_ProtocolDefinedData` at `0x00B38B7C` and declares `commandFunctions[120]` at offset `0x294`; that confirms the table base and a maximum of 120 entries, but does not identify the individual targets. This same table is called for serialization in `queueCommand` at `0x4891DF`–`0x4891EE`.
 
-**Immediate-dispatch edge, not established reachable:** a signed non-positive computed timestamp branches at `0x48920D` to `0x489250`; this alone does **not** execute the command. The serializer was called after setting GSS+`0x2D828` to 1 (`0x4891C9`), and the direct executor call at `0x4892CD` additionally requires that field to be zero (`0x48926E`–`0x489274`). In modes 0 and 99, the intermediate call `0x487C50` exits at its mode check (`0x487C72`–`0x487C83`) without changing the field. Other direct stores visible in the disassembly are `0x480161` (1), `0x480338` (2), `0x48040B` (zero) and `0x489373` (zero). Excluding reentrancy or indirect writes during serialization requires a call-graph audit. If reached, the direct call sets `protocolInvokerPlayerID` from the local slot at `0x489288`–`0x4892B8`, without translation, so tagging the sender alone does not route this path to player 2.
+**Immediate dispatch:** `queueCommand` writes action plan 1 at `0x4891C9` before invoking the command callback. A signed non-positive timestamp takes `0x489250`; in mode 99 `transmitCommand` returns at `0x487C83`, and plan 0 at `0x48926E` permits direct execution at `0x4892CD`, with the invoker set from the local slot instead of translated. Plan 0 is possible: callback `0x480640` explicitly writes it at `0x480663`, and callbacks `0x480680`, `0x4843F0`, and `0x484450` also write it. This proves the predicate can occur for some command types, without reentrancy. It does **not** prove that a bench-used callback does so, or that the computed timestamp is non-positive on a paused mailbox frame. The requested yes/no for bench commands is therefore **unresolved**; pause alone is not proof of either result.
 
 ## Command table: bench-used entries
 
@@ -44,7 +44,7 @@ The table bytes were read directly using `objdump -s --start-address=0xb38e10 --
 | 86 | ammo | `0x00485020` |
 | 113 | allies | `0x00486140` |
 
-## Reads established, but not a complete reachable-call audit
+## Queue and direct executor reads
 
 | address | function (OpenSHC name if known) | command type(s) | group | note |
 | --- | --- | --- | --- | --- |
@@ -52,7 +52,7 @@ The table bytes were read directly using `objdump -s --start-address=0xb38e10 --
 | 0x48914B | queueCommand | all queued types | a | Reads DPLAYX handle to stamp the sender. |
 | 0x48927C | queueCommand | immediate path, all types | a | Reads DPLAYX handle for immediate dispatch context. |
 | 0x489288 | queueCommand | immediate path, all types | a | Reads local slot to set invoker on immediate dispatch; investigate reachability before assuming tagged routing. |
-| 0x48211F | executor `0x481F40` | 29 destroy | c | Compares an object owner with local slot; conditional calls at `0x48215E` and following remain to be identified. Swap effects are not established. |
+| 0x48211F | executor `0x481F40` | 29 destroy | c | Owner/local equality gates audio calls at `0x48215E` and `0x48216F`; the swap changes local feedback. |
 | 0x482A27 | executor `0x4827E0` | 42 tower engine | c | Compares invoker with local slot; equality calls `0x500CF0`. Swapping changes whether this local-player side effect runs; its safety is not established. |
 | 0x484792 | executor `0x4845B0` | 69 decoration | c | Compares invoker with local slot; equality calls `0x500CB0`. Swapping changes whether this local-player side effect runs; its safety is not established. |
 
@@ -113,6 +113,12 @@ Group **a** below denotes the proven serialization read; group **c** denotes a l
 
 The bounded scan found no matching literal read in its inferred intervals for commands 15, 17, 21, 31, 33, 34, 35, 36, 38, 45, 70, 71, 74 and 86; this is not evidence of absence outside that scan. Its `0x0053B906` offset match for command 42 is a word write to `0x6a4(%esi)`, not an established handle read: the base is unproven. No absolute `0x0191DE0C` operand matched in the scanned intervals; indirect and base-relative reads can be missed. Representative paths are described in the classification table; deeper and indirect paths were not followed.
 
+### Narrow traces: graphics gate and stockpile warning
+
+`0x5066ED` is in `updateBuildingGraphicsLayer` (`0x506370`), not a command handler. The gate itself writes nothing. For building type 67 with a non-positive field at `0xF9864C`, it compares values from `0x117D548` indexed by the building field and local slot. If unequal and `[0x1FE7D78] != 1`, it skips that iteration's GfxLayer and AlphaGFXLayer word writes; otherwise those graphics writes run at `0x506788`/`0x5067B4` or `0x5067EB`–`0x506882`, according to orientation. Earlier per-building writes and a call to `0x4F9880` occur regardless. If `[0x1FE7D78]` is 99, the comparison does not exclude the gate, but the audit did not prove the target match reaches it or equate that global with GSS game mode. Commands 41 and 69 are command IDs, not building-type IDs; their syntactic call paths alone do not establish a killing-pit instance.
+
+`0x459B56` compares the affected player with the local slot and returns on inequality. Equality can play the stockpile-full WAV and write its first clock reading to `0x115BE48 + player * 0x39F4`; the prior value is tested for zero, and the nonzero case compares two successive clock readings, not elapsed time since the stored value. Via `0x421D70`, a nonzero amount and failed resource insertion can reach the warning when `[0x1FE7D78]` is 99; equality and timing additionally gate its write. This is static conditional reachability, not a match trace. The relationship between that global and GSS mode 99 has not been proved.
+
 ### Selection without a local-slot swap
 
 For command 16, `0x480EEE` passes the invoker to `0x535BC0`. The unit-selection fields and tribe creation/population use that invoker before the local-slot comparison at `0x535CA3`. Thus, with invoker 2 and local player 1, these selection and tribe writes still target player 2. Making the local slot 2 enables additional handling, including the player-2 majority-type scan at `0x521746` and calls at `0x535CBE` onward. The effects of those calls are not fully bounded. This static path does not establish that a swap is needed for selection, or that it is safe for other commands.
@@ -123,8 +129,19 @@ A narrower direct-read audit identifies the conditional destroy calls at `0x4821
 
 ## Kill criterion
 
-**Undetermined.** A scoped swap changes real local-player-dependent branches. The direct reads alone do not establish a local-player state change that an in-frame swap cannot fix, nor do they establish safety or sufficiency. In particular, the command 28 tutorial authorization reads are conditional on mode 4, command 69's player-indexed write is conditional on mode 6, and the shared command 41/69 tile-processing gate needs deeper tracing. Their feasibility in the target bench is unproven. Preserve actual-local presentation semantics, and investigate reentrancy, determinism and deeper callees before a decision.
+| Row group | Verdict | Reason |
+| --- | --- | --- |
+| a: serialization and UI | Not fired within the audited paths | Serialization uses the real local context; the bridge tags the queued sender rather than swapping that context. Immediate dispatch remains a separate provisional risk below. |
+| b: translated invoker | Not fired for tested paths | The supervisor reports successful player-2 placement, tax and rations with player 1 unaffected. This is not an exhaustive command test. |
+| c: local-player reads | Provisional | Selection ownership uses the invoker before local feedback. Other reads alter feedback, graphics or conditional state; bounded analysis does not prove every branch harmless or reachable in the target match. No row establishes an unfixable player-2 simulation effect, but the audit cannot rule one out. |
+| Immediate dispatch | Provisional | Some callbacks can set plan zero; bench callback and paused-frame timestamp reachability are not established. If taken, this bypasses translation and uses the local invoker. |
+
+**Decision: no B3 swap.** [INFERRED] A real multiplayer peer executing a remote player's command also retains its own local slot while using the translated invoker. Local-equality branches therefore naturally select that peer's local feedback, and swapping the local slot could produce feedback or graphics intended for a different peer. This analogy supports leaving the slot unchanged; it is not proof that every path is deterministic or that the single-player mode exactly matches multiplayer.
 
 ## AI routing
 
-**Undetermined.** The static source audit finds that AI chat explicitly calls `queueCommand`, while inspected AI movement routines directly call `TribesState::commandUnitsToLocation` (`0x00526F00`). Its implementation and downstream behavior were not established, so universal queue routing is neither demonstrated nor conclusively disproven. The source shows waiting commands processed before `processGameTick`, but does not establish when new AI actions become visible or connect the tick routine to AI behavior. Trace the original tick, movement, building and economy paths or observe runtime calls; separately verify timing and ownership. Do not assume the synthetic translation hook is safe for AI.
+AI chat explicitly calls `queueCommand`. Inspected AI movement routines directly call `TribesState::commandUnitsToLocation` (`0x00526F00`); its downstream implementation was not established, so this does not prove whether that work later enters the queue. The hook only recognizes synthetic `0xBE000001`–`0xBE000008` senders in modes 0 and 99, otherwise preserving translation. AI handle collisions and all AI gameplay paths have not been exhaustively verified.
+
+## Supervisor-reported live checks
+
+The supervisor reports that the hook mapped `0xBE000002` to 2 and mapped -1, 0 and `0xBE000009` to local player 1. Player-2 granary placement produced owner 2, charged player 2 five wood, left player 1 stock unchanged, and refused an illegal placement with reason 7. Tagged tax and rations changed player 2 only. These are reported results, not runs performed during this audit.
