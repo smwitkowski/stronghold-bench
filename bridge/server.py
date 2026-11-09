@@ -531,13 +531,21 @@ class MatchReferee:
         if set(keeps) != {1, 2}:
             raise RuntimeError("referee requires a keep for each player")
         self.keeps = keeps
+        self.lord_uids = {p: real.i32(game.pid, real.LORD_UID + real.STRIDE * (p - 1)) for p in (1, 2)}
+        live = real.units(game.pid)
+        if not all(real.lord_alive(game.pid, self.lord_uids[p], live=live, player=p) for p in (1, 2)):
+            raise RuntimeError("referee requires both original lords alive at start")
         self.cameras = {p: Camera.from_game(game, keeps[p]) for p in (1, 2)}
         self.full_hp = {1: {}, 2: {}}
         self.selections = {1: [], 2: []}
         real.ui_write(0x0191DE7C + 8, 0, pid=game.pid)
         real.ui_write(0x0115BDF8 + 2 * real.STRIDE + 0x2300, 0, pid=game.pid)
         real.ui_write(0x0191DE10 + 8, 2, pid=game.pid)
-        log.write("mvm_start", tick=game.tick, ai_off=2)
+        from mvm_setup import set_starting_gold
+        gold_before, gold_after = set_starting_gold(game, real)
+        log.write("mvm_start", tick=game.tick, ai_off=2, gold_before=gold_before, gold_after=gold_after,
+                  input_history_complete=True)
+        self.opened = time.monotonic()
         threading.Thread(target=self._watch_timeout, daemon=True).start()
 
     def player(self, request):
@@ -564,7 +572,7 @@ class MatchReferee:
                 self.queues[p] = []
                 self.timeouts[p] += 1
                 self.ready.add(p)
-                log.write("timeout", player=p, slice=self.slice, tick=game.tick)
+                log.write("timeout", player=p, slice=self.slice, tick=game.tick, timeouts=dict(self.timeouts))
                 if self.timeouts[p] >= 3:
                     expired.append(p)
         if expired:
@@ -582,13 +590,15 @@ class MatchReferee:
         own = {(u["id"], u["uid"]): u for u in live
                if u["owner"] == player and u["type"] in real.UNIT_NAMES}
         own_buildings = {(b["id"], b["uid"]): b for b in buildings if b["owner"] == player}
-        threats = {(u["id"], u["uid"]): u for u in live
-                   if u["owner"] == 3 - player and u["hp"] > 0
-                   and u["type"] in real.UNIT_NAMES
-                   and self.cameras[player].contains(u["x"], u["y"])}
+        enemies = {(u["id"], u["uid"]): u for u in live
+                   if u["owner"] == 3 - player and u["hp"] > 0 and u["type"] in real.UNIT_NAMES}
+        threats = {key: u for key, u in enemies.items()
+                   if match_own_half(self.keeps, player, u["x"], u["y"])
+                   and any((u["x"] - b["x"]) ** 2 + (u["y"] - b["y"]) ** 2 <= 20 ** 2
+                           for b in own_buildings.values())}
         stock = real.read_state(game.pid, player=player)["stock"]
         lord = real.lord(game.pid, player=player)
-        return {"units": own, "buildings": own_buildings, "threats": threats,
+        return {"units": own, "buildings": own_buildings, "threats": threats, "enemies": enemies,
                 "lord": lord, "food": sum(stock[f] for f in real.FOODS),
                 "engines": {(u["id"], u["uid"]) for u in live
                             if u["owner"] == player and u["hp"] > 0 and u["type"] in real.ENGINE_NAMES}}
@@ -598,7 +608,9 @@ class MatchReferee:
         alerts = []
         for key in now["threats"].keys() - previous["threats"].keys():
             unit = now["threats"][key]
-            alerts.append(f"Enemy soldier entered view: id {unit['id']} type {unit['type']}")
+            old = previous["enemies"].get(key)
+            if old and (old["x"], old["y"]) != (unit["x"], unit["y"]):
+                alerts.append(f"Enemy soldier entered territory: id {unit['id']} type {unit['type']}")
         old_lord, lord = previous["lord"], now["lord"]
         if old_lord and (not lord or lord["hp"] < old_lord["hp"]):
             alerts.append("Own lord damaged")
@@ -661,6 +673,15 @@ class MatchReferee:
             if type(building) is not int or building not in allowed:
                 raise ToolError("target is not a visible enemy building")
 
+    def _match_result(self):
+        import real_game as real
+        from mvm_result_engine import decide
+        live = real.units(game.pid)
+        alive = {p: real.lord_alive(game.pid, self.lord_uids[p], live=live, player=p) for p in (1, 2)}
+        scores = ({p: real.skirmish_score(game.pid, player=p)["score"] for p in (1, 2)}
+                  if all(alive.values()) and game.tick >= game.budget else None)
+        return decide(alive, game.tick, game.budget, scores)
+
     def _resolve(self):
         current = self.slice
         first = 1 + ((seed + current) % 2)
@@ -689,7 +710,7 @@ class MatchReferee:
             alert_cursor = len(log.events)
             requested = min(*self.hints.values(), game.budget - before)
             if requested <= 0:
-                self.over = {"reason": "tick budget exhausted"}
+                self.over = self._match_result()
                 ran = 0
             else:
                 observations = {p: self._observation(p) for p in (1, 2)}
@@ -702,12 +723,14 @@ class MatchReferee:
                                 alerts[p] = text
                             log.write("event", type="match_alert", tick=game.tick, player=p, text=text)
                         observations[p] = now
-                    return game.tick - before >= 25 and any(alerts.values())
+                    self.over = self._match_result()
+                    return bool(self.over) or (game.tick - before >= 25 and any(alerts.values()))
 
                 game.advance_observed(requested, observe)
                 ran = game.tick - before
-                if game.game_over or game.match_over or game.tick >= game.budget:
-                    self.over = {"reason": "game ended or tick budget exhausted"}
+                self.over = self._match_result()
+                if not self.over and (game.game_over or game.match_over or ran < requested and not any(alerts.values())):
+                    self.over = {"error": "game halted before a referee-decided outcome"}
             pending_events = list(game.events)
             flush()
             for p in (1, 2):
@@ -724,7 +747,7 @@ class MatchReferee:
                        for i in range(25)] for p in (1, 2)]
             fingerprint = hashlib.sha256(repr((real.i32(game.pid, real.TICK), snapshot, *stocks)).encode()).hexdigest()[:16]
             log.write("slice", slice=current, tick=game.tick, ticks_run=ran, first_player=first,
-                      fingerprint=fingerprint, match_over=self.over)
+                      fingerprint=fingerprint, match_over=self.over, timeouts=dict(self.timeouts))
         except Exception as exc:
             self.over = {"error": str(exc)}
         self.slice += 1
@@ -756,6 +779,7 @@ class MatchReferee:
                 current = self.slice
                 self.ready.add(player)
                 self.timeouts[player] = 0
+                log.write("input", player=player, slice=current, cmd="end_turn", args={"max_ticks": hint})
                 log.write("end_turn", player=player, slice=current, tick=game.tick, max_ticks=hint,
                           think_time=time.monotonic() - self.opened)
                 if len(self.ready) == 2:
@@ -775,7 +799,7 @@ class MatchReferee:
                 try:
                     self.inspect.signature(self.cameras[player].look).bind(**args)
                     view = game_look(game, self.cameras[player], args["x"], args["y"], self.full_hp[player])
-                    log.write("look", player=player, slice=self.slice, tick=game.tick, args=args)
+                    log.write("input", player=player, slice=self.slice, cmd="look", args=args)
                     return view
                 except (TypeError, GameError) as exc:
                     raise ToolError(str(exc)) from None
@@ -803,6 +827,7 @@ class MatchReferee:
                 if any(type(uid) is not int or uid not in owned for uid in ids):
                     raise ToolError("selection contains a unit not owned by this player")
                 self.selections[player] = list(ids)
+                log.write("input", player=player, slice=self.slice, cmd="select", args=args)
                 return {"selected": list(ids)}
             if cmd == "mvm_diagnostics":
                 if os.environ.get("BENCH_MVM_DIAGNOSTICS") != "1":
@@ -893,6 +918,7 @@ class MatchReferee:
             if used + count > cap:
                 raise ToolError(f"order cap exceeded ({cap} for the current slice limit)")
             self.queues[player].append((cmd, args, count))
+            log.write("input", player=player, slice=self.slice, cmd=cmd, args=args)
             return {"queued": True, "queue_order": len(self.queues[player]) - 1}
 
 

@@ -231,7 +231,7 @@ simultaneous forfeits are a void. `BENCH_TURN_TIMEOUT` overrides the 180-second 
 with an optional maximum-tick hint.
 
 Alerts sample game state each tick, not actual game announcement text. The current proxies are
-enemy soldiers entering the camera, own soldier HP loss, building damage or disappearance, own lord damage,
+enemy soldiers entering the owner's half within 20 tiles of an own building, own soldier HP loss, building damage or disappearance, own lord damage,
 food stock reaching zero, and a newly appearing own siege engine. Soldier disappearance alone is ignored; some remaining
 transitions can have noncombat causes.
 Events without a confirmed player tag are suppressed. The supervisor observed a quiet 200-tick slice without alerts
