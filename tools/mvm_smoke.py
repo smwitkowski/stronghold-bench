@@ -554,6 +554,6 @@ def cmd_mvm_hook(a):
          f"translate(sender) {got} want {want}")
 
 
-MVM_CMDS = {"mvm-hook": cmd_mvm_hook, "mvm-determinism": cmd_mvm_determinism, "mvm-symmetry": cmd_mvm_symmetry, "p2-aioff": cmd_p2_aioff, "p2-place": cmd_p2_place, "p2-tax": cmd_p2_tax, "p2-rations": cmd_p2_rations,
+MVM_CMDS = {"mvm-hook": cmd_mvm_hook, "p2-reads": cmd_p2_reads, "mvm-determinism": cmd_mvm_determinism, "mvm-symmetry": cmd_mvm_symmetry, "p2-aioff": cmd_p2_aioff, "p2-place": cmd_p2_place, "p2-tax": cmd_p2_tax, "p2-rations": cmd_p2_rations,
             "p2-recruit": cmd_p2_recruit, "p2-move": cmd_p2_move, "p2-attack": cmd_p2_attack, "p2-siege": cmd_p2_siege,
             "both-same-tick": cmd_both_same_tick}
