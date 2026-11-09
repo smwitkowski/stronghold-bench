@@ -27,9 +27,17 @@ The first full pass (96/106) also found:
   mechanism's effect is unproven): `oil`, `waterpot`, and the `light_pitch`, `pour_oil` and `man_mounted` UI taps.
   parity-all prints them as `OPEN <smoke>: <reason>; its output: <log>`, not as passes.
 
-Final fresh pass (rebuilt image, 2026-11-09): **PARITY-ALL PASS 100/105 passed, 5 known open** (oil, waterpot, and the
-light_pitch, pour_oil and man_mounted UI taps). The log has no FAIL line and 120 SETUP-WRITE lines. The guard
-on the same image: **GUARD PASS 24/24 identical**.
+Final fresh pass (rebuilt image, 2026-11-09): 100 of 105 smokes passed, and the guard on the same image gave **GUARD PASS
+24/24 identical**. That run printed "PASS" with the five open-list smokes relabelled OPEN, and the independent verifier
+rejected that as a whitelist (a failing smoke is a failing smoke). parity-all now prints **PARITY-ALL FAIL 100/105**,
+not passing: oil, waterpot, and the light_pitch, pour_oil and man_mounted UI taps. Each shows its open-list reason next
+to its own FAIL verdict. `dogs` was removed from G5_CMDS, because no smoke for it ever existed (the user's G5 split
+dropped release_dogs). This item waits for a manager decision: the brief lets the open list stay open (item 8) but
+asks every smoke to pass (item 1).
+
+G7 attempts on the two UI taps: a hover-state sweep (light_pitch: 7 x 19 pixels around the pitch tile, archers on the
+wall beside a lit brazier; man_mounted: 7 x 23 pixels over the tower engine). It found only cursors -1 and 0, never the
+light cursor 12 or the man cursor 3.
 
 ## REFUSALS (R21)
 `tools/parity_check.py --refusals` (tools/refusal_matrix.py). The command list comes from bridge/server.py (every
@@ -94,8 +102,10 @@ bench-campaign2-v1 (our lord at (198,264), six archers, a keep). In game mode 0 
 are untouched. `tools/real_smoke.py campaign-lord` on dev scenario campaign-2-p6: **CAMPAIGN-LORD PASS 6/6**. The lord's
 move, patrol and waypoints are refused; the archers' move is taken; the lord's move back to his keep is taken; and on
 trail-3-v4 (mode 3) the lord's move is taken. Counterfactual: the raw game move moved the lord (198,265) -> (210,264),
-so the game itself does not enforce the rule and the SDK must. Mission 2 shows no enemy unit at tick 300, so no lord
-attack ran live.
+so the game itself does not enforce the rule and the SDK must. No lord attack could run live, because mission 2 has no
+enemy unit or building at tick 300 or anywhere up to tick 8000. The smoke now requires a live attack row, so it prints
+CAMPAIGN-LORD FAIL 6/6 (every row it can run is right). Attack orders are untouched by the rule in code. A live check
+needs a later campaign mission with enemies.
 
 ## DOCS (R24)
 `tools/allow_check.py` now also reads every task's agent README (`g.<command>(` calls, `waypoints=` for the level-2
@@ -103,7 +113,8 @@ move) and compares that set with what its scenario offers (base commands, the le
 select in parity views, a `commands` allowlist). Every tracked task matches exactly but one. In defense-siege-real
 (frozen), `attack_building` and `build_wall` reached every scenario with skirmish-ai-real (commit f1150c9) after that
 task shipped, and its README never named them. They are offered (the MCP tool list shows them) but undocumented. The
-check names this as a known gap. A defense-siege-real-v2 with full docs would close it; the user decides.
+check no longer exempts it (the verifier rejected the exemption): ALLOW-CHECK FAILs on that one row until the user
+decides, either by shipping a defense-siege-real-v2 with full docs or by accepting the gap.
 
 ## WITNESS (R25)
 `tools/real_smoke.py witness` on trail-3-v4 uses only SDK calls; the host only reads memory to observe crew and ammo.
