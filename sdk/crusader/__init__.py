@@ -12,16 +12,21 @@ class CrusaderError(Exception):
 
 
 class Game:
-    def __init__(self, url):
+    def __init__(self, url, token=None):
         self.url = url.rstrip("/")
+        self.token = token
 
     @classmethod
-    def connect(cls, url=None):
-        return cls(url or os.environ.get("CRUSADER_URL", "http://game:8000"))
+    def connect(cls, url=None, token=None):
+        return cls(url or os.environ.get("CRUSADER_URL", "http://game:8000"),
+                   token if token is not None else os.environ.get("CRUSADER_TOKEN"))
 
     def _call(self, cmd, **args):
+        headers = {"Content-Type": "application/json"}
+        if self.token is not None:
+            headers["Authorization"] = f"Bearer {self.token}"
         req = urllib.request.Request(f"{self.url}/api/{cmd}", data=json.dumps(args).encode(),
-                                     headers={"Content-Type": "application/json"}, method="POST")
+                                     headers=headers, method="POST")
         try:
             with urllib.request.urlopen(req, timeout=600) as r:
                 out = json.load(r)  # slow commands stream keepalive spaces, then the JSON
@@ -187,4 +192,9 @@ class Game:
         return self._call("build_wall", x1=x1, y1=y1, x2=x2, y2=y2, kind=kind)
 
     def advance(self, ticks):
+        """Advance a single-player game; referee matches must use end_turn()."""
         return self._call("advance", ticks=ticks)
+
+    def end_turn(self):
+        """Submit this player's turn and wait for the referee's result."""
+        return self._call("end_turn")

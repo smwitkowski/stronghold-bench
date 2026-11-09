@@ -19,6 +19,7 @@ import struct
 import subprocess
 import sys
 import time
+import threading
 
 # Player 1 record (OpenSHC PlayerData, base 0x0115F7EC, stride 0x39F4)
 PLAYER = 0x0115F7EC
@@ -901,20 +902,24 @@ def place_reason(code):
     return PLACE_REASONS.get(code, f"game reason code {code}")
 
 
+_PROBE_LOCK = threading.RLock()
+
+
 def game_refuses(name, x, y, pid=None, menu=False, player=1):
     """The game's own placement check, the one placeBuilding runs before it places anything (bench-bridge probe
     0x7F000002, on the next frame; nothing is queued): None if the game would place `name` at (x, y) now, else the
     game's reason code (PLACE_REASONS). With menu=True, HIDDEN first when the map's build menu does not offer `name`
     (the game's isMapperAvailable, which only the UI checks)."""
     pid = pid or game_pid()
-    if pid not in _PLACE_SLOT:
-        _PLACE_SLOT[pid] = int(re.findall(r"placement check at 0x([0-9A-F]+)", _ucp_log(pid))[-1], 16)
-    kind, size = footprint(name)
-    queue_command(0x7F000002, x, y, kind, size, pid=pid, player=player)
-    slot = _PLACE_SLOT[pid]
-    if menu and i32(pid, slot + 8) == 0:
-        return HIDDEN
-    return i32(pid, slot + 4) if i32(pid, slot) else None
+    with _PROBE_LOCK:
+        if pid not in _PLACE_SLOT:
+            _PLACE_SLOT[pid] = int(re.findall(r"placement check at 0x([0-9A-F]+)", _ucp_log(pid))[-1], 16)
+        kind, size = footprint(name)
+        queue_command(0x7F000002, x, y, kind, size, pid=pid, player=player)
+        slot = _PLACE_SLOT[pid]
+        if menu and i32(pid, slot + 8) == 0:
+            return HIDDEN
+        return i32(pid, slot + 4) if i32(pid, slot) else None
 
 
 def save_game(name, pid=None):
@@ -999,8 +1004,9 @@ def market_sales(pid, player=1):
 def game_computed_score(pid, player=1):
     """The game's own ComputeSkMasterScore for the player, called by bench-bridge on the next frame (probe command
     0x7F000001; it queues nothing). For checks of skirmish_score's re-done formula."""
-    queue_command(0x7F000001, pid=pid, player=player)
-    return i32(pid, int(re.findall(r"game score at 0x([0-9A-F]+)", _ucp_log(pid))[-1], 16))
+    with _PROBE_LOCK:
+        queue_command(0x7F000001, pid=pid, player=player)
+        return i32(pid, int(re.findall(r"game score at 0x([0-9A-F]+)", _ucp_log(pid))[-1], 16))
 
 
 def skirmish_score(pid, player=1):
@@ -1049,12 +1055,12 @@ def demolish(building_id, uid, pid=None):
     queue_command(DESTROY_BUILDING, building_id, DEMOLISH_REFUND, uid, pid=pid)
 
 
-def set_tax(level, pid=None):
-    queue_command(CHANGE_TAXES, level, pid=pid)
+def set_tax(level, pid=None, player=1):
+    queue_command(CHANGE_TAXES, level, pid=pid, player=player)
 
 
-def set_rations(level, pid=None):
-    queue_command(CHANGE_RATIONS, level, pid=pid)
+def set_rations(level, pid=None, player=1):
+    queue_command(CHANGE_RATIONS, level, pid=pid, player=player)
 
 
 def advance(ticks, pid=None, timeout=600):
@@ -1233,8 +1239,8 @@ class Game:
     def tick(self):
         return i32(self.pid, TICK) - self.start_tick
 
-    def _stock(self):
-        return read_state(self.pid)["stock"]
+    def _stock(self, player=1):
+        return read_state(self.pid, player=player)["stock"]
 
     def _check(self, cond, msg):
         if self.finished or self.rt_runout:
@@ -1255,8 +1261,10 @@ class Game:
     def build(self, building, x, y, player=1):
         self._check_budget()
         if building in self.decorations:
+            self._check(player == 1, "decorations are not supported for this player")
             return self._decorate(building, x, y)
         if self.level >= 5 and building in MOUNTS:
+            self._check(player == 1, "mounted engines are not supported for this player")
             return self._mount(building, x, y)
         self._check(building in self.building_names, f"unknown building {building!r}; one of {self.building_names}")
         self._check(type(x) is int and type(y) is int, "x and y must be integers")
@@ -1268,7 +1276,7 @@ class Game:
         with open(f"/proc/{self.pid}/mem", "rb") as mem:
             mem.seek(COSTS + BT_OF[building] * 20)
             wood, stone, iron, pitch, gold = struct.unpack("<5i", mem.read(20))
-        stock = self._stock()
+        stock = self._stock(player)
         if self.level >= 5:  # the oil smelter takes iron and a pitch ditch pitch (the cost table's other columns)
             self._check(stock["iron"] >= iron and stock["pitch"] >= pitch,
                         f"{building} needs {iron} iron and {pitch} pitch; have {stock['iron']}, {stock['pitch']}")
@@ -1297,10 +1305,10 @@ class Game:
         return {"queued": "demolish", "building_id": building_id, "type": b["type"],
                 "note": "removed when game time next moves; part of its cost is refunded"}
 
-    def set_tax(self, level):
+    def set_tax(self, level, player=1):
         self._check_budget()
         self._check(type(level) is int and -3 <= level <= 8, "tax level must be in -3..8")
-        set_tax(level + 3, self.pid)
+        set_tax(level + 3, self.pid, player=player)
         return {"tax": level}
 
     # G4 (sdk_level >= 4; docs/re-findings-economy.md): flags and heads, and the building and granary panels' buttons
@@ -1327,19 +1335,19 @@ class Game:
         queue_command(*tup, pid=self.pid)
         return {"queued": name, "x": x, "y": y, "note": "put up when game time next moves"}
 
-    def _own_building(self, building_id, kinds=None, what="building"):
+    def _own_building(self, building_id, kinds=None, what="building", player=1):
         self._check(type(building_id) is int, "building_id must be an integer")
-        b = next((b for b in buildings(self.pid, Terrain(self.pid), self.bt_names) if b["id"] == building_id and b["owner"] == 1), None)
+        b = next((b for b in buildings(self.pid, Terrain(self.pid), self.bt_names) if b["id"] == building_id and b["owner"] == player), None)
         self._check(b is not None, f"no building of yours has id {building_id}; see state()['buildings']")
         self._check(kinds is None or b["type"] in kinds, f"building {building_id} is a {b['type']}, not a {what}")
         return b
 
-    def repair(self, building_id):
+    def repair(self, building_id, player=1):
         """The repair button of one of your damaged buildings (0x466160): the game's own price for the damage
         (0x410320, wood and stone), refused while an enemy is near it (0x4A15B0: 15 tiles in a match against computer
         lords, 30 otherwise) or when you lack the wood or stone. GCT 68 (id, wood, stone, uid)."""
         self._check_budget()
-        b = self._own_building(building_id)
+        b = self._own_building(building_id, player=player)
         self._check(b["type"] in REPAIRABLE, f"a {b['type']} has no repair button; towers and gatehouses do")
         damaged = game_call(REPAIR_COST, 0x00F98520, building_id, pid=self.pid) != 0
         self._check(damaged and b["hp"] < b["max_hp"], f"{b['type']} {building_id} is not damaged")
@@ -1347,13 +1355,13 @@ class Game:
             mem.seek(BUILDINGS_BASE + building_id * BUILDING_SIZE + 0xEE)
             bx, by = struct.unpack("<hh", mem.read(4))
         radius = 30 if i32(self.pid, AI_MATCH) == 0 else 15
-        self._check(game_call(ENEMY_NEAR, 0x012BB8C8, 1, bx, by, radius, pid=self.pid) == 0,
+        self._check(game_call(ENEMY_NEAR, 0x012BB8C8, player, bx, by, radius, pid=self.pid) == 0,
                     f"cannot repair while the enemy is near (within {radius} tiles)")
         wood, stone = i32(self.pid, REPAIR_WOOD), i32(self.pid, REPAIR_STONE)
-        stock = self._stock()
+        stock = self._stock(player)
         self._check(stock["wood"] >= wood, f"repairing needs {wood} wood; you have {stock['wood']}")
         self._check(stock["stone"] >= stone, f"repairing needs {stone} stone; you have {stock['stone']}")
-        queue_command(REPAIR, building_id, wood, stone, b["uid"], pid=self.pid)
+        queue_command(REPAIR, building_id, wood, stone, b["uid"], pid=self.pid, player=player)
         return {"queued": "repair", "building_id": building_id, "wood": wood, "stone": stone,
                 "note": "repaired to full hp when game time next moves"}
 
@@ -1842,25 +1850,25 @@ class Game:
             queue_command(BRUSH, x, y, MOAT_BRUSH, MOAT_BIT, 0 if dig else UNPLAN_FLAG, pid=self.pid)
         return {"queued": "plan_moat" if dig else "unplan_moat", "tiles": len(line), "note": "marked when game time next moves"}
 
-    def set_rations(self, level):
+    def set_rations(self, level, player=1):
         self._check_budget()
         self._check(level in RATION_NAMES, f"rations must be one of {RATION_NAMES}")
-        set_rations(RATION_NAMES.index(level), self.pid)
+        set_rations(RATION_NAMES.index(level), self.pid, player=player)
         return {"rations": level}
 
-    def find_sites(self, building, limit=5, near=None):
+    def find_sites(self, building, limit=5, near=None, player=1):
         self._check(building in self.building_names or building == "keep" or (self.level >= 3 and building in SIEGE_ENGINES),
                     f"unknown building {building!r}")
         self._check(type(limit) is int and 1 <= limit <= 50, "limit must be 1..50")
-        self._check(not self.menu or game_refuses(building, 200, 200, self.pid, menu=True) != HIDDEN,
+        self._check(not self.menu or game_refuses(building, 200, 200, self.pid, menu=True, player=player) != HIDDEN,
                     f"cannot build {building}: this mission's build menu does not offer it")
-        return Terrain(self.pid).find_sites(building, limit, near or self._home(), self._taken(),
-                                            lambda x, y: game_refuses(building, x, y, self.pid, menu=self.menu) is None)
+        return Terrain(self.pid).find_sites(building, limit, near or self._home(player), self._taken(),
+                                            lambda x, y: game_refuses(building, x, y, self.pid, menu=self.menu, player=player) is None)
 
-    def _home(self):
+    def _home(self, player=1):
         """find_sites' default centre: your keep in missions (their maps put it anywhere), else the econ maps' (235,230)."""
-        if self.mission:
-            keep = next((b for b in buildings(self.pid, Terrain(self.pid), self.bt_names) if b["owner"] == 1 and b["type"] == "keep"), None)
+        if self.mission or player != 1:
+            keep = next((b for b in buildings(self.pid, Terrain(self.pid), self.bt_names) if b["owner"] == player and b["type"] == "keep"), None)
             if keep:
                 return keep["x"], keep["y"]
         return 235, 230
@@ -2048,43 +2056,43 @@ class Game:
             mem.seek(TMS + WALL_OWNER + i)
             return (mem.read(1)[0] & 7) + 1
 
-    def _own_army(self, unit_ids):
+    def _own_army(self, unit_ids, player=1):
         self._check(isinstance(unit_ids, list) and 1 <= len(unit_ids) <= 500 and all(type(i) is int for i in unit_ids)
                     and len(set(unit_ids)) == len(unit_ids), "unit_ids must be a list of 1..500 distinct integers")
         live = {u["id"]: u for u in units(self.pid)}
         for i in unit_ids:
             u = live.get(i)
-            self._check(u is not None and u["owner"] == 1 and u["type"] in self.unit_names and (u["hp"] > 0 or not self.mission),
-                        f"unit {i} is not one of your live soldiers; see state()['units'] (owner 1)")
+            self._check(u is not None and u["owner"] == player and u["type"] in self.unit_names and (u["hp"] > 0 or not self.mission),
+                        f"unit {i} is not one of your live soldiers; see state()['units'] (owner {player})")
         return live
 
-    def _order(self, unit_ids, instruction, *params):
+    def _order(self, unit_ids, instruction, *params, player=1):
         """Select exactly these units into a new tribe (commands 15, 16) and give it one unit instruction with GCT 36
         (tribe, instruction, p2..p4), as the UI does (re-findings §5; OpenSHC UnitInstructionType: 4 attack unit, 9 attack
         building, 30 disband, 31 stop, ...). Callers check the units and the parameters first."""
         if len(params) > 3:
             raise RealGameError("an instruction takes at most 3 parameters")
-        queue_command(ATTACK, select(unit_ids, self.pid), instruction, *params, pid=self.pid)
+        queue_command(ATTACK, select(unit_ids, self.pid, player=player), instruction, *params, pid=self.pid, player=player)
 
-    def move(self, unit_ids, x, y, waypoints=None):
+    def move(self, unit_ids, x, y, waypoints=None, player=1):
         """Select exactly these soldiers into a tribe and send it to tile (x, y), as the UI does (commands 15, 16, 17).
         G2 waypoints: Shift held from the first click, so (x, y) is the first marker (p3 = -1) and each waypoint is a
         further marker (71) walked in order."""
         self._check_budget()
-        live = self._own_army(unit_ids)
+        live = self._own_army(unit_ids, player)
         self._campaign_lord(unit_ids, live, x, y, waypoints is None)
         if waypoints is not None:
             self._check(self.level >= 2, "waypoints are not available in this task")
             pts = self._markers([(x, y), *self._points(waypoints, "waypoints")], 2)
-            tribe = select(unit_ids, self.pid)
-            queue_command(MOVE, tribe, x, y, -1, 1, pid=self.pid)
+            tribe = select(unit_ids, self.pid, player=player)
+            queue_command(MOVE, tribe, x, y, -1, 1, pid=self.pid, player=player)
             for n, (wx, wy) in enumerate(pts[1:], 2):
-                queue_command(MARKER, tribe, wx, wy, n, pid=self.pid)
+                queue_command(MARKER, tribe, wx, wy, n, pid=self.pid, player=player)
             self._note_order("move", {"x": pts[-1][0], "y": pts[-1][1]}, unit_ids)
             return {"queued": "move", "units": len(unit_ids), "markers": [list(p) for p in pts],
                     "note": "they walk the markers in order when game time next moves"}
         self._check(type(x) is int and type(y) is int and Terrain(self.pid).tile(x, y) is not None, f"({x},{y}) is off the map")
-        queue_command(MOVE, select(unit_ids, self.pid), x, y, 0, 1, pid=self.pid)
+        queue_command(MOVE, select(unit_ids, self.pid, player=player), x, y, 0, 1, pid=self.pid, player=player)
         self._note_order("move", {"x": x, "y": y}, unit_ids)
         return {"queued": "move", "units": len(unit_ids), "x": x, "y": y, "note": "they set off when game time next moves"}
 
@@ -2180,26 +2188,26 @@ class Game:
         self._drop_orders(unit_ids)
         return {"queued": "attack_wall", "units": len(unit_ids), "x": x, "y": y}
 
-    def attack(self, unit_ids, target_id=None, building_id=None):
+    def attack(self, unit_ids, target_id=None, building_id=None, player=1):
         """Select these soldiers into a tribe and order it to attack an enemy unit (commands 15, 16, 36 with instruction 4)
         or an enemy building (instruction 9, as the AI and the UI do: building id and uid)."""
         self._check_budget()
-        live = self._own_army(unit_ids)
+        live = self._own_army(unit_ids, player)
         self._check((target_id is None) != (building_id is None), "give exactly one of target_id or building_id")
         if building_id is not None:
             b = next((b for b in buildings(self.pid, Terrain(self.pid), self.bt_names) if b["id"] == building_id), None) \
                 if type(building_id) is int else None
-            self._check(b is not None and b["owner"] not in (0, 1) and b["owner"] not in self.allies,
+            self._check(b is not None and b["owner"] not in (0, player) and b["owner"] not in self.allies,
                         f"building {building_id} is not an enemy building; see state()['enemy']['buildings']")
-            self._order(unit_ids, 9, building_id, b["uid"])
+            self._order(unit_ids, 9, building_id, b["uid"], player=player)
             self._note_order("attack", {"building_id": building_id}, unit_ids, target_hp=b["hp"])
             return {"queued": "attack", "units": len(unit_ids), "building_id": building_id,
                     "note": "they attack when game time next moves"}
         t = live.get(target_id) if type(target_id) is int else None
-        self._check(t is not None and t["owner"] not in (0, 1) and t["type"] in self.unit_names and (t["hp"] > 0 or not self.mission),
+        self._check(t is not None and t["owner"] not in (0, player) and t["type"] in self.unit_names and (t["hp"] > 0 or not self.mission),
                     f"unit {target_id} is not a live enemy soldier; see state()['units']")
         self._check(t["owner"] not in self.allies, f"unit {target_id} belongs to your ally (player {t['owner']})")
-        self._order(unit_ids, 4, target_id, t["uid"])
+        self._order(unit_ids, 4, target_id, t["uid"], player=player)
         self._note_order("attack", {"target_id": target_id}, unit_ids, target_hp=t["hp"])
         return {"queued": "attack", "units": len(unit_ids), "target_id": target_id,
                 "note": "they attack when game time next moves"}
@@ -2643,8 +2651,8 @@ class Game:
         self._pending_demolish = []
 
     # observation
-    def state(self):
-        st = read_state(self.pid)
+    def state(self, player=1):
+        st = read_state(self.pid, player=player)
         t = Terrain(self.pid)
         live = units(self.pid)
         return {
@@ -2654,14 +2662,14 @@ class Game:
             "housing": st["housing"], "tax": st["tax"] - 3,
             "rations": RATION_NAMES[st["rations"]] if 0 <= st["rations"] <= 4 else st["rations"],
             "stock": st["stock"], "date": {"month": st["month"], "year": st["year"]},
-            "buildings": [{k: b[k] for k in ("id", "type", "x", "y")} for b in buildings(self.pid, t, self.bt_names) if b["owner"] == 1],
-            "idle_peasants": idle_peasants(self.pid),
+            "buildings": [{k: b[k] for k in ("id", "type", "x", "y")} for b in buildings(self.pid, t, self.bt_names) if b["owner"] == player],
+            "idle_peasants": idle_peasants(self.pid, player=player),
             "units": [{"id": u["id"], "type": self.unit_names[u["type"]], "owner": u["owner"], "x": u["x"], "y": u["y"], "hp": u["hp"],
                        **self._engine_panel(u)}
                       for u in live if u["type"] in self.unit_names and (u["hp"] > 0 or not self.mission)],
             # missions leave out dying units (hp 0, gone in a few ticks); the scored tasks keep listing them, unchanged
-            "lord_alive": not self.lord_died,
-            **({"enemy": self._enemy_state(t, live), "game_score": skirmish_score(self.pid)} if self.vs_ai else {}),
+            "lord_alive": not self.lord_died if player == 1 else lord_alive(self.pid, i32(self.pid, LORD_UID + STRIDE * (player - 1)), live=live, player=player),
+            **({"enemy": self._enemy_state(t, live), "game_score": skirmish_score(self.pid, player=player)} if self.vs_ai else {}),
             **({"mission": self.mission} if self.mission else {}),
             **({"allies": {"players": sorted(self.allies), "lords": self._lords(self.ally_lords, live),
                            **({"panel": self._allies_panel()} if self.level >= 6 else {})}} if self.allies else {}),

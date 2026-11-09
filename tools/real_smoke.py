@@ -4273,6 +4273,8 @@ if __name__ == "__main__":
         x.add_argument("--jobs", type=int, default=3)
     for name in MVM_CMDS:  # M0 mvm-spike (tools/mvm_smoke.py)
         sub.add_parser(name)
+    for name in ("mvm-referee", "mvm-turns"):
+        sub.add_parser(name)
     fo = sub.add_parser("fb-one")
     fo.add_argument("order", type=int)
     fo.add_argument("seed", type=int)
@@ -4324,6 +4326,10 @@ if __name__ == "__main__":
     if a.cmd in MVM_CMDS:
         import mvm_smoke
         mvm_smoke.MVM_CMDS[a.cmd](a)
+    if a.cmd in ("mvm-referee", "mvm-turns"):
+        import mvm_match_smoke
+        mvm_match_smoke.run(a.cmd)
+        sys.exit(0)
     if a.cmd in G7_CMDS:
         import g7_smoke
         getattr(g7_smoke, "cmd_" + a.cmd.replace("-", "_"))(a)

@@ -48,6 +48,7 @@ class Log:
 
 raw = (SCENARIO_DIR / f"{SCENARIO}.json").read_bytes()
 scenario = json.loads(raw)
+MVM = bool(scenario.get("mvm"))
 LEVEL = scenario.get("sdk_level", 1)  # SDK parity level: 2 adds G2's unit commands (registered only then)
 ALLOWED = scenario.get("commands")  # the game-changing commands this task offers (None: all); reads and advance always work
 seed = int(os.environ.get("SEED") or scenario.get("seed") or random.SystemRandom().randrange(2**31))
@@ -158,6 +159,8 @@ def command(mutates=True):
             return run_cmd(**kw)
 
         def run_cmd(**kw):
+            if MVM:
+                raise ToolError("MCP is disabled in referee matches; use authenticated REST")
             if ALLOWED is not None and mutates and fn.__name__ not in (*ALLOWED, "advance", "look"):  # what the task docs offer
                 raise ToolError(f"{fn.__name__} is not available in this task; available: {', '.join(ALLOWED)}")
             if REALTIME:
@@ -488,6 +491,153 @@ advance.__doc__ = ("Wait until the game clock, which runs on its own, has moved 
 command()(advance)
 
 
+
+class MatchReferee:
+    """Stage-a lockstep referee. Unsupported operations fail closed."""
+    def __init__(self):
+        import real_game as real
+        import inspect
+        self.inspect = inspect
+        self.condition = threading.Condition(lock)
+        self.timeout = float(os.environ.get("BENCH_TURN_TIMEOUT", scenario["mvm"].get("turn_timeout", 180)))
+        if self.timeout <= 0:
+            raise ValueError("turn timeout must be positive")
+        self.tokens = {p: os.environ.get(f"BENCH_P{p}_TOKEN") or hmac.new(KEY, f"mvm-player-{p}".encode(), hashlib.sha256).hexdigest() for p in (1, 2)}
+        if hmac.compare_digest(self.tokens[1], self.tokens[2]):
+            raise ValueError("player tokens must differ")
+        self.slice = 0
+        self.opened = time.monotonic()
+        self.queues = {1: [], 2: []}
+        self.ready = set()
+        self.timeouts = {1: 0, 2: 0}
+        self.results = {}
+        self.over = None
+        real.ui_write(0x0191DE7C + 8, 0, pid=game.pid)
+        real.ui_write(0x0115BDF8 + 2 * real.STRIDE + 0x2300, 0, pid=game.pid)
+        real.ui_write(0x0191DE10 + 8, 2, pid=game.pid)
+        log.write("mvm_start", tick=game.tick, ai_off=2)
+        threading.Thread(target=self._watch_timeout, daemon=True).start()
+
+    def player(self, request):
+        auth = request.headers.get("authorization", "")
+        token = auth[7:] if auth.startswith("Bearer ") else ""
+        return next((p for p, t in self.tokens.items() if token and hmac.compare_digest(token, t)), None)
+
+    def _watch_timeout(self):
+        while True:
+            with self.condition:
+                if self.over:
+                    return
+                remaining = self.opened + self.timeout - time.monotonic()
+                if remaining > 0:
+                    self.condition.wait(remaining)
+                    continue
+                for p in (1, 2):
+                    if p not in self.ready:
+                        self.queues[p] = []
+                        self.timeouts[p] += 1
+                        self.ready.add(p)
+                        log.write("timeout", player=p, slice=self.slice, tick=game.tick)
+                        if self.timeouts[p] >= 3:
+                            self.over = {"forfeit": p}
+                if self.over:
+                    self.condition.notify_all()
+                else:
+                    self._resolve()
+
+    def _resolve(self):
+        current = self.slice
+        first = 1 + ((seed + current) % 2)
+        results = {1: [], 2: []}
+        try:
+            for p in (first, 3 - first):
+                for cmd, args, _ in self.queues[p]:
+                    try:
+                        value = getattr(game, cmd)(**args, player=p)
+                        result = {"ok": True, "result": value}
+                    except Exception as exc:
+                        result = {"ok": False, "error": str(exc)}
+                    results[p].append(result)
+                    log.write("command", player=p, slice=current, tick=game.tick, cmd=cmd, args=args, result=result)
+            before = game.tick
+            requested = min(200, game.budget - before)
+            if requested <= 0:
+                self.over = {"reason": "tick budget exhausted"}
+                ran = 0
+            else:
+                game.advance(requested)
+                ran = game.tick - before
+                if ran <= 0 or (ran != requested and not (game.game_over or game.match_over)):
+                    raise RuntimeError(f"advance requested {requested} ticks but ran {ran}")
+                if game.game_over or game.match_over or game.tick >= game.budget:
+                    self.over = {"reason": "game ended or tick budget exhausted"}
+            flush()
+            for p in (1, 2):
+                self.results[(current, p)] = {"slice": current, "ticks_run": ran, "early_stop": False,
+                                               "alert": None, "results": results[p], "events": [], "match_over": self.over}
+            log.write("slice", slice=current, tick=game.tick, ticks_run=ran, first_player=first)
+        except Exception as exc:
+            self.over = {"error": str(exc)}
+        self.slice += 1
+        self.queues = {1: [], 2: []}
+        self.ready = set()
+        self.opened = time.monotonic()
+        self.condition.notify_all()
+
+    def call(self, player, cmd, args):
+        with self.condition:
+            if self.over:
+                raise ToolError(f"match over: {self.over}")
+            if cmd == "advance":
+                raise ToolError("advance is unavailable in referee matches; use end_turn")
+            if cmd == "end_turn":
+                if args:
+                    raise ToolError("end_turn takes no arguments")
+                if player in self.ready:
+                    raise ToolError("turn already ended")
+                current = self.slice
+                self.ready.add(player)
+                self.timeouts[player] = 0
+                log.write("end_turn", player=player, slice=current, tick=game.tick,
+                          think_time=time.monotonic() - self.opened)
+                if len(self.ready) == 2:
+                    self._resolve()
+                else:
+                    while self.slice == current and not self.over:
+                        self.condition.wait()
+                if (current, player) not in self.results:
+                    raise ToolError(f"match over: {self.over}")
+                return self.results.pop((current, player))
+            if player in self.ready:
+                raise ToolError("turn already ended")
+            if cmd not in ("state", "set_tax", "build", "move"):
+                raise ToolError(f"{cmd} is not supported in stage-a referee mode")
+            method = getattr(game, cmd, None)
+            if method is None or "player" not in self.inspect.signature(method).parameters:
+                raise ToolError(f"{cmd} does not yet support player-aware execution")
+            if "player" in args or "tribe" in args or "tribe_id" in args:
+                raise ToolError("player and tribe identifiers cannot be supplied")
+            try:
+                self.inspect.signature(method).bind(**args, player=player)
+            except TypeError as exc:
+                raise ToolError(str(exc)) from None
+            if cmd == "state":
+                state = method(player=player)
+                state.pop("enemy", None)
+                state.pop("allies", None)
+                state.pop("game_score", None)
+                state["units"] = [u for u in state.get("units", []) if u.get("owner") == player]
+                return state
+            count = 1 + (len(args.get("waypoints") or []) if cmd == "move" else 0)
+            used = sum(n for _, _, n in self.queues[player])
+            if used + count > 12:
+                raise ToolError("order cap exceeded (12 per slice)")
+            self.queues[player].append((cmd, args, count))
+            return {"queued": True, "queue_order": len(self.queues[player]) - 1}
+
+
+referee = MatchReferee() if MVM else None
+
 @mcp.custom_route("/health", methods=["GET"])
 async def health(request: Request):
     return JSONResponse({"ok": True, "scenario": SCENARIO})
@@ -497,6 +647,8 @@ async def health(request: Request):
 async def finish(request: Request):
     """Collect hook (finish.py, after the agent stopped): run out the budget with no commands and sign
     the end entry. Needs the log key, which only the game container has."""
+    if MVM:
+        return JSONResponse({"error": "finish is disabled in referee matches"}, status_code=403)
     if not hmac.compare_digest(request.headers.get("x-bench-finish", ""), FINISH_TOKEN):
         return JSONResponse({"error": "forbidden"}, status_code=403)
     if not hasattr(game, "finish"):
@@ -526,6 +678,34 @@ def _call(fn, body):
 
 @mcp.custom_route("/api/{cmd}", methods=["POST"])
 async def api(request: Request):
+    if MVM:
+        player = referee.player(request)
+        if player is None:
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        try:
+            body = await request.json() if await request.body() else {}
+        except ValueError:
+            return JSONResponse({"error": "bad JSON body"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "the body must be a JSON object of arguments"}, status_code=400)
+        def referee_call():
+            try:
+                return 200, {"result": referee.call(player, request.path_params["cmd"], body)}
+            except ToolError as exc:
+                return 400, {"error": str(exc)}
+
+        task = asyncio.create_task(asyncio.to_thread(referee_call))
+        done, _ = await asyncio.wait({task}, timeout=5)
+        if done:
+            status, payload = task.result()
+            return JSONResponse(payload, status_code=status)
+
+        async def referee_keepalive():
+            while not task.done():
+                yield b" "
+                await asyncio.wait({task}, timeout=5)
+            yield json.dumps(task.result()[1]).encode()
+        return StreamingResponse(referee_keepalive(), media_type="application/json")
     fn = API.get(request.path_params["cmd"])
     if fn is None:
         return JSONResponse({"error": f"unknown command; one of {sorted(API)}"}, status_code=404)
