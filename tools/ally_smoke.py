@@ -499,7 +499,8 @@ def cmd_building_info(a):
     checks = {
         "every panel opened": all(by[k]["opened"] for k in ("woodcutter", "apple_orchard", "granary", "hovel")),
         "producers have a worker line": all(by[k]["info"].get("worker") for k in ("woodcutter", "apple_orchard")),
-        "granary fields": set(by["granary"]["info"]) == {"id", "type", "food_units", "months_supply", "food_types_eaten", "rations"},
+        "granary fields": set(by["granary"]["info"]) == {"id", "type", "food_units", "months_supply", "food_types_eaten", "rations",
+                                                         "rations_popularity", "variety_popularity"},  # G7: the two faces
         "hovel: houses 8 only": by["hovel"]["info"] == {"id": by["hovel"]["info"]["id"], "type": "hovel", "houses": 8},
         "unknown id refused": bool(by["bogus id"]["refused"]),
         "parity: off screen refused": "on screen" in str(par["off screen"]),

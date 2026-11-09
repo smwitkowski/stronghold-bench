@@ -97,7 +97,7 @@ unit array, and gold his treasury, at two moments (MERIT PASS). Screens `/root/g
 
 | moment | SDK (player: gold/troops) | screen | equal |
 |---|---|---|---|
-| start (tick ~300) | 1: 9840/12, 2: 9840/12, 3: 9840/12, 4: 9840/12 | every row 9840 / 12 | yes |
+| start (tick ~300) | 1: 9840/12, 2: 9840/12, 3: 9840/12, 4: 9840/12 | every row 9840 / 12 | yes (G7: the verifier's run read 9850 on screen and in the SDK; the start moment depends on real-time clicks, so its gold varies by run) |
 | month+3 | 1: 10000/12, 2: 9940/26, 3: 6530/44, 4: 8131/47 | Lionheart 9940/26, Jackal 8131/47, Scorpion 6530/44, Lord Crusader 10000/12 | yes |
 
 ### BUILDING-INFO (building panels vs `building_info(id)`)

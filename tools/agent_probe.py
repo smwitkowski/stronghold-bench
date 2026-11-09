@@ -194,9 +194,20 @@ s = g.state()
 while s["ticks_left"] > 0:
     g.advance(min(3000, s["ticks_left"]))
     s = g.state()
-site = g.find_sites("hunters_post", 1)[0]
+def first_site():  # G7: a building this task's menu offers (trail-3 hides the hunter's post)
+    for b in ("hunters_post", "hovel", "woodcutter", "stockpile"):
+        try:
+            found = g.find_sites(b, 1)
+        except CrusaderError:
+            continue
+        if found:
+            return b, found[0]
+    raise SystemExit("no building site found")
+
+
+bname, site = first_site()
 refused("advance past budget", lambda: g.advance(1))
-refused("build past budget", lambda: g.build("hunters_post", site["x"], site["y"]))
+refused("build past budget", lambda: g.build(bname, site["x"], site["y"]))
 refused("tax past budget", lambda: g.set_tax(-3))
 refused("rations past budget", lambda: g.set_rations("double"))
 refused("demolish past budget", lambda: g.demolish(own["granary"]))

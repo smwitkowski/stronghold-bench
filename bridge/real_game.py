@@ -202,6 +202,10 @@ REPAIR_WOOD, REPAIR_STONE = 0x0112658C, 0x01126590  # where 0x410320 leaves the 
 # shows none, live)
 REPAIRABLE = {"lookout_tower", "perimeter_tower", "defense_turret", "square_tower", "round_tower", "gatehouse", "large_gatehouse"}
 ASLEEP = PLAYER + 0x2194  # byte per BuildingType (< 91): 1 = every building of that type sleeps (0x4660F0, 0x40F750)
+# G7: the panels that carry the sleep button (group record with click 0x4660B0 in the menu table 0x5FA5A8; sections chosen
+# by the building-select switch 0x463864/0x463990 on the building type). Every other type has no zz button, although
+# 0x4660F0 itself only checks type < 91 (docs/re-findings-g7.md)
+SLEEPABLE = {3, 4, 5, 6, 7, 12, 13, 14, 15, 16, 17, 18, 20, 22, 23, 27, 30, 31, 32, 33, 34, 36, 37, 38, 70}
 WEAPON_UI = {18: 0x01FE7E70, 20: 0x01FE7E74, 22: 0x01FE7E78, 17: 0x01FE7E7C, 19: 0x01FE7E80, 21: 0x01FE7E84}  # button on
 WORKSHOP_PRODUCTS = {12: ("bows", "crossbows"), 14: ("spears", "pikes"), 13: ("maces", "swords")}  # fletcher, poleturner, blacksmith
 LAST_WEAPON = PLAYER + 0x10  # the UI writes the chosen weapon here after queueing (0x465292)
@@ -1327,7 +1331,7 @@ class Game:
         b = self._own_building(building_id)
         self._check(type(active) is bool, "active must be true or false")
         bt = BT_OF.get(b["type"], 0) if b["type"] != "keep" else 99
-        self._check(bt < 91, f"a {b['type']} cannot be put to sleep")
+        self._check(bt in SLEEPABLE, f"a {b['type']} cannot be put to sleep (its panel has no sleep button)")
         with open(f"/proc/{self.pid}/mem", "rb") as mem:
             mem.seek(ASLEEP + bt)
             asleep = mem.read(1)[0] != 0
@@ -1564,7 +1568,11 @@ class Game:
         elif kind == "granary":  # 0x43B3B0: the town's food, not this granary's
             months = r(0x2190)
             out.update(food_units=r(0x209C), months_supply=None if months < 0 else months, food_types_eaten=r(0x20A8),
-                       rations=RATION_NAMES[r(0x18)] if 0 <= r(0x18) <= 4 else r(0x18))
+                       rations=RATION_NAMES[r(0x18)] if 0 <= r(0x18) <= 4 else r(0x18),
+                       # G7 (G6 verifier note): the panel's two popularity faces, the food factor's parts as the scribe's
+                       # popularity page computes them (_popularity_page), in the panel's units (1 = 25)
+                       rations_popularity=(-200 if r(0x20A0) == 0 else {0: -200, 1: -100, 2: 0, 3: 100, 4: 200}.get(r(0x218C), 0)) // 25,
+                       variety_popularity={2: 25, 3: 50, 4: 75}.get(r(0x20A8), 0) // 25)
         elif kind == "keep":  # 0x43A9F0
             out.update(peasants=r(0x2180), tax=r(0x14) - 3)
         elif kind in HP_BAR_PANELS:  # 0x43E350: "cur/max", gatehouses and towers only
@@ -1948,8 +1956,11 @@ class Game:
     def build_wall(self, x1, y1, x2, y2, kind="wall"):
         """GCT_PLACE_WALL (25), as the castle menu's drag does: a straight horizontal or vertical line of stone wall, or of
         stairs leading off an own wall. Half a stone per tile; the game stops a line where the stone runs out, so the
-        bridge asks for all of it up front. Unlike buildings, the game builds the line (and takes the stone) as soon as
-        the command is queued, even while paused, so the stock already shows earlier lines of this pause."""
+        bridge asks for all of it up front. The game builds the line (and takes the stone) when the queued command
+        runs, at the next frame that runs commands (another command queued, or time moving), not when ordered; the stock
+        in memory lags the lines of this pause (G5b verifier; at level 5 _wall_sim keeps the account). Stone promised to
+        other commands of the same pause (buildings, ammo, repair) is not reserved: the game then stops the line short,
+        as for a human dragging with too little stone (docs/re-findings-g7.md)."""
         self._check_budget()
         self._check(kind in self.wall_kinds, f"kind must be one of {list(self.wall_kinds)}")
         self._check(all(type(v) is int for v in (x1, y1, x2, y2)), "x1, y1, x2, y2 must be integers")
@@ -2027,7 +2038,8 @@ class Game:
         G2 waypoints: Shift held from the first click, so (x, y) is the first marker (p3 = -1) and each waypoint is a
         further marker (71) walked in order."""
         self._check_budget()
-        self._own_army(unit_ids)
+        live = self._own_army(unit_ids)
+        self._campaign_lord(unit_ids, live, x, y, waypoints is None)
         if waypoints is not None:
             self._check(self.level >= 2, "waypoints are not available in this task")
             pts = self._markers([(x, y), *self._points(waypoints, "waypoints")], 2)
@@ -2042,6 +2054,15 @@ class Game:
         queue_command(MOVE, select(unit_ids, self.pid), x, y, 0, 1, pid=self.pid)
         self._note_order("move", {"x": x, "y": y}, unit_ids)
         return {"queued": "move", "units": len(unit_ids), "x": x, "y": y, "note": "they set off when game time next moves"}
+
+    def _campaign_lord(self, unit_ids, live, x=None, y=None, home_ok=True):
+        """G7 (plan section 4, manual 5.8): in a historical campaign (game mode 0) your lord can only be sent back to his
+        keep or ordered to attack; a move to anywhere else (markers, patrols too) is refused."""
+        if i32(self.pid, GAME_MODE) != 0 or not any(live[i]["type"] == UNIT_TYPE["lord"] for i in unit_ids):
+            return
+        keeps = [b for b in buildings(self.pid, Terrain(self.pid), self.bt_names) if b["owner"] == 1 and b["type"] == "keep"]
+        home = home_ok and type(x) is int and type(y) is int and any(abs(x - k["x"]) <= 6 and abs(y - k["y"]) <= 6 for k in keeps)
+        self._check(home, "in a historical campaign your lord can only go back to his keep or attack")
 
     # G2 unit commands (sdk_level >= 2); the server offers them only then
     def _points(self, points, what):
@@ -2090,7 +2111,7 @@ class Game:
         """The patrol button, then a click per marker (the first a move with p3 = 1, the rest Shift+clicks, command 71):
         the soldiers walk the markers in order and back, over and over."""
         self._check_budget()
-        self._own_army(unit_ids)
+        self._campaign_lord(unit_ids, self._own_army(unit_ids), home_ok=False)
         pts = self._markers(self._points(points, "points"), 1)
         tribe = select(unit_ids, self.pid)
         queue_command(MOVE, tribe, pts[0][0], pts[0][1], 1, 1, pid=self.pid)

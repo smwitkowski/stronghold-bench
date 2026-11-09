@@ -98,6 +98,13 @@ for task, offered, offered3, offered4, offered5, offered6 in (
             known = "unknown engine" not in got
             out.append((f"{task} {name} {'offered' if on else 'absent'} ({got[:60]})",
                         absent != on and got != "accepted" and (known or not on)))
+    if offered3:  # G7 (open list): the engine name is read before the unit ids, so the name rows above test the name
+        try:
+            sdk.build_siege([], "bogus_engine", 0, 0)
+            got = "accepted"
+        except CrusaderError as e:
+            got = str(e)
+        out.append((f"{task} build_siege bogus_engine refused by name ({got[:60]})", "unknown engine" in got))
     if task.startswith("trail-3"):  # G6: the Allies panel's fields in state() only at level 6
         panel = "panel" in sdk.state().get("allies", {})
         out.append((f"{task} state()['allies']['panel'] {'present' if offered6 else 'absent'}", panel == offered6))
@@ -123,6 +130,36 @@ for task, offered, offered3, offered4, offered5, offered6 in (
         got = str(e)
     out.append((f"{task} engineers_guild {'known' if offered else 'unknown'} ({got[:60]})", ("unknown building" in got) != offered))
     subprocess.run(["docker", "rm", "-f", rs.SIDE], capture_output=True)
+# G7 (plan R24): every task's agent docs name exactly the commands its scenario offers (levels from bridge/server.py, the
+# view's look/select, a "commands" allowlist), read statically from each task's docs/README.md and docker-compose SCENARIO.
+import glob, json, re  # noqa: E401,E402
+from refusal_matrix import level_commands  # noqa: E402
+BASE = {"state", "ascii_map", "find_sites", "events", "build", "demolish", "set_tax", "set_rations", "trade", "recruit", "move",
+        "attack", "attack_building", "build_wall", "advance"}  # registered for every scenario (server.py, top level)
+READS = {"state", "events", "look", "ascii_map", "find_sites", "report", "building_info", "advance"}
+LEVELS = dict(level_commands())
+# Known gap, not fixed because the task is frozen (docs/re-findings-g7.md): attack_building and build_wall reached every
+# scenario with skirmish-ai-real (f1150c9) after defense-siege-real shipped; its README never named them (MCP lists them).
+KNOWN = {"defense-siege-real": {"attack_building", "build_wall"}}
+for readme in sorted(glob.glob(str(rs.ROOT / "tasks*/*/environment/docs/README.md"))):
+    task = Path(readme).parts[-4]
+    if subprocess.run(["git", "check-ignore", "-q", readme], cwd=rs.ROOT).returncode == 0:
+        continue  # generated red-team/probe copies (gitignored) are not shipped tasks
+    m = re.search(r"SCENARIO:\s*(\S+)", (Path(readme).parents[1] / "docker-compose.yaml").read_text())
+    sc = json.loads((rs.ROOT / f"bridge/scenarios/{m.group(1)}.json").read_text())
+    par = sc.get("parity")
+    offered = BASE | {n for n, lv in LEVELS.items() if lv <= sc.get("sdk_level", 1)} | (
+        {"look", "select"} if par and par.get("view", True) else set())
+    if sc.get("commands") is not None:
+        offered = {c for c in offered if c in READS or c in sc["commands"]}
+    txt = Path(readme).read_text()
+    docs = {{"map": "ascii_map"}.get(n, n) for n in re.findall(r"\bg\.(\w+)\(", txt)} - {"connect"}
+    if re.search(r"g\.move\([^)]*waypoints=", txt):
+        docs.add("move waypoints")
+    extra, missing = sorted(docs - offered), sorted(offered - docs - KNOWN.get(task, set()))
+    out.append((f"{task} docs exact ({m.group(1)}, level {sc.get('sdk_level', 1)}: {len(docs)} documented"
+                + (f"; known gap {sorted(KNOWN[task])}" if task in KNOWN else "") + (f"; extra {extra}" if extra else "")
+                + (f"; undocumented {missing}" if missing else "") + ")", not extra and not missing))
 for name, v in out:
     print("ok  " if v else "FAIL", name)
 ok = all(v for _, v in out)

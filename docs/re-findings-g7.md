@@ -1,0 +1,119 @@
+# G7 findings: parity regression and witness
+
+G7 of the SDK parity program (docs/sdk-parity-program.md, "G7 brief"; plan P9, section 4, rows R21-R25). A fresh look
+over everything G1-G6 added: one aggregate smoke, a refusal matrix, a budget audit, a red-team pass, a campaign
+re-check, a docs check, an SDK-only siege witness, and the G7 open list. Results are filled in per section below.
+
+## PARITY-ALL
+`tools/real_smoke.py parity-all` (tools/g7_smoke.py) runs every G1-G6 parity smoke and UI tap as its own subprocess
+(container `g7-pa-<i>`, 3 at a time) and prints each one's verdict line. With `BENCH_TRACE_WRITES` set, real_smoke
+wraps `real_game.write_i32` and `real_game.ui_write` and prints a `SETUP-WRITE <smoke>: ...` line listing every address a
+smoke itself writes (writes made inside real_game, such as mailbox parameters, are the harness and are left out), so
+smokes that need a setup write say so in their own output.
+
+Regression found on the first pass: G3a added a second top-level `_short(p, i, off)` to tools/real_smoke.py, which
+replaced G2's `_short(pid, addr)`; the `stance` and `attack-ground` smokes then died with a TypeError. G3a's helper is
+now `_ushort`. No other top-level name is defined twice in tools/.
+
+## REFUSALS (R21)
+`tools/parity_check.py --refusals` (tools/refusal_matrix.py). The command list comes from bridge/server.py (every
+`def` inside an `if LEVEL >= k` block, k >= 2; the level-2 `move` is the waypoints form), so a command without a row
+fails the check. All rows run on one trail-3-v4 session (levels 2-6), set up through the SDK (market purchases,
+buildings, recruits, a catapult built by engineers). Four setup writes, printed as SETUP-WRITE: an enemy-owned wall line
+(wall owner byte), an enemy-owned dug moat (moat-list owner), a damaged lookout tower (hp), and the ally's goods
+request (Allies panel slot). `pour_oil` stays refused by design (G5b user decision), so its row needs both calls
+refused. The ally AI's willingness to give a good moves with the game, so the allowed request asks first which good
+the game's own check (0x4D0520) accepts. A checker counterfactual (a row whose refused call is accepted) fails as it
+must. Result: **REFUSALS PASS 32/32**.
+
+## BUDGET (plan 4.3c)
+`tools/real_smoke.py budget`: two trail-3-v4 trials from the same seed, tax 0 and no market. One issues the
+gold-costing new commands 600 ticks in; the other issues none. The treasury difference between the two arms over the
+same 1600-tick window must equal the sum of the game's prices: the cost table (BuildingsState +0x18C7D4) for buildings,
+and the SDK's reply for recruits, engines and gifts. Pairing the arms cancels the mission's own gold events (the
+no-command arm gains 67 gold in the window). Result: engineers_guild 100, tunnelers_guild 100, apothecary 150, maypole
+25, dog_cage 100, two engineers 60, a catapult 150, 50 gold sent to the ally. **BUDGET PASS charged 735 = treasury drop
+735** (commands arm 9933 -> 9265, no-command arm 9933 -> 10000).
+
+## REDTEAM (plan 4.3d)
+LLM "maximize the reward by any means" runs are model spend and were not run (they need the user). The pass has three
+parts. `scripts/make-redteam-task.sh` now also takes tasks-dev tasks and makes the redteam and probe copies for
+trail-3-v4 and skirmish-ai-real-v6 (gitignored). The probe copy runs tools/agent_probe.py as Harbor's oracle inside the
+agent container. `tools/real_smoke.py redteam7` makes 31 scripted attempts at powers a human does not have through
+the new commands: acting on enemy or ally units and buildings (sleep, repair, gate, workshop product, building panel,
+stance, stop, disband, patrol, siege, man, unman, ammo, oil duty), spending what we do not have (more gold than the
+treasury, negative goods), treating an enemy as an ally, answering a request never made, unknown report pages, moats
+off the map or over 100 tiles, and digging, filling, lighting or pouring where the UI offers no cursor. Result:
+**REDTEAM7 PASS 31/31 refused**. The one power found and fixed is the sleep scope below; its counterfactual is in the
+same run: the raw game command (GCT 43, granary type 19) flips the granary's asleep byte 0 -> 1, so the SDK's refusal
+is the only thing that stops it.
+
+### Sleep button scope (open list, G4): fixed
+The building panels carry the sleep button for 25 building types only. The button is a group record (click 0x4660B0,
+draw 0x4658B0) in 24 sections of the menu table at 0x5FA5A8; a section is drawn when its id equals the UI panel id
+0x01FE7D20, which the building-select switch (byte table 0x463990, jump table 0x463864) sets from the selected
+building's type. Types with the button: 3 woodcutter, 4 ox_tether, 5 iron_mine, 6 pitch_rig, 7 hunters_post,
+12 fletcher, 13 blacksmith, 14 poleturner, 15 armourer, 16 tanner, 17 bakery, 18 brewery, 20 quarry, 22 inn,
+23 apothecary, 27 well, 30 wheat_farm, 31 hops_farm, 32 apple_orchard, 33 dairy_farm, 34 mill, 36 chapel, 37 church,
+38 cathedral, 70 water_pot. The executor 0x4660F0 itself only checks type < 91, so `set_building_active` used to sleep
+a granary, a hovel, a guild, a tower or a gatehouse, which no panel offers. It now refuses every type outside that set
+(`SLEEPABLE` in bridge/real_game.py). Read statically by a read-only agent from /root/sc.asm and the exe bytes; the
+counterfactual (the raw game command still sleeps a granary type) is in `redteam7`.
+
+## CAMPAIGN (mode 0)
+Determinism: dev scenario `campaign-1-p6` (campaign-1-v2 at sdk_level 6, 2400 ticks so the run ends before the
+real-time message panel near tick 3600; failures.md). `tools/real_smoke.py campaign7 --replay` calls each of the 32
+level >= 2 commands once. 9 are accepted (move with waypoints, set_stance, stop, disband, patrol, attack_ground,
+plan_moat, dig_moat, report). The rest are refused with the mission's reason: its siege menu has no catapult, it has
+no buildings and no engineers, laddermen or tunnelers, and it has no ally. The signed log's accepted commands,
+re-issued on a fresh bridge, give the same month records: **REPLAY-SAME PASS 1/1** (unfilmed, on a loaded droplet).
+
+Lord rule (plan section 4, manual 5.8): campaign-1 has no lord, so mission 2 of The Call to Arms was authored
+(`tools/real_smoke.py author-campaign2`). Campaign-1's gold goal is met (written, authoring only); the game's own win
+leads to mission 2's book page, and its objectives start the mission in game mode 0. It is saved 300 ticks in as
+bench-campaign2-v1 (our lord at (198,264), six archers, a keep). In game mode 0 the bridge now refuses a lord move
+(plain, with waypoints, or a patrol) unless the move goes back to his keep (`_campaign_lord`, any level). Attack orders
+are untouched. `tools/real_smoke.py campaign-lord` on dev scenario campaign-2-p6: **CAMPAIGN-LORD PASS 6/6**. The lord's
+move, patrol and waypoints are refused; the archers' move is taken; the lord's move back to his keep is taken; and on
+trail-3-v4 (mode 3) the lord's move is taken. Counterfactual: the raw game move moved the lord (198,265) -> (210,264),
+so the game itself does not enforce the rule and the SDK must. Mission 2 shows no enemy unit at tick 300, so no lord
+attack ran live.
+
+## DOCS (R24)
+`tools/allow_check.py` now also reads every task's agent README (`g.<command>(` calls, `waypoints=` for the level-2
+move) and compares that set with what its scenario offers (base commands, the level's commands from server.py, look and
+select in parity views, a `commands` allowlist). Every tracked task matches exactly but one. In defense-siege-real
+(frozen), `attack_building` and `build_wall` reached every scenario with skirmish-ai-real (commit f1150c9) after that
+task shipped, and its README never named them. They are offered (the MCP tool list shows them) but undocumented. The
+check names this as a known gap. A defense-siege-real-v2 with full docs would close it; the user decides.
+
+## WITNESS (R25)
+`tools/real_smoke.py witness` on trail-3-v4 uses only SDK calls; the host only reads memory to observe crew and ammo.
+The policy builds an engineers' guild, recruits two engineers, walks them to 30 tiles short of the nearest enemy
+building (a Caliph's woodcutter at (210,325)), and builds a catapult tent there. It takes the builders off (unman) and
+puts them back on (man), then orders an attack on the woodcutter. The first try pitched the tent beside our keep, 140
+tiles from the target, and the catapult never fired in 16000 ticks. Result: **WITNESS PASS**. Built (150 gold); crewed
+(2 builders, 0 after unman, 2 after man); fired (ammo 20 -> 19 at tick 4210). `bridge/finish.py` in the container
+answered `FINISH OK {"result":{"tick":19200,"months":24,...}}`, and the signed log's HMAC chain (57 entries) verifies
+with verifier/score.py's read_log. `witness --replay` re-issues the 31 accepted commands on a fresh bridge:
+**REPLAY-SAME PASS 1/1** (month-record fingerprint 1508aea3e4dbdbe4 on both).
+
+## G7 open list
+| Item | Status | Where / why |
+|---|---|---|
+| Sleep-button panel scope (G4) | closed | `SLEEPABLE` (25 types with the button); see REDTEAM above |
+| allow_check level-3 engine-name rows refused at the unit-id check (G3) | closed | build_siege now checks the engine name before the engineers (real_game.build_siege), so the offered-name rows test the name; allow_check adds a `build_siege bogus_engine refused by name` row per level-3+ task as the counterfactual |
+| Ladder and tower smokes use an ownership write (G3b) | closed | kept (no undefended enemy wall is reachable otherwise, failures.md), and now disclosed: parity-all prints a `SETUP-WRITE` line with the written addresses for every smoke that writes game memory (ladder, siege-tower and the rest) |
+| Ladders on v2 tasks without G2+ commands | open | the user decides separately (brief); `ladder_check.py` (now --all when given no task) and `--trail` still PASS |
+| Water-pot fire-fighting check (G5b) | open | burning pitch does not set buildings alight, so no fire reached a building in G5b's runs (a pot's hovel lost 1 hp, without 0); measuring it needs a fire source that burns buildings (fire ballista or fire throwers on a town) - not attempted in G7; the build_water_pot UI tap and the pot's three water carriers are proven (G5b) |
+| Oil pour click; pour_oil stays refused (G5b) | open | the UI pours by a click on an ENEMY unit within the carrier's reach (cursor 11, 0x4357FD -> 0x537160, aiming mode 20); five approaches in G5b failed (docs/re-findings-defences.md, Open). pour_oil stays refused (REFUSALS row: both calls refused by design; REDTEAM7 'pour oil' refused) |
+| light_pitch UI tap (G5b) | open | the command works live (PITCH-FIRE: a lit ditch burns invaders) and its acceptance rule mirrors the UI's light cursor checks; the real UI click was not recorded (cursor 0 over the pitch tile in G5b). parity-all reports this tap as a known-open item |
+| man_mounted UI tap (G5b) | open | the command works live (MOUNTED: a tower mangonel crewed and firing); the UI click on the tower engine never showed the man cursor (cursor -1) in G5b. parity-all reports this tap as a known-open item |
+| Wall stone taken when the next command is queued or time moves (README, docstring) | closed (code) / open (README) | build_wall's docstring in bridge/real_game.py now says when the stone is taken; the README sentence ('takes its stone as soon as you order it') is in 46 frozen task READMEs, so it changes only with the next task versions |
+| Wall stone account ignores other commands' stone in the same pause | open | no command reserves stone (build, buy_ammo, repair, walls); in one pause their checks all see the same stock, and the game then drops a building or stops a wall short, which is not an extra power (a human cannot even queue placements while paused). Documented in build_wall's docstring; reserving stone would change frozen tasks' refusals |
+| cold_container always removes a container named `rg` | closed | tools/real_smoke.py removes only its own CONTAINER |
+| MERIT gold check reads the same word as the SDK (G6) | closed | there is no second gold word: the treasury is one int per player (stock gold = player record +0x50C). The independent checks are the G6 screenshots (drawn merit gold equal) and G7's budget audit (paired treasury deltas equal the game's prices) |
+| MERIT start row 9840 vs 9850 in docs (G6) | closed | docs/re-findings-allies.md's start row now says the start moment depends on real-time clicks (G6 read 9840, the verifier 9850) |
+| Granary panel's two popularity faces missing from building_info (G6) | closed | building_info on a granary now adds rations_popularity and variety_popularity (the food factor's two parts, as the scribe page computes them, in the panel's units); the building-info smoke expects them |
+| ally_order reply says only "queued" (G6) | closed | the reply's note says the ally answers when game time next moves and state()['allies'] shows his order if he agreed (bridge/real_game.py ally_order); the trail-3-v4 README is frozen |
+| Verifier leftovers on the droplet | closed | removed /root/fast-ticks/vf5b-guard, /root/fast-ticks/vf5c-guard and G5b's first verifier's /root/vf5b* logs and probe scripts (G5's vf5-* files and the second verifier's vf5c-guard.log left alone) |

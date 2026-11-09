@@ -1,0 +1,10 @@
+{
+ "backend": "real",
+ "save": "bench-campaign2-v1",
+ "tick_budget": 2400,
+ "speed": 1000,
+ "seed": 1,
+ "check_every": 50,
+ "availability": true,
+ "sdk_level": 6
+}

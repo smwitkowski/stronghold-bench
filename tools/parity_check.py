@@ -13,6 +13,10 @@ import real_smoke as r  # noqa: E402
 os.environ["BENCH_SIDE"] = r.SIDE = os.environ.get("BENCH_SIDE", "rg-parity")
 from crusader import CrusaderError  # noqa: E402
 
+if "--refusals" in sys.argv:  # G7: the refusal matrix (plan R21), tools/refusal_matrix.py
+    import refusal_matrix  # noqa: E402
+    sys.exit(refusal_matrix.main())
+
 COST = json.load(open("bridge/scenarios/skirmish-ai-parity.json"))["parity"]
 g = r.fresh_bridge("skirmish-ai-parity")
 fails = []

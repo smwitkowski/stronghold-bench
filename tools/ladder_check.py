@@ -55,7 +55,7 @@ def main(tasks, in_order=False):
 
 
 if __name__ == "__main__":
-    args = sys.argv[1:]
+    args = sys.argv[1:] or ["--all"]  # G7: no arguments means the whole skirmish ladder (it used to check an empty list)
     if args == ["--all"]:
         args = sorted(p.parent.parent.name for p in ROOT.glob("tasks*/skirmish-*-real-v2/tests/expected.json"))  # tasks-dev: rejected
     elif args == ["--trail"]:  # the Crusader Trail ladder: missions in order, scored in months left at the win

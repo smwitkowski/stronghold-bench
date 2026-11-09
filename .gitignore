@@ -13,5 +13,5 @@ log.key
 .claude/settings.local.json
 .claude/worktrees/
 /logs/
-tasks-dev/*-real-redteam/
-tasks-dev/*-real-probe/
+tasks-dev/*-redteam/
+tasks-dev/*-probe/

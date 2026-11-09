@@ -50,6 +50,20 @@ sys.path.insert(0, str(ROOT / "sdk"))
 import real_game as g  # noqa: E402
 
 CONTAINER = g.CONTAINER
+if os.environ.get("BENCH_TRACE_WRITES"):  # G7 parity-all: every memory write a smoke makes is named in its output
+    import atexit
+    _WRITES = {}
+
+    def _traced(name, fn, at):
+        def w(*a, **k):  # writes the harness makes inside real_game (mailbox params, speed) are not the smoke's setup
+            if not sys._getframe(1).f_code.co_filename.endswith("real_game.py"):
+                addr = a[at] if len(a) > at else k.get("addr", 0)
+                _WRITES.setdefault(name, set()).add(hex(addr) + {0x01FE7DD8: "(speed)"}.get(addr, ""))
+            return fn(*a, **k)
+        return w
+    g.write_i32, g.ui_write = _traced("host write_i32", g.write_i32, 1), _traced("in-frame ui_write", g.ui_write, 0)
+    atexit.register(lambda: _WRITES and print("SETUP-WRITE " + " ".join(sys.argv[1:]) + ": "
+                                              + "; ".join(f"{k} {sorted(v)}" for k, v in _WRITES.items()), flush=True))
 
 
 def fail(msg):
@@ -63,7 +77,7 @@ IMAGE = "crusader-base:1.41"
 
 def cold_container():
     """A brand-new game container from the image (no state from earlier runs, no host mounts)."""
-    subprocess.run(["docker", "rm", "-f", CONTAINER, "rg"], capture_output=True)
+    subprocess.run(["docker", "rm", "-f", CONTAINER], capture_output=True)  # only our own name (G7: no longer also "rg")
     cid = subprocess.run(["docker", "run", "-d", "--name", CONTAINER, IMAGE], check=True, capture_output=True, text=True).stdout
     os.environ["BENCH_CONTAINER_ID"] = cid.strip()  # host-side reads see only this container's game
 
@@ -2757,7 +2771,7 @@ def _g3_game(seed=1):
     return g.Game(json.loads((ROOT / f"bridge/scenarios/{SIEGE_SCEN}.json").read_text()), seed=seed)
 
 
-def _short(p, i, off):
+def _ushort(p, i, off):  # G7: was a second _short, which shadowed G2's _short(pid, addr) and broke attack-ground
     with open(f"/proc/{p}/mem", "rb") as mem:
         mem.seek(g.UNITS + i * g.UNIT_SIZE + off)
         return struct.unpack("<h", mem.read(2))[0]
@@ -2839,8 +2853,8 @@ def cmd_crew_one(a):
         if arm == "short":
             game.man(eng[:size - 1], e["id"])
             game.advance(300)
-    crew = _short(p, e["id"], g.U_CREW)
-    states = [_short(p, i, 0x2C0) for i in eng]
+    crew = _ushort(p, e["id"], g.U_CREW)
+    states = [_ushort(p, i, 0x2C0) for i in eng]
     where = lambda: next(((u["x"], u["y"]) for u in g.units(p) if u["id"] == e["id"]), None)
     out = {"engine": engine, "arm": arm, "seed": seed, "spawned": True, "crew": crew, "builder_states": states}
     if engine == "battering_ram":
@@ -2852,11 +2866,11 @@ def cmd_crew_one(a):
             return
     game.attack([e["id"]], building_id=tg["id"])
     span, step = (4000, 50) if engine == "battering_ram" else (2400, 20)
-    p0, hp, ammo, moved = where(), [tg["hp"]], [_short(p, e["id"], g.U_AMMO)], 0
+    p0, hp, ammo, moved = where(), [tg["hp"]], [_ushort(p, e["id"], g.U_AMMO)], 0
     for _ in range(span // step):
         game.advance(step)
         hp.append(_bhp(p, tg["id"]))
-        ammo.append(_short(p, e["id"], g.U_AMMO))
+        ammo.append(_ushort(p, e["id"], g.U_AMMO))
         w = where() or p0
         moved = max(moved, abs(w[0] - p0[0]) + abs(w[1] - p0[1]))
     hits = [i * step for i in range(1, len(hp)) if hp[i] < hp[i - 1]]
@@ -3025,12 +3039,12 @@ def _ammo_run(buy):
     r = _g3_engine("catapult")
     game, p, e = r["game"], r["p"], r["e"]
     game.advance(100)
-    s0, a0 = game.state()["stock"]["stone"], _short(p, e["id"], g.U_AMMO)
+    s0, a0 = game.state()["stock"]["stone"], _ushort(p, e["id"], g.U_AMMO)
     shown = next(u.get("ammo") for u in game.state()["units"] if u["id"] == e["id"])
     if buy:
         r["out"] = game.buy_ammo(e["id"])
     game.advance(1)  # read on the tick it runs: then 2 stone that waited for room in the stockpile trickle in (live)
-    r.update(stone=(s0, game.state()["stock"]["stone"]), ammo=(a0, _short(p, e["id"], g.U_AMMO)), shown=shown)
+    r.update(stone=(s0, game.state()["stock"]["stone"]), ammo=(a0, _ushort(p, e["id"], g.U_AMMO)), shown=shown)
     return r
 
 
@@ -3110,13 +3124,13 @@ def cmd_siege_refuse(a):
     except g.RealGameError as ex:
         short = f"refused ({ex})"
     game.advance(300)
-    crew = _short(p, cat["id"], g.U_CREW)
+    crew = _ushort(p, cat["id"], g.U_CREW)
     game.move([cat["id"]], cat["x"] - 8, cat["y"])
     game.advance(400)
     c2 = next(u for u in g.units(p) if u["id"] == cat["id"])
     game.man(eng, cat["id"])  # both engineers: the crew boards
     game.advance(200)
-    full = _short(p, cat["id"], g.U_CREW)
+    full = _ushort(p, cat["id"], g.U_CREW)
     try:
         game.man(eng, cat["id"])
         full_again = "accepted"
@@ -3297,7 +3311,7 @@ def _siege_uitap(action):
     _, taps = g.ui_taps(p, n0)
     ui_unman = [t for _, t, ret in taps if ret < 0x00600000 and t[0] == g.ATTACK and t[2] == g.I_UNMAN]
     g.advance(150, pid=p)
-    crew_after_unman = _short(p, cat["id"], g.U_CREW)
+    crew_after_unman = _ushort(p, cat["id"], g.U_CREW)
     # man in the UI: the engineers selected with a drag, the man cursor (action 3) over the catapult, a click
     sel = [u for u in g.units(p) if u["id"] in eng]
     n0, _ = g.ui_taps(p)
@@ -3314,7 +3328,7 @@ def _siege_uitap(action):
     _, taps = g.ui_taps(p, n0)
     ui_man = [t for _, t, ret in taps if ret < 0x00600000 and t[0] == g.ATTACK and t[2] == g.I_MAN]
     g.advance(300, pid=p)
-    crew_after_man = _short(p, cat["id"], g.U_CREW)
+    crew_after_man = _ushort(p, cat["id"], g.U_CREW)
     # control: the same engineers over the now fully crewed catapult show the exit cursor (action 4), not man
     ui_clock(game, True)
     time.sleep(1)
@@ -3442,7 +3456,7 @@ def _cow_run(throw, seed=1):
         game.advance(100)
     tx, ty = cat["x"] - 18, cat["y"] + 2
     shown = next(u for u in game.state()["units"] if u["id"] == cat["id"]).get("cows")
-    tick, cows0, ammo0 = g.i32(p, g.TICK), g.i32(p, g.COWS), _short(p, cat["id"], g.U_AMMO)
+    tick, cows0, ammo0 = g.i32(p, g.TICK), g.i32(p, g.COWS), _ushort(p, cat["id"], g.U_AMMO)
     out = game.throw_cow(cat["id"], tx, ty) if throw else None
     near = lambda f: abs(f[2] - tx) <= 5 and abs(f[3] - ty) <= 5
     cow_fx, carcass = set(), {}
@@ -3454,7 +3468,7 @@ def _cow_run(throw, seed=1):
             if f[1] == FX_CARCASS and near(f):
                 carcass[i] = f
     still = [f for f in _effects(p).values() if f[1] == FX_CARCASS and near(f)]
-    return dict(none=none, none_cows=none_cows, tick=tick, cows=(cows0, g.i32(p, g.COWS)), ammo=(ammo0, _short(p, cat["id"], g.U_AMMO)),
+    return dict(none=none, none_cows=none_cows, tick=tick, cows=(cows0, g.i32(p, g.COWS)), ammo=(ammo0, _ushort(p, cat["id"], g.U_AMMO)),
                 cow_fx=sorted(cow_fx), carcass=len(carcass), still=len(still), target=(tx, ty), out=out, shown=shown, p=p, game=game, cat=cat)
 
 
@@ -3472,13 +3486,13 @@ def cmd_cow(a):
     # the raw game with no cows: instruction 22 on a fresh catapult (a new run; the dairy farm is never built)
     r = _g3_engine("catapult")
     p, cat = r["p"], r["e"]
-    a0 = _short(p, cat["id"], g.U_AMMO)
+    a0 = _ushort(p, cat["id"], g.U_AMMO)
     g.queue_command(g.ATTACK, g.select([cat["id"]], p), g.I_THROW_COW, cat["x"] - 18, cat["y"] + 2, g.GROUND_RADIUS, pid=p)
     fx = set()
     for _ in range(60):
         r["game"].advance(5)
         fx |= {f[1] for f in _effects(p).values() if f[1] in (FX_COW, FX_STONE)}
-    raw = f"cows {g.i32(p, g.COWS)}, ammo {a0} -> {_short(p, cat['id'], g.U_AMMO)}, kinds seen {sorted(fx)}"
+    raw = f"cows {g.i32(p, g.COWS)}, ammo {a0} -> {_ushort(p, cat['id'], g.U_AMMO)}, kinds seen {sorted(fx)}"
     ok = took and landed and carc and ammo and refused and t["shown"] == t["cows"][0]
     print(f"COW {'PASS' if ok else 'FAIL'} throw at {t['target']} tick {t['tick']}: cows {t['cows']} vs no throw {c['cows']} "
           f"(took one: {took}); cow effect {t['cow_fx']} landed near the spot {landed}; carcass records near it after 400 "
@@ -3662,7 +3676,7 @@ def _ladder_run(ladder):
     for k in range(230):
         g.advance(10, pid=p)
         if not up:
-            up = [(u["x"], u["y"]) for u in _by_uid(p, lu).values() if _short(p, u["id"], 0x2C0) == 3]
+            up = [(u["x"], u["y"]) for u in _by_uid(p, lu).values() if _ushort(p, u["id"], 0x2C0) == 3]
         if ordered is None and (up or k == 80):
             ordered = g.i32(p, g.TICK)
             game.move(ids(au), wx, wy)
@@ -3710,13 +3724,13 @@ def _tower_run(tower):
     docked, out, tw = None, None, None
     if tower:
         tw = r["e"]
-        r["crew"] = _short(p, tw["id"], g.U_CREW)
+        r["crew"] = _ushort(p, tw["id"], g.U_CREW)
         out = game.attack_wall([tw["id"]], wx, wy)
     for k in range(60):
         g.advance(25, pid=p)
         if tower and docked is None:
             u = _by_uid(p, {tw["uid"]}).get(tw["uid"])
-            if u and _short(p, u["id"], 0x2C0) == 9:
+            if u and _ushort(p, u["id"], 0x2C0) == 9:
                 docked = (g.i32(p, g.TICK), u["x"], u["y"])
     order_tick = g.i32(p, g.TICK)
     game.move(ids(su), wx, wy)
@@ -3780,7 +3794,7 @@ def _shield_run(arg):
             break
     S = _by_uid(p, su)
     u = _by_uid(p, {sh["uid"]}).get(sh["uid"])
-    return dict(r=r, crew=_short(p, sh["id"], g.U_CREW) if u else None, arrive=t0, lost=(h0 or 0) - sum(v["hp"] for v in S.values()),
+    return dict(r=r, crew=_ushort(p, sh["id"], g.U_CREW) if u else None, arrive=t0, lost=(h0 or 0) - sum(v["hp"] for v in S.values()),
                 start_hp=h0, shield=(u["x"], u["y"], u["hp"]) if u else None, seed=seed)
 
 
@@ -3836,11 +3850,11 @@ def _fb_run(crewed, seed=1):
     p = game.pid
     r = _g3_engine("fire_ballista", game=game)
     fb = r["e"]
-    crew = _short(p, fb["id"], g.U_CREW)
+    crew = _ushort(p, fb["id"], g.U_CREW)
     if not crewed:
         game.unman(fb["id"])
     game.advance(50)
-    crew_now = _short(p, fb["id"], g.U_CREW)
+    crew_now = _ushort(p, fb["id"], g.U_CREW)
     foes = lambda: [u for u in g.units(p) if u["owner"] not in (0, 1) and u["type"] in (24, 26) and u["hp"] > 0]
     for _ in range(200):
         if [u for u in foes() if _dist((u["x"], u["y"]), (fb["x"], fb["y"])) <= 40]:
@@ -3924,7 +3938,7 @@ def _tunnel_run(dig):
     while g.i32(p, g.TICK) < 6000:
         g.advance(250, pid=p)
         for u in _by_uid(p, tu).values():
-            if _short(p, u["id"], 0x2C0) in (3, 4):
+            if _ushort(p, u["id"], 0x2C0) in (3, 4):
                 track.append((g.i32(p, g.TICK), u["x"], u["y"]))
         t = g.Terrain(p)
         walls = {(x, y) for y in range(150, 260) for x in range(120, 200)
@@ -4136,6 +4150,7 @@ G4_UITAPS = ("build_ox_tether", "build_pitch_rig", "repair", "sleep", "workshop"
 G5_CMDS = ("gate", "moat", "walls5", "pitch-fire", "oil", "kpit", "dogs", "waterpot", "mounted", "tunnel-why", "def-refuse", "def5",
            "crenel-live", "moat-fill", "def5b")
 G6_CMDS = ("ally-attack", "ally-goods", "report", "building-info", "merit", "ally6")  # tools/ally_smoke.py
+G7_CMDS = ("parity-all", "budget", "redteam7", "campaign7", "campaign-lord", "witness", "author-campaign2")  # tools/g7_smoke.py
 G5_UITAPS = ("set_gate", "build_drawbridge", "build_gatehouses", "plan_moat", "unplan_moat", "dig_moat", "fill_moat",
              "low_wall", "crenel", "delete_wall", "pitch_ditch", "build_brazier", "light_pitch", "build_oil_smelter", "oil_duty",
              "pour_oil", "build_killing_pit", "build_dog_cage", "build_water_pot", "mount_mangonel",
@@ -4237,6 +4252,11 @@ if __name__ == "__main__":
         sub.add_parser(name).add_argument("--replay", action="store_true")
     for name in G6_CMDS:  # G6 allies and information (tools/ally_smoke.py)
         sub.add_parser(name).add_argument("--replay", action="store_true")
+    for name in G7_CMDS:  # G7 regression and witness (tools/g7_smoke.py)
+        x = sub.add_parser(name)
+        x.add_argument("--replay", action="store_true")
+        x.add_argument("--only", help="parity-all: comma-separated smoke names")
+        x.add_argument("--jobs", type=int, default=3)
     fo = sub.add_parser("fb-one")
     fo.add_argument("order", type=int)
     fo.add_argument("seed", type=int)
@@ -4285,6 +4305,9 @@ if __name__ == "__main__":
     if a.cmd in G6_CMDS or (a.cmd == "uitap" and a.action == "ally"):
         import ally_smoke
         getattr(ally_smoke, "cmd_" + a.cmd.replace("-", "_"))(a)
+    if a.cmd in G7_CMDS:
+        import g7_smoke
+        getattr(g7_smoke, "cmd_" + a.cmd.replace("-", "_"))(a)
     if a.cmd in G5_CMDS or (a.cmd == "uitap" and a.action in G5_UITAPS):
         import defence_smoke
         getattr(defence_smoke, "cmd_" + a.cmd.replace("-", "_"))(a)
