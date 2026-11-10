@@ -206,7 +206,8 @@ def git_sha():
     # The droplet copy is rsynced without .git: pass BENCH_GIT_SHA from the checkout.
     if os.environ.get('BENCH_GIT_SHA'):
         return os.environ['BENCH_GIT_SHA']
-    return subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=ROOT, check=True, capture_output=True, text=True).stdout.strip()
+    found = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=ROOT, capture_output=True, text=True)
+    return found.stdout.strip() if found.returncode == 0 else 'unknown'
 
 def cmd_play(args):
     directory = run_dir(args)
