@@ -10,6 +10,7 @@ The provider must return `usage.cost`; a response without it stops the match rat
 import json
 import os
 import threading
+import urllib.error
 import urllib.request
 
 import sys
@@ -143,7 +144,7 @@ class LLMBot(RushBot):
 
     def ask(self, messages):
         charge({})
-        payload = {"model": self.model, "messages": messages, "tools": schemas(), "tool_choice": "required",
+        payload = {"model": self.model, "messages": messages, "tools": schemas(), "tool_choice": "auto",  # forced tool use is refused by some models (Sonnet 5.5)
                    "max_tokens": 900, "usage": {"include": True}}
         request = urllib.request.Request(URL, data=json.dumps(payload).encode(), headers={
             "Authorization": "Bearer " + os.environ["OPENROUTER_API_KEY"], "Content-Type": "application/json"})
@@ -184,10 +185,17 @@ class LLMBot(RushBot):
                     message = self.ask(messages)
                 except BudgetExceeded:
                     raise
-                except OSError as exc:  # a network or HTTP error ends this turn with the orders queued so far
+                except urllib.error.HTTPError as exc:
+                    if exc.code < 500 and exc.code != 429:  # a request the provider rejects would void every turn
+                        raise RuntimeError(f"model request rejected: HTTP {exc.code} {exc.read()[:300]!r}")
+                    print(f"player {self.player} model request failed: HTTP {exc.code}")
+                    return
+                except OSError as exc:  # a network error ends this turn with the orders queued so far
                     print(f"player {self.player} model request failed: {type(exc).__name__}")
                     return
                 messages.append(message)
+                if not message.get("tool_calls"):
+                    messages.append({"role": "user", "content": "Call tools to act, then end_turn(note)."})
                 for item in message.get("tool_calls") or []:
                     name = item["function"]["name"]
                     try:
