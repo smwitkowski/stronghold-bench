@@ -546,9 +546,15 @@ class MatchReferee:
             real.ui_write(0x0191DE10 + 8, 2, pid=game.pid)
         from mvm_setup import set_starting_gold
         gold_before, gold_after = set_starting_gold(game, real)
+        extra = {}
+        if scenario["mvm"].get("equal_start"):
+            if self.ai_seat is not None:
+                raise ValueError("equal_start needs both seats controlled by players")
+            from mvm_setup import equalize_start
+            extra["equal_start"] = equalize_start(game, real)
         if self.ai_seat is None:
             log.write("mvm_start", tick=game.tick, ai_off=2, gold_before=gold_before, gold_after=gold_after,
-                      input_history_complete=True)
+                      input_history_complete=True, **extra)
         else:
             log.write("mvm_start", tick=game.tick, ai_seat=self.ai_seat, gold_before=gold_before, gold_after=gold_after,
                       input_history_complete=True)

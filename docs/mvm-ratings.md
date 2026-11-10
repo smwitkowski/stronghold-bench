@@ -153,7 +153,7 @@ alerts) but lost its army; both sides spent their gold by month 3 and idled for 
   (`LOGS VERIFIED 2` for each run).
 - **Seat 2 won all four matches**, and all three kills were by seat 2. The pair is split 1-1, so it says nothing
   about which model is stronger; it says the west estate (seat 2) decides these games, as it did for nop vs turtle.
-  Not explained yet (candidates, untested: the seat-2 army's path or arrival order, or the queue order).
+  Explained since: see "Seat fairness" below (unequal starts in the save, fixed in `mvm-rush-v2`).
 - **Cost: $0.97 for the llm3 pair** ($0.88 Sonnet, $0.09 Haiku) and $0.07 for llm2, against $4.59 for the first pair:
   the throttle and the early ends cut it to about a fifth.
 - Replayed from its signed log: llm3 a (`REPLAY-SAME llm3-haiku-vs-sonnet-s1-a winner=2`), filmed while replaying.
@@ -173,6 +173,70 @@ python3 tools/mvm_league.py replay --run llm3 --pair llm3-haiku-sonnet-s1 --matc
   differs from the log is not a film of the match.
 - No model is called and nothing is spent: the orders come from the log.
 - Videos are data, not source: keep them under `logs/replays/` (not committed).
+
+## Seat fairness (2026-11-10): why seat 2 won, and `mvm-rush-v2`
+
+**Cause: the two seats do not start equal in `mvm-rush-v1`.** The save `bench-skirmish-v1` was taken 251 ticks into a
+skirmish against the Rat, and the Rat (seat 2) had already made its opening. Turning the AI off leaves that opening
+in place. Read with `tools/mvm_seat_probe.py` (both seats' state every slice):
+
+| At tick 0 of `mvm-rush-v1` | Seat 1 (east) | Seat 2 (west, the former AI) |
+|---|---|---|
+| Buildings | keep, stockpile | keep, stockpile, **granary, apple orchard** |
+| Food | none | 36 bread |
+| Tax | 0 | **+1** |
+| Popularity | 98.25 | 100 |
+| Wood | 62 | 52 |
+| Troops (by tick 600) | 5 archers + 7 spearmen | 12 spearmen |
+
+What each difference does (idle mirror `nop` vs `nop`, seed 1, 14400 ticks):
+- **No granary: seat 1's popularity drains to 0** (98 -> 67 at tick 3600 -> 0 by tick 12000) and its population falls
+  from 10 to 4. Seat 2 holds 81-100. Counterfactual: seat 1 builds a granary and an orchard in its first two turns
+  (probe policy `fed`) and its popularity stays at 100 for the whole match.
+- **Tax +1 wins the cap for seat 2.** In that counterfactual seat 2 still won at the cap although seat 1 had the higher
+  popularity: the score counts gold earned, and only seat 2 collects tax (2480 -> 2574 gold; seat 1 flat at 2480).
+- This is why nop vs turtle split 2-2 by seat, and it tilts every match that reaches the cap.
+
+**The kill race is not seat-biased** for scripted bots on `mvm-rush-v1`. Mirror matches, same policy in both seats:
+
+| Mirror | Seed 1 | Seed 2 | Seed 3 |
+|---|---|---|---|
+| rush vs rush | seat 1 wins (tick ~4000) | both lords dead (draw) | seat 2 wins |
+| economy vs economy | seat 1 wins (tick ~4600) | seat 2 wins | not run |
+
+Two wins each and one double kill: the armies cross and both keeps fall within about 200 ticks of each other, so the
+winner is a coin flip on the seed. The three LLM kills by seat 2 (runs llm2, llm3) are therefore not shown to be a
+seat effect: three matches of one seed cannot tell a seat bias from that coin flip. What is shown is the cap bias.
+
+The queue order was already ruled out: the referee alternates which seat's orders are queued first every slice
+(`first_player` in the signed log).
+
+### `mvm-rush-v2`: equal start
+
+`"mvm": {"equal_start": true}` (scenario `bridge/scenarios/mvm-rush-v2.json`, otherwise identical to v1) makes the
+referee undo the Rat's opening before the match: it demolishes seat 2's granary and apple orchard and sets seat 2's tax
+to 0, as player-2 orders run in one setup tick before the match's tick 0 (`bridge/mvm_setup.py` `equalize_start`; the
+signed log's `mvm_start` row records `equal_start`). Both seats then start like a human player: no granary, no food,
+tax 0. **Use v2 for every new rated match; v1 stays frozen so its logs replay.**
+
+Measured on v2 (image tag `crusader-base:mvm3`, seed 1):
+- `nop` vs `nop`: both seats lose popularity together (28.25 / 30.0 at tick 8000, 0 / 0 at the end), population 4 / 4,
+  **draw at the cap** (v1: seat 2 wins).
+- `fed` vs `fed`: popularity 100 / 100, gold 2480 / 2480, 7 buildings each, **draw at the cap**.
+
+Still unequal in v2, so side-swapped pairs stay mandatory:
+- Troops: seat 1 has 5 archers and 7 spearmen, seat 2 has 12 spearmen.
+- Seat 2 has 36 less bread once it builds a granary (the bread in the demolished granary is lost: 23 vs 59 at tick
+  600), about 6 less wood (57 vs 63; a demolition refunds half), and starts at popularity 100 against 98.25.
+- The estates: the west one (seat 2) has more farmland, wood and iron (docs/re-findings-mvm.md).
+- Lord scenarios (`mvm-rush-v1-<lord>`) are unchanged: the lord keeps its own opening, as it must.
+
+A player in v2 has to build a granary early or lose its people: without one, popularity reaches 0 around tick 12000.
+The LLM seat's primer does not say so yet.
+
+Probe: `python3 tools/mvm_seat_probe.py P1 P2 [--seed N] [--scenario S] [--out FILE] [--slices N] [--full]` (on the
+droplet; `BENCH_IMAGE` picks the image). Policies are the league's, plus the probe-only `fed`. Data from these runs:
+`logs/seat/*.jsonl` (not committed).
 
 ## League sampler
 

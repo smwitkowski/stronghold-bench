@@ -42,7 +42,9 @@ What past matches showed: a lord has a lot of health and dies only to a large gr
 together; small groups sent one after another are killed for nothing. attack_enemy_lord finds the lord and sends the \
 units you name at him; repeat it every turn while you assault, because units drift to other fights. Gold is nearly \
 fixed: taxing a handful of peasants earns almost nothing, so the 2000 gold is your army budget and every recruit \
-also needs an idle peasant (hovels raise population). Archers near your keep shoot attackers down. If you are told \
+also needs an idle peasant (hovels raise population). Archers near your keep shoot attackers down. Without a granary your \
+popularity falls all match and your peasants leave: if my_buildings has no granary, build one first, then an \
+apple_orchard. If you are told \
 your lord is damaged, pull soldiers back to defend him. Unit id arrays may be [] to mean all your soldiers."""
 
 TOOLS = {

@@ -289,3 +289,17 @@ Live checks ran on the test image `crusader-base:mvm2` (bridge with the `ai_seat
 - **Throughput.** With three other games on the droplet, a bot match takes about 16 s per 200-tick slice. Lord-death
   matches end around ticks 3,900-4,650 (about 5-6.5 minutes); cap matches take about 20 minutes. The 40-match schedule took
   about 4 hours at two matches at a time.
+
+## Seat fairness (2026-11-10)
+
+- **Seat 2's advantage in `mvm-rush-v1` is the Rat's opening left in the save**, not the map or the queue order: seat 2
+  starts with a granary, an apple orchard, 36 bread and tax +1; seat 1 with none and tax 0. Seat 1's popularity drains to 0
+  by tick 12000 in an idle game, and seat 2's tax income wins the cap score. Details, tables and the counterfactual:
+  docs/mvm-ratings.md "Seat fairness".
+- **`mvm.equal_start`** (scenario `mvm-rush-v2`) undoes it in one setup tick before tick 0: player-2 demolish orders for
+  the granary and orchard (GCT_DESTROY_BUILDING tagged as player 2 works for the former AI seat) and a player-2 tax
+  order. The setup tick is run with the raw `advance(1)` and `game.start_tick` is moved with it, so the match still
+  starts at tick 0 with the full budget. Idle and fed mirrors then draw at the cap.
+- Demolishing a granary destroys the bread in it (seat 2 ends 36 bread short); the refund is half the wood.
+- Mirror kill races (rush vs rush, economy vs economy, seeds 1-3) split 2-2 with one double kill: both lords fall
+  within about 200 ticks, so a mirror between equal rushers is decided by the seed, not the seat.
