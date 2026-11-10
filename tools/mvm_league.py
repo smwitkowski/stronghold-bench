@@ -216,7 +216,7 @@ def cmd_play(args):
     logs.mkdir(parents=True, exist_ok=True)
     results = directory / 'results.jsonl'
     existing = read_jsonl(results) if results.exists() else []
-    seen = {row['match_id'] for row in existing}
+    seen = {row['match_id'] for row in existing if 'error' not in row}  # error rows are retried
     rows = [r for r in load_schedule(args.schedule) if r['match_id'] not in seen]
     launcher = DockerLauncher('mvm-league-' + args.run)
     env = dict(os.environ)
