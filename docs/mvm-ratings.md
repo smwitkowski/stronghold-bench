@@ -93,7 +93,44 @@ while the Wolf and the Caliph beat it. Here, with the Rat and the Wolf as anchor
 No LLM matches were run. The per-match estimate in docs/re-findings-mvm.md still applies: about $0.31 (Haiku 5.5),
 $6.19 (Sonnet 5.5) or $12.38 (Opus 5.5) for a 72-slice match with the same model in both seats, so about $0.62, $12.38
 or $24.76 per side-swapped pair. These are planning assumptions (4 requests per slice), not measured usage. The LLM
-runner `tools/mvm_llm.py` speaks Chat Completions only, so a Claude pair needs an adapter or gateway first.
+runner `tools/mvm_llm.py` speaks Chat Completions only. (Superseded: the first LLM pair below ran through OpenRouter and measured the real cost.)
+
+## First LLM pair (run `llm1`, 2026-11-10)
+
+One side-swapped pair on `mvm-rush-v1`, seed 1: Haiku 5.5 against Sonnet 5.5 through OpenRouter, using the LLM seat
+`tools/mvm_llm_bot.py` (policy name `llm:<model id>`, schedule `tools/schedules/llm-pair-1.json`). Both matches
+finished with signed logs (`LOGS VERIFIED 2`), no timeouts.
+
+| Match | Seat 1 | Seat 2 | Result | Slices |
+| --- | --- | --- | --- | ---: |
+| a | Haiku 5.5 | Sonnet 5.5 | Haiku wins at the tick cap (score) | 171 |
+| b | Sonnet 5.5 | Haiku 5.5 | Haiku wins at the tick cap (score) | 152 |
+
+- **Haiku won from both seats, on score, not by killing the lord.** From the signed logs: Sonnet built a mercenary
+  post and little else (3 and 2 hovels), recruited swordsmen and slingers and sent about 100 attack orders per match.
+  Haiku built an economy (11 and 24 woodcutters, 6 and 9 hovels, wheat farms), recruited a mixed handful and, in
+  match a, attacked a lot (248 orders). Neither lord died. This is the same pattern as the scripted bots: a rush that
+  does not kill loses the cap score to an economy (see "The cap score cuts across fighting strength"). One pair on
+  one seed is an observation, not a rating.
+- **Measured cost: $4.59 for the pair** ($0.29 Haiku, $4.30 Sonnet; 892 requests). Per seat per match: Haiku about
+  $0.15, Sonnet about $2.15. Sonnet averaged about $0.011 per request and 1.2 requests per turn.
+- **Early stops more than double the turn count.** Alerts ended slices early (average about 90 ticks instead of 200),
+  so a cap match took 152-171 turns per seat, not the 72 the estimate assumed. The earlier estimate of 4 requests per
+  slice was too high per turn and too low in turns; use the measured per-match figures above.
+- **Sonnet 5.5 rejects forced tool use** (`tool_choice: required` gives HTTP 400). The seat uses automatic tool
+  choice and fails the match on any rejected request, after a first launch where Sonnet's seat silently did nothing
+  (stopped after about one cent; kept on the droplet as `llm1-void-toolchoice`).
+- Submission acceptance: Haiku 100% in seat 2, 99% in seat 1; Sonnet 96% and 100%.
+
+How to run an LLM pair (the key is piped from the vault, never stored; the limit is a hard stop across the run):
+
+```sh
+sh scripts/with-or-key.sh "MVM_LLM_BUDGET_USD=10 MVM_LLM_USAGE=logs/mvm-league/RUN/usage.jsonl BENCH_TURN_TIMEOUT=900 \
+  python3 tools/mvm_league.py play --schedule tools/schedules/llm-pair-1.json --run RUN --jobs 2"
+```
+
+A match that hits the limit is recorded as an error row and its log is lost, so set the limit with headroom:
+budget about $2.50 per Sonnet seat per cap match.
 
 ## League sampler
 
