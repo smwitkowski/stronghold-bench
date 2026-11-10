@@ -174,6 +174,26 @@ python3 tools/mvm_league.py replay --run llm3 --pair llm3-haiku-sonnet-s1 --matc
 - No model is called and nothing is spent: the orders come from the log.
 - Videos are data, not source: keep them under `logs/replays/` (not committed).
 
+## First LLM pair on the identical start (run `llm4`, 2026-11-10)
+
+Haiku 5.5 against Sonnet 5.5, side-swapped, `mvm-rush-v2`, seed 1, the same LLM seat for both
+(`tools/schedules/llm-pair-4.json`, main image `crusader-base:1.41`).
+
+| Match | Seat 1 | Seat 2 | Result | Ticks | Turns |
+|---|---|---|---|---|---|
+| llm4 a | Haiku 5.5 | Sonnet 5.5 | **Haiku wins, lord dead** | 8061 | 170 |
+| llm4 b | Sonnet 5.5 | Haiku 5.5 | **Haiku wins, lord dead** | 4261 | 84 |
+
+- **Haiku won from both seats, both times by killing the lord**: the first LLM pair that is not split by seat. In
+  match a Haiku won from seat 1, the seat that loses every scripted mirror rush.
+- What the logs show: both models open the same way (hovels, a mercenary post, swordsmen, first attack order at tick
+  1200-1400). In match a Sonnet recruited more (45 against 31) and still lost; Haiku built more hovels (8 against 5).
+  Why Haiku's assaults land and Sonnet's do not is not analysed yet.
+- Every order was accepted (acceptance 1.0 for all four seats). Both signed logs verify (`LOGS VERIFIED 2`),
+  and both matches replay from their logs (`REPLAY-SAME` for a and for b).
+- Cost: $1.13 ($1.08 Sonnet, $0.05 Haiku).
+- One pair on one seed is one data point, not a rating.
+
 ## Seat fairness (2026-11-10): why seat 2 won, and `mvm-rush-v2`
 
 **Cause: the two seats do not start equal in `mvm-rush-v1`.** The save `bench-skirmish-v1` was taken 251 ticks into a
