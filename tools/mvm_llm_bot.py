@@ -272,10 +272,11 @@ def demo():
     fake.state = lambda: {"units": [{"id": 3, "type": "arabian_swordsman", "owner": 1}, {"id": 5, "type": "lord", "owner": 1},
                                     {"id": 7, "type": "lord", "owner": 2}]}
     assert bot.call(fake, "attack_enemy_lord", {"unit_ids": []}) == {"queued": True} and fake.hit == ([3], 7)
+    bot.since = 0  # as if the model had just acted
     bot.resolved({"results": [{"ok": True}], "ticks_run": 25})
     bot.ask = None  # 25 ticks after acting: the model must not be called
     bot.step(fake)
-    assert bot.turn == 3 and bot.since == 25
+    assert bot.turn == 2 and bot.since == 25
     s = summary(Fake().state(), 1)
     assert s["stock"] == {"apples": 3} and s["enemy_units"][0]["id"] == 7 and s["my_units"]["lord"]["at"] == [9, 9]
     import tempfile
