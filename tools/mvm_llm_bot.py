@@ -216,6 +216,7 @@ class LLMBot(RushBot):
             self.turn += 1  # alerts cut slices to 25 ticks; units keep their orders, so skip the model until 150 pass
             return
         self.since = 0
+        turn, messages = None, []
         try:
             turn = {"you_are_player": self.player, "turn": self.turn, "note_from_last_turn": self.note,
                     "last_turn_results": self.last, "state": summary(game.state(), self.player)}
@@ -248,6 +249,10 @@ class LLMBot(RushBot):
                         result = {"error": str(exc)[:200]}
                     messages.append({"role": "tool", "tool_call_id": item["id"], "content": json.dumps(result)})
         finally:
+            if os.environ.get("MVM_LLM_TRACE") and turn:  # what the model saw, said and did: needed to explain a match
+                with open(os.environ["MVM_LLM_TRACE"], "a") as out:
+                    out.write(json.dumps({"model": self.model, "player": self.player, "turn": self.turn, "saw": turn,
+                                          "exchange": messages[2:], "note": self.note}) + "\n")
             self.turn += 1
 
 

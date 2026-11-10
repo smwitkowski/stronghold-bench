@@ -125,7 +125,7 @@ finished with signed logs (`LOGS VERIFIED 2`), no timeouts.
 How to run an LLM pair (the key is piped from the vault, never stored; the limit is a hard stop across the run):
 
 ```sh
-sh scripts/with-or-key.sh "MVM_LLM_BUDGET_USD=10 MVM_LLM_USAGE=logs/mvm-league/RUN/usage.jsonl BENCH_TURN_TIMEOUT=900 \
+sh scripts/with-or-key.sh "MVM_LLM_BUDGET_USD=10 MVM_LLM_TRACE=logs/mvm-league/<run>/trace.jsonl MVM_LLM_USAGE=logs/mvm-league/RUN/usage.jsonl BENCH_TURN_TIMEOUT=900 \
   python3 tools/mvm_league.py play --schedule tools/schedules/llm-pair-1.json --run RUN --jobs 2"
 ```
 
@@ -193,6 +193,11 @@ Haiku 5.5 against Sonnet 5.5, side-swapped, `mvm-rush-v2`, seed 1, the same LLM 
   and both matches replay from their logs (`REPLAY-SAME` for a and for b).
 - Cost: $1.13 ($1.08 Sonnet, $0.05 Haiku).
 - One pair on one seed is one data point, not a rating.
+- Filmed: match a, `logs/replays/mvm/llm4-haiku-vs-sonnet-s1-a.mp4` (614 s; the replay printed `REPLAY-SAME`). The
+  camera director follows player 1, so it sits on Haiku's keep and shows Sonnet's keep only for the kill at the end.
+- Not recorded in this run: what each model saw and said per turn. From now on set `MVM_LLM_TRACE=<file>` on `play`:
+  the LLM seat appends one JSON line per model turn (the state summary it was given, its tool calls and their results,
+  its note). Model turns cannot be replayed, so this has to be captured while playing.
 
 ## Seat fairness (2026-11-10): why seat 2 won, and `mvm-rush-v2`
 
