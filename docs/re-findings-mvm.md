@@ -256,3 +256,35 @@ The map's fitted keep centres were (238, 197) and (160, 204), with a 2.236-tile 
 - The west estate is richer: P2 has 100 versus 0 farmland tiles within radius 30, and 154 versus 94 wood and 78 versus 39 iron tiles within radius 50. Side swaps are mandatory.
 - The LLM runner requires a Chat Completions-compatible endpoint; direct Anthropic API compatibility is not asserted.
 - Referee `find_sites` explicitly searches without the old probe limit. Existing non-referee callers retain the legacy `10 * limit` probe budget.
+
+## M2 findings (mvm-ratings-league, crusader-bench, 2026-11-10)
+
+Live checks ran on the test image `crusader-base:mvm2` (bridge with the `ai_seat` referee key).
+
+| Check | Result | Key observations |
+| --- | --- | --- |
+| AI-held seat | `MVM-AI-SEAT PASS 7/7` | With `"mvm": {"ai_seat": 2}` the Rat kept playing: 7 -> 21 own buildings in 10 slices (ticks 251 -> 2118). Counterfactual on `mvm-rush-v1` (AI off): 7 -> 7. A player-2-token command is refused with "seat 2 is controlled by the built-in AI". |
+| Events filter | `MVM-EVENTS PASS 4/4` | RushBot vs RushBot until combat: each seat's `events()` held only its own `match_alert`s; the raw log held events of players 1 and 2. |
+| Draw band | `MVM-DRAW PASS 2/2` | NopBot vs NopBot to a 4,000-tick cap (`mvm-league-cap`): market-excluded scores 0 vs 1, 20 x gap = 20 > 1, so not a draw; the referee gave player 2 the win, equal to `decide()`. Even two idle seats are not exactly level on this map. |
+
+- **Lords can only hold seat 2.** They exist as player 2 in their pinned saves (`bench-skirmish-v1` for the Rat,
+  `bench-skirmish-<lord>-v1` for the others). Lord matches are therefore not side-swapped: the lord's seat is part
+  of the anchor. Putting a built-in AI in seat 1 was not attempted.
+- **Bot-vs-bot results show no seat effect for these bots.** Every pair was won by the same policy from both seats
+  on both seeds (rush > economy > turtle > nop), so the west estate's richer resources did not flip any of these
+  pairs. Pairs are still mandatory: closer policies will feel the asymmetry.
+- **The SDK RushBot is not the ladder's rush.** The ladder's rush bot (raw commands, mercenary Arabian swordsmen sent
+  at the lord every 200 ticks) beat the Rat in 5/5 seeds. M1's SDK RushBot recruits one batch of about 9-10 swordsmen
+  (bounded by idle peasants and gold) and then keeps ordering attacks. Against the Rat it made 135 accepted attacks
+  from tick 400 but never killed the lord, and lost at the cap on both seeds. Its score counts the kills the Rat makes,
+  so the cap favours the Rat. This disagrees with the ladder and is reported as is, not tuned.
+- **Cap scores are not transitive with fighting strength.** NopBot (no orders) beats the Rat on score at the cap on both
+  seeds, while TurtleBot, EconomyBot and RushBot lose to it. NopBot gives the Rat nothing to kill; the active bots feed
+  it kill points. Bradley-Terry therefore puts nop above turtle although turtle beats nop 4/4 head to head.
+- **Runner lessons.** The droplet copy has no `.git` (rsync excludes it), so `play` takes the commit from
+  `BENCH_GIT_SHA` and otherwise records `unknown`. A local ssh session that dies mid-run breaks the remote stdout pipe,
+  and the bots' prints then fail the match (`BrokenPipeError`, two rows). Run long schedules detached
+  (`nohup ... > logs/<run>.log 2>&1 < /dev/null &`); `play` now retries error rows on resume.
+- **Throughput.** With three other games on the droplet, a bot match takes about 16 s per 200-tick slice. Lord-death
+  matches end around ticks 3,900-4,650 (about 6-8 minutes); cap matches take about 20 minutes. The 40-match schedule took
+  about 4 hours at two matches at a time.

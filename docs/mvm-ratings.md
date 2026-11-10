@@ -26,6 +26,90 @@ python3 tools/mvm_league.py league --dry-run --n 20 --weights 35,25,25,15 --seed
 
 Implement a policy class using the SDK seat interface and register it with the policy pool. It must submit legal commands and end each turn through the runner. Alternatively, connect an LLM runner as an SDK seat using its own player token; it must follow the same turn barrier and command limits. Do not share a seat token or signing key with the opponent.
 
-## Results
+## Results (run `mvm2-league`, crusader-bench, 2026-11-10)
 
-Pending supervisor live runs. No ratings or live results are claimed here.
+Schedule `m2` on the test image `crusader-base:mvm2`: 6 bot pairs x seeds 1-2, each side-swapped (24 matches), plus
+each of the 4 bots against the Rat and the Wolf on seeds 1-2 (16 single matches). 40/40 matches finished with a signed
+log (`LOGS VERIFIED 40`); 2 earlier rows failed with `BrokenPipeError` when the supervisor's ssh session ended, were
+retried on resume, and stay in `results.jsonl` as error rows. Fit: `rate --anchor lord:rat --resamples 2000 --seed 1`.
+
+| Player | Bradley-Terry rating (Elo, Rat = 1000) | 95% interval | Games | W-D-L |
+| --- | ---: | --- | ---: | --- |
+| lord:wolf | 1460 | 985 - 1966 | 8 | 8-0-0 |
+| rush (RushBot) | 1135 | 735 - 1687 | 16 | 12-0-4 |
+| lord:rat (anchor) | 1000 | fixed | 8 | 5-0-3 |
+| economy (EconomyBot) | 952 | 472 - 1408 | 16 | 8-0-8 |
+| nop (NopBot) | 777 | 58 - 1149 | 16 | 4-0-12 |
+| turtle (TurtleBot) | 729 | 64 - 1099 | 16 | 3-0-13 |
+
+The Rat's interval is fixed by construction: it is the anchor, so every bootstrap fit is shifted to put it at 1000.
+The other intervals are relative to it.
+
+Head to head, all bot pairs went one way from both seats and on both seeds: rush > economy > turtle > nop (each 4-0).
+Lord matches, bot in seat 1 against the lord in seat 2, all decided at the 18-month cap:
+
+| Bot | vs Rat (s1, s2) | vs Wolf (s1, s2) |
+| --- | --- | --- |
+| nop | win, win | loss, loss |
+| turtle | win, loss | loss, loss |
+| economy | loss, loss | loss, loss |
+| rush | loss, loss | loss, loss |
+
+### What is and isn't statistically separated
+
+Nothing is separated at 95%: every pair of intervals overlaps. With 2 seeds, the bots deterministic and only 16
+games per bot, a unit bootstrap has very few distinct units, and the one-virtual-draw prior pulls everyone toward the
+reference. The head-to-head order of the bots is perfectly consistent (24/24 bot-vs-bot matches agree with
+rush > economy > turtle > nop), but the rating does not yet carry it, because the lord games cut across it (see
+anchors). More seeds add units: separating neighbouring bots would take several times more games. At about 16 s per
+200-tick slice with three other games on the droplet (about 6-8 minutes for a lord-death match and about 20 minutes
+for a cap match), the 40 matches took about 4 hours at two at a time. Prime sandboxes ran the game about 5x faster in
+the spike (docs/prime-sandbox-spike.md), but uploading the game files there needs the user's OK.
+
+### Anchor comparison with the ladder
+
+The skirmish ladder (`.ultragoal/memory/facts.md`, ladder line) says a mercenary rush beats the Rat, Pig and Snake,
+while the Wolf and the Caliph beat it. Here, with the Rat and the Wolf as anchors:
+
+- **Wolf vs RushBot: agrees.** The Wolf beat every bot on both seeds (8-0), RushBot included, and rates highest.
+- **Rat vs RushBot: disagrees.** RushBot lost to the Rat at the cap on both seeds. M1's SDK RushBot is not the ladder's
+  rush: it recruits one batch of about 9-10 Arabian swordsmen (bounded by idle peasants and gold) and keeps ordering
+  attacks. Against the Rat it made 135 accepted attacks from tick 400 without killing the lord, and the Rat's kills
+  count toward its cap score. The ladder's bot is a mercenary Arabian-swordsman rush that attacks the lord every 200 ticks from the start. The
+  difference is a property of the bot, reported here and not tuned away.
+- **The cap score cuts across fighting strength.** NopBot beats the Rat on score at the cap (2/2), because it gives the
+  Rat nothing to kill, while the active bots lose to it. So the fitted order puts nop above turtle, although turtle
+  beats nop 4/4 head to head. A rating that should track fighting strength needs a stronger rush bot that actually
+  kills the Rat, or a cap rule that does not reward passivity. That is a design question for the next milestone.
+- Pig, Snake, Caliph and Saladin have scenarios (`bridge/scenarios/mvm-rush-v1-<lord>.json`) but were not run, to keep
+  droplet time down. Add them to a schedule file to extend the anchors.
+
+### Model cost (unchanged from M1)
+
+No LLM matches were run. The per-match estimate in docs/re-findings-mvm.md still applies: about $0.31 (Haiku 5.5),
+$6.19 (Sonnet 5.5) or $12.38 (Opus 5.5) for a 72-slice match with the same model in both seats, so about $0.62, $12.38
+or $24.76 per side-swapped pair. These are planning assumptions (4 requests per slice), not measured usage. The LLM
+runner `tools/mvm_llm.py` speaks Chat Completions only, so a Claude pair needs an adapter or gateway first.
+
+## League sampler
+
+`tools/mvm_league_sampler.py` samples training opponents as data, not a trainer: the current policy (self-play),
+frozen snapshots sampled by prioritized fictitious self-play with weight (1 - p)^2 (p = the current policy's win rate
+against the snapshot, draws half, a 0.01 floor so no snapshot starves), the built-in lords, and exploiter slots.
+The default split 35/25/25/15 is configurable with `--weights`; an empty category's weight is spread over the
+others. `league --dry-run --n N` prints N sampled rows from a small example pool. Offline check:
+`python3 tools/mvm_league_check.py`.
+
+## Running a league
+
+- Run long schedules detached on the droplet:
+  `BENCH_GIT_SHA=<sha> BENCH_IMAGE=<image> nohup python3 tools/mvm_league.py play --schedule m2 --run <run> --jobs 2 > logs/<run>.log 2>&1 < /dev/null &`.
+  A dying ssh session otherwise breaks stdout and fails matches. Count the other sessions' game containers against
+  the droplet's 5-game limit before choosing `--jobs`.
+- The droplet copy has no `.git`; without `BENCH_GIT_SHA` the rows record `git_sha: unknown`.
+- `play` skips match ids that already have a success row and retries error rows. Results live in
+  `logs/mvm-league/<run>/results.jsonl`, signed logs in `logs/mvm-league/<run>/logs/`, the run's HMAC key in
+  `logs/mvm-league/<run>/log.key` (keep it private; it verifies and replays the logs).
+- A schedule file is a JSON array of rows `{match_id, unit_id, seed, scenario, p1, p2}`; a unit is a side-swapped
+  pair (two rows sharing a unit_id) or one lord match. `p2` may be `lord:<rat|pig|snake|wolf|caliph|saladin>` with the
+  matching `mvm-rush-v1-<lord>` scenario.
