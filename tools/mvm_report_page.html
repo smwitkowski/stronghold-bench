@@ -1,0 +1,289 @@
+<title>__TITLE__</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: verdict and facts first, then the map viewer with its timeline as the main working surface, curves and orders below. */
+:root{
+  --bg:#f6f4ef; --surface:#fcfcfb; --ink:#14130f; --ink2:#52514e; --muted:#85837b; --line:#dedbd2;
+  --s1:#2a78d6; --s2:#eb6834; --good:#0ca30c;
+  --sand:#e3d3a8; --water:#8fb7c9; --trees:#7f9a5b; --farm:#c9c27a; --iron:#a08a78; --rock:#b9ab8c; --void:#ebe7dc;
+  --display:"Space Grotesk",system-ui,sans-serif; --body:Inter,system-ui,sans-serif; --mono:"JetBrains Mono",ui-monospace,Menlo,monospace;
+}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
+  --bg:#141412; --surface:#1a1a19; --ink:#f0efec; --ink2:#c3c2b7; --muted:#8d8b82; --line:#34332f;
+  --s1:#3987e5; --s2:#d95926; --good:#35b735;
+  --sand:#4a4332; --water:#27414d; --trees:#34452a; --farm:#565226; --iron:#5a4a40; --rock:#3a352b; --void:#1d1c19; color-scheme:dark}}
+:root[data-theme="dark"]{
+  --bg:#141412; --surface:#1a1a19; --ink:#f0efec; --ink2:#c3c2b7; --muted:#8d8b82; --line:#34332f;
+  --s1:#3987e5; --s2:#d95926; --good:#35b735;
+  --sand:#4a4332; --water:#27414d; --trees:#34452a; --farm:#565226; --iron:#5a4a40; --rock:#3a352b; --void:#1d1c19; color-scheme:dark}
+body{background:var(--bg);color:var(--ink);font-family:var(--body);font-size:15px;line-height:1.5}
+.wrap{max-width:1180px;margin:0 auto;padding-block:28px 56px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:flex;flex-direction:column;gap:28px}
+h1{font-family:var(--display);font-weight:600;font-size:clamp(24px,4vw,34px);line-height:1.15;margin:0;text-wrap:balance}
+h2{font-family:var(--display);font-weight:600;font-size:18px;margin:0 0 10px}
+.eyebrow{font-family:var(--mono);font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.verdict{font-size:17px;color:var(--ink2);margin:6px 0 0;max-width:65ch}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;vertical-align:baseline;margin-right:6px}
+.d1{background:var(--s1)} .d2{background:var(--s2)}
+.tablewrap{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:7px 12px 7px 0;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:500;color:var(--muted);font-size:13px}
+td.n,th.n{text-align:right;padding-right:20px}
+.win{font-weight:600}
+.viewer{background:var(--surface);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.stage{position:relative;height:min(68vh,620px);min-height:340px;touch-action:none;cursor:grab}
+.stage.drag{cursor:grabbing}
+canvas{display:block;width:100%;height:100%}
+.hud{position:absolute;left:10px;top:10px;display:flex;gap:6px;flex-wrap:wrap}
+.clock{position:absolute;right:10px;top:10px;font-family:var(--mono);font-size:13px;background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:4px 8px}
+.tip{position:absolute;pointer-events:none;background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:5px 8px;font-size:12.5px;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,.12)}
+button,select{font:inherit;font-size:13px;color:var(--ink);background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:5px 10px;cursor:pointer}
+button:hover{border-color:var(--muted)} button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--s1);outline-offset:2px}
+.bar{display:flex;gap:10px;align-items:center;padding:10px 12px;border-top:1px solid var(--line);flex-wrap:wrap}
+.bar input[type=range]{flex:1;min-width:160px;accent-color:var(--ink)}
+.legend{display:flex;gap:16px;flex-wrap:wrap;font-size:13px;color:var(--ink2);padding:8px 12px;border-top:1px solid var(--line)}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.moments{display:flex;flex-direction:column;gap:2px;margin:0;padding:0;list-style:none}
+.moments button{display:flex;gap:12px;width:100%;text-align:left;border:0;border-radius:6px;background:none;padding:6px 8px;font-size:14.5px}
+.moments button:hover{background:var(--surface)}
+.moments .t{font-family:var(--mono);font-size:12.5px;color:var(--muted);min-width:5.5ch;text-align:right;padding-top:2px}
+.charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:18px}
+.chart{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:12px 12px 6px;min-width:0;position:relative}
+.chart h3{font-family:var(--body);font-weight:600;font-size:14px;margin:0 0 4px}
+.chart svg{display:block;width:100%;height:auto;cursor:crosshair}
+.chart text{font-family:var(--body);font-size:11px;fill:var(--muted)}
+details{border-top:1px solid var(--line);padding:8px 0}
+summary{cursor:pointer;font-weight:500}
+.mono{font-family:var(--mono);font-size:12.5px}
+.err{color:var(--muted)}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:28px}
+.cols>*{min-width:0}
+.note{color:var(--ink2);font-size:13.5px;max-width:70ch}
+</style>
+
+<div class="wrap">
+  <header>
+    <div class="eyebrow" id="eyebrow"></div>
+    <h1 id="h1"></h1>
+    <p class="verdict" id="verdict"></p>
+  </header>
+
+  <section>
+    <h2>What each seat did</h2>
+    <div class="tablewrap"><table id="facts"></table></div>
+  </section>
+
+  <section>
+    <h2>Replay</h2>
+    <div class="viewer">
+      <div class="stage" id="stage">
+        <canvas id="map"></canvas>
+        <div class="hud">
+          <button id="fit" type="button">Whole map</button>
+          <button id="k1" type="button"><span class="dot d1"></span>Keep 1</button>
+          <button id="k2" type="button"><span class="dot d2"></span>Keep 2</button>
+          <button id="zin" type="button" aria-label="Zoom in">+</button>
+          <button id="zout" type="button" aria-label="Zoom out">−</button>
+        </div>
+        <div class="clock" id="clock"></div>
+        <div class="tip" id="tip" hidden></div>
+      </div>
+      <div class="bar">
+        <button id="play" type="button">Play</button>
+        <input id="time" type="range" min="0" step="1" value="0" aria-label="Match tick">
+        <select id="speed" aria-label="Playback speed"><option value="50">50 ticks/s</option><option value="150" selected>150 ticks/s</option><option value="400">400 ticks/s</option><option value="1000">1000 ticks/s</option></select>
+        <label style="font-size:13px;color:var(--ink2)"><input type="checkbox" id="showDeaths" checked> Losses so far</label>
+      </div>
+      <div class="legend" id="legend"></div>
+    </div>
+    <p class="note" id="viewnote"></p>
+  </section>
+
+  <section class="cols">
+    <div>
+      <h2>Key moments</h2>
+      <ul class="moments" id="moments"></ul>
+    </div>
+    <div>
+      <h2>Curves</h2>
+      <div class="charts" id="charts"></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Orders</h2>
+    <div id="orders"></div>
+  </section>
+</div>
+
+<script>
+const D = /*__DATA__*/null;
+const F = D.facts, N = F.names, T = F.series.ticks, END = T[T.length - 1];
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const seatDot = p => `<span class="dot d${p}"></span>`;
+
+// ---- header and facts
+$('eyebrow').textContent = `${F.meta.match_id} · ${F.meta.scenario} · seed ${F.meta.seed}`;
+$('h1').innerHTML = `${esc(N[1])} vs ${esc(N[2])}`;
+$('verdict').textContent = F.verdict + '.';
+const tk = v => v == null ? 'never' : 'tick ' + v;
+const rows = [
+  ['Model', s => esc(s.name)],
+  ['Soldiers recruited', s => s.recruited],
+  ['Largest army', s => `${s.army_peak} (${tk(s.army_peak_tick)})`],
+  ['First attack order', s => tk(s.first_attack_order)],
+  ['Attack orders given', s => s.attack_orders],
+  ['Soldiers reached the enemy keep', s => tk(s.arrived_at_enemy_keep)],
+  ['Soldiers lost', s => s.soldiers_lost],
+  ['… at home / in the field / at the enemy keep', s => `${s.lost_at.home} / ${s.lost_at.field} / ${s.lost_at['enemy keep']}`],
+  ['Soldiers left at the end', s => s.soldiers_end],
+  ['Own lord first damaged', s => tk(s.lord_first_hit)],
+  ['Own lord health at the end', s => s.lord_health_end + '%'],
+  ['Buildings ordered', s => Object.entries(s.builds).map(([k, v]) => `${v} ${k.replace(/_/g, ' ')}`).join(', ') || 'none'],
+  ['Orders (refused)', s => `${s.orders} (${s.refused})`],
+];
+$('facts').innerHTML = `<tr><th></th><th>${seatDot(1)}Seat 1</th><th>${seatDot(2)}Seat 2</th></tr>` +
+  rows.map(([k, f]) => `<tr><td style="color:var(--ink2)">${k}</td><td>${f(F.seats[1])}</td><td>${f(F.seats[2])}</td></tr>`).join('');
+
+// ---- map viewer. World units: x = 2u, y = v (8 game pixels each), so the picture has the game's proportions.
+const cv = $('map'), ctx = cv.getContext('2d'), stage = $('stage');
+const G = D.grid, frames = D.frames;
+let view = {x: 0, y: 0, z: 2}, now = 0, playing = false, hoverPt = null;
+const terrain = document.createElement('canvas'); terrain.width = G.w; terrain.height = G.h;
+let bounds = {x0: 1e9, y0: 1e9, x1: -1e9, y1: -1e9};
+function paintTerrain(){
+  const c = terrain.getContext('2d'), col = {'.': css('--sand'), '~': css('--water'), 't': css('--trees'), 'f': css('--farm'), 'i': css('--iron'), '#': css('--rock')};
+  c.clearRect(0, 0, G.w, G.h);
+  bounds = {x0: 1e9, y0: 1e9, x1: -1e9, y1: -1e9};
+  for (let v = 0; v < G.h; v++){ const r = G.rows[v];
+    for (let u = 0; u < G.w; u++){ const ch = r[u]; if (ch === ' ') continue;
+      c.fillStyle = col[ch]; c.fillRect(u, v, 1, 1);
+      if (ch === '.'){ bounds.x0 = Math.min(bounds.x0, 2*u); bounds.x1 = Math.max(bounds.x1, 2*u+2); bounds.y0 = Math.min(bounds.y0, v); bounds.y1 = Math.max(bounds.y1, v+1); } } }
+}
+let fitted = false;
+function resize(){ const r = stage.getBoundingClientRect(), d = devicePixelRatio || 1; cv.width = r.width * d; cv.height = r.height * d; if (!fitted && r.width > 0){ fitted = true; fit(bounds); } else draw(); }
+function fit(b, pad = 1.08){ const r = stage.getBoundingClientRect(); view.z = Math.max(.6, Math.min(r.width / ((b.x1 - b.x0) * pad), r.height / ((b.y1 - b.y0) * pad))); view.x = (b.x0 + b.x1) / 2; view.y = (b.y0 + b.y1) / 2; draw(); }
+function goKeep(p){ const k = F.keeps[p]; view.x = 2 * k[0]; view.y = k[1]; view.z = Math.max(view.z, 9); draw(); }
+const sx = wx => (wx - view.x) * view.z + cv.clientWidth / 2, sy = wy => (wy - view.y) * view.z + cv.clientHeight / 2;
+function frameAt(t){ let lo = 0, hi = frames.length - 1; while (lo < hi){ const m = (lo + hi + 1) >> 1; if (frames[m][0] <= t) lo = m; else hi = m - 1; } return lo; }
+function listAt(list, t){ let out = list[0]; for (const e of list){ if (e[0] <= t) out = e; else break; } return out; }
+let shown = [];
+function unitsAt(t){
+  const i = frameAt(t), a = frames[i], b = frames[Math.min(i + 1, frames.length - 1)];
+  const k = b[0] > a[0] ? (t - a[0]) / (b[0] - a[0]) : 0, next = new Map(b[1].map(u => [u[0], u]));
+  return a[1].map(u => { const n = next.get(u[0]); return n && n[2] === u[2] ? [u[0], u[1], u[2], u[3] + (n[3] - u[3]) * k, u[4] + (n[4] - u[4]) * k, u[5]] : u; });
+}
+function draw(){
+  const d = devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight;
+  ctx.setTransform(d, 0, 0, d, 0, 0); ctx.fillStyle = css('--void'); ctx.fillRect(0, 0, w, h);
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(terrain, sx(0), sy(0), G.w * 2 * view.z, G.h * view.z);
+  const s1 = css('--s1'), s2 = css('--s2'), ink = css('--ink'), surf = css('--surface'), muted = css('--muted'), col = p => p === 1 ? s1 : p === 2 ? s2 : muted;
+  // buildings: the exact cells each one stands on
+  for (const b of listAt(D.buildings, now)[1]){
+    ctx.globalAlpha = .6; ctx.fillStyle = col(b[2]);
+    for (const r of b[5]) ctx.fillRect(sx(2 * r[1]), sy(r[0]), (r[2] - r[1] + 1) * 2 * view.z + .5, view.z + .5);
+    ctx.globalAlpha = 1;
+  }
+  if (view.z > 5){ ctx.font = '500 11px ' + css('--body'); ctx.textAlign = 'center';
+    for (const b of listAt(D.buildings, now)[1]){ const x = sx(2 * b[3]), y = sy(b[4]) + 4, label = b[1].replace(/_/g, ' ');
+      ctx.lineWidth = 3; ctx.strokeStyle = surf; ctx.strokeText(label, x, y); ctx.fillStyle = ink; ctx.fillText(label, x, y); } }
+  if ($('showDeaths').checked){ ctx.lineWidth = 1.5;
+    for (const dd of F.deaths){ if (dd[0] > now) break; const x = sx(2 * dd[2] + 1), y = sy(dd[3] + .5), r = Math.max(2.5, view.z * .5);
+      ctx.strokeStyle = col(dd[1]); ctx.globalAlpha = .7; ctx.beginPath(); ctx.moveTo(x - r, y - r); ctx.lineTo(x + r, y + r); ctx.moveTo(x + r, y - r); ctx.lineTo(x - r, y + r); ctx.stroke(); }
+    ctx.globalAlpha = 1; }
+  shown = unitsAt(now);
+  for (const u of shown){ const x = sx(2 * u[3] + 1), y = sy(u[4] + .5); if (x < -20 || y < -20 || x > w + 20 || y > h + 20) continue;
+    const lord = u[1] === 'lord', soldier = typeof u[1] === 'string' && !lord;
+    if (!soldier && !lord){ if (u[2] !== 1 && u[2] !== 2) continue; ctx.fillStyle = col(u[2]); ctx.globalAlpha = .45; const r = Math.max(1.5, view.z * .3); ctx.fillRect(x - r, y - r, 2 * r, 2 * r); ctx.globalAlpha = 1; continue; }
+    const r = lord ? Math.max(6, view.z * 1.1) : Math.max(3, view.z * .55);
+    ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fillStyle = col(u[2]); ctx.fill(); ctx.lineWidth = lord ? 2.5 : 1; ctx.strokeStyle = lord ? ink : surf; ctx.stroke();
+    if (lord){ const full = 150000, wbar = 34, k = Math.max(0, Math.min(1, u[5] / full));
+      ctx.fillStyle = surf; ctx.fillRect(x - wbar / 2 - 1, y - r - 10, wbar + 2, 6); ctx.fillStyle = ink; ctx.fillRect(x - wbar / 2, y - r - 9, wbar * k, 4); }
+  }
+  $('clock').textContent = `tick ${Math.round(now)} / ${END}`;
+}
+// pan, zoom, hover
+let drag = null; const ptrs = new Map();
+stage.addEventListener('pointerdown', e => { if (e.target.closest('button')) return; stage.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, e); drag = {x: e.clientX, y: e.clientY, vx: view.x, vy: view.y, d: 0, z: view.z}; stage.classList.add('drag'); });
+stage.addEventListener('pointermove', e => {
+  if (ptrs.has(e.pointerId)) ptrs.set(e.pointerId, e);
+  if (ptrs.size === 2){ const [a, b] = [...ptrs.values()], dist = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY); if (!drag.d) drag.d = dist; view.z = Math.max(.6, Math.min(40, drag.z * dist / drag.d)); draw(); return; }
+  if (drag && ptrs.size === 1){ view.x = drag.vx - (e.clientX - drag.x) / view.z; view.y = drag.vy - (e.clientY - drag.y) / view.z; draw(); $('tip').hidden = true; return; }
+  const r = stage.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top; let best = null, bd = 14 * 14;
+  for (const u of shown){ if (u[2] !== 1 && u[2] !== 2) continue; const dx = sx(2 * u[3] + 1) - mx, dy = sy(u[4] + .5) - my, dd = dx * dx + dy * dy; if (dd < bd){ bd = dd; best = u; } }
+  const tip = $('tip');
+  if (best){ const name = typeof best[1] === 'string' ? best[1].replace(/_/g, ' ') : 'peasant or worker';
+    tip.innerHTML = `${seatDot(best[2])}<b>${esc(N[best[2]])}</b> · ${name}${best[1] === 'lord' ? ` · health ${Math.round(best[5] / 1500)}%` : ''} · id ${best[0]}`;
+    tip.hidden = false; tip.style.left = Math.min(mx + 14, r.width - tip.offsetWidth - 6) + 'px'; tip.style.top = Math.max(6, my - 34) + 'px'; } else tip.hidden = true;
+});
+const up = e => { ptrs.delete(e.pointerId); if (!ptrs.size){ drag = null; stage.classList.remove('drag'); } else if (drag){ const p = [...ptrs.values()][0]; drag = {x: p.clientX, y: p.clientY, vx: view.x, vy: view.y, d: 0, z: view.z}; } };
+stage.addEventListener('pointerup', up); stage.addEventListener('pointercancel', up); stage.addEventListener('pointerleave', () => { $('tip').hidden = true; });
+function zoomAt(f, mx, my){ const wx = (mx - cv.clientWidth / 2) / view.z + view.x, wy = (my - cv.clientHeight / 2) / view.z + view.y; view.z = Math.max(.6, Math.min(40, view.z * f)); view.x = wx - (mx - cv.clientWidth / 2) / view.z; view.y = wy - (my - cv.clientHeight / 2) / view.z; draw(); }
+stage.addEventListener('wheel', e => { e.preventDefault(); const r = stage.getBoundingClientRect(); zoomAt(Math.exp(-e.deltaY * .0015), e.clientX - r.left, e.clientY - r.top); }, {passive: false});
+$('zin').onclick = () => zoomAt(1.5, cv.clientWidth / 2, cv.clientHeight / 2); $('zout').onclick = () => zoomAt(1 / 1.5, cv.clientWidth / 2, cv.clientHeight / 2);
+$('fit').onclick = () => fit(bounds); $('k1').onclick = () => goKeep(1); $('k2').onclick = () => goKeep(2);
+$('showDeaths').onchange = draw;
+// time
+const slider = $('time'); slider.max = END;
+function seek(t){ now = Math.max(0, Math.min(END, t)); slider.value = Math.round(now); draw(); cursors(); }
+slider.oninput = () => seek(+slider.value);
+let lastTs = 0;
+function tick(ts){ if (!playing) return; const dt = Math.min(.1, (ts - lastTs) / 1000); lastTs = ts; seek(now + dt * +$('speed').value); if (now >= END){ playing = false; $('play').textContent = 'Play'; return; } requestAnimationFrame(tick); }
+$('play').onclick = () => { playing = !playing; $('play').textContent = playing ? 'Pause' : 'Play'; if (playing){ if (now >= END) now = 0; lastTs = performance.now(); requestAnimationFrame(tick); } };
+$('legend').innerHTML = `<span>${seatDot(1)}Seat 1 · ${esc(N[1])}</span><span>${seatDot(2)}Seat 2 · ${esc(N[2])}</span><span>● soldier</span><span>◉ lord, bar = health</span><span>▪ peasant or worker</span><span>✕ soldier lost here</span><span>◆ building</span>`;
+$('viewnote').textContent = 'Drag to pan, scroll or pinch to zoom, hover a unit to identify it. The map is drawn from recorded positions of every unit (one sample every ' + F.meta.step + ' ticks, smoothed in between), laid out as the game draws it; it is not the game\'s own graphics.' + (D.film ? ' The game\'s own picture of this match is in the film ' + D.film + '.' : '');
+
+// ---- key moments
+$('moments').innerHTML = F.moments.map(m => `<li><button type="button" data-t="${m[0]}"><span class="t">${m[0]}</span><span>${m[1] ? seatDot(m[1]) : ''}${esc(m[2])}</span></button></li>`).join('');
+$('moments').onclick = e => { const b = e.target.closest('button'); if (b){ seek(+b.dataset.t); stage.scrollIntoView({behavior: 'smooth', block: 'center'}); } };
+
+// ---- curves: small multiples, one y-axis each, shared time axis, hover crosshair, click to seek
+const eco = D.economy, eT = eco.map(e => e[0]);
+const charts = [
+  {title: 'Soldiers alive', x: T, y: {1: F.series.soldiers[1], 2: F.series.soldiers[2]}, unit: ''},
+  {title: 'Lord health', x: T, y: {1: F.series.lord[1], 2: F.series.lord[2]}, unit: '%', max: 100},
+  {title: 'Gold', x: eT, y: {1: eco.map(e => e[1][1].gold), 2: eco.map(e => e[1][2].gold)}, unit: ''},
+  {title: 'Population', x: eT, y: {1: eco.map(e => e[1][1].population), 2: eco.map(e => e[1][2].population)}, unit: ''},
+];
+const W = 360, H = 170, M = {l: 34, r: 12, t: 8, b: 22};
+const X = t => M.l + (W - M.l - M.r) * t / END;
+function niceMax(v){ const p = Math.pow(10, Math.floor(Math.log10(v || 1))); return [1, 2, 2.5, 5, 10].map(k => k * p).find(k => k >= v) || v; }
+$('charts').innerHTML = charts.map((c, i) => {
+  const top = c.max || niceMax(Math.max(...c.y[1], ...c.y[2], 1)), Y = v => H - M.b - (H - M.t - M.b) * v / top; c.Y = Y; c.top = top;
+  const path = p => c.x.map((t, k) => (k ? 'L' : 'M') + X(t).toFixed(1) + ' ' + Y(c.y[p][k]).toFixed(1)).join('');
+  const grid = [0, .5, 1].map(f => `<line x1="${M.l}" x2="${W - M.r}" y1="${Y(top * f)}" y2="${Y(top * f)}" stroke="var(--line)" stroke-width="1"/><text x="${M.l - 6}" y="${Y(top * f) + 4}" text-anchor="end">${Math.round(top * f)}</text>`).join('');
+  const xt = [0, .5, 1].map(f => `<text x="${X(END * f)}" y="${H - 6}" text-anchor="${f ? (f === 1 ? 'end' : 'middle') : 'start'}">${Math.round(END * f)}</text>`).join('');
+  return `<div class="chart"><h3>${c.title}</h3><svg viewBox="0 0 ${W} ${H}" data-i="${i}" role="img" aria-label="${c.title} per seat over match ticks">${grid}${xt}
+    <path d="${path(1)}" fill="none" stroke="var(--s1)" stroke-width="2" stroke-linejoin="round"/><path d="${path(2)}" fill="none" stroke="var(--s2)" stroke-width="2" stroke-linejoin="round"/>
+    <line class="cur" y1="${M.t}" y2="${H - M.b}" stroke="var(--ink)" stroke-width="1" opacity=".55"/>
+    <circle class="p1" r="4" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"/><circle class="p2" r="4" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"/></svg>
+    <div class="mono" style="color:var(--ink2);min-height:1.5em"></div></div>`;
+}).join('');
+const at = (xs, ys, t) => { let k = 0; for (let i = 0; i < xs.length; i++){ if (xs[i] <= t) k = i; else break; } return ys[k]; };
+function cursors(t = now){
+  document.querySelectorAll('.chart').forEach((el, i) => { const c = charts[i], a = at(c.x, c.y[1], t), b = at(c.x, c.y[2], t), svg = el.querySelector('svg');
+    const cur = svg.querySelector('.cur'); cur.setAttribute('x1', X(t)); cur.setAttribute('x2', X(t));
+    const p1 = svg.querySelector('.p1'), p2 = svg.querySelector('.p2'); p1.setAttribute('cx', X(t)); p1.setAttribute('cy', c.Y(a)); p2.setAttribute('cx', X(t)); p2.setAttribute('cy', c.Y(b));
+    el.lastElementChild.innerHTML = `tick ${Math.round(t)} · ${seatDot(1)}${a}${c.unit} · ${seatDot(2)}${b}${c.unit}`; });
+}
+document.querySelectorAll('.chart svg').forEach(svg => {
+  const tOf = e => { const r = svg.getBoundingClientRect(); return Math.max(0, Math.min(END, ((e.clientX - r.left) / r.width * W - M.l) / (W - M.l - M.r) * END)); };
+  svg.addEventListener('pointermove', e => cursors(tOf(e))); svg.addEventListener('pointerleave', () => cursors()); svg.addEventListener('click', e => seek(tOf(e)));
+});
+
+// ---- orders
+const fmt = o => { const a = o.args; if (o.cmd === 'attack') return `attack target ${a.target_id} with ${a.unit_ids.length} units`; if (o.cmd === 'move') return `move ${a.unit_ids.length} units to (${a.x}, ${a.y})`; if (o.cmd === 'build') return `build ${a.building.replace(/_/g, ' ')} at (${a.x}, ${a.y})`; if (o.cmd === 'recruit') return `recruit ${a.count || 1} ${String(a.unit || a.unit_type || '').replace(/_/g, ' ')}`; return o.cmd + ' ' + JSON.stringify(a); };
+$('orders').innerHTML = [1, 2].map(p => { const notes = D.notes.filter(n => n.player === p);
+  return `<details><summary>${seatDot(p)}Seat ${p} · ${esc(N[p])} · ${F.orders[p].length} orders${notes.length ? ' · ' + notes.length + ' model notes' : ''}</summary><div class="tablewrap"><table>
+  <tr><th class="n">Tick</th><th>Order</th><th>Result</th></tr>${F.orders[p].map(o => `<tr><td class="n mono">${o.tick}</td><td>${esc(fmt(o))}</td><td class="${o.ok ? '' : 'err'}">${o.ok ? 'done' : 'refused: ' + esc(o.error || '')}</td></tr>`).join('')}</table></div>
+  ${notes.length ? `<h3 style="font-size:14px;margin:14px 0 4px">What the model wrote to itself</h3>` + notes.map(n => `<p class="note"><span class="mono">turn ${n.turn}</span> ${esc(n.note)}</p>`).join('') : ''}</details>`; }).join('') +
+  (D.notes.length ? '' : '<p class="note">This match was played before model traces were recorded, so the models\' own notes and reasoning are not available for it.</p>');
+
+paintTerrain(); new ResizeObserver(resize).observe(stage); resize(); cursors();
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { paintTerrain(); draw(); });
+new MutationObserver(() => { paintTerrain(); draw(); }).observe(document.documentElement, {attributes: true, attributeFilter: ['data-theme']});
+</script>

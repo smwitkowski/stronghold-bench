@@ -312,12 +312,22 @@ def cmd_replay(args):
         if args.film:  # every frame drawn; in skirmish this leaves results unchanged (compare below still checks it)
             env['BENCH_DRAW_EVERY'] = '1'
         url, tokens, handle = launcher.start(row['scenario'], row['seed'], key, env)
-        film = None
+        film = recorder = None
         try:
             ai = row['p2'].startswith('lord:')
             players = _players(url, tokens, ai)
             if args.film:
                 film = start_film(handle, Path(args.film) / (row['match_id'] + '.mp4'), players)
+            if args.telemetry:
+                import mvm_telemetry
+                recorder = mvm_telemetry.Recorder(handle, Path(args.telemetry) / (row['match_id'] + '.telemetry.json.gz'),
+                                                  {k: row.get(k) for k in ('match_id', 'unit_id', 'seed', 'scenario', 'p1', 'p2',
+                                                                           'winner', 'reason', 'ticks', 'slices')})
+                def ended(n, _end=players[1].end_turn):  # both seats' end_turn return once the slice has run
+                    result = _end(n)
+                    recorder.slice_end()
+                    return result
+                players[1].end_turn = ended
             if ai:
                 replay_ai(original, players, key)
             else:
@@ -328,6 +338,8 @@ def cmd_replay(args):
                 raise ValueError('result winner differs from signed log')
             print(f"REPLAY-SAME {row['match_id']} winner={row['winner']}")
         finally:
+            if recorder:
+                print(f"TELEMETRY {recorder.finish()}")
             if film:
                 film.finish()
                 film.save_clock(1)
@@ -369,6 +381,7 @@ def main():
             p.add_argument('--pair', required=True)
             p.add_argument('--match', help='only this match of the pair')
             p.add_argument('--film', help='directory for one MP4 per replayed match (droplet host, as root)')
+            p.add_argument('--telemetry', help='directory: record full-state telemetry of the replay (tools/mvm_telemetry.py)')
         p.set_defaults(func=func)
     play.add_argument('--dir', default='logs/mvm-league')
     play.set_defaults(func=cmd_play)

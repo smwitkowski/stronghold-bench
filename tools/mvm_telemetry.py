@@ -1,0 +1,135 @@
+"""Full-state telemetry of a replayed match, read from the game's memory by the host (droplet, root), like film.py.
+
+A replay re-issues the signed log's orders, so this costs no model calls and can be collected for any past match:
+
+  python3 tools/mvm_league.py replay --run RUN --pair UNIT [--match M] --telemetry DIR   -> DIR/<match_id>.telemetry.json.gz
+
+The file holds everything the match report and its map viewer draw (tools/mvm_report.py):
+  grid       the map in the game's screen grid: w, h and one string per row, one character per cell
+             (' ' off map, '.' land, '~' water, 't' trees, 'f' farmland, 'i' iron, '#' other blocked ground)
+  frames     every STEP ticks: [tick, [[id, type, owner, u, v, hp], ...]] for every live unit
+  buildings  at each slice end, when changed: [tick, [[id, type, owner, centre u, centre v, [[v, u0, u1], ...]], ...]]
+             (the rows of cells the building stands on)
+  economy    at each slice end: [tick, {seat: {gold, popularity, population, housing, tax, stock}}]
+u, v are screen-grid cells: the game draws tile (x, y) at pixel (16 u, 8 v), so the viewer's picture has the game's
+own layout. Ticks are match ticks (0 at the first order). Reads happen outside the game and change nothing; a sample
+taken while a tick runs can mix two neighbouring ticks, which a viewer does not notice.
+"""
+import gzip
+import json
+import os
+import sys
+import threading
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+STEP = 20
+
+
+class Recorder:
+    def __init__(self, container, out, meta):
+        sys.path.insert(0, str(ROOT / "tools"))
+        os.environ["BENCH_CONTAINER_ID"] = container
+        import film
+        self.g, self.out, self.stop = film.g, Path(out), threading.Event()
+        g = self.g
+        self.pid = g.game_pid()
+        cam = film.Camera(self.pid)
+        self.names = {**g.BT_NAMES, **g.G2_BT, **g.G4_BT, **g.G5_BT}
+        t = g.Terrain(self.pid)
+        self.cell = {}
+        rows = [[" "] * 402 for _ in range(400)]
+        for y in range(g.MAP_SIDE):
+            for i in range(t.row_lo[y], t.row_hi[y]):
+                x = i - t.row_start[y]
+                if cam.row_start[y] + x not in cam.where:
+                    continue
+                r, c = cam.where[cam.row_start[y] + x]
+                u = 2 * c + r % 2
+                self.cell[(x, y)] = (u, r)
+                lg = t.logic[i]
+                ch = ("~" if not lg & g.L_LAND else "t" if lg & g.L_TREES else "f" if lg & g.L_FARMLAND else
+                      "i" if lg & g.L_IRON else "#" if lg & (g.L_BLOCKED | g.L_WALL) else ".")
+                for du in (0, 1):  # a tile is two cells wide
+                    if u + du < 402:
+                        rows[r][u + du] = ch
+        self.tick0 = g.i32(self.pid, g.TICK)
+        self.data = {"meta": dict(meta, step=STEP), "grid": {"w": 402, "h": 400, "rows": ["".join(r) for r in rows]},
+                     "frames": [], "buildings": [], "economy": []}
+        self.last_b = None
+        self.slice_end()
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def _units(self):
+        g, out = self.g, []
+        for u in g.units(self.pid):
+            cell = self.cell.get((u["x"], u["y"]))
+            if cell:
+                out.append([u["id"], g.UNIT_NAMES.get(u["type"], u["type"]), u["owner"], cell[0], cell[1], u["hp"]])
+        return out
+
+    def _run(self):
+        g, last = self.g, None
+        while not self.stop.is_set():
+            try:
+                tick = g.i32(self.pid, g.TICK) - self.tick0
+                if last is None or tick - last >= STEP:
+                    self.data["frames"].append([tick, self._units()])
+                    last = tick
+            except (OSError, KeyError, IndexError, ValueError):
+                pass  # the game going away at the end
+            time.sleep(0.004)
+
+    def slice_end(self):
+        """Call while the game is paused between slices: buildings and both seats' economy."""
+        g = self.g
+        tick = g.i32(self.pid, g.TICK) - self.tick0
+        t = g.Terrain(self.pid)
+        cells = {}
+        for y in range(g.MAP_SIDE):  # every tile a building stands on, so the viewer draws exact footprints
+            for i in range(t.row_lo[y], t.row_hi[y]):
+                bid = t.building[i]
+                if bid > 0:
+                    cell = self.cell.get((i - t.row_start[y], y))
+                    if cell:
+                        cells.setdefault(bid, []).append(cell)
+        b = []
+        for x in g.buildings(self.pid, t, self.names):
+            own = sorted(cells.get(x["id"], []), key=lambda c: (c[1], c[0]))
+            if not own:
+                continue
+            runs = []
+            for u, v in own:  # [v, first u, last u] per row; a tile is two cells wide
+                if runs and runs[-1][0] == v and u <= runs[-1][2] + 2:
+                    runs[-1][2] = u + 1
+                else:
+                    runs.append([v, u, u + 1])
+            cu = round(sum(u for u, _ in own) / len(own) + 0.5, 1)
+            cv = round(sum(v for _, v in own) / len(own), 1)
+            b.append([x["id"], x["type"], x["owner"], cu, cv, runs])
+        if b != self.last_b:
+            self.data["buildings"].append([tick, b])
+            self.last_b = b
+        econ = {}
+        for p in (1, 2):
+            st = g.read_state(self.pid, player=p)
+            econ[p] = {k: st[k] for k in ("popularity", "population", "housing")}
+            econ[p]["tax"] = st["tax"] - 3  # the SDK's scale
+            econ[p]["gold"] = st["stock"].get("gold")
+            econ[p]["stock"] = {k: v for k, v in st["stock"].items() if v and k != "gold"}
+        self.data["economy"].append([tick, econ])
+
+    def finish(self):
+        self.stop.set()
+        self.thread.join()
+        try:
+            self.data["frames"].append([self.g.i32(self.pid, self.g.TICK) - self.tick0, self._units()])
+            self.slice_end()
+        except (OSError, KeyError, IndexError, ValueError):
+            pass
+        self.out.parent.mkdir(parents=True, exist_ok=True)
+        with gzip.open(self.out, "wt") as f:
+            json.dump(self.data, f, separators=(",", ":"))
+        return self.out

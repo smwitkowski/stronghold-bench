@@ -199,6 +199,8 @@ Haiku 5.5 against Sonnet 5.5, side-swapped, `mvm-rush-v2`, seed 1, the same LLM 
   the LLM seat appends one JSON line per model turn (the state summary it was given, its tool calls and their results,
   its note). Model turns cannot be replayed, so this has to be captured while playing.
 
+Match reports with a pannable replay of both llm4 matches: see docs/mvm-match-reports.md.
+
 ## Seat fairness (2026-11-10): why seat 2 won, and `mvm-rush-v2`
 
 **Cause: the two seats do not start equal in `mvm-rush-v1`.** The save `bench-skirmish-v1` was taken 251 ticks into a
