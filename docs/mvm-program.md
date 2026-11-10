@@ -124,6 +124,50 @@ Prime workers as in Shared context (one named `mvm-match`). End with findings in
 for the match mode (be generous), memory, and the work committed. If the scope won't fit 60 turns, finish 1-6 and 8
 with scripted bots first, then pause and report.
 
-## M2 brief
-Written by the manager after each previous goal, from its archive. Starting points: recommendations sections 1.3, 2, 3,
-4 and stage 1 of section 8 for M1; sections 5, 6 and stage 2 of section 8 plus the league runner for M2.
+## M2 brief: mvm-ratings-league
+Written by the manager from M1's archive (mvm-match PASS) and the Prime sandbox spike (docs/prime-sandbox-spike.md).
+Plan: recommendations sections 5 and 6, and stage 2 of section 8, plus a league runner. Start from
+`docs/re-findings-mvm.md` ("Findings for M2"), `docs/mvm-match.md` and M1's tools (`tools/mvm_smoke.py`, the referee
+mode, `tools/mvm_llm.py`).
+
+What M1 and the spike change:
+- **Side swaps are mandatory**: the west estate (P2's seat) is much richer (farmland 100 vs 0 within 30 tiles; wood
+  154 vs 94 and iron 78 vs 39 within 50). Ratings count side-swapped pairs, and bootstrap resamples pairs.
+- **No LLM matches in this goal.** The user has not approved a cost cap. Everything runs with scripted bots and the
+  built-in lords; the LLM runner stays dry-run only. Report the per-pair estimate again at the end.
+- **Matches start from the pinned save**, as M1 does. A fresh menu-driven skirmish is not reproducible run to run
+  (spike finding), so never rate or replay from one.
+- **Throughput:** droplet only (count other sessions' containers `sc`, `peek8`, `g5walls` against the 5-game limit;
+  `GUARD_JOBS=2`). Prime sandboxes run the game ~5x faster and in parallel (spike), but the game files may go there
+  only with the user's OK: keep the match runner free of droplet-only assumptions (container name, host paths and
+  the launcher behind one small interface) and do not upload anything to Prime.
+- Carry-overs from M1: repair is refused for both seats (port the per-player repair radius only if a rating bot needs
+  it); alerts are state-derived proxies (document, don't rework); exercise the events filter and the 5% draw band
+  in a live match once each.
+
+Deliver:
+1. **Scripted bot pool:** at least 4 distinct scripted policies for the Rush format that differ in strength (for
+   example nop, the naive economy bot, the mercenary rush, and a stronger or differently timed rush), each playable
+   from either seat through the referee SDK.
+2. **Match runner:** `tools/mvm_league.py play` runs a schedule of side-swapped pairs (bot vs bot, and bot vs a
+   built-in lord left on AI in the other seat), resumable, writing one signed log and one result row per match;
+   re-running a finished pair from its seed and log gives the same result (REPLAY-SAME on at least one pair).
+3. **Ratings:** `tools/mvm_league.py rate` fits Bradley-Terry over all results (draws = half), with bootstrap 95%
+   intervals resampled by pair, and prints a table. Unit-tested offline on synthetic results with a known order.
+4. **Anchors:** the built-in lords on the same map and rules as fixed reference opponents. The fitted order must be
+   consistent with the ladder's known results (the rush bot beats the Rat, Pig and Snake; Wolf and Caliph beat it) for
+   the lords actually run; run at least Rat and one strong lord, more if droplet time allows. If the rating disagrees
+   with the ladder, report it as a finding rather than tuning it away. The archive must carry a checked rubric item
+   whose text contains the word "anchor".
+5. **League runner:** opponent sampling for training, as data and code, not a trainer: current policy, frozen
+   snapshots sampled by prioritized fictitious self-play, built-in lords, and exploiter slots, with the recommended
+   35/25/25/15 split configurable; a dry-run prints a sampled schedule; unit-tested offline (sampling frequencies
+   within tolerance, snapshot priority favours opponents the current policy loses to).
+6. **Results and docs:** `docs/mvm-ratings.md` with the results table, intervals, games played, anchor comparison,
+   what is and isn't statistically separated, and how to add a model; agent-facing docs updated where the match mode
+   changed. Be generous with documentation.
+
+Prime workers as in Shared context (one named `mvm-ratings`): the rating maths, the league sampler and their offline
+tests are good worker tasks; live matches stay with the Claude worker. End with GUARD PASS, findings in
+`docs/re-findings-mvm.md`, memory, and the work committed on a branch. If droplet time cannot fit enough games for the
+intervals to separate anything, say so with the numbers rather than stretching the claim.
