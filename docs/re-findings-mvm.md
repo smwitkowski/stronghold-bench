@@ -275,13 +275,13 @@ Live checks ran on the test image `crusader-base:mvm2` (bridge with the `ai_seat
   all four games went to the tick cap and seat 2 (the west estate) won each one. Neither bot attacks, so the richer
   seat's cap score decides. This is the asymmetry side-swapped pairs exist to cancel; the pair counts as even.
 - **The SDK RushBot is not the ladder's rush.** The ladder's rush bot (mercenary Arabian swordsmen sent at the lord every
-  200 ticks from the start) beat the Rat in 5/5 seeds. M1's SDK RushBot recruits one batch of about 9-10 swordsmen
-  (bounded by idle peasants and gold) and then keeps ordering attacks. Against the Rat it made 135 accepted attacks
-  from tick 400 but never killed the lord, and lost at the cap on both seeds. Its score counts the kills the Rat makes,
-  so the cap favours the Rat. This disagrees with the ladder and is reported as is, not tuned.
+  200 ticks from the start) beat the Rat in 5/5 seeds. M1's SDK RushBot recruits Arabian swordsmen every slice it can (at most 10 per slice, bounded by idle peasants and gold): 9 accepted orders of 1-4, about 31 swordsmen by tick ~1770 on both seeds, and orders every swordsman it has at the lord's keep each slice.
+  Against the Rat it made 135 and 132 accepted attacks from tick 400 but never killed the lord, and lost at the cap on
+  both seeds. The cause is not established (untested candidates: piecemeal arrival of 3-4 swordsmen per slice, the
+  attack target, how the cap score counts kills). This disagrees with the ladder and is reported as is, not tuned.
 - **Cap scores are not transitive with fighting strength.** NopBot (no orders) beats the Rat on score at the cap on both
-  seeds, while EconomyBot and RushBot lose to it on both seeds and TurtleBot wins only on seed 1. NopBot gives the Rat nothing to kill; the active bots feed
-  it kill points. Bradley-Terry therefore puts nop above turtle; head to head they split 2-2 (seat 2 wins each).
+  seeds, while EconomyBot and RushBot lose to it on both seeds and TurtleBot wins only on seed 1. A likely reason (inferred, not measured): NopBot gives the Rat nothing
+  to kill, while the active bots feed it kill points. Bradley-Terry therefore puts nop above turtle; head to head they split 2-2 (seat 2 wins each).
 - **Runner lessons.** The droplet copy has no `.git` (rsync excludes it), so `play` takes the commit from
   `BENCH_GIT_SHA` and otherwise records `unknown`. A local ssh session that dies mid-run breaks the remote stdout pipe,
   and the bots' prints then fail the match (`BrokenPipeError`, two rows). Run long schedules detached

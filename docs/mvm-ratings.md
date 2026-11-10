@@ -74,13 +74,15 @@ The skirmish ladder (`.ultragoal/memory/facts.md`, ladder line) says a mercenary
 while the Wolf and the Caliph beat it. Here, with the Rat and the Wolf as anchors:
 
 - **Wolf vs RushBot: agrees.** The Wolf beat every bot on both seeds (8-0), RushBot included, and rates highest.
-- **Rat vs RushBot: disagrees.** RushBot lost to the Rat at the cap on both seeds. M1's SDK RushBot is not the ladder's
-  rush: it recruits one batch of about 9-10 Arabian swordsmen (bounded by idle peasants and gold) and keeps ordering
-  attacks. Against the Rat it made 135 accepted attacks from tick 400 without killing the lord, and the Rat's kills
-  count toward its cap score. The ladder's bot is a mercenary Arabian-swordsman rush that attacks the lord every 200 ticks from the start. The
-  difference is a property of the bot, reported here and not tuned away.
-- **The cap score cuts across fighting strength.** NopBot beats the Rat on score at the cap (2/2), because it gives the
-  Rat nothing to kill, while the active bots lose to it. So the fitted order puts nop above turtle; head to head
+- **Rat vs RushBot: disagrees.** RushBot lost to the Rat at the cap on both seeds. M1's SDK RushBot recruits Arabian swordsmen every slice it can (at most 10 per slice, bounded by idle peasants and gold): 9 accepted orders of 1-4, about 31 swordsmen by tick ~1770 on both seeds, and orders every swordsman it has at the lord's keep each slice. Against the Rat
+  it made 135 (seed 1) and 132 (seed 2) accepted attacks from tick 400 without killing the lord. The ladder's bot is
+  also a mercenary Arabian-swordsman rush that attacks the lord every 200 ticks from the start, and beat the Rat 5/5.
+  Why the SDK bot fails where the ladder bot wins is not explained yet (candidates, untested: the trickle of 3-4
+  swordsmen per slice arriving piecemeal, the attack target, or the referee's skirmish_score at the cap rewarding the
+  Rat). It is reported here, not tuned away.
+- **The cap score cuts across fighting strength.** NopBot beats the Rat on score at the cap (2/2), while EconomyBot and
+  RushBot lose to it on both seeds (TurtleBot wins on seed 1 only). A likely reason (inferred, not measured): NopBot gives
+  the Rat nothing to kill. So the fitted order puts nop above turtle; head to head
   they split 2-2, each winning only from seat 2 at the cap. A rating that should track fighting strength needs a stronger rush bot that actually
   kills the Rat, or a cap rule that does not reward passivity. That is a design question for the next milestone.
 - Pig, Snake, Caliph and Saladin have scenarios (`bridge/scenarios/mvm-rush-v1-<lord>.json`) but were not run, to keep
