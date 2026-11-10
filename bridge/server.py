@@ -518,7 +518,10 @@ class MatchReferee:
             raise ValueError("player tokens must differ")
         self.slice = 0
         self.queues = {1: [], 2: []}
-        self.ready = set()
+        self.ai_seat = scenario["mvm"].get("ai_seat")
+        if self.ai_seat is not None and (type(self.ai_seat) is not int or self.ai_seat != 2):
+            raise ValueError("ai_seat must be 2")
+        self.ready = {self.ai_seat} if self.ai_seat else set()
         self.hints = {1: 200, 2: 200}
         self.timeouts = {1: 0, 2: 0}
         self.results = {}
@@ -537,13 +540,18 @@ class MatchReferee:
         self.cameras = {p: Camera.from_game(game, keeps[p]) for p in (1, 2)}
         self.full_hp = {1: {}, 2: {}}
         self.selections = {1: [], 2: []}
-        real.ui_write(0x0191DE7C + 8, 0, pid=game.pid)
-        real.ui_write(0x0115BDF8 + 2 * real.STRIDE + 0x2300, 0, pid=game.pid)
-        real.ui_write(0x0191DE10 + 8, 2, pid=game.pid)
+        if self.ai_seat is None:
+            real.ui_write(0x0191DE7C + 8, 0, pid=game.pid)
+            real.ui_write(0x0115BDF8 + 2 * real.STRIDE + 0x2300, 0, pid=game.pid)
+            real.ui_write(0x0191DE10 + 8, 2, pid=game.pid)
         from mvm_setup import set_starting_gold
         gold_before, gold_after = set_starting_gold(game, real)
-        log.write("mvm_start", tick=game.tick, ai_off=2, gold_before=gold_before, gold_after=gold_after,
-                  input_history_complete=True)
+        if self.ai_seat is None:
+            log.write("mvm_start", tick=game.tick, ai_off=2, gold_before=gold_before, gold_after=gold_after,
+                      input_history_complete=True)
+        else:
+            log.write("mvm_start", tick=game.tick, ai_seat=self.ai_seat, gold_before=gold_before, gold_after=gold_after,
+                      input_history_complete=True)
         self.opened = time.monotonic()
         threading.Thread(target=self._watch_timeout, daemon=True).start()
 
@@ -733,6 +741,8 @@ class MatchReferee:
             pending_events = list(game.events)
             flush()
             for p in (1, 2):
+                if p == self.ai_seat:
+                    continue
                 own_events = [{k: e[k] for k in ("type", "tick", "player") if k in e}
                               for e in pending_events if e.get("player") == p]
                 own_events.extend({k: e[k] for k in ("seq", "type", "tick", "player", "text")}
@@ -751,13 +761,15 @@ class MatchReferee:
             self.over = {"error": str(exc)}
         self.slice += 1
         self.queues = {1: [], 2: []}
-        self.ready = set()
+        self.ready = {self.ai_seat} if self.ai_seat else set()
         self.hints = {1: 200, 2: 200}
         self.opened = time.monotonic()
         self.condition.notify_all()
 
     def call(self, player, cmd, args):
         with self.condition:
+            if player == self.ai_seat:
+                raise ToolError("seat 2 is controlled by the built-in AI")
             if not self.over and time.monotonic() >= self.opened + self.timeout:
                 self._expire_turn()
                 raise ToolError("turn deadline expired; retry in the next slice" if not self.over
