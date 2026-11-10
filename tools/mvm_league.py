@@ -19,6 +19,18 @@ import mvm_replay
 from mvm_league_sampler import LeagueSampler, DEFAULT_WEIGHTS
 
 POLICY_NAMES = ("nop", "turtle", "economy", "rush")
+
+def known_policy(name):
+    """A scripted policy, or llm:<model id> (tools/mvm_llm_bot.py)."""
+    return name in POLICY_NAMES or (name.startswith('llm:') and len(name) > 4)
+
+def make_bot(name, player):
+    import mvm_bots
+    if name.startswith('llm:'):
+        from mvm_llm_bot import LLMBot
+        return LLMBot(player, name[4:])
+    return mvm_bots.POLICIES[name](player)
+
 FORBIDDEN = {"sc", "rg", "peek8", "g5walls"}
 
 def schedule_m2():
@@ -51,7 +63,7 @@ def load_schedule(value):
             raise ValueError("invalid schedule field")
         if not all(c.isalnum() or c in '-_.' for c in row['match_id']) or row['match_id'] in ('.', '..') or row['match_id'] in seen:
             raise ValueError("invalid or duplicate match_id")
-        if row['p1'] not in POLICY_NAMES or (row['p2'] not in POLICY_NAMES and row['p2'] not in {f'lord:{x}' for x in ('rat','pig','snake','wolf','caliph','saladin')}):
+        if not known_policy(row['p1']) or (not known_policy(row['p2']) and row['p2'] not in {f'lord:{x}' for x in ('rat','pig','snake','wolf','caliph','saladin')}):
             raise ValueError("unknown policy or lord")
         seen.add(row['match_id'])
     return data
@@ -71,7 +83,7 @@ class DockerLauncher:
         name = self.prefix + '-' + secrets.token_hex(6)
         cmd = ['docker', 'run', '-d', '--name', name, '-p', '127.0.0.1::8000',
                '-e', f'SCENARIO={scenario}', '-e', f'BENCH_LOG_KEY={key}', '-e', f'SEED={seed}']
-        for k in ('BENCH_DRAW_EVERY', 'BENCH_NO_CHARGE', 'BENCH_P1_TOKEN', 'BENCH_P2_TOKEN'):
+        for k in ('BENCH_DRAW_EVERY', 'BENCH_NO_CHARGE', 'BENCH_P1_TOKEN', 'BENCH_P2_TOKEN', 'BENCH_TURN_TIMEOUT'):
             if k in env:
                 cmd += ['-e', f'{k}={env[k]}']
         cmd.append(env.get('BENCH_IMAGE', 'crusader-base:1.41'))
@@ -128,7 +140,7 @@ def play_match(row, launcher, key, env):
     try:
         url, tokens, handle = launcher.start(row['scenario'], row['seed'], key, env)
         players = _players(url, tokens, ai)
-        bots = {p: mvm_bots.POLICIES[row[f'p{p}']](p) for p in players}
+        bots = {p: make_bot(row[f'p{p}'], p) for p in players}
         for _ in range(14401):
             for p, bot in bots.items():
                 bot.step(players[p])
