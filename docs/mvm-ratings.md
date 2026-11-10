@@ -156,7 +156,23 @@ alerts) but lost its army; both sides spent their gold by month 3 and idled for 
   Not explained yet (candidates, untested: the seat-2 army's path or arrival order, or the queue order).
 - **Cost: $0.97 for the llm3 pair** ($0.88 Sonnet, $0.09 Haiku) and $0.07 for llm2, against $4.59 for the first pair:
   the throttle and the early ends cut it to about a fifth.
-- Not run: replays of these matches from their logs.
+- Replayed from its signed log: llm3 a (`REPLAY-SAME llm3-haiku-vs-sonnet-s1-a winner=2`), filmed while replaying.
+  Not run: replays of the other three matches.
+
+### Filming a match
+
+`replay` takes `--match MATCH_ID` (replay one match of the pair, not both) and `--film DIR` (record it):
+
+```sh
+python3 tools/mvm_league.py replay --run llm3 --pair llm3-haiku-sonnet-s1 --match llm3-haiku-vs-sonnet-s1-a --film /root/film/mvm
+```
+
+- Writes `DIR/<match_id>.mp4` and `DIR/<match_id>.ticks.json` (the recorder and camera from `tools/film.py`).
+- A filmed replay draws every frame (`BENCH_DRAW_EVERY=1`), so it runs far slower than a plain replay: the 4371-tick
+  llm3 a match gives a 313 s video (13.6 MB). The replay still has to print `REPLAY-SAME`; a film of a replay that
+  differs from the log is not a film of the match.
+- No model is called and nothing is spent: the orders come from the log.
+- Videos are data, not source: keep them under `logs/replays/` (not committed).
 
 ## League sampler
 
