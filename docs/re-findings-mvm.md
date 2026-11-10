@@ -296,13 +296,11 @@ Live checks ran on the test image `crusader-base:mvm2` (bridge with the `ai_seat
   starts with a granary, an apple orchard, 36 bread and tax +1; seat 1 with none and tax 0. Seat 1's popularity drains to 0
   by tick 12000 in an idle game, and seat 2's tax income wins the cap score. Details, tables and the counterfactual:
   docs/mvm-ratings.md "Seat fairness".
-- **`mvm.equal_start`** (scenario `mvm-rush-v2`) undoes it in one setup tick before tick 0: player-2 demolish orders for
-  the granary and orchard (GCT_DESTROY_BUILDING tagged as player 2 works for the former AI seat) and a player-2 tax
-  order. The setup tick is run with the raw `advance(1)` and `game.start_tick` is moved with it, so the match still
-  starts at tick 0 with the full budget. Idle and fed mirrors then draw at the cap.
-- Demolishing a granary destroys the bread in it (seat 2 ends 36 bread short); the refund is half the wood.
-- Mirror kill races (rush vs rush, economy vs economy, seeds 1-3) split 2-2 with one double kill: both lords fall
-  within about 200 ticks, so a mirror between equal rushers is decided by the seed, not the seat.
-- **v2 is not the end state.** With the opening undone, mirror kills lean to seat 1 (6 of 8 games, seat 2 none, armies
-  equal in size); seat 1's 5 starting archers against seat 2's spearmen are the untested suspect. v1's 2-2-1 balance in
-  mirror kills was two unequal things offsetting each other.
+- **`mvm.equal_start`** (scenario `mvm-rush-v2`) gives seat 1 what seat 2 has: player-1 build orders for a granary and
+  an apple orchard, a player-2 tax order, and disband orders for the troops that differ (seat 1's 5 archers, 5 of seat
+  2's spearmen; 7 spearmen each remain). 400 setup ticks run with the raw `advance` and `game.start_tick` moves with
+  them, so the match starts at tick 0 with the full budget and both seats reading the same on every probed number.
+- A first version demolished seat 2's granary and orchard instead: demolition destroys the bread in the granary (seat
+  2 ended 36 bread short) and refunds half the wood. Building for seat 1 leaves both stocks equal.
+- With identical starts seat 2 still wins every mirrored rush (6 of 6): the position gives its army the lord a little
+  sooner. With seat 1's 5 archers left in place it was seat 1 that won 6 of 8. Side-swapped pairs cancel both.

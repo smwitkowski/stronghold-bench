@@ -211,46 +211,57 @@ seat effect: three matches of one seed cannot tell a seat bias from that coin fl
 The queue order was already ruled out: the referee alternates which seat's orders are queued first every slice
 (`first_player` in the signed log).
 
-### `mvm-rush-v2`: equal start
+### `mvm-rush-v2`: both seats start identical
 
 `"mvm": {"equal_start": true}` (scenario `bridge/scenarios/mvm-rush-v2.json`, otherwise identical to v1) makes the
-referee undo the Rat's opening before the match: it demolishes seat 2's granary and apple orchard and sets seat 2's tax
-to 0, as player-2 orders run in one setup tick before the match's tick 0 (`bridge/mvm_setup.py` `equalize_start`; the
-signed log's `mvm_start` row records `equal_start`). Both seats then start like a human player: no granary, no food,
-tax 0. v1 stays frozen so its logs replay. v2 removes the cap bias but is **not yet a fair scenario for kills** (see
-the mirror table below).
+referee give seat 1 what seat 2 has before the match starts (`bridge/mvm_setup.py` `equalize_start`):
+- seat 1 gets a granary and an apple orchard, ordered as player 1 near its keep and paid in wood as seat 2 paid;
+- seat 2's tax is set to seat 1's (0);
+- the starting troops that differ are disbanded: seat 1's 5 archers and 5 of seat 2's 9 spearmen. With the men the
+  game sends in during the first 200 ticks, each seat has 7 spearmen;
+- 400 setup ticks run with both seats idle, so the disbanded men are back at the fire and the starting goods have
+  arrived; then both popularities are set to the higher one. These are not match ticks: the match still starts at
+  tick 0 with the full 14400.
 
-Measured on v2 (image tag `crusader-base:mvm3`, seed 1):
-- `nop` vs `nop`: both seats lose popularity together (28.25 / 30.0 at tick 8000, 0 / 0 at the end), population 4 / 4,
-  **draw at the cap** (v1: seat 2 wins).
-- `fed` vs `fed`: popularity 100 / 100, gold 2480 / 2480, 7 buildings each, **draw at the cap**.
+The signed log's `mvm_start` row records each seat's tax, popularity, buildings and troops before and after.
+**Use v2 for new matches; v1 stays frozen so its logs replay.**
 
-- A side-swapped pair, rush vs economy (run `seatfair`): both logs verify and both replays print `REPLAY-SAME`, so
-  the setup tick keeps matches replayable.
+At tick 0 of v2 both seats read the same on every number the probe takes (seed 1, image tag `crusader-base:mvm3`):
+gold 2442, popularity 100, population 10, 9 idle peasants, tax 0, wood 90, stone 50, bread 60, 7 spearmen, and keep,
+stockpile, granary, apple orchard. They stay equal in an idle game (2480 gold, 59 bread at ticks 200 and 400). Gold is
+2442 and not 2000 because the game's starting goods arrive during the setup ticks; in v1 the same 480 arrived during
+the first 600 match ticks.
 
-**But kills on v2 lean to seat 1.** Same mirrors as above, on v2:
+Checks on v2 (seed 1):
+- `nop` vs `nop` to the cap: the two seats read the same to the end (gold 2480, popularity 100, population 10,
+  7 soldiers, 7 buildings) and the match is a **draw at the cap** (v1: seat 2 wins).
+- Side-swapped pair rush vs economy (run `seatfair`): **rush wins from both seats** (lord dead at tick 4023 from seat
+  1, 3812 from seat 2); both logs verify and both replays print `REPLAY-SAME`, so the setup ticks keep matches
+  replayable.
+
+**What is still not equal is the position, and it decides mirror rushes.** Same mirrors as above, on v2:
 
 | Mirror on v2 | Seed 1 | Seed 2 | Seed 3 |
 |---|---|---|---|
-| rush vs rush | seat 1 wins (tick ~4125) | draw at the cap, no kill | draw at the cap, no kill |
-| economy vs economy | seat 1 wins | seat 1 wins | seat 1 wins |
+| rush vs rush | seat 2 wins (tick ~3870) | seat 2 wins (~3850) | seat 2 wins (~3960) |
+| economy vs economy | seat 2 wins (~4510) | seat 2 wins | seat 2 wins |
 
-The rush-vs-economy pair on seed 1 was also won by seat 1 in both games (v1: by rush in both). In total seat 1 won
-6 of 8 v2 games and seat 2 none (v1 mirrors: 2-2 and a double kill). The two armies are the same size all match
-(43 / 43 swordsmen at the peak, within 3 of each other afterwards), so it is not an economy effect. Likely (not
-tested): seat 1's 5 starting archers shoot the attackers at its keep while seat 2 has only spearmen; in v1 seat 2's
-granary and tax happened to offset that. Next check: disband or match the starting troops and re-run these mirrors.
-The sample is 3 seeds of scripted bots, so the size of the lean is not measured, only its direction.
+Seat 2 won all six. In a mirror both armies leave at the same tick and both keeps are close to falling at the end, so
+whichever army reaches the lord a little sooner wins every time. The league data shows the same edge against idle
+defenders: the rush kills 15 to 200 ticks sooner from seat 2 (3903 vs 3970, 3963 vs 3978, 4004 vs 4209, 4021 vs 4111).
+The cause inside the map (path, keep entrance, where the lord stands) is not established. An intermediate version of
+v2 that left the troops unequal (seat 1 keeping its 5 archers) went the other way, seat 1 winning 6 of 8, so the
+archers at the keep are worth more than this positional edge.
 
-Still unequal in v2, so side-swapped pairs stay mandatory:
-- Troops: seat 1 has 5 archers and 7 spearmen, seat 2 has 12 spearmen.
-- Seat 2 has 36 less bread once it builds a granary (the bread in the demolished granary is lost: 23 vs 59 at tick
-  600), about 6 less wood (57 vs 63; a demolition refunds half), and starts at popularity 100 against 98.25.
-- The estates: the west one (seat 2) has more farmland, wood and iron (docs/re-findings-mvm.md).
+What this means for matches: a side-swapped pair still cancels the position, and a clearly better player wins from
+both seats (rush beats economy from both). Two equal players split a pair by seat, which counts as even. A single
+game between near-equal players says little; always play pairs.
+
+Still unequal in v2:
+- The position: seat 2 (west) wins mirrored rushes, as above.
+- The estates: the west one has more farmland, wood and iron (docs/re-findings-mvm.md).
+- The building sites: seat 1's granary and orchard are where `find_sites` put them, not a mirror image of seat 2's.
 - Lord scenarios (`mvm-rush-v1-<lord>`) are unchanged: the lord keeps its own opening, as it must.
-
-A player in v2 has to build a granary early or lose its people: without one, popularity reaches 0 around tick 12000.
-The LLM seat's primer does not say so yet.
 
 Probe: `python3 tools/mvm_seat_probe.py P1 P2 [--seed N] [--scenario S] [--out FILE] [--slices N] [--full]` (on the
 droplet; `BENCH_IMAGE` picks the image). Policies are the league's, plus the probe-only `fed`. Data from these runs:

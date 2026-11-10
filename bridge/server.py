@@ -551,7 +551,7 @@ class MatchReferee:
             if self.ai_seat is not None:
                 raise ValueError("equal_start needs both seats controlled by players")
             from mvm_setup import equalize_start
-            extra["equal_start"] = equalize_start(game, real)
+            extra["equal_start"] = equalize_start(game, real, keeps)
         if self.ai_seat is None:
             log.write("mvm_start", tick=game.tick, ai_off=2, gold_before=gold_before, gold_after=gold_after,
                       input_history_complete=True, **extra)

@@ -11,21 +11,53 @@ def set_starting_gold(game, real, amount=2000):
     return before, after
 
 
-def equalize_start(game, real):
-    """mvm.equal_start: undo the opening the save's former AI (seat 2) made before the save was taken, so both seats
-    start like seat 1: no granary, no apple orchard, tax 0. The orders are queued as player 2 and run in one setup tick
-    before the match's tick 0. Not equalized: the starting troops (seat 1 has 5 archers, seat 2 has 9 spearmen) and the estates."""
-    removed = []
-    for b in real.buildings(game.pid, real.Terrain(game.pid), game.bt_names):
-        if b["owner"] == 2 and b["type"] in ("granary", "apple_orchard"):
-            real.demolish(b["id"], b["uid"], game.pid, player=2)
-            removed.append(b["type"])
-    real.set_tax(3, game.pid, player=2)  # raw 3 = SDK tax 0, seat 1's setting
-    # One setup tick applies the orders before either player looks; it is not a match tick (start_tick moves with it).
-    real.advance(1, game.pid)
-    game.start_tick += 1
-    left = [b["type"] for b in real.buildings(game.pid, real.Terrain(game.pid), game.bt_names)
-            if b["owner"] == 2 and b["type"] in ("granary", "apple_orchard")]
-    if left or real.read_state(game.pid, player=2).get("tax") != real.read_state(game.pid, player=1).get("tax"):
-        raise RuntimeError(f"MVM equal start failed: seat 2 still has {left} or a different tax")
-    return sorted(removed)
+SETTLE_TICKS = 400  # setup ticks, both seats idle: the disbanded men reach the fire and the starting goods arrive
+FOOD_START = ("granary", "apple_orchard")  # what the save's former AI (seat 2) had built before the save was taken
+
+
+def _side(game, real):
+    out = {}
+    for p in (1, 2):
+        st = real.read_state(game.pid, player=p)
+        units = {}
+        for u in real.units(game.pid):
+            if u["owner"] == p:
+                name = real.UNIT_NAMES.get(u["type"])
+                if name:
+                    units[name] = units.get(name, 0) + 1
+        built = sorted(b["type"] for b in real.buildings(game.pid, real.Terrain(game.pid), game.bt_names) if b["owner"] == p)
+        out[p] = {"tax": st["tax"], "popularity": st["popularity"], "buildings": built, "units": units}
+    return out
+
+
+def equalize_start(game, real, keeps):
+    """mvm.equal_start: make seat 1 start with what seat 2 has. The save was taken after the former AI (seat 2) made
+    its opening, so seat 2 has a granary, an apple orchard, tax +1 and 9 spearmen where seat 1 has no food buildings,
+    tax 0 and 5 archers. Seat 1 gets the same two buildings (ordered as player 1, paid in wood as seat 2 paid), seat 2
+    gets seat 1's tax, and the starting troops that differ are disbanded (seat 1's archers, as many of seat 2's
+    spearmen), which leaves each seat the spearmen the game sends in. SETTLE_TICKS setup ticks
+    apply the orders and let them settle before either player looks; they are not match ticks (start_tick moves
+    with them). Not equalized: the estates and the building
+    sites."""
+    before = _side(game, real)
+    for kind in FOOD_START:
+        if kind in before[2]["buildings"] and kind not in before[1]["buildings"]:
+            site = game.find_sites(kind, limit=1, near=keeps[1], player=1)
+            if not site:
+                raise RuntimeError(f"MVM equal start: no site for seat 1's {kind}")
+            game.build(kind, site[0]["x"], site[0]["y"], player=1)
+    real.set_tax(real.read_state(game.pid, player=1)["tax"], game.pid, player=2)
+    army = {p: sorted((u["id"], real.UNIT_NAMES.get(u["type"])) for u in real.units(game.pid)
+                      if u["owner"] == p and real.UNIT_NAMES.get(u["type"]) not in (None, "lord")) for p in (1, 2)}
+    odd = [i for i, kind in army[1] if kind != "spearman"]
+    if odd:
+        game.disband(odd, player=1)
+        game.disband([i for i, kind in army[2] if kind == "spearman"][:len(odd)], player=2)
+    real.advance(SETTLE_TICKS, game.pid)
+    game.start_tick += SETTLE_TICKS
+    game._resolve_pending()
+    pop = max(real.read_state(game.pid, player=p)["popularity"] for p in (1, 2))
+    for p in (1, 2):
+        real.ui_write(real.POPULARITY_X100 + (p - 1) * real.STRIDE, int(round(pop * 100)), pid=game.pid)
+    after = _side(game, real)
+    return {"before": before, "after": after}

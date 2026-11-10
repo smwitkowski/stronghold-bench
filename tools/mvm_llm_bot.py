@@ -30,7 +30,7 @@ Each turn the game is paused: read the state, queue at most 12 orders, then call
 200 ticks. Orders resolve after end_turn; last turn's results are shown to you next turn. You have at most 6 messages \
 per turn, so call several tools in one message and finish with end_turn(note). The note is your only memory between \
 turns: write your plan and anything you must remember.
-Facts: you start with 2000 gold. Buildings must be placed in your own half; use find_sites to get legal tiles. \
+Facts: you start with 2000 to 2500 gold (see gold in the state). Buildings must be placed in your own half; use find_sites to get legal tiles. \
 Soldiers need an idle peasant each. A mercenary_post recruits for gold only: arabian_swordsman 80, arabian_archer 75, \
 horse_archer 80, assassin 60, slinger 12, slave 5, fire_thrower 100. A barracks recruits archer, spearman, maceman, \
 crossbowman, pikeman, swordsman, knight but they also need weapons in an armory. Economy buildings: woodcutter, \
@@ -41,7 +41,7 @@ returns what is visible there.
 What past matches showed: a lord has a lot of health and dies only to a large group (about 30 swordsmen) attacking him \
 together; small groups sent one after another are killed for nothing. attack_enemy_lord finds the lord and sends the \
 units you name at him; repeat it every turn while you assault, because units drift to other fights. Gold is nearly \
-fixed: taxing a handful of peasants earns almost nothing, so the 2000 gold is your army budget and every recruit \
+fixed: taxing a handful of peasants earns almost nothing, so your starting gold is your army budget and every recruit \
 also needs an idle peasant (hovels raise population). Archers near your keep shoot attackers down. Without a granary your \
 popularity falls all match and your peasants leave: if my_buildings has no granary, build one first, then an \
 apple_orchard. If you are told \
