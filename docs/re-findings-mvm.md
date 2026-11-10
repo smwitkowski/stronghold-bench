@@ -287,5 +287,5 @@ Live checks ran on the test image `crusader-base:mvm2` (bridge with the `ai_seat
   and the bots' prints then fail the match (`BrokenPipeError`, two rows). Run long schedules detached
   (`nohup ... > logs/<run>.log 2>&1 < /dev/null &`); `play` now retries error rows on resume.
 - **Throughput.** With three other games on the droplet, a bot match takes about 16 s per 200-tick slice. Lord-death
-  matches end around ticks 3,900-4,650 (about 6-8 minutes); cap matches take about 20 minutes. The 40-match schedule took
+  matches end around ticks 3,900-4,650 (about 5-6.5 minutes); cap matches take about 20 minutes. The 40-match schedule took
   about 4 hours at two matches at a time.

@@ -64,7 +64,7 @@ games per bot, a unit bootstrap has very few distinct units, and the one-virtual
 reference. The head-to-head order rush > economy > {turtle, nop} holds in 20/24 bot-vs-bot matches (the other
 4 are the seat-decided nop-turtle games), but the rating does not yet carry it, because the lord games cut across it
 (see anchors). More seeds add units: separating neighbouring bots would take several times more games. At about 16 s per
-200-tick slice with three other games on the droplet (about 6-8 minutes for a lord-death match and about 20 minutes
+200-tick slice with three other games on the droplet (about 5-6.5 minutes for a lord-death match and about 20 minutes
 for a cap match), the 40 matches took about 4 hours at two at a time. Prime sandboxes ran the game about 5x faster in
 the spike (docs/prime-sandbox-spike.md), but uploading the game files there needs the user's OK.
 
