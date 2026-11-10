@@ -303,3 +303,6 @@ Live checks ran on the test image `crusader-base:mvm2` (bridge with the `ai_seat
 - Demolishing a granary destroys the bread in it (seat 2 ends 36 bread short); the refund is half the wood.
 - Mirror kill races (rush vs rush, economy vs economy, seeds 1-3) split 2-2 with one double kill: both lords fall
   within about 200 ticks, so a mirror between equal rushers is decided by the seed, not the seat.
+- **v2 is not the end state.** With the opening undone, mirror kills lean to seat 1 (6 of 8 games, seat 2 none, armies
+  equal in size); seat 1's 5 starting archers against seat 2's spearmen are the untested suspect. v1's 2-2-1 balance in
+  mirror kills was two unequal things offsetting each other.

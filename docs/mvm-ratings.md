@@ -217,12 +217,30 @@ The queue order was already ruled out: the referee alternates which seat's order
 referee undo the Rat's opening before the match: it demolishes seat 2's granary and apple orchard and sets seat 2's tax
 to 0, as player-2 orders run in one setup tick before the match's tick 0 (`bridge/mvm_setup.py` `equalize_start`; the
 signed log's `mvm_start` row records `equal_start`). Both seats then start like a human player: no granary, no food,
-tax 0. **Use v2 for every new rated match; v1 stays frozen so its logs replay.**
+tax 0. v1 stays frozen so its logs replay. v2 removes the cap bias but is **not yet a fair scenario for kills** (see
+the mirror table below).
 
 Measured on v2 (image tag `crusader-base:mvm3`, seed 1):
 - `nop` vs `nop`: both seats lose popularity together (28.25 / 30.0 at tick 8000, 0 / 0 at the end), population 4 / 4,
   **draw at the cap** (v1: seat 2 wins).
 - `fed` vs `fed`: popularity 100 / 100, gold 2480 / 2480, 7 buildings each, **draw at the cap**.
+
+- A side-swapped pair, rush vs economy (run `seatfair`): both logs verify and both replays print `REPLAY-SAME`, so
+  the setup tick keeps matches replayable.
+
+**But kills on v2 lean to seat 1.** Same mirrors as above, on v2:
+
+| Mirror on v2 | Seed 1 | Seed 2 | Seed 3 |
+|---|---|---|---|
+| rush vs rush | seat 1 wins (tick ~4125) | draw at the cap, no kill | draw at the cap, no kill |
+| economy vs economy | seat 1 wins | seat 1 wins | seat 1 wins |
+
+The rush-vs-economy pair on seed 1 was also won by seat 1 in both games (v1: by rush in both). In total seat 1 won
+6 of 8 v2 games and seat 2 none (v1 mirrors: 2-2 and a double kill). The two armies are the same size all match
+(43 / 43 swordsmen at the peak, within 3 of each other afterwards), so it is not an economy effect. Likely (not
+tested): seat 1's 5 starting archers shoot the attackers at its keep while seat 2 has only spearmen; in v1 seat 2's
+granary and tax happened to offset that. Next check: disband or match the starting troops and re-run these mirrors.
+The sample is 3 seeds of scripted bots, so the size of the lean is not measured, only its direction.
 
 Still unequal in v2, so side-swapped pairs stay mandatory:
 - Troops: seat 1 has 5 archers and 7 spearmen, seat 2 has 12 spearmen.
