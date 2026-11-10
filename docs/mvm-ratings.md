@@ -199,6 +199,63 @@ Haiku 5.5 against Sonnet 5.5, side-swapped, `mvm-rush-v2`, seed 1, the same LLM 
   the LLM seat appends one JSON line per model turn (the state summary it was given, its tool calls and their results,
   its note). Model turns cannot be replayed, so this has to be captured while playing.
 
+## New map and no-rush rule (runs `llm5`, `llm6`, 2026-11-10)
+
+### The map: Love Thy Neighbour
+Ten two-player skirmish maps were surveyed (`tools/mvm_map_survey.py survey`: a fresh skirmish with the AI switched
+off at the first tick, then symmetry, keep-to-keep path and resources per side). Love Thy Neighbour was the fairest:
+
+| Map | Mirror fit (tiles that differ) | Path keep to keep | Whole half, seat 1 / seat 2 |
+|---|---|---|---|
+| Love Thy Neighbour | point, 2.5% | 124 both ways | farmable 4119 / 3859, wood 308 / 369, iron 108 / 145 |
+| Too Close for Comfort | point, 5.3% | 115 both ways | farmable 2324 / 2370, wood 700 / 715, iron 577 / 438 (near the keeps: farmable 130 / 422 within 50) |
+| Inches Apart (old) | point, 2.8% | 74 both ways | farmable 2068 / 3395, wood 283 / 458, iron 78 / 110 |
+
+The other seven had no ground path between the keeps by the survey's conservative rule, or mirror fits of 8-30%.
+Save `bench-mvm-ltn-v1` was authored with the AI off from the first tick, so neither seat has an opening; with
+`equal_start` (only the starting troops differ: 5 archers for seat 1) both seats read the same at tick 0: 2088 gold,
+14 peasants, 7 spearmen, keep and 4 stockpiles, no food building. Scenario `mvm-ltn-v1`.
+
+Scripted mirrors on it (same policy in both seats): rush vs rush seat 2, 1, 1 (seeds 1-3); economy vs economy seat 2
+three times; with peace time rush vs rush seat 2 twice. **Seat 2 won 6 of 8** (Inches Apart: 6 of 6). Fairer, not
+neutral: side-swapped pairs stay mandatory. Kills come later than on Inches Apart (tick ~5350 against ~3900), as
+the keeps are farther apart.
+
+### The no-rush rule: peace time
+`"mvm": {"peace_ticks": 4800}` (scenario `mvm-ltn-peace-v1`): until match tick 4800 (6 game months of the 18) the
+referee refuses every attack order (attack, attack_building, attack_ground, attack_wall, dig_tunnel, throw_cow,
+set_ladder) and moves or patrols outside the player's own half. `state()` carries `peace_ticks_left`, and the LLM
+seat's primer explains it and what the score counts. Checked: scripted rush bots' attack orders are refused with
+"peace time: no attacks before tick 4800"; their first kills come at tick ~9700.
+
+### Results: Haiku 5.5 vs Sonnet 5.5, side-swapped, seed 1, traces recorded
+
+| Match | Seat 1 | Seat 2 | Result | Ticks |
+|---|---|---|---|---|
+| llm5 a, rush allowed | Haiku | Sonnet | **Sonnet wins**, lord dead | 5334 |
+| llm5 b, rush allowed | Sonnet | Haiku | **Sonnet wins**, lord dead | 11610 |
+| llm6 a, peace to 4800 | Haiku | Sonnet | **Haiku wins**, lord dead | 10376 |
+| llm6 b, peace to 4800 | Sonnet | Haiku | **Haiku wins** on score at the cap | 14400 |
+
+**Forbidding the rush flipped the winner: Sonnet won both games with rushing allowed, Haiku won both without.**
+All four logs verify and all four replay identically. Cost: llm5 $1.50, llm6 $1.95 (Sonnet $1.40 and $1.85 of it).
+
+What the reports and traces show:
+- **llm5 a:** Sonnet orders its all-in at tick 1000 and reaches Haiku's keep at 4680 with 33 swordsmen. Haiku's
+  notes say "HOLD at keep, let enemy come to us", but its 26 swordsmen do not fight for the lord: Sonnet loses no
+  soldier and kills the lord at 5334 while Haiku still has 26.
+- **llm5 b:** both open with swordsmen; Haiku stays home ("do not attack into blob"), Sonnet raises tax to 6, its
+  popularity falls to 0, and it re-attacks late with 42 units, killing 18 of Haiku's soldiers at Haiku's keep.
+- **llm6 (peace):** Sonnet spends everything on swordsmen during the peace and then raises tax to 6-8 for gold; its
+  popularity falls to 0 by tick ~6800-7600 and its population from 25 to 3-4. Haiku keeps tax at 0-5, keeps 30+
+  people, and adds cheap slingers (60 soldiers in match a). In a, Sonnet's attack at tick 4800 stalls in the field
+  and Haiku kills its lord at 10376; in b, Sonnet loses 27 soldiers at Haiku's keep and Haiku wins on score.
+- So in these games the winner was the model whose plan suited the rule, not a steadily stronger model: Sonnet's
+  immediate all-in beats Haiku's waiting when it can strike first; when it cannot, its high-tax all-army play ruins
+  its economy and Haiku's defence and population hold.
+
+One pair per condition on one seed: four games, not a rating.
+
 Match reports with a pannable replay of both llm4 matches: see docs/mvm-match-reports.md.
 
 ## Seat fairness (2026-11-10): why seat 2 won, and `mvm-rush-v2`

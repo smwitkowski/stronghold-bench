@@ -141,6 +141,8 @@ def play_match(row, launcher, key, env):
         url, tokens, handle = launcher.start(row['scenario'], row['seed'], key, env)
         players = _players(url, tokens, ai)
         bots = {p: make_bot(row[f'p{p}'], p) for p in players}
+        for bot in bots.values():
+            bot.match_id = row['match_id']  # the LLM seat's trace names the match
         for _ in range(14401):
             for p, bot in bots.items():
                 bot.step(players[p])

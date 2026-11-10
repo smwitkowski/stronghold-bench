@@ -253,7 +253,7 @@ class LLMBot(RushBot):
         finally:
             if os.environ.get("MVM_LLM_TRACE") and turn:  # what the model saw, said and did: needed to explain a match
                 with open(os.environ["MVM_LLM_TRACE"], "a") as out:
-                    out.write(json.dumps({"model": self.model, "player": self.player, "turn": self.turn, "saw": turn,
+                    out.write(json.dumps({"match_id": getattr(self, "match_id", None), "model": self.model, "player": self.player, "turn": self.turn, "saw": turn,
                                           "exchange": messages[2:], "note": self.note}) + "\n")
             self.turn += 1
 
