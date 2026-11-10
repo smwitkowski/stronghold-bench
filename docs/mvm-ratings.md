@@ -224,7 +224,9 @@ referee give seat 1 what seat 2 has before the match starts (`bridge/mvm_setup.p
   tick 0 with the full 14400.
 
 The signed log's `mvm_start` row records each seat's tax, popularity, buildings and troops before and after.
-**Use v2 for new matches; v1 stays frozen so its logs replay.**
+**Use v2 for new matches; v1 stays frozen so its logs replay.** The main image `crusader-base:1.41` carries v2 since
+2026-11-10 (rebuilt after the merge: `GUARD PASS 24/24 identical`, and the v1 log of llm3 a still prints
+`REPLAY-SAME` on it).
 
 At tick 0 of v2 both seats read the same on every number the probe takes (seed 1, image tag `crusader-base:mvm3`):
 gold 2442, popularity 100, population 10, 9 idle peasants, tax 0, wood 90, stone 50, bread 60, 7 spearmen, and keep,
