@@ -132,6 +132,32 @@ sh scripts/with-or-key.sh "MVM_LLM_BUDGET_USD=10 MVM_LLM_USAGE=logs/mvm-league/R
 A match that hits the limit is recorded as an error row and its log is lost, so set the limit with headroom:
 budget about $2.50 per Sonnet seat per cap match.
 
+## Decisive LLM matches (runs `llm2`, `llm3`, 2026-11-10)
+
+After the first pair ended twice at the cap, the LLM seat was changed (same for both seats): an `attack_enemy_lord`
+tool that scouts the lord through the minimap dots the way RushBot does and orders the named units at him; a prompt
+primer from the first pair's logs (mass about 30 swordsmen, the 2000 gold is the army budget, archers defend);
+`[]` as "all my soldiers"; and a throttle that skips the model on alert-shortened slices until 150 ticks have passed,
+unless its own lord is reported damaged. Why the first pair had no kill: as seat 1 Sonnet's 43-unit attacks went to
+ordinary units and never reached the lord (the defender logged no damage); as seat 2 it damaged the lord (567
+alerts) but lost its army; both sides spent their gold by month 3 and idled for the rest.
+
+| Run | Seat 1 | Seat 2 | Result | Ticks | Turns |
+| --- | --- | --- | --- | ---: | ---: |
+| llm2 | Haiku 5.5 | Haiku 5.5 | seat 2 wins, lord dead | 4369 | 82 |
+| llm2 | Haiku 5.5 | economy (scripted) | seat 2 (bot) wins, lord dead | 4689 | 96 |
+| llm3 a | Haiku 5.5 | Sonnet 5.5 | **Sonnet wins, lord dead** | 4371 | 89 |
+| llm3 b | Sonnet 5.5 | Haiku 5.5 | Haiku wins at the tick cap (score) | 14400 | 138 |
+
+- **A model now kills another model's lord** (llm3 a, and the Haiku mirror). All signed logs verify
+  (`LOGS VERIFIED 2` for each run).
+- **Seat 2 won all four matches**, and all three kills were by seat 2. The pair is split 1-1, so it says nothing
+  about which model is stronger; it says the west estate (seat 2) decides these games, as it did for nop vs turtle.
+  Not explained yet (candidates, untested: the seat-2 army's path or arrival order, or the queue order).
+- **Cost: $0.97 for the llm3 pair** ($0.88 Sonnet, $0.09 Haiku) and $0.07 for llm2, against $4.59 for the first pair:
+  the throttle and the early ends cut it to about a fifth.
+- Not run: replays of these matches from their logs.
+
 ## League sampler
 
 `tools/mvm_league_sampler.py` samples training opponents as data, not a trainer: the current policy (self-play),
