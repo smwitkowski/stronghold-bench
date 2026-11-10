@@ -2,6 +2,10 @@
 
 `mvm-rush-v1` opts into a two-player referee on one bridge. Both players use the same REST `/api/<command>` endpoints. Configure distinct `BENCH_P1_TOKEN` and `BENCH_P2_TOKEN` in the game container and give each player only its own bearer token. If absent, the server derives them from its log key. Do not disclose tokens or the key. MCP and `/finish` are disabled in match mode.
 
+## AI-held seat
+
+A scenario may set `"mvm": {"ai_seat": 2}` to leave the save's built-in lord in control of player 2. Player 1 uses the usual SDK and calls `end_turn()` alone; the AI seat is already ready each slice. Calls authenticated with the player-2 token are refused. Both seats still start with 2000 gold. Without `ai_seat`, both seats are controlled by SDK players as before. The selected AI seat is recorded in `mvm_start`.
+
 ## Turns and orders
 
 The game is paused while players read and submit orders. Reads are free. A game command returns a queue acknowledgement, not its eventual result. Each player calls `end_turn()`; it waits for the other player or its deadline. Both batches resolve in the same paused frame, with first player alternating from the seed. The game then advances up to 200 ticks or stops early for an alert after at least 25 ticks. Both players receive the same slice number, `ticks_run` and `early_stop`; `alert`, `events` and command `results` are private to that seat. `advance()` is unavailable in match mode.

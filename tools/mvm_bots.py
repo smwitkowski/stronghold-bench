@@ -81,6 +81,29 @@ class RushBot:
             self.order(game, "move", units, x, y)
 
 
+class NopBot(RushBot):
+    """Leave the settlement untouched."""
+    def step(self, game):
+        self.turn += 1
+
+
+class TurtleBot(RushBot):
+    """Develop the economy without issuing military orders."""
+    def step(self, game):
+        try:
+            if self.turn == 0:
+                self.order(game, "set_tax", 1)
+            elif self.turn == 1:
+                self.order(game, "set_rations", "normal")
+            else:
+                building = ("woodcutter", "apple_orchard")[self.turn % 2]
+                sites = game.find_sites(building, limit=1)
+                if sites:
+                    self.order(game, "build", building, sites[0]["x"], sites[0]["y"])
+        finally:
+            self.turn += 1
+
+
 class EconomyBot(RushBot):
     """A short economy opening followed by the same rush."""
     def step(self, game):
@@ -98,3 +121,6 @@ class EconomyBot(RushBot):
                     self.order(game, "build", "woodcutter", sites[0]["x"], sites[0]["y"])
         finally:
             self.turn += 1
+
+
+POLICIES = {"nop": NopBot, "turtle": TurtleBot, "economy": EconomyBot, "rush": RushBot}
