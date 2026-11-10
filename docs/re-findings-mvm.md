@@ -270,17 +270,18 @@ Live checks ran on the test image `crusader-base:mvm2` (bridge with the `ai_seat
 - **Lords can only hold seat 2.** They exist as player 2 in their pinned saves (`bench-skirmish-v1` for the Rat,
   `bench-skirmish-<lord>-v1` for the others). Lord matches are therefore not side-swapped: the lord's seat is part
   of the anchor. Putting a built-in AI in seat 1 was not attempted.
-- **Bot-vs-bot results show no seat effect for these bots.** Every pair was won by the same policy from both seats
-  on both seeds (rush > economy > turtle > nop), so the west estate's richer resources did not flip any of these
-  pairs. Pairs are still mandatory: closer policies will feel the asymmetry.
-- **The SDK RushBot is not the ladder's rush.** The ladder's rush bot (raw commands, mercenary Arabian swordsmen sent
-  at the lord every 200 ticks) beat the Rat in 5/5 seeds. M1's SDK RushBot recruits one batch of about 9-10 swordsmen
+- **Seat 2 decides the close pair.** Five of the six bot pairs were won by the same policy from both seats on both
+  seeds, by lord death (rush beats economy, turtle and nop; economy beats turtle and nop). Nop vs turtle split 2-2:
+  all four games went to the tick cap and seat 2 (the west estate) won each one. Neither bot attacks, so the richer
+  seat's cap score decides. This is the asymmetry side-swapped pairs exist to cancel; the pair counts as even.
+- **The SDK RushBot is not the ladder's rush.** The ladder's rush bot (mercenary Arabian swordsmen sent at the lord every
+  200 ticks from the start) beat the Rat in 5/5 seeds. M1's SDK RushBot recruits one batch of about 9-10 swordsmen
   (bounded by idle peasants and gold) and then keeps ordering attacks. Against the Rat it made 135 accepted attacks
   from tick 400 but never killed the lord, and lost at the cap on both seeds. Its score counts the kills the Rat makes,
   so the cap favours the Rat. This disagrees with the ladder and is reported as is, not tuned.
 - **Cap scores are not transitive with fighting strength.** NopBot (no orders) beats the Rat on score at the cap on both
-  seeds, while TurtleBot, EconomyBot and RushBot lose to it. NopBot gives the Rat nothing to kill; the active bots feed
-  it kill points. Bradley-Terry therefore puts nop above turtle although turtle beats nop 4/4 head to head.
+  seeds, while EconomyBot and RushBot lose to it on both seeds and TurtleBot wins only on seed 1. NopBot gives the Rat nothing to kill; the active bots feed
+  it kill points. Bradley-Terry therefore puts nop above turtle; head to head they split 2-2 (seat 2 wins each).
 - **Runner lessons.** The droplet copy has no `.git` (rsync excludes it), so `play` takes the commit from
   `BENCH_GIT_SHA` and otherwise records `unknown`. A local ssh session that dies mid-run breaks the remote stdout pipe,
   and the bots' prints then fail the match (`BrokenPipeError`, two rows). Run long schedules detached

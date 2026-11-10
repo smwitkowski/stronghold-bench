@@ -45,7 +45,9 @@ retried on resume, and stay in `results.jsonl` as error rows. Fit: `rate --ancho
 The Rat's interval is fixed by construction: it is the anchor, so every bootstrap fit is shifted to put it at 1000.
 The other intervals are relative to it.
 
-Head to head, all bot pairs went one way from both seats and on both seeds: rush > economy > turtle > nop (each 4-0).
+Head to head, five of the six bot pairs went one way from both seats and on both seeds (each 4-0, all by lord death):
+rush beats economy, turtle and nop; economy beats turtle and nop. Nop vs turtle split 2-2: all four games went to
+the tick cap and seat 2 (the west estate) won every one, so that pair is decided by the seat, not the policy.
 Lord matches, bot in seat 1 against the lord in seat 2, all decided at the 18-month cap:
 
 | Bot | vs Rat (s1, s2) | vs Wolf (s1, s2) |
@@ -59,9 +61,9 @@ Lord matches, bot in seat 1 against the lord in seat 2, all decided at the 18-mo
 
 Nothing is separated at 95%: every pair of intervals overlaps. With 2 seeds, the bots deterministic and only 16
 games per bot, a unit bootstrap has very few distinct units, and the one-virtual-draw prior pulls everyone toward the
-reference. The head-to-head order of the bots is perfectly consistent (24/24 bot-vs-bot matches agree with
-rush > economy > turtle > nop), but the rating does not yet carry it, because the lord games cut across it (see
-anchors). More seeds add units: separating neighbouring bots would take several times more games. At about 16 s per
+reference. The head-to-head order rush > economy > {turtle, nop} holds in 20/24 bot-vs-bot matches (the other
+4 are the seat-decided nop-turtle games), but the rating does not yet carry it, because the lord games cut across it
+(see anchors). More seeds add units: separating neighbouring bots would take several times more games. At about 16 s per
 200-tick slice with three other games on the droplet (about 6-8 minutes for a lord-death match and about 20 minutes
 for a cap match), the 40 matches took about 4 hours at two at a time. Prime sandboxes ran the game about 5x faster in
 the spike (docs/prime-sandbox-spike.md), but uploading the game files there needs the user's OK.
@@ -78,8 +80,8 @@ while the Wolf and the Caliph beat it. Here, with the Rat and the Wolf as anchor
   count toward its cap score. The ladder's bot is a mercenary Arabian-swordsman rush that attacks the lord every 200 ticks from the start. The
   difference is a property of the bot, reported here and not tuned away.
 - **The cap score cuts across fighting strength.** NopBot beats the Rat on score at the cap (2/2), because it gives the
-  Rat nothing to kill, while the active bots lose to it. So the fitted order puts nop above turtle, although turtle
-  beats nop 4/4 head to head. A rating that should track fighting strength needs a stronger rush bot that actually
+  Rat nothing to kill, while the active bots lose to it. So the fitted order puts nop above turtle; head to head
+  they split 2-2, each winning only from seat 2 at the cap. A rating that should track fighting strength needs a stronger rush bot that actually
   kills the Rat, or a cap rule that does not reward passivity. That is a design question for the next milestone.
 - Pig, Snake, Caliph and Saladin have scenarios (`bridge/scenarios/mvm-rush-v1-<lord>.json`) but were not run, to keep
   droplet time down. Add them to a schedule file to extend the anchors.
