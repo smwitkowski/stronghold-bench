@@ -37,13 +37,20 @@ crossbowman, pikeman, swordsman, knight but they also need weapons in an armory.
 stockpile, hovel (housing), granary, apple_orchard, wheat_farm, dairy_farm, hunters_post, quarry, iron_mine, market, \
 mill, bakery, chapel, inn. Tax level is -3 (bribe) to 8; rations are none, half, normal, extra, double. \
 Enemy units are only listed near your camera; elsewhere you get coarse minimap dots. look(x, y) moves the camera and \
-returns what is visible there, which is how you find the enemy lord's id to attack."""
+returns what is visible there.
+What past matches showed: a lord has a lot of health and dies only to a large group (about 30 swordsmen) attacking him \
+together; small groups sent one after another are killed for nothing. attack_enemy_lord finds the lord and sends the \
+units you name at him; repeat it every turn while you assault, because units drift to other fights. Gold is nearly \
+fixed: taxing a handful of peasants earns almost nothing, so the 2000 gold is your army budget and every recruit \
+also needs an idle peasant (hovels raise population). Archers near your keep shoot attackers down. If you are told \
+your lord is damaged, pull soldiers back to defend him. Unit id arrays may be [] to mean all your soldiers."""
 
 TOOLS = {
     "find_sites": ("Legal tiles for a building in your half", {"building": "string"}),
     "build": ("Queue a building at a tile from find_sites", {"building": "string", "x": "integer", "y": "integer"}),
     "recruit": ("Queue recruiting soldiers", {"unit": "string", "count": "integer"}),
     "look": ("Move your camera; returns enemy units and buildings visible there", {"x": "integer", "y": "integer"}),
+    "attack_enemy_lord": ("Scout the enemy lord and queue your units to attack him", {"unit_ids": "array"}),
     "attack": ("Queue your units to attack an enemy unit id", {"unit_ids": "array", "target_id": "integer"}),
     "attack_building": ("Queue your units to attack an enemy building id", {"unit_ids": "array", "building_id": "integer"}),
     "move": ("Queue your units to walk to a tile", {"unit_ids": "array", "x": "integer", "y": "integer"}),
@@ -51,7 +58,6 @@ TOOLS = {
     "set_rations": ("Queue a ration level", {"level": "string"}),
     "end_turn": ("Finish your turn", {"note": "string"}),
 }
-ORDERS = {"build", "recruit", "attack", "attack_building", "move", "set_tax", "set_rations"}
 
 
 def schemas():
@@ -106,6 +112,8 @@ def summary(state, me):
     out["stock"] = {g: n for g, n in state.get("stock", {}).items() if n}
     mine = {}
     for u in state.get("units", []):
+        if u.get("type") == "lord" and u.get("owner") not in (None, 0, me):
+            out["enemy_lord_in_view"] = {k: u.get(k) for k in ("id", "x", "y", "health")}
         if u.get("owner") == me:
             group = mine.setdefault(u.get("type"), {"count": 0, "ids": []})
             group["count"] += 1
@@ -131,6 +139,7 @@ class LLMBot(RushBot):
         self.last = []          # last turn's orders with their results
         self.names = []         # this turn's accepted orders, as text
         self.requests = 0
+        self.since = 10 ** 6    # game ticks since the model last acted
 
     def resolved(self, result):
         names = list(self.names)
@@ -141,6 +150,8 @@ class LLMBot(RushBot):
         if alert:
             self.last.append(f"alert: {json.dumps(alert)[:300]}")
         self.names.clear()
+        self.since += result.get("ticks_run", 200)
+        self.urgent = any("lord" in line for line in self.last)
 
     def ask(self, messages):
         charge({})
@@ -166,6 +177,16 @@ class LLMBot(RushBot):
         if name == "look":
             game.look(args["x"], args["y"])
             return enemy_view(game.state(), self.player)
+        if "unit_ids" in args and not args["unit_ids"]:
+            args = dict(args, unit_ids=[u["id"] for u in game.state().get("units", [])
+                                        if u.get("owner") == self.player and u.get("type") not in ("lord", "peasant")])
+            if not args["unit_ids"]:
+                return {"error": "you have no soldiers"}
+        if name == "attack_enemy_lord":
+            lord = self.find_lord(game)
+            if not lord:
+                return {"error": "enemy lord not found at any minimap dot this turn; try look() near the enemy keep"}
+            name, args = "attack", {"unit_ids": args["unit_ids"], "target_id": lord["id"]}
         if len(self.pending) >= ORDER_CAP:
             return {"error": "order cap reached this turn"}
         before = self.accepted
@@ -175,7 +196,24 @@ class LLMBot(RushBot):
         self.names.append(f"{name} {json.dumps(args)[:120]}")
         return {"queued": True}
 
+    def find_lord(self, game):
+        """Look at each enemy minimap dot (reads are free) until the enemy lord is in view, as RushBot does."""
+        state = game.state()
+        for dot in [None] + [d for d in state.get("minimap", []) if d[2] not in (0, self.player)][:10]:
+            if dot:
+                game.look(dot[0], dot[1])
+                state = game.state()
+            lord = next((u for u in state.get("units", [])
+                         if u.get("owner") not in (None, 0, self.player) and u.get("type") == "lord"), None)
+            if lord:
+                return lord
+        return None
+
     def step(self, game):
+        if self.since < 150 and not getattr(self, "urgent", False):
+            self.turn += 1  # alerts cut slices to 25 ticks; units keep their orders, so skip the model until 150 pass
+            return
+        self.since = 0
         try:
             turn = {"you_are_player": self.player, "turn": self.turn, "note_from_last_turn": self.note,
                     "last_turn_results": self.last, "state": summary(game.state(), self.player)}
@@ -219,6 +257,7 @@ def demo():
         def find_sites(self, building, limit=5): return [{"x": 1, "y": 2}]
         def look(self, x, y): return {}
         def build(self, *a): return {"queued": 1}
+        def attack(self, ids, target): self.hit = (list(ids), target); return {"queued": 1}
     bot = LLMBot(1, "test")
     replies = iter([{"tool_calls": [{"id": "a", "function": {"name": "find_sites", "arguments": '{"building": "hovel"}'}},
                                     {"id": "b", "function": {"name": "build", "arguments": '{"building": "hovel", "x": 1, "y": 2}'}},
@@ -227,8 +266,16 @@ def demo():
     bot.ask = lambda messages: next(replies)
     bot.step(Fake())
     assert bot.pending == ["build"] and bot.note == "rush" and bot.turn == 1
-    bot.resolved({"results": [{"ok": True}]})
+    bot.resolved({"results": [{"ok": True}], "ticks_run": 200})
     assert bot.last == ['build {"building": "hovel", "x": 1, "y": 2}: ok']
+    fake = Fake()
+    fake.state = lambda: {"units": [{"id": 3, "type": "arabian_swordsman", "owner": 1}, {"id": 5, "type": "lord", "owner": 1},
+                                    {"id": 7, "type": "lord", "owner": 2}]}
+    assert bot.call(fake, "attack_enemy_lord", {"unit_ids": []}) == {"queued": True} and fake.hit == ([3], 7)
+    bot.resolved({"results": [{"ok": True}], "ticks_run": 25})
+    bot.ask = None  # 25 ticks after acting: the model must not be called
+    bot.step(fake)
+    assert bot.turn == 3 and bot.since == 25
     s = summary(Fake().state(), 1)
     assert s["stock"] == {"apples": 3} and s["enemy_units"][0]["id"] == 7 and s["my_units"]["lord"]["at"] == [9, 9]
     import tempfile
