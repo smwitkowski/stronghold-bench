@@ -1,0 +1,33 @@
+FROM archlinux:latest@sha256:d4594bb2300cba11f41c2f27923eb56f63d9988909c402f9c95517d1e362c899
+# Arch builds Wine in "new WoW64" mode: 32-bit Windows programs run inside a 64-bit Linux process,
+# so no 32-bit Linux libraries or kernel IA32 support are needed.
+RUN pacman -Syu --noconfirm --needed wine xorg-server-xvfb xdotool xorg-xdpyinfo procps-ng python unzip curl \
+    && pacman -Scc --noconfirm
+# Wine's Linux WoW64 path calls two 32-bit syscalls through int $0x80 (set_thread_area, modify_ldt). Kernels built
+# without IA32 emulation fault on that, so ntdll.so is rebuilt from the same Wine version with wine-no-ia32.patch
+# (64-bit modify_ldt, per-thread LDT entry for the 32-bit %fs).
+COPY ntdll.so.patched /usr/lib/wine/x86_64-unix/ntdll.so
+
+RUN curl -fsSL -o /tmp/ucp.zip \
+    https://github.com/UnofficialCrusaderPatch/UnofficialCrusaderPatch3/releases/download/v3.0.7/UCP3-3.0.7-77c6accf14.zip \
+    && printf "%s\n" "a979816e4475e054b46b2f2793ef6a2109cfd03bf650e58e2b2f764804a8c105  /tmp/ucp.zip" > /tmp/ucp.sha256 \
+    && sha256sum -c /tmp/ucp.sha256 && rm /tmp/ucp.sha256 \
+    && mkdir /opt/ucp && unzip -q /tmp/ucp.zip -d /opt/ucp && rm /tmp/ucp.zip
+
+WORKDIR /opt/sdk
+COPY pyproject.toml uv.lock README.md requirements.txt ./
+COPY src ./src
+RUN cp requirements.txt /tmp/requirements.txt \
+    && python3 -m venv /opt/venv \
+    && /opt/venv/bin/pip install --no-cache-dir --no-deps --require-hashes -r /tmp/requirements.txt \
+    && /opt/venv/bin/pip install --no-cache-dir --no-deps . \
+    && rm /tmp/requirements.txt
+COPY ucp3/crusader-bridge-0.1.0 /opt/sdk/ucp3/crusader-bridge-0.1.0
+COPY docker/ucp-config.yml /opt/sdk/ucp-config.yml
+COPY scripts/check-game-files.sh /opt/sdk/check-game-files.sh
+COPY docker/run.sh /opt/sdk/run.sh
+RUN useradd --create-home --uid 1000 crusader && mkdir /opt/crusader && chown crusader:crusader /opt/crusader
+USER crusader
+ENV HOME=/home/crusader WINEPREFIX=/home/crusader/.wine WINEDEBUG=-all DISPLAY=:99 WINEDLLOVERRIDES="mscoree,mshtml="
+ENV CRUSADER_GAME_DIR=/opt/crusader
+ENTRYPOINT ["/bin/sh", "/opt/sdk/run.sh"]
