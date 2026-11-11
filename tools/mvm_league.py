@@ -174,9 +174,11 @@ def play_match(row, launcher, key, env):
                            **({'gatehouses': bot.gatehouses, 'ring_closed': bot.ring_closed}
                               if hasattr(bot, 'ring_closed') else {})}
                   for p, bot in bots.items()}
+        castle2_seats = [str(p) for p in (1, 2) if row[f'p{p}'] == 'castle2']
+        ring_closed = all(orders[p]['ring_closed'] for p in castle2_seats) if castle2_seats else None
         return dict(row, winner=outcome.get('winner'), reason=outcome.get('reason'),
                     ticks=sum(e['ticks_run'] for e in slices), slices=len(slices), acceptance=acceptance,
-                    orders=orders), entries
+                    orders=orders, ring_closed=ring_closed), entries
     finally:
         if handle is not None:
             launcher.stop(handle)

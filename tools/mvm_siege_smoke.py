@@ -44,43 +44,96 @@ def _check(players, test, g):
         terrain = g.Terrain(g.game_pid())
         owners = g.read_bytes(g.game_pid(), g.TMS + g.WALL_OWNER, g.N_TILES)
 
-        def corridor(t, line, allow_own_walls):
+        def corridor_reasons(t, line, allow_own_walls):
+            reasons = []
             for xy in line:
                 i = t.tile(*xy)
                 if i is None:
-                    return False
+                    reasons.append((xy, "outside-map"))
+                    continue
                 logic = t.logic[i]
                 wall = bool(logic & g.L_WALL)
                 if wall and (not allow_own_walls or (owners[i] & 7) + 1 != seat):
-                    return False
-                if not logic & g.L_LAND or t.building[i]:
-                    return False
-                # Wall tiles can carry blocked flags that disappear on deletion.
+                    reasons.append((xy, "foreign-or-uncleared-wall"))
+                if not logic & g.L_LAND:
+                    reasons.append((xy, "not-land"))
+                if t.building[i]:
+                    reasons.append((xy, f"building:{t.building[i]}"))
                 if not wall and logic & g.L_BLOCKED:
-                    return False
-            return True
+                    reasons.append((xy, "blocked"))
+            return reasons
+
+        def corridor(t, line, allow_own_walls):
+            return not corridor_reasons(t, line, allow_own_walls)
+
+        # Validate each perimeter cell against actual wall ownership or the
+        # IDs of the planned tower and gate buildings, not just their plans.
+        buildings = players[seat - 1].state().get("buildings", [])
+        expected = [("lookout_tower", xy) for xy in bot._plan["towers"]]
+        expected.append(("gatehouse", bot._plan["gate"]))
+        objects = {}
+        for kind, xy in expected:
+            types = ("gatehouse", "gatehouse_turned") if kind == "gatehouse" else (kind,)
+            obj = next((b for b in buildings if b.get("type") in types and
+                         (b.get("x"), b.get("y")) == xy), None)
+            if obj:
+                objects[obj["id"]] = kind
+        edge = set(bot._line((left, top), (right, top)) +
+                   bot._line((left, bottom), (right, bottom)) +
+                   bot._line((left, top), (left, bottom)) +
+                   bot._line((right, top), (right, bottom)))
+        gaps = []
+        fillers = {}
+        for xy in sorted(edge):
+            i = terrain.tile(*xy)
+            if i is None:
+                gaps.append((xy, "outside-map"))
+            elif terrain.building[i] in objects:
+                kind = objects[terrain.building[i]]
+                fillers[kind] = fillers.get(kind, 0) + 1
+            elif terrain.logic[i] & g.L_WALL and (owners[i] & 7) + 1 == seat:
+                continue
+            else:
+                gaps.append((xy, f"wall={bool(terrain.logic[i] & g.L_WALL)} building={terrain.building[i]}"))
+        test(f"p{seat}-ring-objects", len(objects) == len(expected) and not gaps and
+             fillers.get("lookout_tower", 0) > 0 and fillers.get("gatehouse", 0) > 0,
+             f"planned objects={objects}; perimeter fillers={fillers}; uncovered={gaps}")
 
         candidates = []
         sides = [
-            ("top", range(left + 3, right - 2), range(top - 3, (top + bottom) // 2 + 1), True),
-            ("bottom", range(left + 3, right - 2), range((top + bottom) // 2, bottom + 4), True),
-            ("left", range(top + 3, bottom - 2), range(left - 3, (left + right) // 2 + 1), False),
-            ("right", range(top + 3, bottom - 2), range((left + right) // 2, right + 4), False),
+            ("top", range(left + 3, right - 2), range(top - 2, top + 3), True),
+            ("bottom", range(left + 3, right - 2), range(bottom - 2, bottom + 3), True),
+            ("left", range(top + 3, bottom - 2), range(left - 2, left + 3), False),
+            ("right", range(top + 3, bottom - 2), range(right - 2, right + 3), False),
         ]
         for side, centers, normal, horizontal in sides:
+            rejected = []
             for center in centers:
                 lines = [[(along, n) if horizontal else (n, along) for n in normal]
                          for along in range(center - 1, center + 2)]
                 cells = [xy for line in lines for xy in line]
                 indices = [terrain.tile(*xy) for xy in cells]
-                if any(i is None for i in indices):
-                    continue
-                walls = [(xy, i) for xy, i in zip(cells, indices) if terrain.logic[i] & g.L_WALL]
-                if (walls and all((owners[i] & 7) + 1 == seat for _, i in walls) and
-                        any(corridor(terrain, line, True) and
-                            any(terrain.logic[terrain.tile(*xy)] & g.L_WALL for xy in line)
-                            for line in lines)):
+                walls = [(xy, i) for xy, i in zip(cells, indices)
+                         if i is not None and terrain.logic[i] & g.L_WALL]
+                reasons = [reason for line in lines for reason in corridor_reasons(terrain, line, True)]
+                if not walls:
+                    reasons.append((None, "no-wall"))
+                if any((owners[i] & 7) + 1 != seat for _, i in walls):
+                    reasons.append((None, "foreign-wall"))
+                clear_wall_line = any(corridor(terrain, line, True) and
+                                      any((i := terrain.tile(*xy)) is not None and
+                                          terrain.logic[i] & g.L_WALL for xy in line)
+                                      for line in lines)
+                if not clear_wall_line:
+                    reasons.append((None, "no-clear-wall-line"))
+                if not reasons:
                     candidates.append((side, cells, lines, [xy for xy, _ in walls]))
+                else:
+                    rejected.append((len(reasons), center, reasons))
+            if rejected:
+                _, center, reasons = min(rejected, key=lambda item: item[0])
+                print(f"MVM-CASTLE2-RING p{seat}-candidate-rejection side={side} "
+                      f"center={center} reasons={reasons}")
         test(f"p{seat}-wall-section", bool(candidates),
              f"verified three-wide strips across four sides: {len(candidates)}")
         if not candidates:

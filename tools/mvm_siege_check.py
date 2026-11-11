@@ -35,8 +35,7 @@ def check_doc(results, doc):
     body = [row for row in table[1:] if not set(row[0]) <= set("-: ")]
     fields = ("seed", "p1", "p2", "winner", "reason", "ticks", "ring_closed")
     def expected(row):
-        seat = "1" if row["p1"] == "castle2" else "2"
-        return tuple(str(row[k]) for k in fields[:-1]) + (str(row["orders"][seat]["ring_closed"]),)
+        return tuple(str(row[k]) for k in fields)
     want = sorted(expected(row) for row in rows)
     got = sorted(tuple(row[head.index(k)] for k in fields) for row in body)
     ok = len(want) == 6 and want == got
