@@ -465,7 +465,7 @@ class SiegeBot(RushBot):
         self._breached = False
         self._breach_position = None
         self._enemy_position = None
-        self._engine_order = None
+        self._engine_orders = {}
 
     def resolved(self, result):
         results = result.get("results")
@@ -474,7 +474,7 @@ class SiegeBot(RushBot):
                 if name == "build_siege" and item.get("ok") is not True:
                     self._builders.difference_update(self._pending_builders or ())
                 if name in ("attack_wall", "attack_building", "move") and item.get("ok") is not True:
-                    self._engine_order = None
+                    self._engine_orders.clear()
         self._pending_builders = None
         super().resolved(result)
 
@@ -544,7 +544,6 @@ class SiegeBot(RushBot):
                             self._builders.update(ids)
                             self._pending_builders = ids
             if engines:
-                ids = [u["id"] for u in engines]
                 empty = [engine for engine in engines if engine.get("ammo") == 0]
                 stone = state.get("stock", {}).get("stone", 0)
                 for engine in empty[:stone // 10]:
@@ -560,24 +559,49 @@ class SiegeBot(RushBot):
                              ("gatehouse", "gatehouse_turned", "lookout_tower")]
                 buildings.sort(key=lambda b: b.get("type") == "lookout_tower")
                 if buildings:
-                    # Catapult attack-building instruction 9 was measured firing in G3a.
                     target = buildings[0]
                     if target.get("type") in ("gatehouse", "gatehouse_turned"):
                         self._building_target = (target["id"], target["x"], target["y"])
-                    command = ("attack_building", tuple(ids), target["id"])
+                    position = (target["x"], target["y"])
+                    attack = ("attack_building", target["id"])
                 elif walls:
                     wall = min(walls, key=lambda w: min((w[0]-e["x"])**2 + (w[1]-e["y"])**2 for e in engines))
                     self._wall_target = (wall[0], wall[1])
-                    command = ("attack_wall", tuple(ids), *self._wall_target)
-                elif self._enemy_position:
-                    command = ("move", tuple(ids), *self._enemy_position)
+                    position = self._wall_target
+                    attack = ("attack_wall", *position)
                 else:
-                    command = None
-                if command and command != self._engine_order:
-                    n = len(self.pending)
-                    self.order(game, command[0], list(command[1]), *command[2:])
-                    if len(self.pending) > n:
-                        self._engine_order = command
+                    position = self._enemy_position
+                    attack = None
+                if position:
+                    for engine in engines:
+                        dx, dy = position[0] - engine["x"], position[1] - engine["y"]
+                        distance = (dx * dx + dy * dy) ** 0.5
+                        ident = engine["id"]
+                        current = (engine["x"], engine["y"])
+                        previous = self._engine_orders.get(ident)
+                        if attack and distance <= 27:
+                            if not previous or previous[0] != attack:
+                                n = len(self.pending)
+                                self.order(game, attack[0], [ident], *attack[1:])
+                                if len(self.pending) > n:
+                                    self._engine_orders[ident] = (attack, current, self.turn)
+                        elif distance:
+                            intent = ("move", *position)
+                            if (not previous or previous[0] != intent or
+                                    (previous[1] == current and self.turn - previous[2] >= 3)):
+                                # Aim 24 tiles from the target, on the keep-facing side.
+                                kx, ky = keep["x"] - position[0], keep["y"] - position[1]
+                                length = (kx * kx + ky * ky) ** 0.5
+                                if not length:
+                                    kx, ky, length = -dx, -dy, distance
+                                x = position[0] + int(24 * kx / length)
+                                y = position[1] + int(24 * ky / length)
+                                n = len(self.pending)
+                                self.order(game, "move", [ident], x, y)
+                                if len(self.pending) > n:
+                                    self._engine_orders[ident] = (intent, current, self.turn)
+                            else:
+                                self._engine_orders[ident] = (intent, current, previous[2])
             if self._breached:
                 if not any(b.get("type") == "mercenary_post" for b in own):
                     sites = game.find_sites("mercenary_post", limit=1)
