@@ -222,7 +222,7 @@ class Castle2Bot(RushBot):
         self._phase = "stockpiles"
         self._stockpiles = 0
         self._stairs = False
-        self._moves_sent = False
+        self._moved_ids = set()
         self.error = None
 
     def resolved(self, result):
@@ -288,14 +288,20 @@ class Castle2Bot(RushBot):
                 outside = (left, top-1)
                 if inside is None or not free(*outside):
                     continue
-                lines = [((left, top), (right, top)),
+                towers = [(left+4, top-1), (right-6, top-1)]
+                if not all(free(x, y) for tx, ty in towers
+                           for x in range(tx, tx+3) for y in range(ty, ty+3)):
+                    continue
+                lines = [((left, top), (towers[0][0]-1, top)),
+                         ((towers[0][0]+3, top), (towers[1][0]-1, top)),
+                         ((towers[1][0]+3, top), (right, top)),
                          ((left, bottom), (gx-1, bottom)),
                          ((gx+5, bottom), (right, bottom)),
                          ((left, top+1), (left, bottom-1)),
                          ((right, top+1), (right, bottom-1))]
                 self.ring_inside = dict(x=inside[0], y=inside[1])
                 self.ring_outside = dict(x=outside[0], y=outside[1])
-                return {"lines": lines, "gate": (gx, gy), "bounds": (left, top, right, bottom)}
+                return {"lines": lines, "gate": (gx, gy), "towers": towers, "bounds": (left, top, right, bottom)}
         return None
 
     def _build_near(self, game, building, near):
@@ -307,6 +313,8 @@ class Castle2Bot(RushBot):
                 protected.update(self._line(a, b))
             gx, gy = self._plan["gate"]
             protected.update((x, y) for x in range(gx, gx+5) for y in range(gy, gy+5))
+            for tx, ty in self._plan["towers"]:
+                protected.update((x, y) for x in range(tx, tx+3) for y in range(ty, ty+3))
             left, top, _, _ = self._plan["bounds"]
             protected.update((left+1, y) for y in range(top+1, top+7))
         sizes = {"stockpile": 5, "market": 5, "lookout_tower": 3, "mercenary_post": 4}
@@ -368,8 +376,16 @@ class Castle2Bot(RushBot):
                 self._phase = "gate"
             if self._phase == "gate":
                 self.order(game, "build", "gatehouse", *self._plan["gate"])
-                self._phase = "walls"
+                self._phase = "towers"
                 return
+            if self._phase == "towers":
+                for tx, ty in self._plan["towers"]:
+                    if not any(b.get("type") == "lookout_tower" and
+                               (b["x"], b["y"]) == (tx, ty) for b in own):
+                        self.order(game, "build", "lookout_tower", tx, ty)
+                        return
+                self.towers = len(self._plan["towers"])
+                self._phase = "walls"
             if self._phase == "walls":
                 for a, b in self._plan["lines"]:
                     self._wall(game, a, b)
@@ -401,9 +417,6 @@ class Castle2Bot(RushBot):
                     return
                 towers = [b for b in own if b.get("type") == "lookout_tower"]
                 self.towers = len(towers)
-                if not towers:
-                    self._build_near(game, "lookout_tower", (left+2, top+2))
-                    return
                 if not any(b.get("type") == "mercenary_post" for b in own):
                     self._build_near(game, "mercenary_post", center)
                     return
@@ -413,9 +426,20 @@ class Castle2Bot(RushBot):
                     count = min(8-len(archers), state["gold"]//75, state.get("idle_peasants", 0))
                     if count:
                         self.order(game, "recruit", "arabian_archer", count)
-                if archers and not self._moves_sent:
-                    self.order(game, "move", [a["id"] for a in archers], left+1, top)
-                    self._moves_sent = True
+                unmoved = [a for a in archers if a["id"] not in self._moved_ids]
+                for k, tower in enumerate(towers):
+                    target = {"x": tower["x"]+1, "y": tower["y"]+1}
+                    ids = []
+                    for archer in unmoved[k::len(towers)]:
+                        start = {"x": archer["x"], "y": archer["y"]}
+                        answer = game._call("mvm_diagnostics", action="path", inside=start, outside=target)
+                        if answer.get("reachable") is True:
+                            ids.append(archer["id"])
+                    if ids:
+                        n = len(self.pending)
+                        self.order(game, "move", ids, target["x"], target["y"])
+                        if len(self.pending) > n:
+                            self._moved_ids.update(ids)
         except CrusaderError as exc:
             self.error = str(exc)
         finally:
