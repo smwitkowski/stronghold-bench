@@ -364,6 +364,9 @@ checked ownership, stock and walls against player 1. Live smokes are `tools/mvm_
   dog moved a tile), then 3 tiles off, then a 400-tick watch with both seats' cages. UpdateDogCage (0x4206A0) sends only
   the dogs it counts as held, and nothing counted them. Same for both seats; recorded as the game's behaviour, not
   changed. `p2-cage-dogs-stay-unprovoked` asserts what does hold (4 dogs, unmoved without an enemy).
+  **Known gap, both seats:** releasing the dogs at enemies works for neither seat. The F1 contract asserts parity only
+  (each seat's cage holds 4 dogs that stay put unprovoked), so a model should not count on caged dogs as a defence.
+  Reopen only with a fresh idea about what makes UpdateDogCage count dogs as held.
 - **No campfire entity on the skirmish map:** `mvm-rush-v3` has no kind-14 entity to light pitch from, so lighting
   needs a brazier on a wall (an own 6-tile wall, 6-step stairs, a brazier one tile in). The lit brazier then shows as a
   kind-14 entity in state 2.
