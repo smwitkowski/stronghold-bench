@@ -57,6 +57,70 @@ def _run(label, check, scenario="mvm-rush-v1"):
         raise SystemExit(1)
 
 
+def _run_matches(label, matches, scenario="mvm-rush-v1"):
+    names = [os.environ.get("BENCH_SIDE") or (os.environ.get("CRUSADER_CONTAINER", "") + "r"), os.environ.get("CRUSADER_CONTAINER")]
+    if any(not n or n in {"sc", "rg", "peek8", "g5walls"} for n in names) or names[0] == names[1]:
+        print(f"{label} FAIL set distinct isolated BENCH_SIDE and CRUSADER_CONTAINER")
+        raise SystemExit(1)
+    checks = []
+    def test(name, condition, detail=""):
+        checks.append(bool(condition))
+        print(f"{label} {name} {'PASS' if condition else 'FAIL'} {detail}")
+    previous_cid = os.environ.get("BENCH_CONTAINER_ID")
+    try:
+        for match_name, check in matches:
+            cid = None
+            cleanup_ok = True
+            try:
+                cid = subprocess.run(["docker", "run", "-d", "--name", names[0], "-p", "127.0.0.1::8000",
+                                      "-e", "SCENARIO=" + scenario, "-e", "SEED=1",
+                                      "-e", "BENCH_LOG_KEY=smoke-key",
+                                      "-e", "BENCH_P1_TOKEN=" + TOKENS[0],
+                                      "-e", "BENCH_P2_TOKEN=" + TOKENS[1],
+                                      os.environ.get("BENCH_IMAGE", "crusader-base:1.41")],
+                                     check=True, capture_output=True, text=True).stdout.strip()
+                if not cid:
+                    raise RuntimeError("docker did not return a container ID")
+                os.environ["BENCH_CONTAINER_ID"] = cid
+                port = subprocess.run(["docker", "port", cid, "8000"], check=True,
+                                      capture_output=True, text=True).stdout.split()[0]
+                url = "http://" + port
+                deadline = time.monotonic() + 240
+                while True:
+                    try:
+                        with urllib.request.urlopen(url + "/health", timeout=2):
+                            break
+                    except (OSError, urllib.error.URLError):
+                        if time.monotonic() >= deadline:
+                            raise RuntimeError("bridge health did not start within 240s")
+                        time.sleep(1)
+                from crusader import Game
+                players = [Game.connect(url, token=token) for token in TOKENS]
+                check(players, test)
+            except Exception as exc:
+                test(f"{match_name}-execution", False, repr(exc))
+            finally:
+                if cid:
+                    try:
+                        cleanup = subprocess.run(["docker", "rm", "-f", cid], capture_output=True, text=True)
+                        cleanup_ok = cleanup.returncode == 0
+                        test(f"{match_name}-cleanup", cleanup_ok, f"exit={cleanup.returncode}")
+                    except Exception as exc:
+                        cleanup_ok = False
+                        test(f"{match_name}-cleanup", False, repr(exc))
+            if not cleanup_ok:
+                break
+    finally:
+        if previous_cid is None:
+            os.environ.pop("BENCH_CONTAINER_ID", None)
+        else:
+            os.environ["BENCH_CONTAINER_ID"] = previous_cid
+    ok = bool(checks) and all(checks)
+    print(f"{label} {'PASS' if ok else 'FAIL'} {sum(checks)}/{len(checks)} assertions")
+    if not ok:
+        raise SystemExit(1)
+
+
 def _turn(players, ticks=200):
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         futures = [pool.submit(p.end_turn, max_ticks=ticks) for p in players]

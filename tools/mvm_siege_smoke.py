@@ -921,9 +921,9 @@ def _place_engine(players, test, seat, name, keep_):
 
 
 def cmd_mvm_siege_engines(a):
-    def check(players, test):
-        keeps = _prepare(players, test, ("engineers_guild", "square_tower", "round_tower"))
-        for name in g.SIEGE_ENGINES:
+    def mobile(name):
+        def check(players, test):
+            keeps = _prepare(players, test, ("engineers_guild",))
             for seat in (2, 1):
                 uid = _place_engine(players, test, seat, name, keeps[seat - 1])
                 # Builders become crew; release them before the next build.
@@ -938,7 +938,11 @@ def cmd_mvm_siege_engines(a):
                             break
                         _turn(players, 200)
                     test(f"p{seat}-{name}-release-crew", _short(uid, g.U_CREW) == 0, str(_short(uid, g.U_CREW)))
-        for name, tower_kind in (("mangonel", "square_tower"), ("ballista", "round_tower")):
+        return check
+
+    def mounted(name, tower_kind):
+        def check(players, test):
+            _prepare(players, test, ("engineers_guild", tower_kind))
             for seat in (2, 1):
                 me, other = players[seat - 1], players[2 - seat]
                 tower = next(b for b in me.state()["buildings"] if b["type"] == tower_kind)
@@ -968,8 +972,18 @@ def cmd_mvm_siege_engines(a):
                 actual = {key: before[key] - after[key] for key in expected}
                 test(f"p{seat}-{name}-cost", actual == expected, f"paid {actual}; table {expected}")
                 _compare_other(test, f"p{seat}-{name}", other0, _snapshot_other(players, seat))
+        return check
+
+    def poor(players, test):
+        keeps = _prepare(players, test, ("engineers_guild",))
         _assert_poor_catapult_refusal(players, test, keeps)
-    run_both("MVM-SIEGE-ENGINES", check, "mvm-ltn-v3")
+
+    from mvm_more_smokes import _run_matches
+    matches = [(name, mobile(name)) for name in g.SIEGE_ENGINES]
+    matches += [(name, mounted(name, tower)) for name, tower in
+                (("mangonel", "square_tower"), ("ballista", "round_tower"))]
+    matches.append(("poor-catapult", poor))
+    _run_matches("MVM-SIEGE-ENGINES", matches, "mvm-ltn-v3")
 
 
 def cmd_mvm_siege_crew(a):
