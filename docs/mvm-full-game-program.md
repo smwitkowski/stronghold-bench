@@ -87,10 +87,45 @@ End with findings, agent docs (be generous), memory, the work committed. If a co
 seat 2 after 3 documented approaches, record it as refused for both seats with the reason and move on.
 
 ## F2 brief: mvm-siege-economy-two-seat
-Rewritten by the manager from F1's archive. Outline: siege engines (`build_siege`, `man`, `unman`, `buy_ammo`,
-`throw_cow`, `set_ladder`), `dig_tunnel`, `set_workshop_product`, `set_building_active`, `set_food_allowed`,
-`building_info`, `report` for seat 2, each live with a counterfactual; scenarios raised again in new versions; a
-scripted siege bot that breaches the F1 turtle; replay and guard checks.
+Rewritten by the manager from F1's archive (`.ultragoal/goals/archive/mvm-castle-two-seat.md`, PASS on the third
+verifier) and `docs/re-findings-mvm.md` "F1 castle audit". Start from those, `tools/mvm_castle_smoke.py` (the smoke
+pattern to copy) and `docs/re-findings-siege.md`, `docs/re-findings-economy.md`.
+
+What F1 found that shapes this goal:
+- **Every castle command worked for seat 2 by the player tag alone** (mailbox word 7). No UI click or host write into
+  player 1's data was needed; the work was replacing player-1 assumptions in the bridge's own checks (owner bytes,
+  stock, quarter-stone carry, team, the gate note in the player's record). Expect the same for siege and economy
+  commands, and look for those assumptions first.
+- **The verifier fails a smoke that does not assert every part of its claim** (F1's walls smoke built walls but did
+  not measure whose stone was charged). For each command assert: owner = the seat, the cost from that seat's stock,
+  the other seat's stock and units unchanged, and one refused case, on a turn where only one seat acts.
+- **The castle bot lost 12 of 12 to the rush**, because its ring had gaps where buildings and rough ground broke it.
+  Whether a real castle holds is still unknown, and it decides whether defences matter in this benchmark at all.
+- Market buys need free stockpile room (build 3 stockpiles first). Stone 14 gold, iron 45, pitch 20 per unit.
+- `crusader-base:1.41` was re-tagged from F1's image; F1's guard passed on it (`cas-guard-v3`).
+- `pour_oil` stays refused for both seats, dog release works for neither (known gaps); mounted engines are this goal's.
+- A resumed headless session must be given shell permission (`claude -p --resume <id> --allowedTools Bash Edit
+  Write Read Grep Glob Agent`), or it cannot run checks.
+
+Deliver:
+1. **A castle that closes:** extend the `castle` bot (or a new `castle2`) to a closed ring: stone bought at the market
+   for the whole perimeter (stockpiles first), a gatehouse in the gap, archers walked onto the towers by a path that
+   is checked. Side-swapped against the rush bot on `mvm-ltn-v2`, seeds 1-3; report who wins and when. This comes
+   first: it tells F3 whether defences are worth anything.
+2. **Siege engines for seat 2**, each live with per-seat asserts as above: `build_siege` (catapult, trebuchet, fire
+   ballista, battering ram, siege tower, portable shield, mangonel and ballista on towers), `man`, `unman`,
+   `buy_ammo`, `throw_cow`, `set_ladder`; `dig_tunnel`.
+3. **Economy controls and reports for seat 2:** `set_workshop_product`, `set_building_active`, `set_food_allowed`,
+   `building_info`, `report` (reads only the seat's own buildings and numbers).
+4. **Referee and scenarios:** accept them for both seats; own-half for siege tents and tunnel entrances; new scenario
+   versions at the highest level both seats now support (e.g. `mvm-ltn-v3`, `mvm-ltn-peace-v3`, `mvm-rush-v4`); old
+   ones byte-identical.
+5. **A siege bot** that breaks a closed castle (rams or catapults on the gatehouse, then the lord), against the closed
+   castle bot, side-swapped, seeds 1-3.
+6. **Checks:** side-swapped scripted pairs on each new scenario verify and replay `REPLAY-SAME`; offline checks;
+   `GUARD PASS` with the main image rebuilt from this goal's bridge; docs and memory.
+Prime workers implement (Shared context): one worker named `mvm-siege-economy`. If a command cannot work for seat 2
+after 3 documented approaches, record it as refused for both seats with the reason and move on.
 
 ## F3 brief: mvm-llm-full-seat
 Rewritten by the manager from F2's archive. Outline: the LLM seat's tools generated from the referee's command list
