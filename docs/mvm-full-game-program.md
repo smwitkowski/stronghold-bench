@@ -43,9 +43,15 @@ needs their command list.
 - **Repo conventions:** game commands only through the mailbox and the game's queue; in-frame writes, never host
   writes mid-frame; old task versions stay byte-identical (`scripts/reproduce.sh` prints `GUARD PASS`); referee
   matches replay (`tools/mvm_league.py replay` prints `REPLAY-SAME`).
-- **Prime workers** may implement and read disassembly, as in the earlier programs (`docs/mvm-program.md` Shared
-  context): own worktree, never the main checkout, never live game runs, never `sc`, `peek8`, `g5walls`; Claude
-  reviews every diff and re-checks every number; resolve every SHA a worker writes.
+- **Prime workers implement (user decision 2026-11-11, F2 and F3):** load the `prime-agent:prime-worker` skill first
+  and run the implementation through prime-agent workers (gpt-6.1, high thinking), one named worker per goal
+  (`mvm-siege-economy`, `mvm-llm-full-seat`) in its own worktree (`git worktree add ../stronghold-bench.prime-<name>
+  -b prime/<name>`), never the main checkout. Workers write code and read disassembly (`ssh crusader-bench` read-only);
+  they never run live games, `scripts/on-droplet.sh`, containers or `sc`, `peek8`, `g5walls`, and never get a secret
+  (the OpenRouter key stays with Claude). Pass a real `gate_cmd` to `prime-worker wait` wherever an offline check
+  exists. The Claude worker briefs them, reviews every diff, merges it into the goal's branch itself, runs every live
+  check, the guard and LLM runs, and treats every number and SHA a worker reports as a claim to re-check. Stop the
+  worker when the goal ends.
 - **Droplet:** count every game container, including other sessions' `sc`, `peek8`, `g5walls`, against the 5-game
   limit (so at most 2 of ours). Container names of your own (`CRUSADER_CONTAINER`), never the default.
 - **LLM spend:** only F3 spends, at most $10 in all (both models cost $0.10/$0.50 per M tokens, so expect well under), under the user's $25 total cap (about $10.23 spent before this
