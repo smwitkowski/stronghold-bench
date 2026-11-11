@@ -25,6 +25,27 @@ command), towers and gatehouses, the military economy (iron mine on iron ore, fl
 armourer, tanner) and mercenaries, attacks on enemy buildings, the CPU lord's buildings and lord in the state, and the
 lord-death and match-end events; the computer lord's play is deterministic from the seed.
 
+### Referee-match SDK: siege and economy
+
+Referee matches use `end_turn()` rather than `advance()`. The new `mvm-ltn-v3`, `mvm-ltn-peace-v3` and `mvm-rush-v4` scenarios enable the `siege_economy` flag. The flagged command surface is intended for both seats; live validation is still pending. The SDK calls are:
+
+```python
+game.build_siege(engineer_ids, engine, x, y)
+game.man(engineer_ids, engine_id)
+game.unman(engine_id)
+game.buy_ammo(engine_id)
+game.throw_cow(engine_id, x, y)
+game.set_ladder(unit_ids, x, y)
+game.dig_tunnel(unit_ids, x, y)
+game.set_workshop_product(building_id, weapon)
+game.set_building_active(building_id, active)
+game.set_food_allowed(food, allowed)
+game.building_info(building_id)
+game.report(page)
+```
+
+Mounted `mangonel` and `ballista` use `build`. Tents, mounted engines and tunnel entrances must be in the player's own half; ladders and cow targets are exempt. Peace also refuses ladder, tunnel and cow orders. Unflagged scenarios retain their existing refusals, and `pour_oil` remains refused for both seats. See [match rules](docs/mvm-match.md#siege-and-economy-rules) for details and the [F2 audit](docs/re-findings-mvm.md#f2-siege-and-economy-audit) for verification status.
+
 The four simulator tasks moved to **`tasks-dev/`**: they run against the stand-in simulator
 (`bridge/sim.py`) and are for development and CI only, not benchmark results.
 

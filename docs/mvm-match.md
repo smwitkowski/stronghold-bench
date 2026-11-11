@@ -54,13 +54,19 @@ owns and refuses it as it would for a player at the keyboard. Live evidence per 
   your own half". `fill_moat` is the exception by design: it fills the enemy's dug moat, wherever that is (and it is an
   attack for the peace rule: refused for both seats until `peace_ticks`).
 - **Order cap.** Unchanged: each castle command is one order, however long its line or drag.
-- **Refused for both seats:** `pour_oil` (the game's pour click is not reproduced; `oil_duty` works), mounted tower
+- **Refused for both seats on these unflagged scenarios:** `pour_oil` (the game's pour click is not reproduced; `oil_duty` works), mounted tower
   engines (`mangonel`, `ballista` via `build`), siege commands (`build_siege`, `man`, `unman`, `buy_ammo`,
   `throw_cow`, `set_ladder`, `dig_tunnel`) and the economy panels (`set_building_active`, `set_workshop_product`,
-  `set_food_allowed`). They are player-1-only in single-player tasks and are planned for F2.
+  `set_food_allowed`). These remain refused on the scenarios listed in this section; see the flagged scenario rules below.
 - **The game's own limits apply to both seats:** you can only delete, gate or light what is yours; stairs start beside
   your own wall; a brazier goes on your own wall or tower top; killing pits hurt soldiers that stop on them, not ones
   that walk across; dogs in a cage were never seen to come out (docs/re-findings-mvm.md).
+
+## Siege and economy rules
+
+The new `mvm-ltn-v3`, `mvm-ltn-peace-v3` and `mvm-rush-v4` scenarios set `mvm.siege_economy: true`. On flagged scenarios the referee is intended to accept for both seats `build_siege`, mounted `mangonel` and `ballista` through `build`, `man`, `unman`, `buy_ammo`, `throw_cow`, `set_ladder`, `dig_tunnel`, `set_workshop_product`, `set_building_active`, `set_food_allowed`, `building_info` and `report`. This support is pending live verification; a queue acknowledgement is not proof that the game executed an order.
+
+Siege tent footprints, mounted engines on the player's own towers, and tunnel entrances must stay in the player's own half. Ladder and cow targets may be in enemy territory. During `peace_ticks`, `set_ladder`, `dig_tunnel` and `throw_cow` are refused, like `fill_moat`. Each counts as one order. The game's ownership and other placement requirements still apply. `pour_oil` remains refused for both seats. Older scenarios without the flag retain their prior refusals for both seats, including mounted engines and the siege and economy commands; they are not enabled merely by sdk_level 5. Static evidence and the live verification status are in the F2 audit in `re-findings-mvm.md`.
 
 ## View and alerts
 
