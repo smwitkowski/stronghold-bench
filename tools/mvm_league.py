@@ -19,7 +19,7 @@ import mvm_replay
 from mvm_league_sampler import LeagueSampler, DEFAULT_WEIGHTS
 
 POLICY_NAMES = ("nop", "turtle", "economy", "rush")  # the M2 league's policies (schedule m2, the sampler's weights)
-EXTRA_POLICIES = ("castle", "castle2")  # sdk_level 5 policies; in schedule files only
+EXTRA_POLICIES = ("castle", "castle2", "siege")  # additional policies; in schedule files only
 
 def known_policy(name):
     """A scripted policy, or llm:<model id> (tools/mvm_llm_bot.py)."""
@@ -172,7 +172,9 @@ def play_match(row, launcher, key, env):
                            'executed': sum(bot.effective.values()), 'execution_refused': sum(bot.execution_refused.values()),
                            **({'walls': bot.walls, 'towers': bot.towers} if hasattr(bot, 'walls') else {}),
                            **({'gatehouses': bot.gatehouses, 'ring_closed': bot.ring_closed}
-                              if hasattr(bot, 'ring_closed') else {})}
+                              if hasattr(bot, 'ring_closed') else {}),
+                           **({'engines': bot.engines, 'engines_fired': bot.engines_fired}
+                              if hasattr(bot, 'engines') else {})}
                   for p, bot in bots.items()}
         castle2_seats = [str(p) for p in (1, 2) if row[f'p{p}'] == 'castle2']
         ring_closed = all(orders[p]['ring_closed'] for p in castle2_seats) if castle2_seats else None

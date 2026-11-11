@@ -370,6 +370,34 @@ python3 tools/mvm_siege_check.py --castle2-doc logs/mvm-league/sie-castle2/resul
 Results have not yet been supplied. When available, add a table here with columns `seed`, `p1`, `p2`,
 `winner`, `reason`, `ticks`, and `ring_closed`; use the castle2 seat's `ring_closed` value.
 
+## Siege vs castle2
+
+The `siege` policy builds an engineers guild, recruits engineers and builds catapults. It aims them at visible
+gatehouses or towers, then walls, and buys ammunition when empty. Once a targeted gatehouse or wall disappears
+from view, it treats that as a breach, recruits Arabian swordsmen and sends them through it toward the lord.
+Disappearance from view is the bot’s observation, not proof that a breach occurred.
+The `sie-siege` schedule uses `mvm-ltn-v3`, seeds 1–3, with both seat orders. The `sie-pairs`
+validation schedule uses seed 1 and both seat orders on each of `mvm-ltn-v3`, `mvm-ltn-peace-v3`, and
+`mvm-rush-v4`. These schedules are planned experiments, not evidence that a castle closes or that a siege breaks it.
+
+Run in the isolated supervisor live-game environment, with the rebuilt image and signing key retained:
+
+```sh
+python3 tools/mvm_league.py play --schedule tools/schedules/sie-siege.json --run sie-siege --jobs 2
+python3 tools/mvm_league.py verify --run sie-siege
+python3 tools/mvm_league.py replay --run sie-siege --pair UNIT_ID
+python3 tools/mvm_siege_check.py --siege-doc logs/mvm-league/sie-siege/results.jsonl docs/mvm-ratings.md
+python3 tools/mvm_league.py play --schedule tools/schedules/sie-pairs.json --run sie-pairs --jobs 2
+python3 tools/mvm_league.py verify --run sie-pairs
+python3 tools/mvm_league.py replay --run sie-pairs --pair UNIT_ID
+```
+
+Replay each unit and check for `REPLAY-SAME`. After results are supplied, add a table with `seed`, `p1`, `p2`,
+`winner`, `reason`, `ticks`, and `engines`, then run `--siege-doc` to check it. The `engines` count is a lower
+bound: it counts distinct catapults seen in the siege seat’s observations, not necessarily every engine built.
+`engines_fired` is likewise a lower bound, counting engines whose observed ammunition decreased. Results have not
+yet been supplied; no outcome is claimed here.
+
 ## Turtle vs rush (run `cas-turtle`, F1, crusader-bench, 2026-11-10)
 
 Does a castle hold against the rush? Policy `castle` (`tools/mvm_bots.py` CastleBot) lays a square ring of stone wall 9

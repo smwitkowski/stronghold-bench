@@ -16,7 +16,8 @@ def check_registration():
             for target in node.targets:
                 if isinstance(target, ast.Name) and target.id in ("POLICY_NAMES", "EXTRA_POLICIES"):
                     values[target.id] = ast.literal_eval(node.value)
-    return "castle2" in values.get("EXTRA_POLICIES", ()) and "castle2" not in values.get("POLICY_NAMES", ())
+    return all(name in values.get("EXTRA_POLICIES", ()) and name not in values.get("POLICY_NAMES", ())
+               for name in ("castle2", "siege"))
 
 
 def check_doc(results, doc):
@@ -253,7 +254,8 @@ def check_audit():
 
 def check_siege_doc(results, doc):
     rows = [json.loads(line) for line in Path(results).read_text().splitlines() if line.strip()]
-    if len(rows) != 6 or any("error" in r or {r.get("p1"), r.get("p2")} != {"siege", "castle2"} for r in rows):
+    if len(rows) != 6 or any("error" in r or (r.get("p1"), r.get("p2")) not in
+                             (("siege", "castle2"), ("castle2", "siege")) for r in rows):
         return False
     if {(r.get("seed"), r.get("p1"), r.get("p2")) for r in rows} != {
         (seed, p1, p2) for seed in (1, 2, 3) for p1, p2 in (("siege", "castle2"), ("castle2", "siege"))}:
@@ -263,8 +265,14 @@ def check_siege_doc(results, doc):
              for line in section.splitlines() if line.startswith("| ")]
     head = table[0]
     body = [row for row in table[1:] if not set(row[0]) <= set("-: ")]
-    fields = ("seed", "p1", "p2", "winner", "reason", "ticks")
-    want = sorted(tuple(str(row[k]) for k in fields) for row in rows)
+    fields = ("seed", "p1", "p2", "winner", "reason", "ticks", "engines")
+    def expected(row):
+        seat = "1" if row["p1"] == "siege" else "2"
+        engines = row["orders"][seat]["engines"]
+        if type(engines) is not int or engines < 0:
+            raise ValueError("siege engines must be a nonnegative integer")
+        return tuple(str(engines if k == "engines" else row[k]) for k in fields)
+    want = sorted(expected(row) for row in rows)
     got = sorted(tuple(row[head.index(k)] for k in fields) for row in body)
     if want != got:
         print("results", want, "doc", got)
