@@ -465,6 +465,9 @@ def cmd_mvm_siege_assault(a):
                         candidates.append((x, y))
                 if candidates:
                     break
+            # Facing the middle: the game takes a tunnel entrance only within ~64 tiles of an enemy wall (assault-2.log
+            # probe), so the other seat's own-half tunnel needs this wall on the middle side.
+            candidates.sort(key=lambda c: (c[0]-rival["x"])**2 + (c[1]-rival["y"])**2)
             test(f"p{seat}-isolated-wall-site", bool(candidates), str(candidates[:1]))
             if not candidates:
                 return
@@ -536,8 +539,10 @@ def cmd_mvm_siege_assault(a):
             def own_half(x, y):
                 return ((x-home["x"])**2 + (y-home["y"])**2 <=
                         (x-enemy_keep["x"])**2 + (y-enemy_keep["y"])**2)
+            # 40% of the way to the enemy keep: in the own half and within the game's tunnel reach of the enemy's wall.
             candidates = terrain.find_sites("tunnel", limit=50,
-                                            near=(home["x"] - 8, home["y"] + 8),
+                                            near=(home["x"] + (enemy_keep["x"] - home["x"]) * 2 // 5,
+                                                  home["y"] + (enemy_keep["y"] - home["y"]) * 2 // 5 + 6),
                                             probe_limit=None)
             spot = next(((c["x"], c["y"]) for c in candidates
                          if all(own_half(c["x"] + dx, c["y"] + dy)
@@ -545,6 +550,14 @@ def cmd_mvm_siege_assault(a):
                          and g.game_refuses("tunnel", c["x"], c["y"], pid, player=seat) is None), None)
             test(f"p{seat}-tunnel-site", spot is not None, str(spot))
             if spot is None:
+                # Why: the game's reason along the keep-to-keep line, both halves (G3b: some saves refuse every spot).
+                line = []
+                for k in range(0, 41):
+                    x = home["x"] + (enemy_keep["x"] - home["x"]) * k // 40
+                    y = home["y"] + (enemy_keep["y"] - home["y"]) * k // 40 + 6
+                    if terrain.tile(x, y) is not None:
+                        line.append((x, y, own_half(x, y), g.game_refuses("tunnel", x, y, pid, player=seat)))
+                print(f"MVM-SIEGE-ASSAULT p{seat}-tunnel-probe candidates={len(candidates)} line={line}", flush=True)
                 continue
             prior = g.Terrain(pid).building[g.Terrain(pid).tile(*spot)]
             before = _isolation_snapshot(players, seat)
@@ -585,7 +598,8 @@ def _u16(addr):
 
 
 def _product(bid):
-    return _u16(g.BUILDINGS_BASE - 0x14 + bid * g.BUILDING_SIZE + 0x290)
+    """The workshop's next product, building +0x290 (GCT 33; econ_smoke WORKSHOP reads the same field)."""
+    return _u16(g.BUILDINGS_BASE + bid * g.BUILDING_SIZE + 0x290)
 
 
 def _sleep(seat):
@@ -596,19 +610,30 @@ def _ban(seat):
     return _u16(g.FOOD_BANNED + g.STRIDE * (seat - 1) + 2 * g.FOOD_SLOT["bread"])
 
 
-def _isolation_snapshot(players, seat):
-    """Capture the opponent immediately at a single-actor turn boundary."""
+ENGINE_TYPES = set(g.ENGINE_NAMES) | set(g.MOUNTED_ENGINES)
+
+
+def _churn(kind):
+    """Only soldiers, engineers, laddermen, tunnelers, the lord and siege engines are compared: peasants and workers take
+    jobs, switch job type or leave, cows (51) are born, and other town units (57, 62) come and go on their own every turn
+    (mvm-siege-crew.log, mvm-econ-controls-2.log, mvm-econ-reports-2.log)."""
+    return kind not in g.UNIT_NAMES and kind not in ENGINE_TYPES
+
+
+def _isolation_snapshot(players, seat, eaten=()):
+    """Capture the opponent immediately at a single-actor turn boundary. `eaten`: goods the opponent uses up on its own
+    (a working fletcher takes wood, the town eats bread), left out of the stock comparison."""
     pid = g.game_pid()
     opponent = 3 - seat
     offset = g.STRIDE * (opponent - 1)
     units = []
     for unit in g.units(pid):
-        if unit["owner"] == opponent:
+        if unit["owner"] == opponent and not _churn(unit["type"]):
             # Identity and hp only: peasants and type-57 units walk and change task on their own every turn (slice1.log),
             # so x/y/task differ without any command. A command landing on the wrong seat shows in the owner/crew/stock asserts.
             units.append(tuple(unit[key] for key in ("id", "uid", "type", "owner", "hp")))
     return {
-        "stock": dict(players[opponent - 1].state()["stock"]),
+        "stock": {k: v for k, v in players[opponent - 1].state()["stock"].items() if k not in eaten},
         "units": sorted(units),
         "sleep-flags": g.read_bytes(pid, g.ASLEEP + offset, 91),
         "last-weapon": g.i32(pid, g.LAST_WEAPON + offset),
@@ -619,22 +644,31 @@ def _isolation_snapshot(players, seat):
 
 def _assert_isolation(test, name, before, after):
     for field in before:
+        if field == "cows":  # the opponent's dairy breeds; a wrongly routed throw would lower the count
+            test(f"{name}-other-cows-not-taken", after[field] >= before[field], f"{before[field]} -> {after[field]}")
+            continue
         test(f"{name}-other-{field}-unchanged", before[field] == after[field],
              f"{before[field]} -> {after[field]}")
+
+
+# The other seat's own fletcher takes wood and its town eats a loaf from the granary each turn (econ-controls-3.log).
+EATEN = ("wood", "bread")
 
 
 def cmd_mvm_econ_controls(a):
     def check(players, test):
         settle(players)
-        for p in players:
-            k = keep(p.state())
-            xy = site(p, "fletcher", (k["x"], k["y"] + 10))
-            if xy is None:
-                test("fletcher-site", False, str(k)); return
-            p.build("fletcher", *xy)
-        outs = _turn(players, 200)
-        for seat in (1, 2):
-            test(f"p{seat}-fletcher-build", res(outs[seat-1]).get("ok") is True, str(outs[seat-1]))
+        for name, dy in (("fletcher", 10), ("granary", -10)):  # the granary's panel has the food toggles
+            for p in players:
+                k = keep(p.state())
+                xy = site(p, name, (k["x"], k["y"] + dy))
+                if xy is None:
+                    test(f"{name}-site", False, str(k)); return
+                p.build(name, *xy)
+            outs = _turn(players, 200)
+            for seat in (1, 2):
+                test(f"p{seat}-{name}-build", res(outs[seat-1]).get("ok") is True, str(outs[seat-1]))
+        settle(players)  # the starting food moves into the new granary
         workshops = [next((b for b in p.state()["buildings"] if b["type"] == "fletcher"), None) for p in players]
         if not all(workshops):
             test("both-fletchers-exist", False, str(workshops)); return
@@ -645,42 +679,42 @@ def cmd_mvm_econ_controls(a):
             before = (_product(own["id"]), _product(foreign["id"]))
             # Choose the other product, regardless of the initial workshop default.
             weapon = "crossbows" if before[0] != g.GOODS["crossbows"] else "bows"
-            isolation = _isolation_snapshot(players, seat)
+            isolation = _isolation_snapshot(players, seat, EATEN)
             me.set_workshop_product(own["id"], weapon)
             results = _turn(players, 200)[seat-1]
-            isolation_after = _isolation_snapshot(players, seat)
+            isolation_after = _isolation_snapshot(players, seat, EATEN)
             after = (_product(own["id"]), _product(foreign["id"]))
             _assert_isolation(test, f"p{seat}-product", isolation, isolation_after)
             test(f"p{seat}-product-command", res(results, 0).get("ok") is True, str(results))
             test(f"p{seat}-product-changed", after[0] == g.GOODS[weapon] and after[0] != before[0], f"{before} -> {after}; {weapon}")
             test(f"p{seat}-product-other-unchanged", after[1] == before[1], f"{before} -> {after}")
-            isolation = _isolation_snapshot(players, seat)
+            isolation = _isolation_snapshot(players, seat, EATEN)
             me.set_workshop_product(foreign["id"], weapon)
             refused = _turn(players, 200)[seat-1]
-            isolation_after = _isolation_snapshot(players, seat)
+            isolation_after = _isolation_snapshot(players, seat, EATEN)
             _assert_isolation(test, f"p{seat}-product-refused", isolation, isolation_after)
             test(f"p{seat}-product-enemy-refused", res(refused).get("ok") is False, str(res(refused)))
             before = (_sleep(seat), _sleep(enemy))
-            isolation = _isolation_snapshot(players, seat)
+            isolation = _isolation_snapshot(players, seat, EATEN)
             me.set_building_active(own["id"], bool(before[0]))
             results = _turn(players, 200)[seat-1]
-            isolation_after = _isolation_snapshot(players, seat)
+            isolation_after = _isolation_snapshot(players, seat, EATEN)
             after = (_sleep(seat), _sleep(enemy))
             _assert_isolation(test, f"p{seat}-sleep", isolation, isolation_after)
             test(f"p{seat}-sleep-command", res(results, 0).get("ok") is True, str(results))
             test(f"p{seat}-sleep-changed", bool(after[0]) != bool(before[0]), f"{before} -> {after}")
             test(f"p{seat}-sleep-other-unchanged", after[1] == before[1], f"{before} -> {after}")
-            isolation = _isolation_snapshot(players, seat)
+            isolation = _isolation_snapshot(players, seat, EATEN)
             me.set_building_active(foreign["id"], False)
             refused = _turn(players, 200)[seat-1]
-            isolation_after = _isolation_snapshot(players, seat)
+            isolation_after = _isolation_snapshot(players, seat, EATEN)
             _assert_isolation(test, f"p{seat}-sleep-refused", isolation, isolation_after)
             test(f"p{seat}-sleep-enemy-refused", res(refused).get("ok") is False, str(res(refused)))
             before = (_ban(seat), _ban(enemy))
-            isolation = _isolation_snapshot(players, seat)
+            isolation = _isolation_snapshot(players, seat, EATEN)
             me.set_food_allowed("bread", bool(before[0]))
             results = _turn(players, 200)[seat-1]
-            isolation_after = _isolation_snapshot(players, seat)
+            isolation_after = _isolation_snapshot(players, seat, EATEN)
             after = (_ban(seat), _ban(enemy))
             _assert_isolation(test, f"p{seat}-food", isolation, isolation_after)
             test(f"p{seat}-food-command", res(results, 0).get("ok") is True, str(results))
@@ -694,23 +728,24 @@ def cmd_mvm_econ_reports(a):
     def check(players, test):
         settle(players)
         # Equip both seats identically, then buy goods and recruit for seat 2 only.
-        keeps = supply(players, ("fletcher", "engineers_guild"), test)
-        place_each(players, ["fletcher", "engineers_guild"], keeps, test)
+        keeps = supply(players, ("fletcher", "engineers_guild", "granary"), test)
+        place_each(players, ["fletcher", "engineers_guild", "granary"], keeps, test)
+        settle(players)  # the starting food moves into the new granary (bread +9 for the other seat, reports-2.log)
         before = [dict(p.state()["stock"]) for p in players]
-        isolated = _isolation_snapshot(players, 2)
+        isolated = _isolation_snapshot(players, 2, EATEN)
         players[1].trade("stone", 25)
         out = _turn(players, 200)[1]
-        _assert_isolation(test, "p2-trade", isolated, _isolation_snapshot(players, 2))
+        _assert_isolation(test, "p2-trade", isolated, _isolation_snapshot(players, 2, EATEN))
         after = [dict(p.state()["stock"]) for p in players]
         test("p2-goods-buy-accepted", res(out).get("ok") is True, str(out))
         test("p2-goods-diverged", after[1]["stone"] > before[1]["stone"] and after[1]["stone"] != after[0]["stone"], f"{before} -> {after}")
         test("p2-buy-other-stone-unchanged", before[0]["stone"] == after[0]["stone"], f"{before[0]} -> {after[0]}")
         troop_ids = lambda seat: {u["id"] for u in g.units(g.game_pid()) if u["owner"] == seat and u["type"] == g.UNIT_TYPE["engineer"]}
         before_ids = [troop_ids(n) for n in (1, 2)]
-        isolated = _isolation_snapshot(players, 2)
+        isolated = _isolation_snapshot(players, 2, EATEN)
         players[1].recruit("engineer", 3)
         out = _turn(players, 200)[1]
-        _assert_isolation(test, "p2-recruit", isolated, _isolation_snapshot(players, 2))
+        _assert_isolation(test, "p2-recruit", isolated, _isolation_snapshot(players, 2, EATEN))
         for _ in range(3):
             _turn(players, 200)
         after_ids = [troop_ids(n) for n in (1, 2)]
@@ -718,11 +753,11 @@ def cmd_mvm_econ_reports(a):
         test("p2-engineers-diverged", len(after_ids[1] - before_ids[1]) == 3 and len(after_ids[1]) != len(after_ids[0]), f"{before_ids} -> {after_ids}")
         test("p2-recruit-other-unchanged", after_ids[0] == before_ids[0], f"{before_ids[0]} -> {after_ids[0]}")
         # Give the records different tax/ration settings before reading pages.
-        isolated = _isolation_snapshot(players, 2)
+        isolated = _isolation_snapshot(players, 2, EATEN)
         players[1].set_tax(2)
         players[1].set_rations("half")
         result = _turn(players, 200)[1]
-        _assert_isolation(test, "p2-tax-rations", isolated, _isolation_snapshot(players, 2))
+        _assert_isolation(test, "p2-tax-rations", isolated, _isolation_snapshot(players, 2, EATEN))
         test("p2-divergence-commands", all(res(result, i).get("ok") is True for i in (0, 1)), str(result))
         snapshots = {}
         records = {}
@@ -735,18 +770,18 @@ def cmd_mvm_econ_reports(a):
                 b = next((x for x in buildings if x["type"] == kind), None)
                 if b is None:
                     test(f"p{seat}-{kind}-exists", False, str(buildings)); continue
-                isolated = _isolation_snapshot(players, seat)
+                isolated = _isolation_snapshot(players, seat, EATEN)
                 panel = me.building_info(b["id"])
-                _assert_isolation(test, f"p{seat}-{kind}-panel", isolated, _isolation_snapshot(players, seat))
+                _assert_isolation(test, f"p{seat}-{kind}-panel", isolated, _isolation_snapshot(players, seat, EATEN))
                 expected = {"peasants": rec(0x2180), "tax": rec(0x14)-3} if kind == "keep" else {"food_units": rec(0x209c), "food_types_eaten": rec(0x20a8)}
                 test(f"p{seat}-{kind}-record", all(panel.get(k) == v for k,v in expected.items()), f"panel={panel}; record={expected}")
             workshop = next((b for b in buildings if b["type"] == "fletcher"), None)
             if workshop is None:
                 test(f"p{seat}-workshop-exists", False, str(buildings))
             else:
-                isolated = _isolation_snapshot(players, seat)
+                isolated = _isolation_snapshot(players, seat, EATEN)
                 panel = me.building_info(workshop["id"])
-                _assert_isolation(test, f"p{seat}-workshop-panel", isolated, _isolation_snapshot(players, seat))
+                _assert_isolation(test, f"p{seat}-workshop-panel", isolated, _isolation_snapshot(players, seat, EATEN))
                 base = g.BUILDINGS_BASE - 0x14 + workshop["id"] * g.BUILDING_SIZE
                 states = [struct.unpack("<h", g.read_bytes(pid, base + off, 2))[0] for off in (0x2a2, 0x2a4)]
                 # Independently check text IDs via the game's text table; no panel
@@ -757,9 +792,9 @@ def cmd_mvm_econ_reports(a):
                 expected_status = [f"{game_text(0x21, label)} {game_text(0x21, table[state])}" for label, table, state in zip((3, 4), (g.WORKSHOP_LINE1, g.WORKSHOP_LINE2), states) if state in table]
                 test(f"p{seat}-workshop-panel", panel.get("id") == workshop["id"] and panel.get("type") == "fletcher" and panel.get("status", []) == expected_status, f"panel={panel}; states={states}; expected={expected_status}")
             foreign = keep(enemy.state())
-            isolated = _isolation_snapshot(players, seat)
+            isolated = _isolation_snapshot(players, seat, EATEN)
             error = _refused(lambda: me.building_info(foreign["id"]))
-            _assert_isolation(test, f"p{seat}-enemy-panel-refusal", isolated, _isolation_snapshot(players, seat))
+            _assert_isolation(test, f"p{seat}-enemy-panel-refusal", isolated, _isolation_snapshot(players, seat, EATEN))
             test(f"p{seat}-enemy-panel-refused", bool(error), error)
             # No simulation turn occurs between snapshots: reports must not alter
             # the other seat's stock, unit identities, or control flags.
@@ -772,9 +807,9 @@ def cmd_mvm_econ_reports(a):
             before_read = other_snapshot()
             pages = {}
             for name in g.REPORT_PAGES:
-                isolated = _isolation_snapshot(players, seat)
+                isolated = _isolation_snapshot(players, seat, EATEN)
                 pages[name] = me.report(name)
-                _assert_isolation(test, f"p{seat}-{name}-report", isolated, _isolation_snapshot(players, seat))
+                _assert_isolation(test, f"p{seat}-{name}-report", isolated, _isolation_snapshot(players, seat, EATEN))
             after_read = other_snapshot()
             test(f"p{seat}-reports-other-unchanged", before_read == after_read, f"before={before_read}; after={after_read}")
             snapshots[seat] = pages
@@ -1026,21 +1061,30 @@ def cmd_mvm_siege_crew(a):
                 other1 = _isolation_snapshot(players, seat)
                 _assert_isolation(test, f"p{seat}-{command}-refused", other0, other1)
                 test(f"p{seat}-{command}-enemy-refused", res(out).get("ok") is False, str(res(out)))
+            # COW smoke (real_smoke._cow_run): a spot 18 tiles from the engine, watched 400 ticks. South, clear of both
+            # bases: a carcass near the seat's own stockpiles sickened its spearmen (crew2.log). The dairy breeds
+            # meanwhile, so the throw is one of this seat's cow units gone and the count = before - 1 + newborns. Ammo is
+            # logged: the game turns instruction 22 into a stone shot when it finds no cows (0x52887A).
+            eng = next(u for u in g.units(g.game_pid()) if u["id"] == uid)
+            tx, ty = eng["x"], eng["y"] + 18
+            ammo0 = _short(uid, g.U_AMMO)
             stock0 = _stock(me)
             cows0 = g.i32(g.game_pid(), g.COWS + g.STRIDE * (seat - 1))
+            herd0 = {u["uid"] for u in _units(seat, 51)}
             other0 = _isolation_snapshot(players, seat)
-            other_cows0 = g.i32(g.game_pid(), g.COWS + g.STRIDE * (2 - seat))
-            target = keeps[2-seat]
-            me.throw_cow(uid, target["x"], target["y"])
+            me.throw_cow(uid, tx, ty)
             out = _turn(players, 200)[seat - 1]
+            _turn(players, 200)
             other1 = _isolation_snapshot(players, seat)
             stock1 = _stock(me)
             cows1 = g.i32(g.game_pid(), g.COWS + g.STRIDE * (seat - 1))
-            other_cows1 = g.i32(g.game_pid(), g.COWS + g.STRIDE * (2 - seat))
+            herd1 = {u["uid"] for u in _units(seat, 51)}
             test(f"p{seat}-cow-accepted", res(out).get("ok") is True, str(res(out)))
             costs = {key: stock0[key] - stock1[key] for key in ("wood", "stone", "iron", "pitch", "gold")}
             test(f"p{seat}-cow-stock-cost", all(v == 0 for v in costs.values()), str(costs))
-            test(f"p{seat}-cow-consumed", cows0 - cows1 == 1, f"{cows0} -> {cows1}")
-            test(f"p{seat}-other-cows-unchanged", other_cows0 == other_cows1, f"{other_cows0} -> {other_cows1}")
+            gone, born = herd0 - herd1, herd1 - herd0
+            test(f"p{seat}-cow-consumed", len(gone) == 1 and cows1 == cows0 - 1 + len(born),
+                 f"count {cows0} -> {cows1}; cow units gone {sorted(gone)}, born {sorted(born)}; "
+                 f"engine {eng} ammo {ammo0} -> {_short(uid, g.U_AMMO)}, target ({tx},{ty})")
             _assert_isolation(test, f"p{seat}-cow", other0, other1)
     run_both("MVM-SIEGE-CREW", check, "mvm-ltn-v3")
