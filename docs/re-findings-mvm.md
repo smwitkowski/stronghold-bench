@@ -389,7 +389,13 @@ checked ownership, stock and walls against player 1. Live smokes are `tools/mvm_
 
 ## F2 siege and economy audit
 
-This is the intended flagged implementation and its static audit, **not a live pass**. The smoke names identify the planned verification; game execution, seat isolation and charges require supervisor-run live tests. All commands below are gated by `mvm.siege_economy`; legacy scenarios retain their existing refusals.
+All commands below are gated by `mvm.siege_economy`; legacy scenarios keep their existing refusals. Each row was
+proven live in a referee match on `mvm-ltn-v3` (crusader-bench, image `crusader-base:siege`): the seat acting alone on
+a 200-tick turn, the same command from seat 1 as the counterfactual, at least one refused case, and the other seat's
+stock, soldiers/engineers/engines, sleep bytes, last weapon, food flags and cows checked after every turn. Results:
+MVM-SIEGE-SLICE, MVM-SIEGE-ENGINES, MVM-SIEGE-CREW, MVM-SIEGE-ASSAULT, MVM-ECON-CONTROLS and MVM-ECON-REPORTS all PASS
+(run with `BENCH_SIDE=sie1r CRUSADER_CONTAINER=sie1 BENCH_IMAGE=crusader-base:siege python3 tools/real_smoke.py <name>`).
+No command had to be refused for both seats.
 
 | Command | How it reaches the game | Seat 2 requirement | Smoke |
 | --- | --- | --- | --- |
@@ -414,7 +420,22 @@ This is the intended flagged implementation and its static audit, **not a live p
 - Food at `0x43fbcc–0x43fbdb` indexes the player and XORs a word at record offset `0x2280 + 2*slot`. The `AI_MATCH` test at `0x43fbb0` is global.
 - The cow check at `0x528813–0x528830` indexes the order's player by `0x39f4` and tests record offset `0x2278`; `0x569066` and `0x56909a` check and decrement that indexed count. The UI also indexes it at `0x438d5f–0x438d71`. An engine panel must not expose the other player's cows.
 - Population history uses a distinct row stride, not the player-record stride: `0x43f882–0x43f892` reads shorts from `0x117d590 + player*0x258`; the month count at `0x117eaa8` is shared (`0x43f6b4`).
-- These addresses come from read-only static disassembly of SHC 1.41. They do not establish that tagged commands execute correctly in a live referee match or that the other seat stays unchanged.
+- These addresses come from read-only static disassembly of SHC 1.41; the live smokes above confirm each one in a
+  referee match (seat 2's sleep byte, last weapon, food flag and cow count move, seat 1's do not, and the reverse).
+- **Live: a siege tent's BuildingType is its engine's** (catapult 80, trebuchet 81, siege tower 82, ram 83, shield 84,
+  fire ballista 54), not a shared tent type (`pN-<engine>-tent-owner`).
+- **Live: the game takes a tunnel entrance only within about 64 tiles of an enemy wall.** Probing `game_refuses("tunnel")`
+  along the keep-to-keep line: with seat 1's wall at x=231, seat 2 was accepted from x=168 to 257 and refused (reason 0)
+  nearer its own keep; with seat 2's wall at x=104 behind its keep, seat 1 was refused everywhere in its own half.
+  Both seats behave alike, so this is the game's rule, not seat routing; it explains the G3b saves that refused every
+  spot. Under the own-half rule a seat can only tunnel when the enemy's wall comes within that reach of the middle.
+- **Live: `throw_cow` needs a target in range.** At the enemy keep (~130 tiles) the order is queued and nothing happens;
+  at 18 tiles one cow unit leaves and the seat's count drops by one, stone ammo unchanged. A carcass that lands by the
+  thrower's own stockpiles sickens its own soldiers.
+- **The other seat's town keeps moving on its own** during a single-seat turn: peasants and workers change job type or
+  leave, the dairy breeds cows, the fletcher takes wood and the town eats bread. The isolation checks therefore compare
+  soldiers, engineers, the lord and engines exactly, the other seat's cows as never falling, and stock without the goods
+  that seat eats itself.
 
 ## F2 ring test
 
@@ -422,4 +443,4 @@ Static disassembly of `0x4A5320` on SHC 1.41 shows that it compares the team of 
 
 Although callers can read region IDs without writing `/proc/<pid>/mem`, the game function itself is not strictly read-only: it increments `[this+0xC4]` at `0x4A535F` and writes `[this+0xC0]` at `0x4A540C`. Its mailbox invocation also uses the existing command queue. The diagnostic accepts explicit `inside` and `outside` coordinate objects and refuses off-map or nonpositive path regions. The caller must establish that the inside sample is walkable and inside the intended perimeter near the keep, and the outside sample is walkable and outside it. Before building, check that these exact samples are reachable; otherwise an isolated region can produce a false closed result. Even that baseline does not prove the samples remain connected to the keep or exterior after other construction. A live wall-deletion counterfactual is still needed to establish whether the samples and gate state measure a closed ring.
 
-In the first live smoke, both seats tested open before construction and closed afterwards, but deleting one top-left corner tile left both tests closed. The log did not verify the wall layer, so it does not establish why. The revised smoke removes a seven-tile straight span, verifies the surrounding wall layer before and after, and waits 600 ticks after the last deletion. This is pending a live rerun. The `path` diagnostic uses the calling seat instead of the enemy for the bot’s archer-to-tower path query.
+In the first live smoke, both seats tested open before construction and closed afterwards, but deleting one top-left corner tile left both tests closed. The log did not verify the wall layer, so it does not establish why. The revised smoke removes a three-wide strip across one side, verifies the surrounding wall layer before and after, and waits 600 ticks after the last deletion. Own wall tiles carry no `L_LAND` bit, so the corridor check accepts them without it. Live: MVM-CASTLE2-RING PASS 21/21, both seats' rings read closed once built and open after the breach. The `path` diagnostic uses the calling seat instead of the enemy for the bot’s archer-to-tower path query.
