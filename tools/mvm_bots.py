@@ -124,3 +124,77 @@ class EconomyBot(RushBot):
 
 
 POLICIES = {"nop": NopBot, "turtle": TurtleBot, "economy": EconomyBot, "rush": RushBot}
+
+
+class CastleBot(RushBot):
+    """F1 turtle: a ring of stone wall round the keep, two lookout towers inside it, Arabian archers on the towers.
+
+    The ring is a square R tiles out from the keep's middle; each side is laid as the runs of free map tiles on it
+    (ascii_map '.' or ','), so buildings and rock leave gaps rather than refusing a whole side. No military orders
+    beyond putting archers on the towers. walls/towers count the tiles and towers the game built (accepted results)."""
+    R = 9
+
+    def __init__(self, player=1):
+        super().__init__(player)
+        self.walls = 0  # wall tiles in lines the game built
+        self.towers = 0
+        self._wall_tiles = []
+
+    def resolved(self, result):
+        for name, item in zip(self.pending, result.get("results") or []):
+            if item.get("ok") is True and name == "build_wall":
+                self.walls += (item.get("result") or {}).get("tiles", 0)
+        super().resolved(result)
+
+    def step(self, game):
+        try:
+            state = game.state()
+            own = [b for b in state.get("buildings", [])]
+            keep = next((b for b in own if b.get("type") == "keep"), None)
+            if keep is None:
+                return
+            cx, cy = keep["x"] + 3, keep["y"] + 3
+            self.towers = sum(b.get("type") == "lookout_tower" for b in own)
+            if self.turn == 0:
+                self.ring(game, cx, cy)
+            elif self.turn == 1:
+                for dx, dy in ((-5, -5), (3, 3)):
+                    sites = game.find_sites("lookout_tower", limit=1, near=(cx + dx, cy + dy))
+                    if sites:
+                        self.order(game, "build", "lookout_tower", sites[0]["x"], sites[0]["y"])
+            elif not any(b.get("type") == "mercenary_post" for b in own):
+                sites = game.find_sites("mercenary_post", limit=1, near=(cx, cy))
+                if sites:
+                    self.order(game, "build", "mercenary_post", sites[0]["x"], sites[0]["y"])
+            else:
+                archers = [u for u in state.get("units", []) if u.get("owner") == self.player
+                           and u.get("type") == "arabian_archer"]
+                if len(archers) < 8 and state.get("gold", 0) >= 75:
+                    self.order(game, "recruit", "arabian_archer", min(8 - len(archers), state["gold"] // 75))
+                towers = [b for b in own if b.get("type") == "lookout_tower"]
+                if archers and towers and self.turn % 5 == 0:  # re-sent now and then: new archers join
+                    for k, t in enumerate(towers):
+                        ids = [a["id"] for a in archers[k::len(towers)]]
+                        if ids:
+                            self.order(game, "move", ids, t["x"] + 1, t["y"] + 1)
+        finally:
+            self.turn += 1
+
+    def ring(self, game, cx, cy):
+        r = self.R
+        rows = game.map(cx - r, cy - r, cx + r, cy + r).splitlines()
+        free = lambda x, y: rows[y - cy + r][x - cx + r] in ".,"
+        sides = [[(x, cy - r) for x in range(cx - r, cx + r + 1)], [(x, cy + r) for x in range(cx - r, cx + r + 1)],
+                 [(cx - r, y) for y in range(cy - r + 1, cy + r)], [(cx + r, y) for y in range(cy - r + 1, cy + r)]]
+        for side in sides:
+            run = []
+            for p in side + [None]:
+                if p is not None and free(*p):
+                    run.append(p)
+                    continue
+                if len(run) >= 2:
+                    self.order(game, "build_wall", *run[0], *run[-1])
+                run = []
+
+
+POLICIES["castle"] = CastleBot

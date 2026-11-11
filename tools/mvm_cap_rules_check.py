@@ -14,9 +14,9 @@ method = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name =
 module = ast.Module(body=nodes + [method], type_ignores=[])
 class ToolError(Exception):
     pass
-ns = {"ToolError": ToolError}
+ns = {"ToolError": ToolError, "game": types.SimpleNamespace(decorations={})}
 exec(compile(module, str(source), "exec"), ns)
-sys.modules["real_game"] = types.SimpleNamespace(footprint=lambda name: (0, {"house": 3}[name]))
+sys.modules["real_game"] = types.SimpleNamespace(footprint=lambda name: (0, {"house": 3}[name]), MOUNTS=set())
 cap, half, validate = (ns[name] for name in ("match_order_cap", "match_own_half", "_validate_build_half"))
 assert [cap(t) for t in (1, 25, 34, 100, 200)] == [2, 2, 3, 6, 12]
 keeps = {1: (0, 0), 2: (10, 0)}

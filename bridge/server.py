@@ -649,15 +649,22 @@ class MatchReferee:
     def _validate_build_half(self, player, cmd, args):
         import real_game as real
         if cmd == "build":
-            try:
-                size = real.footprint(args["building"])[1]
-            except KeyError:
-                raise ToolError("building footprint is unavailable in referee mode") from None
+            if args["building"] in real.MOUNTS:  # mvm-castle: tower engines are siege engines (F2); player 1 only so far
+                raise ToolError(f"{args['building']} is not available in referee matches yet (refused for both seats)")
+            if args["building"] in game.decorations:  # braziers, flags and heads go on one wall or tower-top tile
+                size = 1
+            else:
+                try:
+                    size = real.footprint(args["building"])[1]
+                except KeyError:
+                    raise ToolError("building footprint is unavailable in referee mode") from None
             x, y = args["x"], args["y"]
             points = ((x, y), (x + size - 1, y), (x, y + size - 1),
                       (x + size - 1, y + size - 1))
-        elif cmd == "build_wall":
+        elif cmd in ("build_wall", "plan_moat"):  # a straight line: both ends in the half keep every tile in it
             points = ((args["x1"], args["y1"]), (args["x2"], args["y2"]))
+        elif cmd == "dig_moat":
+            points = ((args["x"], args["y"]),)
         elif cmd in ("build_siege", "dig_tunnel"):
             name = args["engine"] if cmd == "build_siege" else "tunnel"
             try:
@@ -670,9 +677,11 @@ class MatchReferee:
         else:
             return
         if not all(match_own_half(self.keeps, player, x, y) for x, y in points):
-            raise ToolError("building footprint must be entirely in your own half")
+            raise ToolError("building footprint must be entirely in your own half" if cmd == "build" else
+                            f"{cmd} must stay entirely in your own half")
 
-    PEACE_REFUSED = ("attack", "attack_building", "attack_ground", "attack_wall", "dig_tunnel", "throw_cow", "set_ladder")
+    PEACE_REFUSED = ("attack", "attack_building", "attack_ground", "attack_wall", "dig_tunnel", "throw_cow", "set_ladder",
+                     "fill_moat")
 
     def _validate_peace(self, player, cmd, args):
         """mvm.peace_ticks (no-rush rule): until that match tick no order may reach the enemy. Attacks of any kind
@@ -940,8 +949,10 @@ class MatchReferee:
                     raise ToolError(f"{key} must be a list of map coordinate pairs")
                 if key in {"x", "y", "x1", "x2", "y1", "y2"} and (type(value) is not int or not 0 <= value < 400):
                     raise ToolError(f"{key} must be a map coordinate")
-                if key in {"building", "unit", "good", "stance"} and not isinstance(value, str):
+                if key in {"building", "unit", "good", "stance", "kind"} and not isinstance(value, str):
                     raise ToolError(f"{key} must be a string")
+                if key in {"open", "dig"} and type(value) is not bool:
+                    raise ToolError(f"{key} must be true or false")
                 if key == "count" and value is not None and value < 1:
                     raise ToolError("count must be positive")
             self._validate_peace(player, cmd, args)

@@ -18,11 +18,12 @@ sys.path.insert(0, str(ROOT / "sdk"))
 import mvm_replay
 from mvm_league_sampler import LeagueSampler, DEFAULT_WEIGHTS
 
-POLICY_NAMES = ("nop", "turtle", "economy", "rush")
+POLICY_NAMES = ("nop", "turtle", "economy", "rush")  # the M2 league's policies (schedule m2, the sampler's weights)
+EXTRA_POLICIES = ("castle",)  # F1: walls and towers (sdk_level 5 scenarios); in schedule files only
 
 def known_policy(name):
     """A scripted policy, or llm:<model id> (tools/mvm_llm_bot.py)."""
-    return name in POLICY_NAMES or (name.startswith('llm:') and len(name) > 4)
+    return name in POLICY_NAMES + EXTRA_POLICIES or (name.startswith('llm:') and len(name) > 4)
 
 def make_bot(name, player):
     import mvm_bots
@@ -164,8 +165,13 @@ def play_match(row, launcher, key, env):
         acceptance = {str(p): (bot.accepted / (bot.accepted + bot.refused) if bot.accepted + bot.refused else None) for p, bot in bots.items()}
         if ai:
             acceptance['2'] = None
+        orders = {str(p): {'accepted': bot.accepted, 'refused': bot.refused,
+                           'executed': sum(bot.effective.values()), 'execution_refused': sum(bot.execution_refused.values()),
+                           **({'walls': bot.walls, 'towers': bot.towers} if hasattr(bot, 'walls') else {})}
+                  for p, bot in bots.items()}
         return dict(row, winner=outcome.get('winner'), reason=outcome.get('reason'),
-                    ticks=sum(e['ticks_run'] for e in slices), slices=len(slices), acceptance=acceptance), entries
+                    ticks=sum(e['ticks_run'] for e in slices), slices=len(slices), acceptance=acceptance,
+                    orders=orders), entries
     finally:
         if handle is not None:
             launcher.stop(handle)

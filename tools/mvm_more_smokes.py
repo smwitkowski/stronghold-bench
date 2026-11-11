@@ -9,8 +9,8 @@ import urllib.request
 from mvm_match_smoke import TOKENS
 
 
-def _run(label, check):
-    names = [os.environ.get("BENCH_SIDE"), os.environ.get("CRUSADER_CONTAINER")]
+def _run(label, check, scenario="mvm-rush-v1"):
+    names = [os.environ.get("BENCH_SIDE") or (os.environ.get("CRUSADER_CONTAINER", "") + "r"), os.environ.get("CRUSADER_CONTAINER")]
     if any(not n or n in {"sc", "rg", "peek8", "g5walls"} for n in names) or names[0] == names[1]:
         print(f"{label} FAIL set distinct isolated BENCH_SIDE and CRUSADER_CONTAINER")
         raise SystemExit(1)
@@ -21,7 +21,7 @@ def _run(label, check):
     cid = None
     try:
         cid = subprocess.run(["docker", "run", "-d", "--name", names[0], "-p", "127.0.0.1::8000",
-                              "-e", "SCENARIO=mvm-rush-v1", "-e", "SEED=1",
+                              "-e", "SCENARIO=" + scenario, "-e", "SEED=1",
                               "-e", "BENCH_LOG_KEY=smoke-key",
                               "-e", "BENCH_P1_TOKEN=" + TOKENS[0],
                               "-e", "BENCH_P2_TOKEN=" + TOKENS[1],
@@ -29,6 +29,7 @@ def _run(label, check):
                              check=True, capture_output=True, text=True).stdout.strip()
         if not cid:
             raise RuntimeError("docker did not return a container ID")
+        os.environ["BENCH_CONTAINER_ID"] = cid  # host-side memory reads (real_game.game_pid) see only this game
         port = subprocess.run(["docker", "port", cid, "8000"], check=True,
                               capture_output=True, text=True).stdout.split()[0]
         url = "http://" + port

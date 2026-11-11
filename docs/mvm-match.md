@@ -30,11 +30,34 @@ if turn["match_over"]:
 
 Run the example separately for both seats; a single sequential client would wait for the other seat's timeout. Errors are raised as `CrusaderError`. REST clients send JSON in a POST and `Authorization: Bearer <token>`; the response wraps the result in `result` or reports `error`.
 
-The player-aware command set includes `build`, `demolish`, `set_tax`, `set_rations`, `trade`, `recruit`, `move`, `attack`, `attack_building`, `set_stance`, `stop`, `disband`, `patrol`, `attack_ground`, and `attack_wall`. Commands without a safe player-aware implementation are refused for both seats; in particular, repair is currently unsupported.
+The player-aware command set includes `build`, `demolish`, `repair`, `set_tax`, `set_rations`, `trade`, `recruit`, `move`, `attack`, `attack_building`, `set_stance`, `stop`, `disband`, `patrol`, `attack_ground`, and `attack_wall`, plus the castle commands below at sdk_level 5. Commands without a safe player-aware implementation are refused for both seats. `python3 tools/mvm_castle_check.py` prints which commands each level accepts.
+
+## Castle rules (sdk_level 5: `mvm-ltn-v2`, `mvm-ltn-peace-v2`, `mvm-rush-v3`)
+
+At sdk_level 5 both seats have the castle defences: `build_wall` (kinds `wall`, `stairs`, `crenel`, `low_wall`),
+`delete_wall`, towers, gatehouses (both orientations), the drawbridge, braziers, killing pits, pitch ditches, dog cages
+and the oil smelter through `build`, `set_gate`, `plan_moat`, `dig_moat`, `fill_moat`, `light_pitch` and `oil_duty`. The
+referee accepts exactly the same commands for both seats; nothing on its command path depends on which seat asks
+(`tools/mvm_castle_check.py`). Each game command is sent as that player's own (tagged) command, so the game charges,
+owns and refuses it as it would for a player at the keyboard. Live evidence per command: `docs/re-findings-mvm.md`
+"F1 castle audit".
+
+- **Own half.** Wall lines (`build_wall`), moat plans (`plan_moat`) and moat digging (`dig_moat`) must lie entirely in
+  your own half, like building footprints; a brazier's tile too. The refusal reads "`<command>` must stay entirely in
+  your own half". `fill_moat` is the exception by design: it fills the enemy's dug moat, wherever that is (and it is an
+  attack for the peace rule: refused for both seats until `peace_ticks`).
+- **Order cap.** Unchanged: each castle command is one order, however long its line or drag.
+- **Refused for both seats:** `pour_oil` (the game's pour click is not reproduced; `oil_duty` works), mounted tower
+  engines (`mangonel`, `ballista` via `build`), siege commands (`build_siege`, `man`, `unman`, `buy_ammo`,
+  `throw_cow`, `set_ladder`, `dig_tunnel`) and the economy panels (`set_building_active`, `set_workshop_product`,
+  `set_food_allowed`). They are player-1-only in single-player tasks and are planned for F2.
+- **The game's own limits apply to both seats:** you can only delete, gate or light what is yours; stairs start beside
+  your own wall; a brazier goes on your own wall or tower top; killing pits hurt soldiers that stop on them, not ones
+  that walk across; dogs in a cage were never seen to come out (docs/re-findings-mvm.md).
 
 ## View and alerts
 
-Each player has an independent virtual camera controlled by `look(x, y)`. Own economy and units remain visible. Enemy unit detail is limited to the camera footprint, with anonymous owner dots elsewhere; enemy buildings outside the view are anonymous map blocks. Enemy economy, score, camera, think time and command count are not exposed. Untagged legacy events are suppressed.
+Each player has an independent virtual camera controlled by `look(x, y)`. Own economy and units remain visible. Enemy unit detail is limited to the camera footprint, with anonymous owner dots elsewhere; enemy buildings outside the view are anonymous map blocks. At sdk_level 5, `state()["enemy"]["walls"]` lists enemy wall and stair tiles inside the camera as `[x, y, owner, "wall"|"stairs"]` (towers and gatehouses are in `enemy.buildings`, also camera-only). `ascii_map` draws every wall, both seats' alike, as an ownerless `^`. Enemy economy, score, camera, think time and command count are not exposed. Untagged legacy events are suppressed.
 
 Alerts are sampled state transitions, not confirmed game announcement text. The territory proxy requires an existing enemy soldier to move into the player's keep-bisector half within 20 tiles of an own building; it is not the game's actual territory boundary. Other proxies are own soldier HP loss, own building damage or disappearance, lord damage, food stock transitioning to zero, and a newly appearing own siege engine. Soldier disappearance alone does not trigger an alert. The proxies can have noncombat causes. Alerts are private to the affected player, although early stopping is public. The f-series live check observed an attack causing a shared stop after 149 ticks with the damaged player's alert; other proxy coverage remains incomplete.
 

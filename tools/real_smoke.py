@@ -200,6 +200,10 @@ def cmd_map(a):
     sys.exit(0 if ok else 1)
 
 
+# mvm-castle-two-seat: castle commands for both referee seats (tools/mvm_castle_smoke.py)
+CASTLE_CMDS = ("mvm-castle-probe", "mvm-castle-slice", "mvm-castle-walls", "mvm-castle-buildings", "mvm-castle-units",
+               "mvm-castle-gates-moats", "mvm-castle-fire-traps", "mvm-castle-view")
+
 # A real-game bridge sidecar started by these checks. BENCH_SIDE names it, so several runs can share the host;
 # its port 8000 is published on a free host port (URL).
 SIDE = os.environ.get("BENCH_SIDE", "rg")
@@ -4275,7 +4279,7 @@ if __name__ == "__main__":
         sub.add_parser(name)
     for name in ("mvm-referee", "mvm-turns", "mvm-log", "mvm-llm-dry", "mvm-cap",
                  "mvm-visibility", "mvm-rules", "mvm-map", "mvm-result", "mvm-pair",
-                 "mvm-ai-seat", "mvm-events", "mvm-draw"):
+                 "mvm-ai-seat", "mvm-events", "mvm-draw", *CASTLE_CMDS):
         sub.add_parser(name)
     fo = sub.add_parser("fb-one")
     fo.add_argument("order", type=int)
@@ -4335,6 +4339,10 @@ if __name__ == "__main__":
     if a.cmd in ("mvm-log", "mvm-llm-dry"):
         import mvm_match_checks
         mvm_match_checks.run(a.cmd)
+        sys.exit(0)
+    if a.cmd in CASTLE_CMDS:
+        import mvm_castle_smoke
+        getattr(mvm_castle_smoke, "cmd_" + a.cmd.replace("-", "_"))(a)
         sys.exit(0)
     if a.cmd in ("mvm-cap", "mvm-visibility", "mvm-rules"):
         import mvm_more_smokes

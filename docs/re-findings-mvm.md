@@ -304,3 +304,73 @@ Live checks ran on the test image `crusader-base:mvm2` (bridge with the `ai_seat
   2 ended 36 bread short) and refunds half the wood. Building for seat 1 leaves both stocks equal.
 - With identical starts seat 2 still wins every mirrored rush (6 of 6): the position gives its army the lord a little
   sooner. With seat 1's 5 archers left in place it was seat 1 that won 6 of 8. Side-swapped pairs cancel both.
+
+## F1 castle audit
+
+How each castle-defence command reaches the game, and what seat 2 needed (goal `mvm-castle-two-seat`, crusader-bench,
+2026-11-10). Every command below goes through the game's own command queue (`queue_command`, the bench-bridge mailbox)
+with the player tag in mailbox word 7, so the game runs it as that player's click; no command uses a UI click, and the
+one host write (the gate note) is to the player's own record. Before F1 they sent untagged (player 1) commands and
+checked ownership, stock and walls against player 1. Live smokes are `tools/mvm_castle_smoke.py` through
+`tools/real_smoke.py mvm-castle-*`; each runs one referee match, both seats, with seat 1 as the counterfactual.
+
+| Command | How it reaches the game | What seat 2 needed | Smoke |
+|---|---|---|---|
+| `build_wall` (wall, stairs, crenel, low_wall) | GCT 25 PLACE_WALL (x1, y1, x2, y2, kind, half-stones), tagged | the tag; stone and the quarter-stone carry from the player's own record (+0x2150 + STRIDE·(p-1)); the pending-lines stone account kept per player; stairs must touch a wall whose owner byte is the player's | walls, slice |
+| `delete_wall` | GCT 41 (tile, 50% refund), tagged | the tag; the tile's wall-owner byte must be the player's | walls |
+| `lookout_tower` (and perimeter, turret, square, round) | `build`: GCT PLACE_BUILDING with the tower mapper (110-114), tagged | nothing new (build was already two-seat); the referee's own-half rule applies | slice, buildings |
+| `gatehouse` (small and large, both orientations) | `build`: PLACE_BUILDING mapper 144/146, p4 81/80 for the orientation, tagged | nothing new; a turned gatehouse reads back under another type, so smokes match owners by position | buildings |
+| `drawbridge` | `build`: PLACE_BUILDING 105, p4 = 2·side from TileMapState 0x4FA2D0, tagged | nothing (0x4FA2D0 reads no player slot); it must sit on the gate axis 5 tiles out from a gatehouse of the player's | buildings |
+| `brazier` | `build`: GCT 69 DECORATE (x·8, y·8, height, kind 14), tagged | BRAZIER_SPOT (0x4FFF10) and TOP_HEIGHT called with the player instead of 1, so only the player's own wall or tower top is offered; tag | buildings, fire-traps |
+| `killing_pit` | `build`: PLACE_BUILDING 98, tagged | nothing new | fire-traps |
+| `dog_cage` | `build`: PLACE_BUILDING 312, tagged | nothing new; the dogs are the game's (see the findings below) | fire-traps |
+| `set_gate` | GCT 45 (building id, state, uid), tagged, then a host write of the state to the player's record +0x4 (the UI's note of the last gate state) | the tag; the gatehouse must be the player's; the note written into that player's record (+STRIDE·(p-1)), not player 1's | gates-moats |
+| `plan_moat` | GCT BRUSH (x, y, moat brush, moat bit, dig/undig) per every other tile of the drag, tagged | the tag (the game marks the plan with the tagged player's owner) | gates-moats |
+| `dig_moat` | select the units into a tribe (commands 15, 16), then GCT 36 instruction 6 (x, y, 1000), tagged | own-army check against the player; tagged select and order | gates-moats |
+| `fill_moat` | tribe select, then GCT 36 instruction 7 (x, y, 1000), tagged | the "enemy's dug moat" test compares teams with the player's team, not player 1's | gates-moats |
+| `light_pitch` | tribe select, then GCT 36 instruction 34 (the pitch record's spot), tagged | the ditch must be of the player's team; tagged select and order | fire-traps |
+| `oil_duty` | tribe select, then GCT 36 instruction 15 (smelter id, uid), tagged | the smelter must be the player's; tagged select and order | fire-traps |
+| `pour_oil` | instruction 20 (x, y) would follow, but the bridge refuses first (`POUR_KNOWN` false: the game's pour click is not reproduced, docs/re-findings-defences.md "Open") | nothing to add: refused for both seats, with the same reason ("pouring oil is not available yet" or "carries a pot") | fire-traps (refused case) |
+| `pitch_ditch`, `oil_smelter` | `build`: PLACE_BUILDING 99 / 180, tagged | nothing new | fire-traps |
+| `set_stance` | tribe select, then command 70 (tribe, stance), tagged | already two-seat before F1 (G2); stance store per tribe | units |
+| `stop` | tribe select, then instruction 31, tagged | already two-seat | units |
+| `patrol` | tribe select, a move with p3 = 1, then command 71 per marker, tagged | already two-seat | units |
+| `disband` | tribe select, then instruction 30, tagged | already two-seat | units |
+| mounted engines (mangonel, ballista on towers) | `build`: GCT 42 on a tower top | refused for both seats in referee matches (the referee refuses them before the Game; `_mount` is still player-1 only). They are siege engines and belong to F2 | buildings (refused case) |
+
+### Findings
+
+- **Every castle command works for seat 2 by tag alone.** No command needed a UI click or a host write into player 1's
+  data; the work was replacing player-1 assumptions in the bridge's checks (owner bytes, stock, carry, team, the gate
+  note). The game itself charged, owned and refused identically for both seats in every smoke.
+- **Wall stone is charged when the line is laid, then partly recovers.** A 40-tile line took 19 stone at once, and the
+  record's count came back 1-2 stone a few ticks later; a 20-tile line nets 8. Identical for both seats, so smokes
+  compare the two seats' drops rather than the table.
+- **A market buy needs free stockpile room.** With the 4 starting stockpiles full, `trade` buys are accepted and do
+  nothing; 3 extra stockpiles first. Stone 14 gold each (70 per 5), iron 225 per 5, pitch 100 per 5 (also a 20-iron
+  lot at 900 and a 15-pitch lot at 300 in the smoke's buys). Both saves, both seats.
+- **The drawbridge spot:** build the gatehouse first; the drawbridge goes on its gate axis, at (gx, gy+5) for an
+  unturned small gatehouse. Its game record is type `drawbridge` only when read with level-5 building names (BT 49).
+  Other buildings placed first can take the spot.
+- **The order cap scales with the turn:** 2 orders for a 20-30-tick turn, 12 for 200. Castle smokes use 200-tick turns.
+  A moat drag or a wall line is one order however long it is; only `move` counts its waypoints.
+- **Wall stairs:** a 3-step stair from the ground does not reach a stone wall top; 6 steps do. Archers sent in one move
+  onto the wall tile climb (height 98); a two-step move (first to the stairs' foot) left seat 2's archers below the wall.
+- **Killing pits kill units that stop on them, not units that walk over them.** Three spearmen walking the length of an
+  8-pit row lost 2 hp in total; two of three sent to stand on the row died (10000 to 0), and a clear row next to it cost
+  nothing. A 3-unit group sent to a tile stands at it and at (-1,-1) and (+1,-1).
+- **A dog cage puts 4 war dogs (type 67) in front of it at once**, for both seats; while caged they read owner 0 and the
+  cage's held count (+0x19A) stays 0. In no run did the dogs come out at an enemy: seat 1's spearmen 12 tiles off (one
+  dog moved a tile), then 3 tiles off, then a 400-tick watch with both seats' cages. UpdateDogCage (0x4206A0) sends only
+  the dogs it counts as held, and nothing counted them. Same for both seats; recorded as the game's behaviour, not
+  changed. `p2-cage-dogs-stay-unprovoked` asserts what does hold (4 dogs, unmoved without an enemy).
+- **No campfire entity on the skirmish map:** `mvm-rush-v3` has no kind-14 entity to light pitch from, so lighting
+  needs a brazier on a wall (an own 6-tile wall, 6-step stairs, a brazier one tile in). The lit brazier then shows as a
+  kind-14 entity in state 2.
+- **Pitch and oil:** the pitch list (`FIRE_SPOTS`, record +4: serial, owner, x, y; state short at +0xC: 0/1 armed, 2
+  lit, 3 burning) carries the owner, so seat 2's ditch lit to 3 while seat 1's stayed 1. Oil duty puts engineers in state
+  9 (short at unit +0x2C0).
+- **Costs, both seats alike:** mercenary post 10 wood, engineers' guild 10 wood + 100 gold, oil smelter 10 iron + 100
+  gold, killing pit 6 wood, dog cage 10 wood + 100 gold, drawbridge 10 wood.
+- **`ascii_map` shows every wall as `^` with no owner**, both seats' walls alike (parity's renderer, frozen by older
+  replays). Enemy walls with owners are in `state()["enemy"]["walls"]`, inside the camera only, at sdk_level 5.

@@ -353,6 +353,62 @@ Probe: `python3 tools/mvm_seat_probe.py P1 P2 [--seed N] [--scenario S] [--out F
 droplet; `BENCH_IMAGE` picks the image). Policies are the league's, plus the probe-only `fed`. Data from these runs:
 `logs/seat/*.jsonl` (not committed).
 
+## Turtle vs rush (run `cas-turtle`, F1, crusader-bench, 2026-11-10)
+
+Does a castle hold against the rush? Policy `castle` (`tools/mvm_bots.py` CastleBot) lays a square ring of stone wall 9
+tiles out from its keep's middle on turn 0 (each side as the runs of free map tiles on it, so buildings and rock leave
+gaps), two lookout towers inside on turn 1, a mercenary post, then Arabian archers (up to 8) sent onto the towers every
+5 turns. RushBot is unchanged. Map `mvm-ltn-v2` (Love Thy Neighbour, sdk_level 5, identical starts: 48 stone, 100 wood,
+2088 gold), seeds 1-3, both seat orders, image `crusader-base:castle`. Schedule `tools/schedules/cas-turtle.json`:
+
+```
+python3 tools/mvm_league.py play --schedule tools/schedules/cas-turtle.json --run cas-turtle --jobs 2
+```
+
+| seed | p1 | p2 | winner | reason | ticks | castle walls | castle towers | castle orders accepted / refused at execution | rush orders accepted |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | castle | rush | 2 | lord dead | 5405 | 64 | 1 | 29 / 1 | 92 |
+| 1 | rush | castle | 1 | lord dead | 5914 | 60 | 2 | 52 / 0 | 119 |
+| 2 | castle | rush | 2 | lord dead | 5408 | 55 | 2 | 46 / 1 | 98 |
+| 2 | rush | castle | 1 | lord dead | 5820 | 60 | 2 | 48 / 0 | 110 |
+| 3 | castle | rush | 2 | lord dead | 5443 | 64 | 1 | 29 / 1 | 94 |
+| 3 | rush | castle | 1 | lord dead | 5861 | 60 | 2 | 48 / 0 | 109 |
+
+**The turtle never held.** The rush killed the castle's lord in all 6 matches, from both seats, at ticks 5405-5914
+(about 7-8 months). No order of either bot was refused at submission. The castle's
+one execution refusal from seat 1 was its second lookout tower in seeds 1 and 3 ("needs 10 stone; have 8": the ring
+had used the stone) and an east wall run in seed 2 ("tile (273,201) is not free"). The walls went up (55-64 tiles a
+match) but the ring was never closed: the free-tile runs leave gaps where the keep's buildings and rough ground sit
+(in seed 1 from seat 1, the south side was laid as x 255-260 and 268-273, leaving 261-267 open, and the east side
+broke at y 197), and the rush's Arabian swordsmen walk through the gaps. As the brief asked, the game was not tuned. A
+closed ring (a gatehouse in the gap, stone bought for the full perimeter) is the obvious next turtle; it also needs the
+archers' path onto the towers, which this bot does not check. `mvm-ltn-v2` uses the 7-8 month rush clock in the table
+above as its baseline.
+
+`python3 tools/mvm_castle_check.py --turtle-doc logs/mvm-league/cas-turtle/results.jsonl docs/mvm-ratings.md` checks
+this table against the results file row for row.
+
+### Pairs on each new scenario (run `cas-pairs`)
+
+Castle vs rush, seed 1, both seat orders, on each sdk_level 5 scenario (`tools/schedules/cas-pairs.json`). All 6 logs
+verify (`mvm_league.py verify --run cas-pairs` prints `LOGS VERIFIED 6`), and each pair replays the same.
+
+| scenario | p1 | p2 | winner | reason | ticks | castle walls / towers | castle orders accepted / refused at execution | rush orders accepted / refused at submission |
+|---|---|---|---|---|---|---|---|---|
+| mvm-ltn-v2 | castle | rush | 2 | lord dead | 5405 | 64 / 1 | 29 / 1 | 92 / 0 |
+| mvm-ltn-v2 | rush | castle | 1 | lord dead | 5914 | 60 / 2 | 52 / 0 | 119 / 0 |
+| mvm-ltn-peace-v2 | castle | rush | 2 | lord dead | 9867 | 64 / 1 | 39 / 8 | 95 / 22 |
+| mvm-ltn-peace-v2 | rush | castle | 1 | lord dead | 10827 | 60 / 2 | 60 / 0 | 116 / 22 |
+| mvm-rush-v3 | castle | rush | 2 | lord dead | 3946 | 65 / 1 | 26 / 1 | 95 / 0 |
+| mvm-rush-v3 | rush | castle | 1 | lord dead | 4440 | 60 / 2 | 51 / 1 | 116 / 0 |
+
+The ltn-v2 rows repeat the seed-1 turtle matches tick for tick. Peace time delays the kill by about 4,500 ticks. The
+rush's 22 submission refusals appear only on the peace scenario, in both seat orders, so they come from the peace rule.
+The turtle does not hold there either: the castle gets the peace window and the same gapped ring. The castle's
+execution refusals are its second lookout tower ("needs ... 10 stone; have ... 8"), one "tile ... is not free" wall or
+tower site, and, on peace-v2 from seat 1, 7 archer recruits with no idle peasant at the campfire. On the small
+`mvm-rush-v3` map the rush arrives soonest (3946-4440 ticks).
+
 ## League sampler
 
 `tools/mvm_league_sampler.py` samples training opponents as data, not a trainer: the current policy (self-play),

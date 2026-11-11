@@ -6,7 +6,7 @@ actual game viewport. Each player must have a separate Camera instance.
 import struct
 
 from parity import DOT, GRID_START, MAP_SIZE, VIEW_COLS, VIEW_ROWS, VRS, bar
-from real_game import RealGameError, Terrain, buildings, i32, units
+from real_game import L_STAIRS, L_WALL, N_TILES, TMS, WALL_OWNER, RealGameError, Terrain, buildings, i32, units
 
 
 class Camera:
@@ -59,6 +59,16 @@ class Camera:
         return {"center": list(self._at.get((r + VIEW_ROWS // 2, c + VIEW_COLS // 2), (None, None))),
                 "rows": [[y, a, b] for y, (a, b) in sorted(self.region.items())]}
 
+    def walls(self, terrain, owners, player):
+        """mvm-castle: other players' wall and stair tiles inside the camera, as [x, y, owner, "wall" | "stairs"]."""
+        out = []
+        for y, (a, b) in sorted(self.region.items()):
+            for x in range(a, b + 1):
+                tile = terrain.tile(x, y)
+                if tile is not None and terrain.logic[tile] & L_WALL and (owners[tile] & 7) + 1 != player:
+                    out.append([x, y, (owners[tile] & 7) + 1, "stairs" if terrain.logic[tile] & L_STAIRS else "wall"])
+        return out
+
     def building_ids(self, terrain):
         seen = set()
         for y, (a, b) in self.region.items():
@@ -75,7 +85,7 @@ OWN_STATE_FIELDS = frozenset(("tick", "month", "ticks_per_month", "ticks_left", 
                               "buildings", "idle_peasants", "lord_alive", "mission"))
 
 
-def redact_state(state, player, camera, live_units, live_buildings, unit_names, seen_buildings, full_hp=None):
+def redact_state(state, player, camera, live_units, live_buildings, unit_names, seen_buildings, full_hp=None, walls=None):
     """Filter a Game.state(player) and raw game entities for one player's camera.
 
     full_hp is an optional private per-camera dictionary used to estimate bars,
@@ -101,15 +111,22 @@ def redact_state(state, player, camera, live_units, live_buildings, unit_names, 
         {**{k: b[k] for k in ("id", "type", "x", "y", "owner")},
          **({"health": bar(b["hp"], b["max_hp"])} if b["max_hp"] > 0 else {})}
         for b in live_buildings if b["owner"] != player and b["id"] in seen_buildings]}
+    if walls is not None:
+        out["enemy"]["walls"] = walls
     return out
 
 
 def game_state(game, player, camera, full_hp=None):
     """Read and filter real game memory. Call only while the game is paused."""
     terrain = Terrain(game.pid)
+    walls = None
+    if game.level >= 5:  # mvm-castle: castle scenarios also show enemy walls inside the camera (older ones unchanged)
+        with open(f"/proc/{game.pid}/mem", "rb") as mem:
+            mem.seek(TMS + WALL_OWNER)
+            walls = camera.walls(terrain, mem.read(N_TILES), player)
     return redact_state(game.state(player=player), player, camera, units(game.pid),
                         buildings(game.pid, terrain, game.bt_names), game.unit_names,
-                        camera.building_ids(terrain), full_hp)
+                        camera.building_ids(terrain), full_hp, walls)
 
 
 def look_result(camera, live_units, live_buildings, unit_names, seen_buildings, full_hp=None):

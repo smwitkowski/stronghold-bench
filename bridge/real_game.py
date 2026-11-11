@@ -1229,7 +1229,7 @@ class Game:
         self.ally_lords = {p: uid for p, uid in lords.items() if p in self.allies}
         self._orders = []  # missions: open move/attack orders, checked for ones the game dropped (_check_orders)
         self.enemy_lords_died = set()
-        self._pending_walls = []  # (kind, tiles) queued but not yet seen on the map
+        self._pending_walls = []  # (kind, tiles, player) queued but not yet seen on the map
         self.match_over = False  # skirmish: the game ended the match (its "Greatest Lord" screen); time stops there
         if self.siege:
             self._author_invasion(self.siege)
@@ -1281,8 +1281,7 @@ class Game:
     def build(self, building, x, y, player=1):
         self._check_budget()
         if building in self.decorations:
-            self._check(player == 1, "decorations are not supported for this player")
-            return self._decorate(building, x, y)
+            return self._decorate(building, x, y, player=player)
         if self.level >= 5 and building in MOUNTS:
             self._check(player == 1, "mounted engines are not supported for this player")
             return self._mount(building, x, y)
@@ -1332,7 +1331,7 @@ class Game:
         return {"tax": level}
 
     # G4 (sdk_level >= 4; docs/re-findings-economy.md): flags and heads, and the building and granary panels' buttons
-    def _decorate(self, name, x, y, queue=True):
+    def _decorate(self, name, x, y, queue=True, player=1):
         """A flag or heads-on-spikes icon, then a click on top of one of your walls or towers: GCT 69 with the spot's
         height, which the UI takes from TileMapState 0x4FFBA0 (negative: not a spot the UI accepts)."""
         self._check(type(x) is int and type(y) is int, "x and y must be integers")
@@ -1340,19 +1339,19 @@ class Game:
         i = t.tile(x, y)
         self._check(i is not None, f"({x},{y}) is off the map")
         if name == "brazier":  # its own check (0x4457EC): BRAZIER_SPOT > 0 on your wall or tower top, height from BRAZIER_HEIGHT
-            ok = game_call(BRAZIER_SPOT, TMS, i, 1, pid=self.pid) > 0
+            ok = game_call(BRAZIER_SPOT, TMS, i, player, pid=self.pid) > 0
             height = game_call(BRAZIER_HEIGHT, TMS, i, pid=self.pid) if ok else -1
         else:
-            height = game_call(TOP_HEIGHT, TMS, i, 1, pid=self.pid)
+            height = game_call(TOP_HEIGHT, TMS, i, player, pid=self.pid)
         with open(f"/proc/{self.pid}/mem", "rb") as mem:
             mem.seek(TMS + 0x301C80 + 2 * i)
             blocked = struct.unpack("<h", mem.read(2))[0] & 0x1000
         self._check(height >= 0 and not blocked, f"cannot put {name} at ({x},{y}): it goes on top of one of your walls or towers")
         p5 = i32(self.pid, DECO_VARIANT) if name == "heads" else 0 if name == "brazier" else 1
-        tup = (DECORATE, 1, x * 8, y * 8, height, self.decorations[name], p5)
+        tup = (DECORATE, player, x * 8, y * 8, height, self.decorations[name], p5)
         if not queue:
             return tup
-        queue_command(*tup, pid=self.pid)
+        queue_command(*tup, pid=self.pid, player=player)
         return {"queued": name, "x": x, "y": y, "note": "put up when game time next moves"}
 
     def _own_building(self, building_id, kinds=None, what="building", player=1):
@@ -1433,15 +1432,15 @@ class Game:
         return {"food": food, "allowed": allowed}
 
     # G5 (sdk_level >= 5; docs/re-findings-defences.md): castle defences
-    def set_gate(self, building_id, open):
+    def set_gate(self, building_id, open, player=1):
         """A gatehouse's or drawbridge's panel button (0x465480): GCT 45 (id, state, uid), then the UI notes the state in
         your player record. Open lets units through; closed (raised, for a drawbridge) stops everyone, yours too."""
         self._check_budget()
-        b = self._own_building(building_id, GATES, "gatehouse or drawbridge")
+        b = self._own_building(building_id, GATES, "gatehouse or drawbridge", player=player)
         self._check(type(open) is bool, "open must be true or false")
         state = GATE_OPEN if open else GATE_CLOSED
-        queue_command(SET_GATE, building_id, state, b["uid"], pid=self.pid)
-        ui_write(LAST_GATE, state, pid=self.pid)
+        queue_command(SET_GATE, building_id, state, b["uid"], pid=self.pid, player=player)
+        ui_write(LAST_GATE + STRIDE * (player - 1), state, pid=self.pid)
         return {"queued": "set_gate", "building_id": building_id, "open": open, "note": "when game time next moves"}
 
     # G6 (sdk_level >= 6; docs/re-findings-allies.md): the Allies panel. Every button is GCT 113 (kind, ...), executed by
@@ -1705,18 +1704,18 @@ class Game:
             self._check(t.tile(x, y) is not None, f"({x},{y}) is off the map")
         return line
 
-    def dig_moat(self, unit_ids, x, y):
+    def dig_moat(self, unit_ids, x, y, player=1):
         """Diggers selected, then a click on a tile of your moat plan: GCT 36 instruction 6 (x, y, 1000). They dig the
         plan out tile by tile; a dug tile is moat, which ground units cannot cross."""
         self._check_budget()
-        live = self._own_army(unit_ids)
+        live = self._own_army(unit_ids, player)
         self._check(all(live[i]["type"] in DIGGERS for i in unit_ids),
                     f"only {DIGGER_NAMES} dig moats")
         self._check(type(x) is int and type(y) is int, "x and y must be integers")
         t = Terrain(self.pid)
         i = t.tile(x, y)
         self._check(i is not None and t.logic[i] & L_MOAT_PLAN, f"({x},{y}) is not a tile of your moat plan; plan_moat first")
-        self._order(unit_ids, I_DIG_MOAT, x, y, DIG_P4)
+        self._order(unit_ids, I_DIG_MOAT, x, y, DIG_P4, player=player)
         self._drop_orders(unit_ids)
         return {"queued": "dig_moat", "units": len(unit_ids), "x": x, "y": y}
 
@@ -1744,22 +1743,22 @@ class Game:
         queue_command(MOUNT, mx * 8 + 4, my * 8 + 4, t.height[t.tile(mx, my)], unit, pid=self.pid)
         return {"queued": name, "tower_id": bid, "note": "put up when game time next moves; engineers man it (man())"}
 
-    def oil_duty(self, engineer_ids, smelter_id):
+    def oil_duty(self, engineer_ids, smelter_id, player=1):
         """Engineers selected, then a click on your oil smelter: instruction 15 (id, uid). They work it and carry its oil
         pots to where you send them (pour_oil)."""
         self._check_budget()
-        live = self._own_army(engineer_ids)
+        live = self._own_army(engineer_ids, player)
         self._check(all(live[i]["type"] == UNIT_TYPE["engineer"] for i in engineer_ids), "only engineers work an oil smelter")
-        b = self._own_building(smelter_id, {"oil_smelter"}, "oil smelter")
-        self._order(engineer_ids, I_OIL_DUTY, smelter_id, b["uid"])
+        b = self._own_building(smelter_id, {"oil_smelter"}, "oil smelter", player=player)
+        self._order(engineer_ids, I_OIL_DUTY, smelter_id, b["uid"], player=player)
         self._drop_orders(engineer_ids)
         return {"queued": "oil_duty", "units": len(engineer_ids), "smelter_id": smelter_id}
 
-    def pour_oil(self, engineer_ids, x, y):
+    def pour_oil(self, engineer_ids, x, y, player=1):
         """Engineers carrying oil selected, then a click on the ground: instruction 20 (x, y). They walk there and pour
         the boiling oil in front of them."""
         self._check_budget()
-        live = self._own_army(engineer_ids)
+        live = self._own_army(engineer_ids, player)
         self._check(all(live[i]["type"] == UNIT_TYPE["engineer"] for i in engineer_ids), "only engineers pour oil")
         # The UI's pour cursor (click action 11, 0x535680): only engineers selected and at least one of them carrying a pot
         self._check(any(self._carries_oil(i) for i in engineer_ids), "an engineer pours oil only while he carries a pot; oil_duty first")
@@ -1769,7 +1768,7 @@ class Game:
         # than queue an order that does nothing (docs/re-findings-defences.md, "Open")
         self._check(POUR_KNOWN, "pouring oil is not available yet (the game's pour click is not reproduced); see the docs")
         self._check(type(x) is int and type(y) is int and Terrain(self.pid).tile(x, y) is not None, f"({x},{y}) is off the map")
-        self._order(engineer_ids, I_POUR_OIL, x, y)
+        self._order(engineer_ids, I_POUR_OIL, x, y, player=player)
         self._drop_orders(engineer_ids)
         return {"queued": "pour_oil", "units": len(engineer_ids), "x": x, "y": y}
 
@@ -1796,15 +1795,15 @@ class Game:
     def _team(self, player):
         return i32(self.pid, TEAM + 4 * player)
 
-    def light_pitch(self, unit_ids, x, y):
+    def light_pitch(self, unit_ids, x, y, player=1):
         """Archers selected, their lead (the first id) beside a lit brazier, then a click on a pitch-ditch tile of yours
         within the UI's reach: instruction 34. They shoot burning arrows into the ditch, which burns."""
         self._check_budget()
-        live = self._own_army(unit_ids)
+        live = self._own_army(unit_ids, player)
         self._check(all(live[i]["type"] in LIGHTERS for i in unit_ids), "only archers and Arabian archers light pitch")
         self._check(type(x) is int and type(y) is int, "x and y must be integers")
         spot = next(((k, v) for k, (owner, bx, by, v) in self._fire_spots().items()
-                     if (bx, by) == (x, y) and self._team(owner) == self._team(1)), None)
+                     if (bx, by) == (x, y) and self._team(owner) == self._team(player)), None)
         self._check(spot is not None, f"there is no pitch ditch of yours at ({x},{y})")
         lead = live[unit_ids[0]]
         h = self._unit_short(unit_ids[0], U_HEIGHT_A) + self._unit_short(unit_ids[0], U_HEIGHT_B)
@@ -1813,26 +1812,26 @@ class Game:
         reach2 = i32(self.pid, LIGHT_RANGE2)
         self._check((lead["x"] - x) ** 2 + (lead["y"] - y) ** 2 <= reach2,
                     f"the pitch at ({x},{y}) is too far from your archers")
-        self._order(unit_ids, I_LIGHT, *spot)
+        self._order(unit_ids, I_LIGHT, *spot, player=player)
         self._drop_orders(unit_ids)
         return {"queued": "light_pitch", "units": len(unit_ids), "x": x, "y": y}
 
-    def delete_wall(self, x, y):
+    def delete_wall(self, x, y, player=1):
         """The Delete tool on one of your wall tiles: GCT 41 (tile index, 50) (refund percent, halved by the game for
         a low wall; executor 0x4826C0). The tool does nothing on moat plans or pitch (un-plan with plan_moat(dig=False))."""
         self._check_budget()
         self._check(type(x) is int and type(y) is int, "x and y must be integers")
         t = Terrain(self.pid)
         i = t.tile(x, y)
-        self._check(i is not None and t.logic[i] & L_WALL and self._wall_owner(i) == 1, f"({x},{y}) is not one of your wall tiles")
-        queue_command(DELETE_WALL, i, DEMOLISH_REFUND, pid=self.pid)
+        self._check(i is not None and t.logic[i] & L_WALL and self._wall_owner(i) == player, f"({x},{y}) is not one of your wall tiles")
+        queue_command(DELETE_WALL, i, DEMOLISH_REFUND, pid=self.pid, player=player)
         return {"queued": "delete_wall", "x": x, "y": y, "note": "removed when game time next moves; half its stone is refunded"}
 
-    def fill_moat(self, unit_ids, x, y):
+    def fill_moat(self, unit_ids, x, y, player=1):
         """Diggers selected, then a click on a moat tile the UI offers to fill (an enemy's): instruction 7 (x, y, 1000).
         They carry earth into it until it is land again."""
         self._check_budget()
-        live = self._own_army(unit_ids)
+        live = self._own_army(unit_ids, player)
         self._check(all(live[i]["type"] in DIGGERS for i in unit_ids),
                     f"only {DIGGER_NAMES} fill moats")
         self._check(type(x) is int and type(y) is int, "x and y must be integers")
@@ -1841,9 +1840,9 @@ class Game:
         # G5b: the moat list keeps our own dug tiles too (so FILLABLE answers there); units fill only another team's dug
         # entries (0x5111D0 mode 2), and the UI showed no fill cursor over our own
         e = self._moat_entry(i) if i is not None and t.logic[i] & L_MOAT else None
-        self._check(e is not None and e[1] == 2 and self._team(e[0]) != self._team(1),
+        self._check(e is not None and e[1] == 2 and self._team(e[0]) != self._team(player),
                     f"({x},{y}) is not a moat you can fill (only an enemy's dug moat)")
-        self._order(unit_ids, I_FILL_MOAT, x, y, DIG_P4)
+        self._order(unit_ids, I_FILL_MOAT, x, y, DIG_P4, player=player)
         self._drop_orders(unit_ids)
         return {"queued": "fill_moat", "units": len(unit_ids), "x": x, "y": y}
 
@@ -1859,7 +1858,7 @@ class Game:
                 return blob[k * MOAT_REC + 0xC], blob[k * MOAT_REC + 0xE]
         return None
 
-    def plan_moat(self, x1, y1, x2, y2, dig=True):
+    def plan_moat(self, x1, y1, x2, y2, dig=True, player=1):
         """The gates page's moat button and a drag from (x1, y1) to (x2, y2): the game marks the moat plan on the tiles
         it accepts (land without buildings or walls), a 2-tile brush every other tile. dig=False is the "don't dig" button
         over a plan. Diggers then dig it (dig_moat). The plan costs nothing."""
@@ -1867,7 +1866,7 @@ class Game:
         self._check(type(dig) is bool, "dig must be true or false")
         line = self._line(x1, y1, x2, y2)
         for x, y in line[::2] + ([line[-1]] if len(line) % 2 == 0 else []):  # the drag's first and last tile, every other between
-            queue_command(BRUSH, x, y, MOAT_BRUSH, MOAT_BIT, 0 if dig else UNPLAN_FLAG, pid=self.pid)
+            queue_command(BRUSH, x, y, MOAT_BRUSH, MOAT_BIT, 0 if dig else UNPLAN_FLAG, pid=self.pid, player=player)
         return {"queued": "plan_moat" if dig else "unplan_moat", "tiles": len(line), "note": "marked when game time next moves"}
 
     def set_rations(self, level, player=1):
@@ -1909,7 +1908,7 @@ class Game:
         for b, x, y in self._pending:
             n = footprint(b)[1]
             out.update({(x + dx, y + dy): f"a queued {b}" for dy in range(n) for dx in range(n)})
-        for kind, line in self._pending_walls:
+        for kind, line, _ in self._pending_walls:
             out.update({p: f"a queued {kind}" for p in line})
         return out
 
@@ -2027,7 +2026,7 @@ class Game:
         return {"queued": unit, "count": count, "gold": -gold,
                 "note": "paid when game time next moves; each recruit walks from the campfire to its building"}
 
-    def build_wall(self, x1, y1, x2, y2, kind="wall"):
+    def build_wall(self, x1, y1, x2, y2, kind="wall", player=1):
         """GCT_PLACE_WALL (25), as the castle menu's drag does: a straight horizontal or vertical line of stone wall, or of
         stairs leading off an own wall. Half a stone per tile; the game stops a line where the stone runs out, so the
         bridge asks for all of it up front. The game builds the line (and takes the stone) when the queued command
@@ -2044,7 +2043,7 @@ class Game:
         dx, dy = (x2 > x1) - (x2 < x1), (y2 > y1) - (y2 < y1)
         line = [(x1 + k * dx, y1 + k * dy) for k in range(n)]
         t = Terrain(self.pid)
-        busy = {p for _, tiles in self._pending_walls for p in tiles}
+        busy = {p for _, tiles, _ in self._pending_walls for p in tiles}
         new = n
         for x, y in line:
             i = t.tile(x, y)
@@ -2064,24 +2063,26 @@ class Game:
         if kind == "stairs":
             x, y = line[0]
             near = [t.tile(x + a, y + b) for a, b in ((1, 0), (-1, 0), (0, 1), (0, -1))]
-            self._check(any(i is not None and t.logic[i] & L_WALL and not t.logic[i] & L_STAIRS and self._wall_owner(i) == 1
+            self._check(any(i is not None and t.logic[i] & L_WALL and not t.logic[i] & L_STAIRS and self._wall_owner(i) == player
                             for i in near), f"stairs must start next to one of your walls; ({x},{y}) is not")
-        stone, carry = self._stock()["stone"], i32(self.pid, HALF_STONE)
-        sim = getattr(self, "_wall_sim", None)
-        if self.level >= 5 and sim and sim[0] == len(self._pending_walls) > 0:
+        # mvm-castle: the carry is the player's own (player record +0x2150), like the stock
+        stone, carry = self._stock(player)["stone"], i32(self.pid, HALF_STONE + STRIDE * (player - 1))
+        lines = sum(1 for *_, p in self._pending_walls if p == player)
+        sim = getattr(self, "_wall_sim", {}).get(player)
+        if self.level >= 5 and sim and sim[0] == lines > 0:
             # G5b: earlier lines of this pause have not run yet, so the stock and carry in memory are stale; continue from
             # the bridge's own account of what those lines will take
             stone, carry = sim[1], sim[2]
         half = 2 * stone - (1 if carry else 0)
         self._check(half >= new, f"{new} tiles of {kind} cost {new / 2:g} stone; you have {half / 2:g}")
-        queue_command(PLACE_WALL, x1, y1, x2, y2, self.wall_kinds[kind], min(half, 250), pid=self.pid)
-        self._pending_walls.append((kind, line))
+        queue_command(PLACE_WALL, x1, y1, x2, y2, self.wall_kinds[kind], min(half, 250), pid=self.pid, player=player)
+        self._pending_walls.append((kind, line, player))
         if self.level < 5:  # frozen reply below level 5
             return {"queued": kind, "tiles": n, "stone": -n / 2, "note": "built when game time next moves"}
         # G5b: the executor charges quarter stones through 0x41C190 (a low-wall tile 1, every other kind 2), carrying
         # the remainder at player +0x2150, so this is the stone the game takes
         quarters = (1 if kind == "low_wall" else 2) * new + carry
-        self._wall_sim = (len(self._pending_walls), stone - (quarters >> 2), quarters & 3)
+        self._wall_sim = {**getattr(self, "_wall_sim", {}), player: (lines + 1, stone - (quarters >> 2), quarters & 3)}
         return {"queued": kind, "tiles": new, "stone": -(quarters >> 2), "note": "built when game time next moves"}
 
     def _wall_owner(self, i):
@@ -2684,7 +2685,7 @@ class Game:
         if not self._pending and not self._pending_demolish and not self._pending_walls:
             return
         t = Terrain(self.pid)
-        for kind, line in self._pending_walls:
+        for kind, line, _ in self._pending_walls:
             built = sum(1 for x, y in line if t.logic[t.tile(x, y)] & L_WALL)
             if built < len(line):
                 self._emit("build_refused", building=kind, x=line[0][0], y=line[0][1], tiles=len(line), built=built)
