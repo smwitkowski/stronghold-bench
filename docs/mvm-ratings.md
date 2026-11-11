@@ -356,19 +356,37 @@ droplet; `BENCH_IMAGE` picks the image). Policies are the league's, plus the pro
 ## Castle2 vs rush
 
 `castle2` is an extra scripted policy for `mvm-ltn-v2`, not part of the default M2 league or sampler.
-It attempts a closed stone perimeter with a gatehouse, towers and archers. The game-side diagnostic reports
-whether the enemy can reach the keep; `ring_closed` in the castle2 seat's result records that test. This is
-not evidence that the castle holds against a siege or that a live run succeeded.
+It builds 3 stockpiles, buys the ring's stone at the market, lays a stone ring round the keep that routes
+around buildings and rock, closes one gap with a gatehouse, puts 2 lookout towers on the ring and walks 8 Arabian
+archers onto the towers in one move each, along a path it checks first. Once the ring is built it asks the game's own
+path-region test (0x4A5320, through the env-gated `mvm_diagnostics` action `ring`) whether the enemy can walk from
+outside the ring to the keep; `ring_closed` records that answer, both in the castle2 seat's `orders` entry and at the
+top level of each result row. The live smoke `mvm-castle2-ring` proves the test both ways: each seat's ring reads
+closed, and after a 3-tile strip of wall is deleted it reads open, with the other seat's answer unchanged (21/21
+assertions, 2026-11-11).
 
-The schedule covers seeds 1–3 in both seat orders. Run it in the supervisor's live-game environment:
+The schedule covers seeds 1–3 in both seat orders:
 
 ```sh
-python3 tools/mvm_league.py play --schedule tools/schedules/sie-castle2.json --run sie-castle2 --jobs 2
+BENCH_IMAGE=crusader-base:siege python3 tools/mvm_league.py play --schedule tools/schedules/sie-castle2.json --run sie-castle2 --jobs 2
 python3 tools/mvm_siege_check.py --castle2-doc logs/mvm-league/sie-castle2/results.jsonl docs/mvm-ratings.md
 ```
 
-Results have not yet been supplied. When available, add a table here with columns `seed`, `p1`, `p2`,
-`winner`, `reason`, `ticks`, and `ring_closed`; use the castle2 seat's `ring_closed` value.
+Measured 2026-11-11 (image built from the bridge at bb8fc12, `mvm-ltn-v2`):
+
+| seed | p1 | p2 | winner | reason | ticks | ring_closed |
+|---|---|---|---|---|---|---|
+| 1 | castle2 | rush | None | tick cap | 14400 | True |
+| 1 | rush | castle2 | 2 | tick cap | 14400 | True |
+| 2 | castle2 | rush | 1 | tick cap | 14400 | True |
+| 2 | rush | castle2 | 2 | tick cap | 14400 | True |
+| 3 | castle2 | rush | None | tick cap | 14400 | True |
+| 3 | rush | castle2 | 2 | tick cap | 14400 | True |
+
+The closed castle holds. In all 6 matches castle2's ring read closed, its lord was alive at the 14400-tick cap, and the
+rush never won. Castle2 won 4 on the cap rule; 2 were undecided (winner None) on the cap. Compare F1's `castle`, whose
+ring had gaps and lost 12 of 12 ("Turtle vs rush"). castle2 plays only 21 orders a match: once the ring stands it
+waits. Its walls are 141 tiles for seat 1 and 181 for seat 2 (the ring follows each side's terrain).
 
 ## Siege vs castle2
 
