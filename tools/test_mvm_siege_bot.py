@@ -87,7 +87,7 @@ class SiegeBotTest(unittest.TestCase):
     def test_wall_target_ammo_and_breach(self):
         bot = SiegeBot(1)
         bot.turn = 1
-        engine = unit(9, "catapult", ammo=5)
+        engine = unit(9, "catapult", ammo=5, x=90, y=100)
         game = FakeGame(state(units=[engine], walls=[[101, 100, 2, "wall"], [104, 100, 2, "wall"]]))
         bot.step(game)
         self.assertIn(("attack_wall", ([9], 101, 100)), game.orders)
@@ -104,7 +104,7 @@ class SiegeBotTest(unittest.TestCase):
     def test_gatehouse_priority_disappearance_and_breach_move(self):
         bot = SiegeBot(1)
         bot.turn = 1
-        game = FakeGame(state(units=[unit(9, "catapult"), unit(10, "arabian_swordsman")],
+        game = FakeGame(state(units=[unit(9, "catapult", x=90, y=100), unit(10, "arabian_swordsman")],
                               walls=[[101, 100, 2, "wall"]]))
         game.current["buildings"].append({"type": "mercenary_post"})
         game.current["enemy"]["buildings"] = [{"id": 42, "type": "gatehouse", "x": 102, "y": 100}]
@@ -121,7 +121,7 @@ class SiegeBotTest(unittest.TestCase):
     def test_failed_engine_command_is_retried(self):
         bot = SiegeBot(1)
         bot.turn = 1
-        game = FakeGame(state(units=[unit(9, "catapult")]))
+        game = FakeGame(state(units=[unit(9, "catapult", x=90, y=100)]))
         game.current["idle_peasants"] = 0
         game.current["enemy"]["buildings"] = [{"id": 42, "type": "gatehouse", "x": 102, "y": 100}]
         bot.step(game)
@@ -130,6 +130,57 @@ class SiegeBotTest(unittest.TestCase):
         game.orders.clear()
         bot.step(game)
         self.assertEqual(game.orders, [("attack_building", ([9], 42))])
+
+    def test_far_engine_moves_then_attacks_in_range(self):
+        bot = SiegeBot(1)
+        bot.turn = 1
+        game = FakeGame(state(units=[unit(9, "catapult", ammo=5)],
+                              walls=[[101, 100, 2, "wall"]]))
+        game.current["idle_peasants"] = 0
+        bot.step(game)
+        moves = [args for name, args in game.orders if name == "move"]
+        self.assertEqual(len(moves), 1)
+        self.assertEqual(moves[0][0], [9])
+        self.assertFalse(any(name == "attack_wall" for name, _ in game.orders))
+        x, y = moves[0][1:]
+        distance = ((x - 101)**2 + (y - 100)**2) ** 0.5
+        self.assertGreaterEqual(distance, 22)
+        self.assertLessEqual(distance, 25)
+        self.assertLess(x, 101)
+        self.assertLess(y, 100)
+        resolve(bot)
+        game.orders.clear()
+        game.current["units"][0].update(x=80, y=100)
+        bot.step(game)
+        self.assertIn(("attack_wall", ([9], 101, 100)), game.orders)
+        resolve(bot)
+        game.orders.clear()
+        bot.step(game)
+        self.assertFalse(any(name == "attack_wall" for name, _ in game.orders),
+                         "reissuing a continuing attack can reset firing progress")
+
+    def test_stalled_engine_eventually_retries_move(self):
+        bot = SiegeBot(1)
+        bot.turn = 1
+        game = FakeGame(state(units=[unit(9, "catapult", ammo=5)],
+                              walls=[[101, 100, 2, "wall"]]))
+        game.current["idle_peasants"] = 0
+        bot.step(game)
+        first = [order for order in game.orders if order[0] == "move"]
+        self.assertEqual(len(first), 1)
+        resolve(bot)
+        retry_turns = []
+        for turn in range(1, 21):
+            game.orders.clear()
+            bot.step(game)
+            if any(name == "move" for name, _ in game.orders):
+                retry_turns.append(turn)
+            resolve(bot)
+        self.assertTrue(retry_turns, "stationary engine must eventually receive another move")
+        previous = 0
+        for turn in retry_turns:
+            self.assertGreaterEqual(turn - previous, 3)
+            previous = turn
 
     def test_enemy_units_not_controlled_and_low_resources_not_spent(self):
         bot = SiegeBot(1)
