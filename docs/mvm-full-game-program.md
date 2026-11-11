@@ -1,0 +1,96 @@
+# Full-game head-to-head program
+
+Goal: the model-vs-model head-to-head becomes a proper Stronghold Crusader benchmark, not a rush mini-game. Both
+seats can do in a referee match everything a human player can do in a 1v1 skirmish (castles, siege, economy
+controls), the LLM seat is offered all of it with a neutral game reference instead of strategy advice, and a fresh
+Haiku 5.5 vs GPT-6 Luna run shows what models do with the whole game.
+
+Why (user, 2026-11-10): across 12 LLM matches no model built a wall or a tower. The cause is the harness, not the
+models: 25 of the SDK's 59 commands are player-1 only and the referee refuses them for both seats; the scenarios run
+at `sdk_level` 2; the LLM seat (`tools/mvm_llm_bot.py`) offers 11 hand-picked tools and a primer that steers toward
+the lord rush. Memory: `.ultragoal/memory/project-model-vs-model.md`, `project-match-understanding.md`.
+
+The program is three headless goals, run one at a time in the main checkout. A manager goal launches each one, reads
+its archive and rewrites the next brief from what it found.
+
+## Program map
+| # | Goal slug | Deliverable | Depth | Why it is its own goal |
+|---|---|---|---|---|
+| F1 | mvm-castle-two-seat | Castle defences for seat 2 in referee mode (walls, wall stairs, delete_wall, towers, gatehouses and their gates, drawbridge, moats, pitch, oil, killing pits, braziers, dogs, stances), new scenario versions at the level both seats support, and a scripted walls-and-towers turtle vs the rush bot | deep 60 | The risky unknown: player-1-only commands go through the human's on-screen interface or player-1 memory. Its findings (how hard each command is for seat 2) rewrite F2. |
+| F2 | mvm-siege-economy-two-seat | Siege engines (build, man, unman, ammo, cow, ladders), tunnels, economy controls (workshop product, building on/off, food toggles), building_info and report for seat 2; scenarios raised again | deep 60 | Same regime as F1 but a different game subsystem; F1's per-command findings size it. |
+| F3 | mvm-llm-full-seat | LLM seat with the full referee tool surface generated from the SDK, a neutral game reference instead of the strategy primer, then Haiku 5.5 vs GPT-6 Luna pairs (rush allowed and peace time) with traces, telemetry and reports | deep 60 | A different verification regime (LLM harness and model spend), and it needs F1-F2's final command list. |
+
+All goals are sequential: F1 and F2 share `bridge/real_game.py`, `bridge/server.py`, bench-bridge and the droplet; F3
+needs their command list.
+
+## Shared context (every goal)
+- **Start state:** the head-to-head work so far is on branch `mvm-new-map` (Love Thy Neighbour save
+  `bench-mvm-ltn-v1`, scenarios `mvm-ltn-v1` and `mvm-ltn-peace-v1`, peace rule `mvm.peace_ticks`, map survey tool,
+  telemetry and match reports). The manager merges it into main before F1 (the user armed this program on top of it).
+- **Docs to read first:** `docs/mvm-match.md` (referee), `docs/mvm-ratings.md` (league, seat fairness, LLM results),
+  `docs/mvm-match-reports.md` (telemetry and reports), `docs/re-findings-mvm.md` (player-2 commands: tagged sender,
+  first-queued wins, never trust a tribe id), `docs/re-findings-defences.md`, `docs/re-findings-siege.md`,
+  `docs/re-findings-economy.md`, `docs/re-findings-units.md`, and the memory index with facts, patterns and failures.
+- **What "works for seat 2" means:** in a referee match, the command issued by player 2's token changes player 2's
+  game state exactly as the same command does for player 1 (cost taken from player 2's stock, owner 2, the game's own
+  refusals apply to player 2), and player 1's state is unchanged. Each command gets a live check in the real game on
+  the droplet with a counterfactual (the same command for player 1, and a refused case), in `tools/mvm_smoke.py` or a
+  new `tools/mvm_*_smoke.py`, printing `<NAME> PASS|FAIL`. A command the human performs through the on-screen
+  interface needs a player-2 path through the game's command queue (tagged sender), never a UI click on player 1's
+  screen.
+- **Scenario versions:** never change a frozen scenario; raise the level in new versions (e.g. `mvm-ltn-v2`,
+  `mvm-ltn-peace-v2`) so every old signed log still replays.
+- **Repo conventions:** game commands only through the mailbox and the game's queue; in-frame writes, never host
+  writes mid-frame; old task versions stay byte-identical (`scripts/reproduce.sh` prints `GUARD PASS`); referee
+  matches replay (`tools/mvm_league.py replay` prints `REPLAY-SAME`).
+- **Prime workers** may implement and read disassembly, as in the earlier programs (`docs/mvm-program.md` Shared
+  context): own worktree, never the main checkout, never live game runs, never `sc`, `peek8`, `g5walls`; Claude
+  reviews every diff and re-checks every number; resolve every SHA a worker writes.
+- **Droplet:** count every game container, including other sessions' `sc`, `peek8`, `g5walls`, against the 5-game
+  limit (so at most 2 of ours). Container names of your own (`CRUSADER_CONTAINER`), never the default.
+- **LLM spend:** only F3 spends, at most $10 in all (both models cost $0.10/$0.50 per M tokens, so expect well under), under the user's $25 total cap (about $10.23 spent before this
+  program). Every run sets `MVM_LLM_BUDGET_USD`.
+- **Docs:** be generous: every command made two-seat gets its findings, agent docs and memory in the same change.
+- **Hard constraints:** never commit game files, the exe, UCP3, images or secrets; never touch /root/saves/user; never
+  `git reset main`; `.ultragoal/` and `logs/` stay out of commits; no git remote; no droplet resize or paid service
+  without asking; secrets only through `/Users/switkowski/bin/op-agent`; commit messages end with
+  "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>".
+- **Out of scope:** ally commands (a 1v1 has no allies), multi-player (3+) matches, Prime fan-out, rating runs.
+
+## F1 brief: mvm-castle-two-seat
+Deliver:
+1. **Audit.** For every castle-defence command (`build_wall` incl. stairs and crenels, `delete_wall`, castle
+   buildings placed with `build` incl. towers, gatehouses both orientations and drawbridge, `set_gate`,
+   `plan_moat`/`dig_moat`/`fill_moat`, `light_pitch`, `oil_duty`/`pour_oil`, killing pits, braziers, dog cages,
+   `set_stance`, `stop`, `patrol`, `disband`) record in `docs/re-findings-mvm.md` how it reaches the game today
+   (raw tagged command, UI click, host write) and what player 2 needs. Table, one row per command.
+2. **An early live slice:** `build_wall` and a lookout tower for player 2 in a referee match, live, with
+   counterfactuals, before the rest.
+3. **Make the rest work for seat 2**, each with a live smoke and counterfactual, castle basics first (walls, towers,
+   gatehouses, stances), then gates, moats, pitch, oil, pits, braziers, dogs.
+4. **Referee:** accept them for both seats; the own-half rule covers walls and moats; the order cap counts them as
+   today; the per-player view shows enemy walls and towers inside the camera only.
+5. **Scenarios** `mvm-ltn-v2`, `mvm-ltn-peace-v2` and `mvm-rush-v3` at the highest SDK level both seats now
+   support (castle defences on), with `equal_start` and the peace rule as in v1.
+6. **Defences matter, measured:** a scripted walls-and-towers turtle (stone walls around the keep, archers on
+   towers) against the rush bot, side-swapped, 3 seeds, on `mvm-ltn-v2`; report who wins and when. If the turtle
+   never holds, say so with the evidence; do not tune the game.
+7. **Checks:** a side-swapped scripted pair on each new scenario verifies and replays `REPLAY-SAME`;
+   `tools/mvm_league_check.py` and the offline checks pass; `GUARD PASS`.
+End with findings, agent docs (be generous), memory, the work committed. If a command cannot be made to work for
+seat 2 after 3 documented approaches, record it as refused for both seats with the reason and move on.
+
+## F2 brief: mvm-siege-economy-two-seat
+Rewritten by the manager from F1's archive. Outline: siege engines (`build_siege`, `man`, `unman`, `buy_ammo`,
+`throw_cow`, `set_ladder`), `dig_tunnel`, `set_workshop_product`, `set_building_active`, `set_food_allowed`,
+`building_info`, `report` for seat 2, each live with a counterfactual; scenarios raised again in new versions; a
+scripted siege bot that breaches the F1 turtle; replay and guard checks.
+
+## F3 brief: mvm-llm-full-seat
+Rewritten by the manager from F2's archive. Outline: the LLM seat's tools generated from the referee's command list
+and SDK docstrings (every command both seats support, nothing hand-picked); the strategy primer replaced by a neutral
+game reference (rules, costs, what each building, unit and defence does; no advice on what to do); offline checks
+that the tool list equals the referee's; Haiku 5.5 (`anthropic/claude-haiku-5.5`) vs GPT-6 Luna (`openai/gpt-6-luna`,
+user's pick 2026-11-10; same price as Haiku) side-swapped pairs on the newest rush-allowed and
+peace scenarios with traces, telemetry and published reports; a summary of what the models built and why who won;
+spend at most $10.
