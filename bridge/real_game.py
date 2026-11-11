@@ -2247,10 +2247,10 @@ class Game:
                 "note": "they attack when game time next moves"}
 
     # G3a siege engines (sdk_level >= 3; docs/re-findings-siege.md); the server offers these only then
-    def _engine(self, engine_id):
+    def _engine(self, engine_id, player=1):
         """One of your siege engines (a unit), or a refusal."""
         u = next((u for u in units(self.pid) if u["id"] == engine_id), None) if type(engine_id) is int else None
-        self._check(u is not None and u["owner"] == 1 and u["type"] in self.engine_names,
+        self._check(u is not None and u["owner"] == player and u["type"] in self.engine_names,
                     f"unit {engine_id} is not one of your siege engines; see state()['units']")
         return u
 
@@ -2266,49 +2266,49 @@ class Game:
         cows = i32(self.pid, COWS)  # the Launch Cow button shows the count only while there are cows (0x438D6B)
         return {"ammo": self._unit_short(u["id"], U_AMMO), **({"cows": cows} if cows > 0 else {})}
 
-    def _engineers(self, unit_ids):
-        live = self._own_army(unit_ids)
+    def _engineers(self, unit_ids, player=1):
+        live = self._own_army(unit_ids, player=player)
         self._check(all(live[i]["type"] == UNIT_TYPE["engineer"] for i in unit_ids), "only engineers can do this; select engineers")
 
-    def build_siege(self, engineer_ids, engine, x, y):
+    def build_siege(self, engineer_ids, engine, x, y, player=1):
         """The mallet button with these engineers selected, an engine's icon, then a click on the map: a siege tent with
         its top-left corner at (x, y) (PLACE_BUILDING with the engineers' tribe). The game takes the engine's gold from its
         cost table when time moves; the engineers walk to the tent, build the engine and crew it."""
         self._check_budget()
         self._check(engine in SIEGE_ENGINES, f"unknown engine {engine!r}; one of {sorted(SIEGE_ENGINES)}")
-        self._check(not self.menu or game_refuses(engine, 200, 200, self.pid, menu=True) != HIDDEN,
+        self._check(not self.menu or game_refuses(engine, 200, 200, self.pid, menu=True, player=player) != HIDDEN,
                     f"cannot build {engine}: this mission's siege menu does not offer it")  # no icon, whoever is selected
-        self._engineers(engineer_ids)
+        self._engineers(engineer_ids, player=player)
         self._check(type(x) is int and type(y) is int, "x and y must be integers")
         err = Terrain(self.pid).site_error(engine, x, y, self._taken())
         self._check(err is None, f"cannot place a {engine} tent at ({x},{y}): {err}")
-        reason = game_refuses(engine, x, y, self.pid)
+        reason = game_refuses(engine, x, y, self.pid, player=player)
         self._check(reason is None, f"cannot place a {engine} tent at ({x},{y}): the game refuses it ({place_reason(reason)})")
         mapper, bt, _ = SIEGE_ENGINES[engine]
         with open(f"/proc/{self.pid}/mem", "rb") as mem:
             mem.seek(COSTS + bt * 20)
             wood, stone, _, _, gold = struct.unpack("<5i", mem.read(20))
-        stock = self._stock()
+        stock = self._stock(player=player)
         self._check(stock["wood"] >= wood and stock["stone"] >= stone and stock["gold"] >= gold,
                     f"a {engine} needs {gold} gold; you have {stock['gold']}")
-        queue_command(PLACE_BUILDING, x, y, mapper, TENT_SIDE, 15, select(engineer_ids, self.pid), pid=self.pid)
+        queue_command(PLACE_BUILDING, x, y, mapper, TENT_SIDE, 15, select(engineer_ids, self.pid, player=player), pid=self.pid, player=player)
         self._pending.append((engine, x, y))
         return {"queued": "build_siege", "engine": engine, "x": x, "y": y, "gold": gold,
                 "note": f"the engineers walk to the tent and build it; it needs a crew of {CREW_SIZE[SIEGE_ENGINES[engine][2]]} "
                         "engineers and appears in state()['units']"}
 
-    def man(self, engineer_ids, engine_id):
+    def man(self, engineer_ids, engine_id, player=1):
         """Engineers selected, a click on one of your engines that is short of crew (the UI's man cursor): instruction 16.
         As many of them as it needs walk to it and crew it."""
         self._check_budget()
-        self._engineers(engineer_ids)
-        e = self._engine(engine_id)
+        self._engineers(engineer_ids, player=player)
+        e = self._engine(engine_id, player=player)
         need = CREW_SIZE[e["type"]] - self._unit_short(engine_id, U_CREW)
         self._check(need > 0, f"{self.engine_names[e['type']]} {engine_id} already has its full crew of {CREW_SIZE[e['type']]}")
         if self.level >= 5:  # G5b: the man cursor (0x43589A) also needs the engine reachable from a selected engineer
-            self._check(self._reachable(engineer_ids[0], engine_id),
+            self._check(self._reachable(engineer_ids[0], engine_id, player=player),
                         f"your engineers cannot reach {self.engine_names[e['type']]} {engine_id} (on a tower, they need a wall with stairs onto it)")
-        self._order(engineer_ids, I_MAN, engine_id, e["uid"])
+        self._order(engineer_ids, I_MAN, engine_id, e["uid"], player=player)
         return {"queued": "man", "engine_id": engine_id, "crew_needed": need, "note": "they walk to it when game time next moves"}
 
     def path_reachable(self, player, inside, outside):
@@ -2325,7 +2325,7 @@ class Game:
                 regions.append(region)
         return game_call(REACHABLE, REACH_THIS, player, *regions, 1, pid=self.pid) != 0
 
-    def _reachable(self, unit_id, target_id):
+    def _reachable(self, unit_id, target_id, player=1):
         """The game's path-region test 0x4A5320(player, region of target, region of unit, 1) as the man cursor asks it;
         a unit's region is the short at PATH_REGION[its tile (+0xD4)]."""
         def region(uid):
@@ -2334,15 +2334,15 @@ class Game:
                 tile = struct.unpack("<i", mem.read(4))[0]
                 mem.seek(PATH_REGION + 2 * tile)
                 return struct.unpack("<h", mem.read(2))[0]
-        return game_call(REACHABLE, REACH_THIS, 1, region(target_id), region(unit_id), 1, pid=self.pid) != 0
+        return game_call(REACHABLE, REACH_THIS, player, region(target_id), region(unit_id), 1, pid=self.pid) != 0
 
-    def unman(self, engine_id):
+    def unman(self, engine_id, player=1):
         """The engine selected, a click on it (the UI's exit cursor): instruction 17. Its crew steps off; an engine
         without crew takes no orders."""
         self._check_budget()
-        e = self._engine(engine_id)
+        e = self._engine(engine_id, player=player)
         self._check(self._unit_short(engine_id, U_CREW) > 0, f"{self.engine_names[e['type']]} {engine_id} has no crew")
-        self._order([engine_id], I_UNMAN, engine_id, e["uid"], 0)
+        self._order([engine_id], I_UNMAN, engine_id, e["uid"], 0, player=player)
         return {"queued": "unman", "engine_id": engine_id}
 
     def buy_ammo(self, engine_id):

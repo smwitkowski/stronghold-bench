@@ -450,6 +450,7 @@ if LEVEL >= 6:  # G6: allies (docs/re-findings-allies.md)
         """Ask your ally for qty (a multiple of 5) of a good; refused at once if he will not give it or you have no room."""
         return game.ally_request_goods(ally, good, qty)
 
+if LEVEL >= 6 or (LEVEL >= 5 and MVM and scenario["mvm"].get("siege_economy")):
     @command()
     def report(page: str) -> dict:
         """The numbers one of the scribe's pages shows: popularity (each factor and the coming month's change, in
@@ -461,6 +462,8 @@ if LEVEL >= 6:  # G6: allies (docs/re-findings-allies.md)
         """What one of your buildings' panel shows when you select it (its numbers and status lines)."""
         return game.building_info(building_id)
 
+
+if LEVEL >= 6:
     @command()
     def ally_answer(ally: int, accept: bool) -> dict:
         """Answer the goods request your ally made (state()['allies']['panel']): accept sends them, false refuses."""
@@ -649,9 +652,11 @@ class MatchReferee:
     def _validate_build_half(self, player, cmd, args):
         import real_game as real
         if cmd == "build":
-            if args["building"] in real.MOUNTS:  # mvm-castle: tower engines are siege engines (F2); player 1 only so far
-                raise ToolError(f"{args['building']} is not available in referee matches yet (refused for both seats)")
-            if args["building"] in game.decorations:  # braziers, flags and heads go on one wall or tower-top tile
+            if args["building"] in real.MOUNTS:
+                if not scenario["mvm"].get("siege_economy"):
+                    raise ToolError(f"{args['building']} is not available in referee matches yet (refused for both seats)")
+                size = 1  # the clicked tower-top tile; Game.build also checks ownership
+            elif args["building"] in game.decorations:  # braziers, flags and heads go on one wall or tower-top tile
                 size = 1
             else:
                 try:
@@ -679,6 +684,11 @@ class MatchReferee:
         if not all(match_own_half(self.keeps, player, x, y) for x, y in points):
             raise ToolError("building footprint must be entirely in your own half" if cmd == "build" else
                             f"{cmd} must stay entirely in your own half")
+
+    SIEGE_ECONOMY_COMMANDS = frozenset({
+        "build_siege", "man", "unman", "buy_ammo", "throw_cow", "set_ladder", "dig_tunnel",
+        "set_workshop_product", "set_building_active", "set_food_allowed", "building_info", "report",
+    })
 
     PEACE_REFUSED = ("attack", "attack_building", "attack_ground", "attack_wall", "dig_tunnel", "throw_cow", "set_ladder",
                      "fill_moat")
@@ -907,6 +917,9 @@ class MatchReferee:
             if cmd not in API or cmd == "advance":
                 raise ToolError(f"{cmd} is not supported in referee mode")
             method = getattr(game, "attack" if cmd == "attack_building" else cmd, None)
+            # Preserve the old refusal even after Game methods gain player-aware signatures.
+            if cmd in self.SIEGE_ECONOMY_COMMANDS and not scenario["mvm"].get("siege_economy"):
+                raise ToolError(f"{cmd} does not yet support player-aware execution")
             if method is None or "player" not in self.inspect.signature(method).parameters:
                 raise ToolError(f"{cmd} does not yet support player-aware execution")
             if cmd == "find_sites":
