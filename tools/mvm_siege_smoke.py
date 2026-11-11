@@ -604,8 +604,9 @@ def _isolation_snapshot(players, seat):
     units = []
     for unit in g.units(pid):
         if unit["owner"] == opponent:
-            task = struct.unpack("<H", g.read_bytes(pid, g.UNITS + unit["id"] * g.UNIT_SIZE + 0x2C0, 2))[0]
-            units.append(tuple(unit[key] for key in ("id", "uid", "type", "owner", "x", "y", "hp")) + (task,))
+            # Identity and hp only: peasants and type-57 units walk and change task on their own every turn (slice1.log),
+            # so x/y/task differ without any command. A command landing on the wrong seat shows in the owner/crew/stock asserts.
+            units.append(tuple(unit[key] for key in ("id", "uid", "type", "owner", "hp")))
     return {
         "stock": dict(players[opponent - 1].state()["stock"]),
         "units": sorted(units),
