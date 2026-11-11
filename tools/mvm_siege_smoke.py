@@ -40,33 +40,64 @@ def _check(players, test, g):
     if not all(result.get("ring_closed") is True for result in before):
         return
     for seat, bot in enumerate(bots, 1):
-        left, top, right, _ = bot._plan["bounds"]
+        left, top, right, bottom = bot._plan["bounds"]
         terrain = g.Terrain(g.game_pid())
         owners = g.read_bytes(g.game_pid(), g.TMS + g.WALL_OWNER, g.N_TILES)
+
+        def corridor(t, line, allow_own_walls):
+            for xy in line:
+                i = t.tile(*xy)
+                if i is None:
+                    return False
+                logic = t.logic[i]
+                wall = bool(logic & g.L_WALL)
+                if wall and (not allow_own_walls or (owners[i] & 7) + 1 != seat):
+                    return False
+                if not logic & g.L_LAND or t.building[i]:
+                    return False
+                # Wall tiles can carry blocked flags that disappear on deletion.
+                if not wall and logic & g.L_BLOCKED:
+                    return False
+            return True
+
         candidates = []
-        # Cut a seven-tile opening across a straight section, away from corners.
-        for center in range(left + 5, right - 4):
-            cells = [(x, y) for y in range(top - 3, top + 4)
-                     for x in range(center - 3, center + 4)]
-            indices = [terrain.tile(x, y) for x, y in cells]
-            if any(i is None for i in indices):
-                continue
-            walls = [(xy, i) for xy, i in zip(cells, indices) if terrain.logic[i] & g.L_WALL]
-            if (all(terrain.logic[terrain.tile(x, top)] & g.L_WALL
-                    for x in range(center - 3, center + 4)) and
-                    all((owners[i] & 7) + 1 == seat for _, i in walls) and
-                    all(not terrain.building[i] and terrain.logic[i] & g.L_LAND and
-                        not terrain.logic[i] & g.L_BLOCKED for i in indices)):
-                candidates.append((cells, [xy for xy, _ in walls]))
+        sides = [
+            ("top", range(left + 3, right - 2), range(top - 3, (top + bottom) // 2 + 1), True),
+            ("bottom", range(left + 3, right - 2), range((top + bottom) // 2, bottom + 4), True),
+            ("left", range(top + 3, bottom - 2), range(left - 3, (left + right) // 2 + 1), False),
+            ("right", range(top + 3, bottom - 2), range((left + right) // 2, right + 4), False),
+        ]
+        for side, centers, normal, horizontal in sides:
+            for center in centers:
+                lines = [[(along, n) if horizontal else (n, along) for n in normal]
+                         for along in range(center - 1, center + 2)]
+                cells = [xy for line in lines for xy in line]
+                indices = [terrain.tile(*xy) for xy in cells]
+                if any(i is None for i in indices):
+                    continue
+                walls = [(xy, i) for xy, i in zip(cells, indices) if terrain.logic[i] & g.L_WALL]
+                if (walls and all((owners[i] & 7) + 1 == seat for _, i in walls) and
+                        any(corridor(terrain, line, True) and
+                            any(terrain.logic[terrain.tile(*xy)] & g.L_WALL for xy in line)
+                            for line in lines)):
+                    candidates.append((side, cells, lines, [xy for xy, _ in walls]))
         test(f"p{seat}-wall-section", bool(candidates),
-             f"verified clear seven-wide top cross-sections: {len(candidates)}")
+             f"verified three-wide strips across four sides: {len(candidates)}")
         if not candidates:
+            print(f"MVM-CASTLE2-RING p{seat}-wall-owner-bbox bounds={(left, top, right, bottom)}")
+            for y in range(top, bottom + 1):
+                row = []
+                for x in range(left, right + 1):
+                    i = terrain.tile(x, y)
+                    row.append("--" if i is None else
+                               f"{int(bool(terrain.logic[i] & g.L_WALL))}{owners[i] & 7:x}")
+                print(f"MVM-CASTLE2-RING p{seat}-wall-owner-row y={y} {' '.join(row)}")
             continue
-        cells, tiles = candidates[0]
+        side, cells, lines, tiles = candidates[0]
         def snapshot():
             t = g.Terrain(g.game_pid())
             return [xy for xy in cells if t.logic[t.tile(*xy)] & g.L_WALL]
-        print(f"MVM-CASTLE2-RING p{seat}-wall-layer-before {snapshot()}")
+        print(f"MVM-CASTLE2-RING p{seat}-wall-layer-before side={side} {snapshot()}")
         other = 2 - seat
         other_before = _ring(players[other], bots[other])
         deleted = []
@@ -86,6 +117,10 @@ def _check(players, test, g):
         remaining = snapshot()
         print(f"MVM-CASTLE2-RING p{seat}-wall-layer-after {remaining}")
         test(f"p{seat}-wall-cleared", not remaining, f"remaining wall tiles: {remaining}")
+        cleared_terrain = g.Terrain(g.game_pid())
+        clear_lines = [line for line in lines if corridor(cleared_terrain, line, False)]
+        test(f"p{seat}-corridor-clear", bool(clear_lines),
+             f"clear inside-to-outside paths: {len(clear_lines)} of {len(lines)}")
         after = _ring(players[seat - 1], bot)
         other_after = _ring(players[other], bots[other])
         test(f"p{seat}-ring-open", after.get("ring_closed") is False, f"deleted {tiles}: {after}")
