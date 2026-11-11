@@ -882,6 +882,12 @@ class MatchReferee:
                 import real_game as real
                 if args == {"action": "units"}:
                     return {"units": real.units(game.pid)}
+                if set(args) == {"action", "inside", "outside"} and args["action"] == "ring":
+                    for point in (args["inside"], args["outside"]):
+                        if (not isinstance(point, dict) or set(point) != {"x", "y"}
+                                or any(type(point[k]) is not int for k in ("x", "y"))):
+                            raise ToolError("ring samples must be x, y integer coordinates")
+                    return {"ring_closed": not game.ring_reachable(player, args["inside"], args["outside"])}
                 if set(args) != {"action", "building"} or args["action"] != "placement":
                     raise ToolError("invalid diagnostics request")
                 home, enemy = self.keeps[player], self.keeps[3 - player]

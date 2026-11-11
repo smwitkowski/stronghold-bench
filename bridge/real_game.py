@@ -2311,6 +2311,20 @@ class Game:
         self._order(engineer_ids, I_MAN, engine_id, e["uid"])
         return {"queued": "man", "engine_id": engine_id, "crew_needed": need, "note": "they walk to it when game time next moves"}
 
+    def ring_reachable(self, player, inside, outside):
+        """Ask the game whether the opposing seat can walk between two sampled tiles."""
+        terrain = Terrain(self.pid)
+        regions = []
+        with open(f"/proc/{self.pid}/mem", "rb") as mem:
+            for point in (inside, outside):
+                tile = terrain.tile(point["x"], point["y"])
+                self._check(tile is not None, "ring sample is off the map")
+                mem.seek(PATH_REGION + 2 * tile)
+                region = struct.unpack("<h", mem.read(2))[0]
+                self._check(region > 0, "ring sample has no walkable path region")
+                regions.append(region)
+        return game_call(REACHABLE, REACH_THIS, 3 - player, *regions, 1, pid=self.pid) != 0
+
     def _reachable(self, unit_id, target_id):
         """The game's path-region test 0x4A5320(player, region of target, region of unit, 1) as the man cursor asks it;
         a unit's region is the short at PATH_REGION[its tile (+0xD4)]."""

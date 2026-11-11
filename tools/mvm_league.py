@@ -19,7 +19,7 @@ import mvm_replay
 from mvm_league_sampler import LeagueSampler, DEFAULT_WEIGHTS
 
 POLICY_NAMES = ("nop", "turtle", "economy", "rush")  # the M2 league's policies (schedule m2, the sampler's weights)
-EXTRA_POLICIES = ("castle",)  # F1: walls and towers (sdk_level 5 scenarios); in schedule files only
+EXTRA_POLICIES = ("castle", "castle2")  # sdk_level 5 policies; in schedule files only
 
 def known_policy(name):
     """A scripted policy, or llm:<model id> (tools/mvm_llm_bot.py)."""
@@ -84,7 +84,7 @@ class DockerLauncher:
         name = self.prefix + '-' + secrets.token_hex(6)
         cmd = ['docker', 'run', '-d', '--name', name, '-p', '127.0.0.1::8000',
                '-e', f'SCENARIO={scenario}', '-e', f'BENCH_LOG_KEY={key}', '-e', f'SEED={seed}']
-        for k in ('BENCH_DRAW_EVERY', 'BENCH_NO_CHARGE', 'BENCH_P1_TOKEN', 'BENCH_P2_TOKEN', 'BENCH_TURN_TIMEOUT'):
+        for k in ('BENCH_DRAW_EVERY', 'BENCH_NO_CHARGE', 'BENCH_P1_TOKEN', 'BENCH_P2_TOKEN', 'BENCH_TURN_TIMEOUT', 'BENCH_MVM_DIAGNOSTICS'):
             if k in env:
                 cmd += ['-e', f'{k}={env[k]}']
         cmd.append(env.get('BENCH_IMAGE', 'crusader-base:1.41'))
@@ -139,7 +139,10 @@ def play_match(row, launcher, key, env):
     ai = row['p2'].startswith('lord:')
     handle = None
     try:
-        url, tokens, handle = launcher.start(row['scenario'], row['seed'], key, env)
+        match_env = dict(env)
+        if 'castle2' in (row['p1'], row['p2']):
+            match_env['BENCH_MVM_DIAGNOSTICS'] = '1'
+        url, tokens, handle = launcher.start(row['scenario'], row['seed'], key, match_env)
         players = _players(url, tokens, ai)
         bots = {p: make_bot(row[f'p{p}'], p) for p in players}
         for bot in bots.values():
@@ -167,7 +170,9 @@ def play_match(row, launcher, key, env):
             acceptance['2'] = None
         orders = {str(p): {'accepted': bot.accepted, 'refused': bot.refused,
                            'executed': sum(bot.effective.values()), 'execution_refused': sum(bot.execution_refused.values()),
-                           **({'walls': bot.walls, 'towers': bot.towers} if hasattr(bot, 'walls') else {})}
+                           **({'walls': bot.walls, 'towers': bot.towers} if hasattr(bot, 'walls') else {}),
+                           **({'gatehouses': bot.gatehouses, 'ring_closed': bot.ring_closed}
+                              if hasattr(bot, 'ring_closed') else {})}
                   for p, bot in bots.items()}
         return dict(row, winner=outcome.get('winner'), reason=outcome.get('reason'),
                     ticks=sum(e['ticks_run'] for e in slices), slices=len(slices), acceptance=acceptance,
