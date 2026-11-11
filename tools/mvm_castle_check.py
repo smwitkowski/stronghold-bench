@@ -68,7 +68,41 @@ def check_symmetry():
     method = {"attack_building": "attack"}
     accepted = {c for c in cmds if takes(method.get(c, c))}
     bad += [f"castle command {c} not accepted for both seats" for c in sorted(CASTLE - accepted)]
-    bad += [f"{c} should be refused for both seats" for c in sorted(REFUSED & accepted)]
+    # Exercise the real referee admission path with player-aware methods. The old
+    # scenarios must still refuse these commands even after their Game signatures
+    # gain a player parameter.
+    class ToolError(Exception):
+        pass
+
+    import inspect
+    import time
+    call = next(n for n in referee().body if isinstance(n, ast.FunctionDef) and n.name == "call")
+    fake_game = types.SimpleNamespace(**{c: (lambda *args, player=1, **kwargs: None) for c in REFUSED})
+    ns = {"ToolError": ToolError, "GameError": ToolError, "game": fake_game, "API": cmds,
+          "READS": READS, "scenario": {"mvm": {}}, "time": time,
+          "log": types.SimpleNamespace(write=lambda *a, **kw: None)}
+    exec(compile(ast.Module(body=[call], type_ignores=[]), "server.py", "exec"), ns)
+    class Condition:
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+    siege_commands = next(n.value for n in referee().body if isinstance(n, ast.Assign)
+                          and any(getattr(t, "id", "") == "SIEGE_ECONOMY_COMMANDS" for t in n.targets))
+    ref = types.SimpleNamespace(condition=Condition(), ai_seat=None, over=None, opened=time.monotonic(),
+                                timeout=100, ready=set(), inspect=inspect,
+                                SIEGE_ECONOMY_COMMANDS=eval(compile(ast.Expression(siege_commands), "server.py", "eval")))
+    for c in sorted(REFUSED):
+        for player in (1, 2):
+            try:
+                ns["call"](ref, player, c, {})
+            except ToolError as exc:
+                if str(exc) != f"{c} does not yet support player-aware execution":
+                    bad.append(f"seat {player} {c} refused with unexpected error: {exc}")
+            except Exception as exc:
+                bad.append(f"seat {player} {c} did not hit the old refusal: {exc}")
+            else:
+                bad.append(f"seat {player} {c} should be refused on old scenarios")
     bad += [f"{c} missing at level 5" for c in sorted((CASTLE | REFUSED) - cmds)]
     # nothing on the referee's command path asks which seat it is (the keeps and queues are per seat by index)
     ref = referee()
@@ -82,8 +116,8 @@ def check_symmetry():
             if c == "build" and s == "player == 1":
                 continue  # the MOUNTS branch: the referee refuses mounts for both seats before it (see --rules)
             bad.append(f"Game.{c} branches on the seat: {s}")
-    print(f"accepted for both seats at level 5: {sorted(accepted)}")
-    print(f"refused for both seats: {sorted(cmds - accepted - READS)}")
+    print(f"player-aware Game methods at level 5: {sorted(accepted)}")
+    print(f"refused for both seats without siege_economy: {sorted(REFUSED)}")
     for b in bad:
         print("FAIL", b)
     print("MVM-CASTLE-CHECK", "PASS" if not bad else "FAIL")
@@ -96,7 +130,8 @@ def check_rules():
 
     class ToolError(Exception):
         pass
-    ns = {"ToolError": ToolError, "game": types.SimpleNamespace(decorations={"brazier": 1})}
+    ns = {"ToolError": ToolError, "game": types.SimpleNamespace(decorations={"brazier": 1}),
+          "scenario": {"mvm": {}}}  # old scenarios do not enable siege_economy
     exec(compile(ast.Module(body=nodes + [method], type_ignores=[]), "server.py", "exec"), ns)
     sys.modules["real_game"] = types.SimpleNamespace(footprint=lambda name: (0, {"house": 3, "lookout_tower": 3}[name]),
                                                      MOUNTS={"mangonel": 1})

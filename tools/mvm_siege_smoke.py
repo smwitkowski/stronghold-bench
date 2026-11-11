@@ -237,3 +237,105 @@ def cmd_mvm_castle2_ring(a):
     print(f"{label} {'PASS' if ok else 'FAIL'} {sum(checks)}/{len(checks)} assertions")
     if not ok:
         raise SystemExit(1)
+
+
+def cmd_mvm_siege_slice(a):
+    """Build and crew one catapult per seat, checking the actual game records."""
+    import struct
+    import real_game as g
+    from mvm_more_smokes import _run, _turn
+    from mvm_castle_smoke import keep, site, settle, supply, place_each, res, refused
+
+    def check(players, test):
+        settle(players)
+        keeps = supply(players, ("engineers_guild",), test)
+        place_each(players, ["engineers_guild"], keeps, test)
+        for p in players:
+            p.recruit("engineer", 3)
+        outs = _turn(players, 200)
+        for seat in (1, 2):
+            test(f"p{seat}-recruit-ok", res(outs[seat - 1]).get("ok") is True, str(res(outs[seat - 1])))
+        for _ in range(4):
+            _turn(players, 200)
+        pid = g.game_pid()
+        eng = {s: [u["id"] for u in g.units(pid) if u["owner"] == s and u["type"] == g.UNIT_TYPE["engineer"]]
+               for s in (1, 2)}
+        test("engineers-recruited", all(len(eng[s]) >= 3 for s in (1, 2)), str(eng))
+        if not all(len(eng[s]) >= 3 for s in (1, 2)):
+            return
+        price = g.i32(pid, g.COSTS + g.SIEGE_ENGINES["catapult"][1] * 20 + 16)
+        drops = {}
+        for seat in (2, 1):
+            me, other = players[seat - 1], players[2 - seat]
+            k = keeps[seat - 1]
+            spot = site(me, "catapult", (k["x"] - 12, k["y"] + 8))
+            test(f"p{seat}-tent-site", spot is not None, str(spot))
+            if spot is None:
+                continue
+            before_units = {u["uid"] for u in g.units(pid)}
+            other_units = {(u["id"], u["uid"], u["type"], u["owner"]) for u in g.units(pid) if u["owner"] == 3 - seat}
+            before, other_before = me.state()["stock"].copy(), other.state()["stock"].copy()
+            me.build_siege(eng[seat][:2], "catapult", *spot)
+            out = _turn(players, 200)[seat - 1]
+            test(f"p{seat}-build-ok", res(out).get("ok") is True, str(res(out)))
+            after, other_after = me.state()["stock"], other.state()["stock"]
+            drops[seat] = before["gold"] - after["gold"]
+            test(f"p{seat}-gold-cost", price > 0 and drops[seat] == price,
+                 f"gold {before['gold']} -> {after['gold']}, cost {price}")
+            test(f"p{seat}-other-stock-unchanged", other_before == other_after, f"{other_before} -> {other_after}")
+            t = g.Terrain(pid)
+            bid = t.building[t.tile(*spot)]
+            owner = None
+            if bid > 0:
+                with open(f"/proc/{pid}/mem", "rb") as mem:
+                    mem.seek(g.BUILDINGS_BASE + bid * g.BUILDING_SIZE + g.B_TYPE)
+                    _, _, owner, _ = struct.unpack("<hhhi", mem.read(10))
+            test(f"p{seat}-tent-owner", bid > 0 and owner == seat, f"building {bid}, owner {owner}")
+            engine = None
+            for _ in range(13):
+                engine = next((u for u in g.units(pid) if u["type"] == g.SIEGE_ENGINES["catapult"][2]
+                               and u["owner"] == seat and u["uid"] not in before_units), None)
+                if engine:
+                    break
+                _turn(players, 200)
+            test(f"p{seat}-engine-owner", engine is not None, str(engine))
+            other_now = {(u["id"], u["uid"], u["type"], u["owner"]) for u in g.units(pid) if u["owner"] == 3 - seat}
+            test(f"p{seat}-other-units-unchanged", other_units == other_now, f"before {other_units}, after {other_now}")
+            if not engine:
+                continue
+            eid = engine["id"]
+            def crew():
+                with open(f"/proc/{pid}/mem", "rb") as mem:
+                    mem.seek(g.UNITS + eid * g.UNIT_SIZE + g.U_CREW)
+                    return struct.unpack("<h", mem.read(2))[0]
+            for _ in range(5):
+                if crew() == 2:
+                    break
+                _turn(players, 200)
+            me.unman(eid)
+            out = _turn(players, 200)[seat - 1]
+            test(f"p{seat}-unman-ok", res(out).get("ok") is True, str(res(out)))
+            test(f"p{seat}-unmanned", crew() == 0, f"crew {crew()}")
+            own_before, other_before = me.state()["stock"].copy(), other.state()["stock"].copy()
+            other_units = {(u["id"], u["uid"], u["type"], u["owner"]) for u in g.units(pid) if u["owner"] == 3 - seat}
+            me.man(eng[seat][:2], eid)
+            out = _turn(players, 200)[seat - 1]
+            test(f"p{seat}-man-ok", res(out).get("ok") is True, str(res(out)))
+            for _ in range(5):
+                if crew() == 2:
+                    break
+                _turn(players, 200)
+            test(f"p{seat}-man-crew", crew() == 2, f"engine {eid}, crew {crew()}")
+            test(f"p{seat}-man-stock-unchanged", me.state()["stock"] == own_before and other.state()["stock"] == other_before,
+                 f"own {own_before} -> {me.state()['stock']}; other {other_before} -> {other.state()['stock']}")
+            other_now = {(u["id"], u["uid"], u["type"], u["owner"]) for u in g.units(pid) if u["owner"] == 3 - seat}
+            test(f"p{seat}-man-other-units-unchanged", other_now == other_units, f"{other_units} -> {other_now}")
+            lord = next((u["id"] for u in g.units(pid) if u["owner"] == seat and u["type"] == 55), None)
+            if lord is None:
+                test(f"p{seat}-non-engineer-refused", False, "no lord")
+            else:
+                me.man([lord], eid)
+                out = _turn(players, 200)[seat - 1]
+                test(f"p{seat}-non-engineer-refused", refused(res(out)), str(res(out)))
+        test("same-catapult-charge", drops.get(1) == drops.get(2) == price and price > 0, f"drops {drops}, cost {price}")
+    _run("MVM-SIEGE-SLICE", check, "mvm-ltn-v3")
