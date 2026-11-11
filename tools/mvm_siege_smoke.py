@@ -898,16 +898,16 @@ def _place_engine(players, test, seat, name, keep_):
     terrain = g.Terrain(g.game_pid())
     tile = terrain.tile(*xy)
     bid = terrain.building[tile]
-    # A tent is BuildingType 29. Read its actual record, not a response field.
+    # A tent's BuildingType is the engine's own (SIEGE_ENGINES[name][1]: catapult 80, live engines log). Read the record.
     if bid > 0:
         address = g.BUILDINGS_BASE + bid * g.BUILDING_SIZE
         tent_type = struct.unpack("<h", g.read_bytes(g.game_pid(), address + g.B_TYPE, 2))[0]
         tent_owner = struct.unpack("<h", g.read_bytes(g.game_pid(), address + g.B_TYPE + 4, 2))[0]
     else:
         tent_type, tent_owner = None, None
-    test(f"p{seat}-{name}-tent-owner", (tent_type, tent_owner) == (29, seat),
-         f"building {bid}: type={tent_type}, owner={tent_owner}")
     bt = g.SIEGE_ENGINES[name][1]
+    test(f"p{seat}-{name}-tent-owner", (tent_type, tent_owner) == (bt, seat),
+         f"building {bid}: type={tent_type} (want {bt}), owner={tent_owner}")
     cost = g.i32(g.game_pid(), g.COSTS + bt * 20 + 16)
     test(f"p{seat}-{name}-gold", own0["gold"] - own1["gold"] == cost, f"{own0['gold']} -> {own1['gold']}, cost {cost}")
     _compare_other(test, f"p{seat}-{name}", other0, other1)
