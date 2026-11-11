@@ -64,9 +64,20 @@ owns and refuses it as it would for a player at the keyboard. Live evidence per 
 
 ## Siege and economy rules
 
-The new `mvm-ltn-v3`, `mvm-ltn-peace-v3` and `mvm-rush-v4` scenarios set `mvm.siege_economy: true`. On flagged scenarios the referee is intended to accept for both seats `build_siege`, mounted `mangonel` and `ballista` through `build`, `man`, `unman`, `buy_ammo`, `throw_cow`, `set_ladder`, `dig_tunnel`, `set_workshop_product`, `set_building_active`, `set_food_allowed`, `building_info` and `report`. This support is pending live verification; a queue acknowledgement is not proof that the game executed an order.
+The new `mvm-ltn-v3`, `mvm-ltn-peace-v3` and `mvm-rush-v4` scenarios set `mvm.siege_economy: true`. With `siege_economy` enabled, the referee is intended to offer both seats:
 
-Siege tent footprints, mounted engines on the player's own towers, and tunnel entrances must stay in the player's own half. Ladder and cow targets may be in enemy territory. During `peace_ticks`, `set_ladder`, `dig_tunnel` and `throw_cow` are refused, like `fill_moat`. Each counts as one order. The game's ownership and other placement requirements still apply. `pour_oil` remains refused for both seats. Older scenarios without the flag retain their prior refusals for both seats, including mounted engines and the siege and economy commands; they are not enabled merely by sdk_level 5. Static evidence and the live verification status are in the F2 audit in `re-findings-mvm.md`.
+- `build_siege`, `man`, `unman`, `buy_ammo`, `throw_cow`, `set_ladder` and `dig_tunnel`.
+- Mounted `mangonel` and `ballista` through `build`.
+- `set_workshop_product`, `set_building_active`, `set_food_allowed`, `building_info` and `report`.
+
+This support is pending live verification. A queue acknowledgement is not proof that the game executed an order. The game's own ownership, resources and placement requirements still apply.
+
+- **Own half.** The entire siege tent footprint and each tunnel entrance must stay in the player's own half. A mounted engine requires the player's own tower in that half. Ladder and cow targets are exempt because they target the enemy.
+- **Peace.** Until `peace_ticks`, `set_ladder`, `dig_tunnel` and `throw_cow` are refused for both seats, like `fill_moat`.
+- **Order cap.** Each game command counts as one order; reads are free.
+- **Unflagged scenarios.** Older scenarios without `siege_economy`, including `mvm-ltn-v2`, `mvm-ltn-peace-v2` and `mvm-rush-v3`, retain their prior refusals for both seats. SDK level 5 alone does not enable these commands or mounted engines. `pour_oil` remains refused for both seats even on flagged scenarios.
+
+Static evidence and the live verification status are in the F2 audit in `docs/re-findings-mvm.md`.
 
 ## View and alerts
 

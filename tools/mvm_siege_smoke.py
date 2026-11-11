@@ -239,6 +239,68 @@ def cmd_mvm_castle2_ring(a):
         raise SystemExit(1)
 
 
+def _assert_poor_catapult_refusal(players, test, keeps):
+    """Spend gold through the market, then check a valid tent is refused for each seat."""
+    pid = g.game_pid()
+    cost = g.i32(pid, g.COSTS + g.SIEGE_ENGINES["catapult"][1] * 20 + 16)
+    for seat in (2, 1):
+        me = players[seat - 1]
+        # Buying and selling wood loses the market spread, without relying on
+        # writable game memory or unlimited stockpile capacity.
+        trades_ok = True
+        goods = [name for name in ("wood", "stone", "iron", "pitch")
+                 if g.i32(pid, g.TRADEABLE + 4 * g.GOODS[name])]
+        good = max(goods, key=lambda name: g.i32(pid, g.PRICES + 8 * g.GOODS[name])) if goods else None
+        for _ in range(12):
+            stock = _stock(me)
+            if stock["gold"] < cost:
+                break
+            buy_price = g.i32(pid, g.PRICES + 8 * g.GOODS[good]) if good else 0
+            lots = min(10, stock["gold"] // buy_price) if buy_price > 0 else 0
+            if not lots:
+                trades_ok = False
+                break
+            me.trade(good, 5 * lots)
+            result = _turn(players, 200)[seat - 1]
+            if res(result).get("ok") is not True:
+                trades_ok = False
+                break
+            if _stock(me)["gold"] < cost:
+                break
+            # Sell the game's next valid lot when possible to make room.
+            amount = _stock(me)[good]
+            lot = 50 if amount >= 200 else 20 if amount >= 100 else 10 if amount >= 50 else 5
+            if amount >= lot:
+                me.trade(good, -lot)
+                result = _turn(players, 200)[seat - 1]
+                if res(result).get("ok") is not True:
+                    trades_ok = False
+                    break
+        gold = _stock(me)["gold"]
+        test(f"p{seat}-poor-setup", trades_ok and 0 <= gold < cost,
+             f"market trades left {gold} gold; catapult costs {cost}")
+        engineers = _units(seat, g.UNIT_TYPE["engineer"])
+        spot = site(me, "catapult", (keeps[seat - 1]["x"] - 12, keeps[seat - 1]["y"] + 8))
+        test(f"p{seat}-poor-prerequisites", bool(engineers) and spot is not None,
+             f"engineers={engineers}; site={spot}")
+        if not engineers or spot is None:
+            continue
+        own0 = _stock(me)
+        isolation = _isolation_snapshot(players, seat)
+        terrain = g.Terrain(pid)
+        tile = terrain.tile(*spot)
+        before = terrain.building[tile]
+        me.build_siege([engineers[0]["id"]], "catapult", *spot)
+        result = _turn(players, 200)[seat - 1]
+        response = res(result)
+        test(f"p{seat}-poor-catapult-refused", gold < cost and response.get("ok") is False
+             and "gold" in str(response).lower(), str(response))
+        after = g.Terrain(pid).building[tile]
+        test(f"p{seat}-poor-no-tent", before == after, f"building {before} -> {after}")
+        test(f"p{seat}-poor-own-stock", own0 == _stock(me), f"{own0} -> {_stock(me)}")
+        _assert_isolation(test, f"p{seat}-poor", isolation, _isolation_snapshot(players, seat))
+
+
 def cmd_mvm_siege_slice(a):
     """Build and crew one catapult per seat, checking the actual game records."""
     import struct
@@ -275,8 +337,10 @@ def cmd_mvm_siege_slice(a):
             before_units = {u["uid"] for u in g.units(pid)}
             other_units = {(u["id"], u["uid"], u["type"], u["owner"]) for u in g.units(pid) if u["owner"] == 3 - seat}
             before, other_before = me.state()["stock"].copy(), other.state()["stock"].copy()
+            isolation = _isolation_snapshot(players, seat)
             me.build_siege(eng[seat][:2], "catapult", *spot)
             out = _turn(players, 200)[seat - 1]
+            _assert_isolation(test, f"p{seat}-build", isolation, _isolation_snapshot(players, seat))
             test(f"p{seat}-build-ok", res(out).get("ok") is True, str(res(out)))
             after, other_after = me.state()["stock"], other.state()["stock"]
             drops[seat] = before["gold"] - after["gold"]
@@ -315,8 +379,10 @@ def cmd_mvm_siege_slice(a):
                 _turn(players, 200)
             own_stock0, other_stock0 = me.state()["stock"].copy(), other.state()["stock"].copy()
             other_units0 = {(u["id"], u["uid"], u["type"], u["owner"]) for u in g.units(pid) if u["owner"] == 3 - seat}
+            isolation = _isolation_snapshot(players, seat)
             me.unman(eid)
             out = _turn(players, 200)[seat - 1]
+            _assert_isolation(test, f"p{seat}-unman", isolation, _isolation_snapshot(players, seat))
             test(f"p{seat}-unman-ok", res(out).get("ok") is True, str(res(out)))
             test(f"p{seat}-unmanned", crew() == 0, f"crew {crew()}")
             own_stock1, other_stock1 = me.state()["stock"], other.state()["stock"]
@@ -326,8 +392,10 @@ def cmd_mvm_siege_slice(a):
             test(f"p{seat}-unman-other-units-unchanged", other_units0 == other_units1, f"{other_units0} -> {other_units1}")
             own_before, other_before = me.state()["stock"].copy(), other.state()["stock"].copy()
             other_units = {(u["id"], u["uid"], u["type"], u["owner"]) for u in g.units(pid) if u["owner"] == 3 - seat}
+            isolation = _isolation_snapshot(players, seat)
             me.man(eng[seat][:2], eid)
             out = _turn(players, 200)[seat - 1]
+            _assert_isolation(test, f"p{seat}-man", isolation, _isolation_snapshot(players, seat))
             test(f"p{seat}-man-ok", res(out).get("ok") is True, str(res(out)))
             for _ in range(5):
                 if crew() == 2:
@@ -342,18 +410,23 @@ def cmd_mvm_siege_slice(a):
             if lord is None:
                 test(f"p{seat}-non-engineer-refused", False, "no lord")
             else:
+                isolation = _isolation_snapshot(players, seat)
                 me.man([lord], eid)
                 out = _turn(players, 200)[seat - 1]
+                _assert_isolation(test, f"p{seat}-non-engineer", isolation, _isolation_snapshot(players, seat))
                 test(f"p{seat}-non-engineer-refused", refused(res(out)), str(res(out)))
         for seat in (2, 1):
             enemy_engine = engines.get(3 - seat)
             if enemy_engine is None:
                 test(f"p{seat}-enemy-engine-refused", False, "enemy engine was not built")
                 continue
+            isolation = _isolation_snapshot(players, seat)
             players[seat - 1].unman(enemy_engine)
             out = _turn(players, 200)[seat - 1]
+            _assert_isolation(test, f"p{seat}-enemy-engine", isolation, _isolation_snapshot(players, seat))
             test(f"p{seat}-enemy-engine-refused", refused(res(out)), str(res(out)))
         test("same-catapult-charge", drops.get(1) == drops.get(2) == price and price > 0, f"drops {drops}, cost {price}")
+        _assert_poor_catapult_refusal(players, test, keeps)
     _run("MVM-SIEGE-SLICE", check, "mvm-ltn-v3")
 
 
@@ -372,14 +445,37 @@ def cmd_mvm_siege_assault(a):
         walls = {}
         for seat in (1, 2):
             k = keeps[seat - 1]
-            walls[seat] = free_line((k["x"] - 10, k["y"] + 12), n=7)
+            # Keep the path helper's ten-tile search free of other walls so
+            # the clicked tile is the only possible wall target nearby.
+            terrain = g.Terrain(g.game_pid())
+            candidates = []
+            for dy in range(12, 45):
+                for dx in range(-30, 31):
+                    x, y = k["x"] + dx, k["y"] + dy
+                    i = terrain.tile(x, y)
+                    rival = keeps[2 - seat]
+                    if (i is None or not terrain.free(i) or
+                            (x-k["x"])**2 + (y-k["y"])**2 >
+                            (x-rival["x"])**2 + (y-rival["y"])**2):
+                        continue
+                    neighbours = [terrain.tile(x + ox, y + oy)
+                                  for ox in range(-10, 11) for oy in range(-10, 11)]
+                    if all(j is not None and not (terrain.logic[j] & g.L_WALL)
+                           for j in neighbours):
+                        candidates.append((x, y))
+                if candidates:
+                    break
+            test(f"p{seat}-isolated-wall-site", bool(candidates), str(candidates[:1]))
+            if not candidates:
+                return
+            walls[seat] = (candidates[0], candidates[0])
             players[seat - 1].build_wall(*walls[seat][0], *walls[seat][1], kind="wall")
             players[seat - 1].recruit("laddermen", 2)
             players[seat - 1].recruit("tunneler", 2)
         outs = _turn(players, 200)
         for seat in (1, 2):
             test(f"p{seat}-setup-orders", all(res(outs[seat - 1], i).get("ok") is True for i in range(3)), str(outs[seat - 1]))
-            mid = (walls[seat][0][0] + 3, walls[seat][0][1])
+            mid = walls[seat][0]
             test(f"p{seat}-wall-owner", wall_at(mid)[0] and wall_at(mid)[2] == seat, str(wall_at(mid)))
         for _ in range(4):
             _turn(players, 200)
@@ -392,23 +488,31 @@ def cmd_mvm_siege_assault(a):
         if not all(ids[seat][kind] for seat in (1, 2) for kind in ids[seat]):
             return
 
-        def roster(seat):
-            return {(u["id"], u["uid"], u["owner"], u["type"]) for u in g.units(pid) if u["owner"] == seat}
-
         def task(uid):
             return struct.unpack("<h", g.read_bytes(pid, g.UNITS + uid * g.UNIT_SIZE + 0x2C0, 2))[0]
 
+        def target_tile(unit):
+            # Handler 0x5296bb stores the path helper's chosen tile here.
+            if unit is None:
+                return None
+            return struct.unpack("<i", g.read_bytes(pid, g.UNITS + unit["id"] * g.UNIT_SIZE + 0x3A8, 4))[0]
+
         for seat in (2, 1):
             me, other = players[seat - 1], players[2 - seat]
-            own = (walls[seat][0][0] + 3, walls[seat][0][1])
-            enemy = (walls[3 - seat][0][0] + 3, walls[3 - seat][0][1])
-            others_before = roster(3 - seat)
-            stocks_before = [p.state()["stock"].copy() for p in players]
+            own = walls[seat][0]
+            enemy = walls[3 - seat][0]
+            before = _isolation_snapshot(players, seat)
             me.set_ladder(ids[seat]["laddermen"][:1], *enemy)
-            me.set_ladder(ids[seat]["laddermen"][:1], *own)
             out = _turn(players, 200)[seat - 1]
+            after = _isolation_snapshot(players, seat)
+            _assert_isolation(test, f"p{seat}-ladder", before, after)
             test(f"p{seat}-ladder-ok", res(out).get("ok") is True, str(res(out)))
-            test(f"p{seat}-ladder-own-wall-refused", refused(res(out, 1)), str(res(out, 1)))
+            before = _isolation_snapshot(players, seat)
+            me.set_ladder(ids[seat]["laddermen"][:1], *own)
+            refusal = _turn(players, 200)[seat - 1]
+            after = _isolation_snapshot(players, seat)
+            _assert_isolation(test, f"p{seat}-ladder-refusal", before, after)
+            test(f"p{seat}-ladder-own-wall-refused", refused(res(refusal)), str(res(refusal)))
             ladder = next((u for u in g.units(pid) if u["id"] == ids[seat]["laddermen"][0]), None)
             state = task(ladder["id"]) if ladder else None
             for _ in range(20):
@@ -417,10 +521,13 @@ def cmd_mvm_siege_assault(a):
                 _turn(players, 200)
                 ladder = next((u for u in g.units(pid) if u["id"] == ids[seat]["laddermen"][0]), None)
                 state = task(ladder["id"]) if ladder else None
-            test(f"p{seat}-ladder-order", ladder is not None and ladder["owner"] == seat and state == 3, f"unit={ladder}, task={state}")
-            test(f"p{seat}-ladder-other-units", roster(3 - seat) == others_before, f"before={others_before} after={roster(3 - seat)}")
-            stocks_after = [p.state()["stock"].copy() for p in players]
-            test(f"p{seat}-ladder-stock", stocks_before == stocks_after, f"{stocks_before} -> {stocks_after}")
+            target = target_tile(ladder)
+            expected = g.Terrain(pid).tile(*enemy)
+            wall = wall_at(enemy)
+            test(f"p{seat}-ladder-order", ladder is not None and ladder["owner"] == seat and state == 3,
+                 f"unit={ladder}, task={state}")
+            test(f"p{seat}-ladder-target", target == expected and wall[0] and wall[2] == 3 - seat,
+                 f"clicked={enemy}, expected tile={expected}, chosen tile={target}, wall={wall}")
 
             # The public find_sites API does not offer tunnels. Use the game's
             # placement diagnostic for free candidates, within the referee half.
@@ -440,15 +547,24 @@ def cmd_mvm_siege_assault(a):
             if spot is None:
                 continue
             prior = g.Terrain(pid).building[g.Terrain(pid).tile(*spot)]
-            others_before = roster(3 - seat)
-            stocks_before = [p.state()["stock"].copy() for p in players]
+            before = _isolation_snapshot(players, seat)
             me.dig_tunnel(ids[seat]["tunneler"][:1], *spot)
-            me.dig_tunnel(ids[seat]["laddermen"][:1], *spot)
-            me.dig_tunnel(ids[seat]["tunneler"][:1], keeps[2 - seat]["x"], keeps[2 - seat]["y"])
             out = _turn(players, 200)[seat - 1]
+            after = _isolation_snapshot(players, seat)
+            _assert_isolation(test, f"p{seat}-tunnel", before, after)
             test(f"p{seat}-tunnel-ok", res(out).get("ok") is True, str(res(out)))
-            test(f"p{seat}-tunnel-wrong-unit-refused", refused(res(out, 1)), str(res(out, 1)))
-            test(f"p{seat}-tunnel-enemy-half-refused", refused(res(out, 2), "own half"), str(res(out, 2)))
+            before = _isolation_snapshot(players, seat)
+            me.dig_tunnel(ids[seat]["laddermen"][:1], *spot)
+            refusal = _turn(players, 200)[seat - 1]
+            after = _isolation_snapshot(players, seat)
+            _assert_isolation(test, f"p{seat}-tunnel-wrong-unit", before, after)
+            test(f"p{seat}-tunnel-wrong-unit-refused", refused(res(refusal)), str(res(refusal)))
+            before = _isolation_snapshot(players, seat)
+            me.dig_tunnel(ids[seat]["tunneler"][:1], keeps[2 - seat]["x"], keeps[2 - seat]["y"])
+            refusal = _turn(players, 200)[seat - 1]
+            after = _isolation_snapshot(players, seat)
+            _assert_isolation(test, f"p{seat}-tunnel-enemy-half", before, after)
+            test(f"p{seat}-tunnel-enemy-half-refused", refused(res(refusal), "own half"), str(res(refusal)))
             terrain_after = g.Terrain(pid)
             bid = terrain_after.building[terrain_after.tile(*spot)]
             record = None
@@ -456,9 +572,6 @@ def cmd_mvm_siege_assault(a):
                 record = struct.unpack("<hhhi", g.read_bytes(pid, g.BUILDINGS_BASE + bid * g.BUILDING_SIZE + g.B_TYPE, 10))
             test(f"p{seat}-tunnel-owner", bid > 0 and bid != prior and record is not None and record[0] == 85 and record[2] == seat,
                  f"tile {spot}: previous={prior}, building={bid}, type/field/owner/uid={record}")
-            test(f"p{seat}-tunnel-other-units", roster(3 - seat) == others_before, f"before={others_before} after={roster(3 - seat)}")
-            stocks_after = [p.state()["stock"].copy() for p in players]
-            test(f"p{seat}-tunnel-stock", stocks_before == stocks_after, f"{stocks_before} -> {stocks_after}")
     _run("MVM-SIEGE-ASSAULT", check, "mvm-ltn-v3")
 
 
@@ -483,6 +596,32 @@ def _ban(seat):
     return _u16(g.FOOD_BANNED + g.STRIDE * (seat - 1) + 2 * g.FOOD_SLOT["bread"])
 
 
+def _isolation_snapshot(players, seat):
+    """Capture the opponent immediately at a single-actor turn boundary."""
+    pid = g.game_pid()
+    opponent = 3 - seat
+    offset = g.STRIDE * (opponent - 1)
+    units = []
+    for unit in g.units(pid):
+        if unit["owner"] == opponent:
+            task = struct.unpack("<H", g.read_bytes(pid, g.UNITS + unit["id"] * g.UNIT_SIZE + 0x2C0, 2))[0]
+            units.append(tuple(unit[key] for key in ("id", "uid", "type", "owner", "x", "y", "hp")) + (task,))
+    return {
+        "stock": dict(players[opponent - 1].state()["stock"]),
+        "units": sorted(units),
+        "sleep-flags": g.read_bytes(pid, g.ASLEEP + offset, 91),
+        "last-weapon": g.i32(pid, g.LAST_WEAPON + offset),
+        "food-flags": g.read_bytes(pid, g.FOOD_BANNED + offset, 8),
+        "cows": g.i32(pid, g.COWS + offset),
+    }
+
+
+def _assert_isolation(test, name, before, after):
+    for field in before:
+        test(f"{name}-other-{field}-unchanged", before[field] == after[field],
+             f"{before[field]} -> {after[field]}")
+
+
 def cmd_mvm_econ_controls(a):
     def check(players, test):
         settle(players)
@@ -498,14 +637,6 @@ def cmd_mvm_econ_controls(a):
         workshops = [next((b for b in p.state()["buildings"] if b["type"] == "fletcher"), None) for p in players]
         if not all(workshops):
             test("both-fletchers-exist", False, str(workshops)); return
-        def isolation_snapshot(seat):
-            pid = g.game_pid()
-            return ([p.state()["stock"].copy() for p in players],
-                    {(u["id"], u["uid"], u["type"], u["owner"]) for u in g.units(pid) if u["owner"] == 3 - seat})
-        def assert_isolation(seat, name, before):
-            after = isolation_snapshot(seat)
-            test(f"p{seat}-{name}-stock-unchanged", before[0] == after[0], f"{before[0]} -> {after[0]}")
-            test(f"p{seat}-{name}-other-units-unchanged", before[1] == after[1], f"{before[1]} -> {after[1]}")
         for seat in (2, 1):
             me, enemy = players[seat-1], 3-seat
             own, foreign = workshops[seat-1], workshops[enemy-1]
@@ -513,33 +644,44 @@ def cmd_mvm_econ_controls(a):
             before = (_product(own["id"]), _product(foreign["id"]))
             # Choose the other product, regardless of the initial workshop default.
             weapon = "crossbows" if before[0] != g.GOODS["crossbows"] else "bows"
-            isolation = isolation_snapshot(seat)
+            isolation = _isolation_snapshot(players, seat)
             me.set_workshop_product(own["id"], weapon)
-            me.set_workshop_product(foreign["id"], weapon)
             results = _turn(players, 200)[seat-1]
+            isolation_after = _isolation_snapshot(players, seat)
             after = (_product(own["id"]), _product(foreign["id"]))
-            assert_isolation(seat, "product", isolation)
+            _assert_isolation(test, f"p{seat}-product", isolation, isolation_after)
             test(f"p{seat}-product-command", res(results, 0).get("ok") is True, str(results))
             test(f"p{seat}-product-changed", after[0] == g.GOODS[weapon] and after[0] != before[0], f"{before} -> {after}; {weapon}")
             test(f"p{seat}-product-other-unchanged", after[1] == before[1], f"{before} -> {after}")
-            test(f"p{seat}-product-enemy-refused", res(results, 1).get("ok") is False and "cap" not in str(res(results, 1)).lower(), str(res(results, 1)))
+            isolation = _isolation_snapshot(players, seat)
+            me.set_workshop_product(foreign["id"], weapon)
+            refused = _turn(players, 200)[seat-1]
+            isolation_after = _isolation_snapshot(players, seat)
+            _assert_isolation(test, f"p{seat}-product-refused", isolation, isolation_after)
+            test(f"p{seat}-product-enemy-refused", res(refused).get("ok") is False, str(res(refused)))
             before = (_sleep(seat), _sleep(enemy))
-            isolation = isolation_snapshot(seat)
+            isolation = _isolation_snapshot(players, seat)
             me.set_building_active(own["id"], bool(before[0]))
-            me.set_building_active(foreign["id"], False)
             results = _turn(players, 200)[seat-1]
+            isolation_after = _isolation_snapshot(players, seat)
             after = (_sleep(seat), _sleep(enemy))
-            assert_isolation(seat, "sleep", isolation)
+            _assert_isolation(test, f"p{seat}-sleep", isolation, isolation_after)
             test(f"p{seat}-sleep-command", res(results, 0).get("ok") is True, str(results))
             test(f"p{seat}-sleep-changed", bool(after[0]) != bool(before[0]), f"{before} -> {after}")
             test(f"p{seat}-sleep-other-unchanged", after[1] == before[1], f"{before} -> {after}")
-            test(f"p{seat}-sleep-enemy-refused", res(results, 1).get("ok") is False and "cap" not in str(res(results, 1)).lower(), str(res(results, 1)))
+            isolation = _isolation_snapshot(players, seat)
+            me.set_building_active(foreign["id"], False)
+            refused = _turn(players, 200)[seat-1]
+            isolation_after = _isolation_snapshot(players, seat)
+            _assert_isolation(test, f"p{seat}-sleep-refused", isolation, isolation_after)
+            test(f"p{seat}-sleep-enemy-refused", res(refused).get("ok") is False, str(res(refused)))
             before = (_ban(seat), _ban(enemy))
-            isolation = isolation_snapshot(seat)
+            isolation = _isolation_snapshot(players, seat)
             me.set_food_allowed("bread", bool(before[0]))
             results = _turn(players, 200)[seat-1]
+            isolation_after = _isolation_snapshot(players, seat)
             after = (_ban(seat), _ban(enemy))
-            assert_isolation(seat, "food", isolation)
+            _assert_isolation(test, f"p{seat}-food", isolation, isolation_after)
             test(f"p{seat}-food-command", res(results, 0).get("ok") is True, str(results))
             test(f"p{seat}-food-changed", bool(after[0]) != bool(before[0]), f"{before} -> {after}")
             test(f"p{seat}-food-other-unchanged", after[1] == before[1], f"{before} -> {after}")
@@ -554,16 +696,20 @@ def cmd_mvm_econ_reports(a):
         keeps = supply(players, ("fletcher", "engineers_guild"), test)
         place_each(players, ["fletcher", "engineers_guild"], keeps, test)
         before = [dict(p.state()["stock"]) for p in players]
+        isolated = _isolation_snapshot(players, 2)
         players[1].trade("stone", 25)
         out = _turn(players, 200)[1]
+        _assert_isolation(test, "p2-trade", isolated, _isolation_snapshot(players, 2))
         after = [dict(p.state()["stock"]) for p in players]
         test("p2-goods-buy-accepted", res(out).get("ok") is True, str(out))
         test("p2-goods-diverged", after[1]["stone"] > before[1]["stone"] and after[1]["stone"] != after[0]["stone"], f"{before} -> {after}")
         test("p2-buy-other-stone-unchanged", before[0]["stone"] == after[0]["stone"], f"{before[0]} -> {after[0]}")
         troop_ids = lambda seat: {u["id"] for u in g.units(g.game_pid()) if u["owner"] == seat and u["type"] == g.UNIT_TYPE["engineer"]}
         before_ids = [troop_ids(n) for n in (1, 2)]
+        isolated = _isolation_snapshot(players, 2)
         players[1].recruit("engineer", 3)
         out = _turn(players, 200)[1]
+        _assert_isolation(test, "p2-recruit", isolated, _isolation_snapshot(players, 2))
         for _ in range(3):
             _turn(players, 200)
         after_ids = [troop_ids(n) for n in (1, 2)]
@@ -571,11 +717,14 @@ def cmd_mvm_econ_reports(a):
         test("p2-engineers-diverged", len(after_ids[1] - before_ids[1]) == 3 and len(after_ids[1]) != len(after_ids[0]), f"{before_ids} -> {after_ids}")
         test("p2-recruit-other-unchanged", after_ids[0] == before_ids[0], f"{before_ids[0]} -> {after_ids[0]}")
         # Give the records different tax/ration settings before reading pages.
+        isolated = _isolation_snapshot(players, 2)
         players[1].set_tax(2)
         players[1].set_rations("half")
         result = _turn(players, 200)[1]
+        _assert_isolation(test, "p2-tax-rations", isolated, _isolation_snapshot(players, 2))
         test("p2-divergence-commands", all(res(result, i).get("ok") is True for i in (0, 1)), str(result))
         snapshots = {}
+        records = {}
         for seat in (2, 1):
             me, enemy = players[seat-1], players[2-seat]
             buildings = me.state()["buildings"]
@@ -585,14 +734,18 @@ def cmd_mvm_econ_reports(a):
                 b = next((x for x in buildings if x["type"] == kind), None)
                 if b is None:
                     test(f"p{seat}-{kind}-exists", False, str(buildings)); continue
+                isolated = _isolation_snapshot(players, seat)
                 panel = me.building_info(b["id"])
+                _assert_isolation(test, f"p{seat}-{kind}-panel", isolated, _isolation_snapshot(players, seat))
                 expected = {"peasants": rec(0x2180), "tax": rec(0x14)-3} if kind == "keep" else {"food_units": rec(0x209c), "food_types_eaten": rec(0x20a8)}
                 test(f"p{seat}-{kind}-record", all(panel.get(k) == v for k,v in expected.items()), f"panel={panel}; record={expected}")
             workshop = next((b for b in buildings if b["type"] == "fletcher"), None)
             if workshop is None:
                 test(f"p{seat}-workshop-exists", False, str(buildings))
             else:
+                isolated = _isolation_snapshot(players, seat)
                 panel = me.building_info(workshop["id"])
+                _assert_isolation(test, f"p{seat}-workshop-panel", isolated, _isolation_snapshot(players, seat))
                 base = g.BUILDINGS_BASE - 0x14 + workshop["id"] * g.BUILDING_SIZE
                 states = [struct.unpack("<h", g.read_bytes(pid, base + off, 2))[0] for off in (0x2a2, 0x2a4)]
                 # Independently check text IDs via the game's text table; no panel
@@ -603,7 +756,9 @@ def cmd_mvm_econ_reports(a):
                 expected_status = [f"{game_text(0x21, label)} {game_text(0x21, table[state])}" for label, table, state in zip((3, 4), (g.WORKSHOP_LINE1, g.WORKSHOP_LINE2), states) if state in table]
                 test(f"p{seat}-workshop-panel", panel.get("id") == workshop["id"] and panel.get("type") == "fletcher" and panel.get("status", []) == expected_status, f"panel={panel}; states={states}; expected={expected_status}")
             foreign = keep(enemy.state())
+            isolated = _isolation_snapshot(players, seat)
             error = _refused(lambda: me.building_info(foreign["id"]))
+            _assert_isolation(test, f"p{seat}-enemy-panel-refusal", isolated, _isolation_snapshot(players, seat))
             test(f"p{seat}-enemy-panel-refused", bool(error), error)
             # No simulation turn occurs between snapshots: reports must not alter
             # the other seat's stock, unit identities, or control flags.
@@ -614,30 +769,69 @@ def cmd_mvm_econ_reports(a):
                         g.read_bytes(pid, g.ASLEEP + g.STRIDE*(other-1), 256),
                         g.read_bytes(pid, g.FOOD_BANNED + g.STRIDE*(other-1), 8))
             before_read = other_snapshot()
-            pages = {name: me.report(name) for name in g.REPORT_PAGES}
+            pages = {}
+            for name in g.REPORT_PAGES:
+                isolated = _isolation_snapshot(players, seat)
+                pages[name] = me.report(name)
+                _assert_isolation(test, f"p{seat}-{name}-report", isolated, _isolation_snapshot(players, seat))
             after_read = other_snapshot()
             test(f"p{seat}-reports-other-unchanged", before_read == after_read, f"before={before_read}; after={after_read}")
             snapshots[seat] = pages
+            records[seat] = {}
             direct_stock = lambda name: g.i32(pid, g.STOCK + g.STRIDE * (seat-1) + 4 * g.GOODS[name])
             for page, names in (("food", ("meat", "cheese", "bread", "apples")), ("stores", g.STORE_GOODS), ("weapons", g.WEAPON_GOODS)):
                 expected = {name: direct_stock(name) for name in names}
+                records[seat][page] = expected
                 test(f"p{seat}-{page}-record", pages[page] == expected, f"page={pages[page]}; record={expected}")
             expected = {"good_things": rec(0x212c), "bad_things": rec(0x2130), "popularity_effect": rec(0x2134), "efficiency_pct": rec(0x211c)}
-            test(f"p{seat}-fear-record", all(pages["fear"].get(k) == v for k, v in expected.items()), f"page={pages['fear']}; record={expected}")
-            expected = {"priests": rec(0x2298), "blessed_pct": rec(0x240)}
-            test(f"p{seat}-religion-record", all(pages["religion"].get(k) == v for k, v in expected.items()), f"page={pages['religion']}; record={expected}")
-            expected = g._pop_drawn(25 * rec(0x2134))
-            test(f"p{seat}-popularity-record", pages["popularity"].get("fear_factor") == expected, f"page={pages['popularity']}; fear={expected}")
+            if abs(rec(0x2134)) < 5:
+                expected["next_level_in"] = rec(0x2138)
+            records[seat]["fear"] = expected
+            test(f"p{seat}-fear-record", pages["fear"] == expected, f"page={pages['fear']}; record={expected}")
+            blessed = rec(0x240)
+            expected = {"priests": rec(0x2298), "blessed_pct": blessed, "popularity_effect": g.RELIGION_POP(blessed) // 25}
+            if blessed < 95:
+                expected["next_level_at"] = next(n for n in (25, 50, 75, 100) if blessed < n)
+            records[seat]["religion"] = expected
+            test(f"p{seat}-religion-record", pages["religion"] == expected, f"page={pages['religion']}; record={expected}")
+            # Reconstruct all popularity lines from record fields, not the report helper.
+            gated = rec(0x2180) != 0
+            food = (-200 if rec(0x20a0) == 0 else {0: -200, 1: -100, 2: 0, 3: 100, 4: 200}.get(rec(0x218c), 0)) + {2: 25, 3: 50, 4: 75}.get(rec(0x20a8), 0)
+            tax = 25 if rec(0x14) < 3 and rec(0x50c) <= 0 else g.TAX_POP[min(max(rec(0x2188), 0), 11)]
+            crowd = rec(0x80)
+            crowding = 0 if crowd <= 100 else -50 * min((crowd - 81) // 20, 5)
+            religion = g.RELIGION_POP(blessed) + 25 * bool(rec(0x28c)) + 50 * bool(rec(0x290))
+            ale_pct = g.game_call(g.ALE_COVERAGE, g.GAME_CORE, seat, pid=pid)
+            raw = {"food": food if gated else 0, "tax": tax if gated else 0, "crowding": crowding if gated else 0,
+                   "fear_factor": 25 * rec(0x2134), "religion": religion,
+                   "ale_coverage": 0 if ale_pct < 25 else 50 * min(ale_pct // 25, 4)}
+            for index, off in enumerate((0x2318, 0x231a, 0x2310, 0x2312, 0x2314, 0x2316)):
+                value = struct.unpack("<h", g.read_bytes(pid, g.PLAYER + g.STRIDE * (seat-1) + off, 2))[0]
+                if value:
+                    raw[f"event_{index}"] = value
+            if rec(0x2228):
+                raw["event_flag"] = 400
+            expected = {key: g._pop_drawn(value) for key, value in raw.items()}
+            expected["coming_month"] = g._pop_drawn(sum(raw.values()))
+            records[seat]["popularity"] = expected
+            test(f"p{seat}-popularity-record", pages["popularity"] == expected, f"page={pages['popularity']}; record={expected}")
             expected = 5 * rec(0x2134)
             names = {**g.UNIT_NAMES, **g.ENGINE_NAMES, **g.MOUNTED_ENGINES}
             troops = collections.Counter(names[u["type"]] for u in g.units(pid) if u["owner"] == seat and u["hp"] > 0 and u["type"] in g.ARMY_PAGE_TYPES and u["type"] in names and names[u["type"]] not in ("lord", "peasant"))
-            test(f"p{seat}-army-record", pages["army"].get("fear_bonus") == expected and pages["army"].get("troops") == dict(troops), f"page={pages['army']}; fear bonus={expected}; troops={dict(troops)}")
+            records[seat]["army"] = {"fear_bonus": expected, "troops": dict(troops)}
+            test(f"p{seat}-army-record", pages["army"] == records[seat]["army"], f"page={pages['army']}; fear bonus={expected}; troops={dict(troops)}")
             n = min(g.i32(pid, g.POP_MONTHS), 300)
             raw = g.read_bytes(pid, g.POP_HISTORY + seat * 0x258, 2*n) if n else b""
             expected = list(struct.unpack(f"<{n}h", raw))
-            test(f"p{seat}-population-record", pages["population"].get("history") == expected, f"page={pages['population']}; record={expected}")
+            records[seat]["population"] = {"history": expected}
+            test(f"p{seat}-population-record", pages["population"] == records[seat]["population"], f"page={pages['population']}; record={expected}")
             expected = [{"player": n, "gold": max(0, g.i32(pid, g.PLAYER + g.STRIDE * (n-1) + 0x50c)), "troops": g.i32(pid, g.PLAYER + g.STRIDE * (n-1) + 0x53c)} for n in range(1, 9) if g.read_bytes(pid, g.MERIT_ACTIVE + n, 1)[0]]
-            test(f"p{seat}-merit-record", pages["merit"].get("lords") == expected, f"page={pages['merit']}; record={expected}")
+            records[seat]["merit"] = {"lords": expected}
+            test(f"p{seat}-merit-record", pages["merit"] == records[seat]["merit"], f"page={pages['merit']}; record={expected}")
+        for page in g.REPORT_PAGES:
+            different = records[1][page] != records[2][page]
+            test(f"{page}-record-difference-reflected", not different or snapshots[1][page] != snapshots[2][page],
+                 f"record differs={different}; p1={snapshots[1][page]}; p2={snapshots[2][page]}")
         test("tax-record-diverged", g.i32(g.game_pid(), g.PLAYER + 0x14) != g.i32(g.game_pid(), g.PLAYER + g.STRIDE + 0x14), "seat 2 tax changed")
         test("popularity-page-diverged", snapshots[1]["popularity"] != snapshots[2]["popularity"], str(snapshots))
         test("stores-page-diverged", snapshots[1]["stores"] != snapshots[2]["stores"], f"{snapshots[1]['stores']} vs {snapshots[2]['stores']}")
@@ -694,8 +888,10 @@ def _place_engine(players, test, seat, name, keep_):
     kind = g.SIEGE_ENGINES[name][2]
     before = {u["id"] for u in _units(seat, kind)}
     own0, other0 = _stock(me), _snapshot_other(players, seat)
+    isolation = _isolation_snapshot(players, seat)
     me.build_siege([u["id"] for u in engineers], name, *xy)
     out = _turn(players, 200)[seat - 1]
+    _assert_isolation(test, f"p{seat}-{name}-build", isolation, _isolation_snapshot(players, seat))
     test(f"p{seat}-{name}-accepted", res(out).get("ok") is True, str(res(out)))
     own1, other1 = _stock(me), _snapshot_other(players, seat)
     terrain = g.Terrain(g.game_pid())
@@ -714,9 +910,12 @@ def _place_engine(players, test, seat, name, keep_):
     cost = g.i32(g.game_pid(), g.COSTS + bt * 20 + 16)
     test(f"p{seat}-{name}-gold", own0["gold"] - own1["gold"] == cost, f"{own0['gold']} -> {own1['gold']}, cost {cost}")
     _compare_other(test, f"p{seat}-{name}", other0, other1)
-    for _ in range(5):
-        _turn(players, 200)
     spawned = [u for u in _units(seat, kind) if u["id"] not in before]
+    for _ in range(5):
+        if spawned:
+            break
+        _turn(players, 200)
+        spawned = [u for u in _units(seat, kind) if u["id"] not in before]
     test(f"p{seat}-{name}-owner", len(spawned) == 1, str(spawned))
     return spawned[0]["id"] if len(spawned) == 1 else None
 
@@ -729,10 +928,14 @@ def cmd_mvm_siege_engines(a):
                 uid = _place_engine(players, test, seat, name, keeps[seat - 1])
                 # Builders become crew; release them before the next build.
                 if uid is not None and _short(uid, g.U_CREW) > 0:
+                    isolation = _isolation_snapshot(players, seat)
                     players[seat - 1].unman(uid)
                     out = _turn(players, 200)[seat - 1]
+                    _assert_isolation(test, f"p{seat}-{name}-release", isolation, _isolation_snapshot(players, seat))
                     test(f"p{seat}-{name}-release-accepted", res(out).get("ok") is True, str(res(out)))
                     for _ in range(3):
+                        if _short(uid, g.U_CREW) == 0:
+                            break
                         _turn(players, 200)
                     test(f"p{seat}-{name}-release-crew", _short(uid, g.U_CREW) == 0, str(_short(uid, g.U_CREW)))
         for name, tower_kind in (("mangonel", "square_tower"), ("ballista", "round_tower")):
@@ -741,15 +944,19 @@ def cmd_mvm_siege_engines(a):
                 tower = next(b for b in me.state()["buildings"] if b["type"] == tower_kind)
                 enemy = next(b for b in other.state()["buildings"] if b["type"] == tower_kind)
                 exy = (enemy["x"] + 2, enemy["y"] + 2)
+                isolation = _isolation_snapshot(players, seat)
                 me.build(name, *exy)
                 out = _turn(players, 200)[seat - 1]
+                _assert_isolation(test, f"p{seat}-{name}-enemy", isolation, _isolation_snapshot(players, seat))
                 test(f"p{seat}-{name}-enemy-refused", res(out).get("ok") is False, str(res(out)))
                 xy = (tower["x"] + 2, tower["y"] + 2)
                 kind = g.MOUNTS[name][1]
                 ids0 = {u["id"] for u in _units(seat, kind)}
                 before, other0 = _stock(me), _snapshot_other(players, seat)
+                isolation = _isolation_snapshot(players, seat)
                 me.build(name, *xy)
                 out = _turn(players, 200)[seat - 1]
+                _assert_isolation(test, f"p{seat}-{name}-mount", isolation, _isolation_snapshot(players, seat))
                 test(f"p{seat}-{name}-accepted", res(out).get("ok") is True, str(res(out)))
                 created = [u for u in _units(seat, kind) if u["id"] not in ids0]
                 test(f"p{seat}-{name}-owner", len(created) == 1, str(created))
@@ -761,6 +968,7 @@ def cmd_mvm_siege_engines(a):
                 actual = {key: before[key] - after[key] for key in expected}
                 test(f"p{seat}-{name}-cost", actual == expected, f"paid {actual}; table {expected}")
                 _compare_other(test, f"p{seat}-{name}", other0, _snapshot_other(players, seat))
+        _assert_poor_catapult_refusal(players, test, keeps)
     run_both("MVM-SIEGE-ENGINES", check, "mvm-ltn-v3")
 
 
@@ -779,42 +987,45 @@ def cmd_mvm_siege_crew(a):
                 ("buy_ammo", (uid,), g.U_AMMO, lambda x, y: y - x == g.AMMO_SHOTS),
             ):
                 before = _short(uid, field)
-                stock0, other0 = _stock(me), _snapshot_other(players, seat)
+                stock0, other0 = _stock(me), _isolation_snapshot(players, seat)
                 getattr(me, command)(*args)
                 out = _turn(players, 200)[seat - 1]
+                other1 = _isolation_snapshot(players, seat)
+                stock1 = _stock(me)
                 for _ in range(3 if command == "man" else 0):
                     _turn(players, 200)
                 after = _short(uid, field)
                 test(f"p{seat}-{command}-accepted", res(out).get("ok") is True, str(res(out)))
                 test(f"p{seat}-{command}-effect", predicate(before, after), f"{before} -> {after}")
-                stock1 = _stock(me)
                 costs = {key: stock0[key] - stock1[key] for key in ("wood", "stone", "iron", "pitch", "gold")}
                 expected = {key: (g.AMMO_STONE if command == "buy_ammo" and key == "stone" else 0) for key in costs}
                 test(f"p{seat}-{command}-stock-cost", costs == expected, f"paid {costs}; expected {expected}")
-                _compare_other(test, f"p{seat}-{command}", other0, _snapshot_other(players, seat))
+                _assert_isolation(test, f"p{seat}-{command}", other0, other1)
             engineers = _units(seat, g.UNIT_TYPE["engineer"])
             for command, args in (("man", ([u["id"] for u in engineers], ids[3-seat])),
                                   ("unman", (ids[3-seat],)), ("buy_ammo", (ids[3-seat],)),
                                   ("throw_cow", (ids[3-seat], keeps[2-seat]["x"], keeps[2-seat]["y"]))):
+                other0 = _isolation_snapshot(players, seat)
                 getattr(me, command)(*args)
                 out = _turn(players, 200)[seat - 1]
+                other1 = _isolation_snapshot(players, seat)
+                _assert_isolation(test, f"p{seat}-{command}-refused", other0, other1)
                 test(f"p{seat}-{command}-enemy-refused", res(out).get("ok") is False, str(res(out)))
             stock0 = _stock(me)
             cows0 = g.i32(g.game_pid(), g.COWS + g.STRIDE * (seat - 1))
-            other0 = _snapshot_other(players, seat)
+            other0 = _isolation_snapshot(players, seat)
             other_cows0 = g.i32(g.game_pid(), g.COWS + g.STRIDE * (2 - seat))
             target = keeps[2-seat]
             me.throw_cow(uid, target["x"], target["y"])
             out = _turn(players, 200)[seat - 1]
-            for _ in range(4):
-                _turn(players, 200)
+            other1 = _isolation_snapshot(players, seat)
+            stock1 = _stock(me)
             cows1 = g.i32(g.game_pid(), g.COWS + g.STRIDE * (seat - 1))
             other_cows1 = g.i32(g.game_pid(), g.COWS + g.STRIDE * (2 - seat))
             test(f"p{seat}-cow-accepted", res(out).get("ok") is True, str(res(out)))
-            stock1 = _stock(me)
             costs = {key: stock0[key] - stock1[key] for key in ("wood", "stone", "iron", "pitch", "gold")}
             test(f"p{seat}-cow-stock-cost", all(v == 0 for v in costs.values()), str(costs))
             test(f"p{seat}-cow-consumed", cows0 - cows1 == 1, f"{cows0} -> {cows1}")
             test(f"p{seat}-other-cows-unchanged", other_cows0 == other_cows1, f"{other_cows0} -> {other_cows1}")
-            _compare_other(test, f"p{seat}-cow", other0, _snapshot_other(players, seat))
+            _assert_isolation(test, f"p{seat}-cow", other0, other1)
     run_both("MVM-SIEGE-CREW", check, "mvm-ltn-v3")
