@@ -447,3 +447,155 @@ class Castle2Bot(RushBot):
 
 
 POLICIES["castle2"] = Castle2Bot
+
+
+class SiegeBot(RushBot):
+    """Build crewed catapults and attack walls visible through the seat's camera."""
+    def __init__(self, player=1):
+        super().__init__(player)
+        self.engines = 0
+        self.engines_fired = 0
+        self._seen_engines = set()
+        self._fired = set()
+        self._ammo = {}
+        self._builders = set()
+        self._pending_builders = None
+        self._wall_target = None
+        self._building_target = None
+        self._breached = False
+        self._breach_position = None
+        self._enemy_position = None
+        self._engine_order = None
+
+    def resolved(self, result):
+        results = result.get("results")
+        if isinstance(results, list) and len(results) == len(self.pending):
+            for name, item in zip(self.pending, results):
+                if name == "build_siege" and item.get("ok") is not True:
+                    self._builders.difference_update(self._pending_builders or ())
+                if name in ("attack_wall", "attack_building", "move") and item.get("ok") is not True:
+                    self._engine_order = None
+        self._pending_builders = None
+        super().resolved(result)
+
+    def step(self, game):
+        try:
+            state = game.state()
+            own = state.get("buildings", [])
+            keep = next((b for b in own if b.get("type") == "keep"), None)
+            if not keep:
+                return
+            units = [u for u in state.get("units", []) if u.get("owner") == self.player]
+            engines = [u for u in units if u.get("type") == "catapult"]
+            for engine in engines:
+                ident, ammo = engine["id"], engine.get("ammo")
+                self._seen_engines.add(ident)
+                if isinstance(ammo, int):
+                    if ident in self._ammo and ammo < self._ammo[ident]:
+                        self._fired.add(ident)
+                    self._ammo[ident] = ammo
+            self.engines = len(self._seen_engines)
+            self.engines_fired = len(self._fired)
+            dots = [d for d in state.get("minimap", []) if d[2] not in (0, self.player)]
+            if dots:
+                self._enemy_position = min(dots, key=lambda d: (d[0]-keep["x"])**2 + (d[1]-keep["y"])**2)[:2]
+            view_target = self._wall_target or (self._building_target[1:] if self._building_target else None) or self._enemy_position
+            if view_target:
+                game.look(*view_target)
+                state = game.state()
+            enemy = state.get("enemy", {})
+            walls = [w for w in enemy.get("walls", []) if len(w) >= 4 and w[3] == "wall"]
+            if self._building_target and not any(b.get("id") == self._building_target[0]
+                                                 for b in enemy.get("buildings", [])):
+                self._breached = True
+                self._breach_position = self._building_target[1:]
+                self._building_target = None
+            if self._wall_target and not any((w[0], w[1]) == self._wall_target for w in walls):
+                # The camera is centered on the tile, so its disappearance is visible.
+                self._breached = True
+                self._breach_position = self._wall_target
+                self._wall_target = None
+            if self.turn == 0:
+                self.order(game, "set_tax", 1)
+            guild = any(b.get("type") == "engineers_guild" for b in own)
+            if not guild:
+                sites = game.find_sites("engineers_guild", limit=1)
+                if sites:
+                    self.order(game, "build", "engineers_guild", sites[0]["x"], sites[0]["y"])
+            else:
+                engineers = [u for u in units if u.get("type") == "engineer" and u["id"] not in self._builders]
+                if len(self._builders) < 4 and len(engineers) < 2:
+                    count = min(2-len(engineers), state.get("idle_peasants", 0))
+                    if count:
+                        self.order(game, "recruit", "engineer", count)
+                if len(self._builders) < 4 and len(engineers) >= 2 and state.get("gold", 0) >= 150:
+                    # Find sites near the front; the referee validates the full footprint's half.
+                    if self._enemy_position:
+                        near = ((2 * keep["x"] + self._enemy_position[0]) // 3,
+                                (2 * keep["y"] + self._enemy_position[1]) // 3)
+                    else:
+                        near = (keep["x"], keep["y"])
+                    sites = game.find_sites("catapult", limit=1, near=near)
+                    if sites:
+                        ids = [u["id"] for u in engineers[:2]]
+                        n = len(self.pending)
+                        self.order(game, "build_siege", ids, "catapult", sites[0]["x"], sites[0]["y"])
+                        if len(self.pending) > n:
+                            self._builders.update(ids)
+                            self._pending_builders = ids
+            if engines:
+                ids = [u["id"] for u in engines]
+                empty = [engine for engine in engines if engine.get("ammo") == 0]
+                stone = state.get("stock", {}).get("stone", 0)
+                for engine in empty[:stone // 10]:
+                    self.order(game, "buy_ammo", engine["id"])
+                if empty and stone < 10:
+                    if any(b.get("type") == "market" for b in own):
+                        self.order(game, "trade", "stone", 10)
+                    else:
+                        sites = game.find_sites("market", limit=1)
+                        if sites:
+                            self.order(game, "build", "market", sites[0]["x"], sites[0]["y"])
+                buildings = [b for b in enemy.get("buildings", []) if b.get("type") in
+                             ("gatehouse", "gatehouse_turned", "lookout_tower")]
+                buildings.sort(key=lambda b: b.get("type") == "lookout_tower")
+                if buildings:
+                    # Catapult attack-building instruction 9 was measured firing in G3a.
+                    target = buildings[0]
+                    if target.get("type") in ("gatehouse", "gatehouse_turned"):
+                        self._building_target = (target["id"], target["x"], target["y"])
+                    command = ("attack_building", tuple(ids), target["id"])
+                elif walls:
+                    wall = min(walls, key=lambda w: min((w[0]-e["x"])**2 + (w[1]-e["y"])**2 for e in engines))
+                    self._wall_target = (wall[0], wall[1])
+                    command = ("attack_wall", tuple(ids), *self._wall_target)
+                elif self._enemy_position:
+                    command = ("move", tuple(ids), *self._enemy_position)
+                else:
+                    command = None
+                if command and command != self._engine_order:
+                    n = len(self.pending)
+                    self.order(game, command[0], list(command[1]), *command[2:])
+                    if len(self.pending) > n:
+                        self._engine_order = command
+            if self._breached:
+                if not any(b.get("type") == "mercenary_post" for b in own):
+                    sites = game.find_sites("mercenary_post", limit=1)
+                    if sites:
+                        self.order(game, "build", "mercenary_post", sites[0]["x"], sites[0]["y"])
+                else:
+                    count = min(10, state.get("idle_peasants", 0), state.get("gold", 0)//80)
+                    if count:
+                        self.order(game, "recruit", "arabian_swordsman", count)
+                    swordsmen = [u["id"] for u in units if u.get("type") == "arabian_swordsman"]
+                    if swordsmen and self._breach_position:
+                        if any((u["x"]-self._breach_position[0])**2 + (u["y"]-self._breach_position[1])**2 <= 25
+                               for u in units if u["id"] in swordsmen):
+                            self.attack(game, state)
+                        else:
+                            self.order(game, "move", swordsmen, *self._breach_position)
+        finally:
+            self.turn += 1
+
+
+POLICIES["siege"] = SiegeBot
