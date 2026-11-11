@@ -55,7 +55,8 @@ def _check(players, test, g):
                 wall = bool(logic & g.L_WALL)
                 if wall and (not allow_own_walls or (owners[i] & 7) + 1 != seat):
                     reasons.append((xy, "foreign-or-uncleared-wall"))
-                if not logic & g.L_LAND:
+                # Own wall tiles carry no L_LAND bit (ring4.log); deletion clears them.
+                if not wall and not logic & g.L_LAND:
                     reasons.append((xy, "not-land"))
                 if t.building[i]:
                     reasons.append((xy, f"building:{t.building[i]}"))
