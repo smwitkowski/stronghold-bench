@@ -387,6 +387,35 @@ checked ownership, stock and walls against player 1. Live smokes are `tools/mvm_
 - **`ascii_map` shows every wall as `^` with no owner**, both seats' walls alike (parity's renderer, frozen by older
   replays). Enemy walls with owners are in `state()["enemy"]["walls"]`, inside the camera only, at sdk_level 5.
 
+## F2 siege and economy audit
+
+This is the intended flagged implementation and its static audit, **not a live pass**. The smoke names identify the planned verification; game execution, seat isolation and charges require supervisor-run live tests. All commands below are gated by `mvm.siege_economy`; legacy scenarios retain their existing refusals.
+
+| Command | How it reaches the game | Seat 2 requirement | Smoke |
+| --- | --- | --- | --- |
+| `build_siege` | Select engineers and queue the siege order, tagged | Own engineers, seat stock and refusal check; tag selection and order | mvm-siege-slice, mvm-siege-engines |
+| mounted engines | `build` queues GCT 42 at tower | Own tower, seat passed to CAN_PAY and tagged order | mvm-siege-engines |
+| `man` | Select crew and issue engine order, tagged | Own engine and crew; REACHABLE uses requesting player | mvm-siege-crew |
+| `unman` | Issue engine order, tagged | Own engine and tagged order | mvm-siege-crew |
+| `buy_ammo` | Queue ammunition command, tagged | Own engine and seat stock | mvm-siege-crew |
+| `throw_cow` | Issue engine order, tagged | Own engine and seat cow count | mvm-siege-crew |
+| `set_ladder` | Select laddermen and issue order, tagged | Own laddermen; wall must not be own | mvm-siege-assault |
+| `dig_tunnel` | Select tunnelers and queue order, tagged | Own tunnelers and seat refusal check | mvm-siege-assault |
+| `set_workshop_product` | Tagged PRODUCT and in-frame UI write | Own workshop and seat LAST_WEAPON; WEAPON_UI is global | mvm-econ-controls |
+| `set_building_active` | Tagged SLEEP | Own building and seat sleep byte | mvm-econ-controls |
+| `set_food_allowed` | In-frame UI write | Own granary and seat food flag; AI_MATCH is global | mvm-econ-controls |
+| `building_info` | Read selected building and player record | Own building and requested player's record | mvm-econ-reports |
+| `report` | Read player record, stock and report-specific data | Requested player's record, stock, units and population history; leaderboard remains global | mvm-econ-reports |
+
+### Findings
+
+- Static disassembly, not a multiplayer result: sleep at `0x4660ff–0x46610f` indexes the executor's player by `0x39f4`; the resulting byte is `PLAYER+0x2194+(player-1)*0x39f4+building_type`. `PLAYER=0x115f7ec`.
+- Workshop UI at `0x465286–0x465292` writes the player-indexed `LAST_WEAPON` at record offset `0x10`. The comparisons at `0x46520a–0x465250` use absolute `WEAPON_UI` globals, not player-indexed locations.
+- Food at `0x43fbcc–0x43fbdb` indexes the player and XORs a word at record offset `0x2280 + 2*slot`. The `AI_MATCH` test at `0x43fbb0` is global.
+- The cow check at `0x528813–0x528830` indexes the order's player by `0x39f4` and tests record offset `0x2278`; `0x569066` and `0x56909a` check and decrement that indexed count. The UI also indexes it at `0x438d5f–0x438d71`. An engine panel must not expose the other player's cows.
+- Population history uses a distinct row stride, not the player-record stride: `0x43f882–0x43f892` reads shorts from `0x117d590 + player*0x258`; the month count at `0x117eaa8` is shared (`0x43f6b4`).
+- These addresses come from read-only static disassembly of SHC 1.41. They do not establish that tagged commands execute correctly in a live referee match or that the other seat stays unchanged.
+
 ## F2 ring test
 
 Static disassembly of `0x4A5320` on SHC 1.41 shows that it compares the team of its player argument with the team of each path connection's owner at `0x4A53AD–0x4A53C1`. A connection on the same team is included. A different-team connection is skipped when the associated building's short at `+0x2DA` is zero (`0x4A53C3–0x4A53D3`); a nonzero value permits it. Therefore a query for the enemy's path must pass the enemy seat, not the keep owner's seat. This static finding does not establish the meaning of every possible `+0x2DA` state or prove the live ring test.

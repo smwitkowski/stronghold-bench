@@ -1283,8 +1283,7 @@ class Game:
         if building in self.decorations:
             return self._decorate(building, x, y, player=player)
         if self.level >= 5 and building in MOUNTS:
-            self._check(player == 1, "mounted engines are not supported for this player")
-            return self._mount(building, x, y)
+            return self._mount(building, x, y, player=player)
         self._check(building in self.building_names, f"unknown building {building!r}; one of {self.building_names}")
         self._check(type(x) is int and type(y) is int, "x and y must be integers")
         err = Terrain(self.pid).site_error(building, x, y, self._taken())
@@ -1309,7 +1308,7 @@ class Game:
                         f"a drawbridge goes in front of the gate of one of your gatehouses; ({x},{y}) is not such a spot")
             p4 = i32(self.pid, DB_SIDE)
         build(building, x, y, self.pid, p4, player=player)
-        self._pending.append((building, x, y))
+        self._pending.append((building, x, y, player))
         return {"queued": building, "x": x, "y": y, "note": "placed when game time next moves"}
 
     def demolish(self, building_id, player=1):
@@ -1384,46 +1383,46 @@ class Game:
         return {"queued": "repair", "building_id": building_id, "wood": wood, "stone": stone,
                 "note": "repaired to full hp when game time next moves"}
 
-    def set_building_active(self, building_id, active):
+    def set_building_active(self, building_id, active, player=1):
         """The sleep button of one of your buildings (0x4660B0): GCT 43 with its BuildingType. The game puts EVERY building
         of yours of that type to sleep, or wakes them all (a flag per type, 0x4660F0); sleeping buildings stop working."""
         self._check_budget()
-        b = self._own_building(building_id)
+        b = self._own_building(building_id, player=player)
         self._check(type(active) is bool, "active must be true or false")
         bt = BT_OF.get(b["type"], 0) if b["type"] != "keep" else 99
         self._check(bt in SLEEPABLE, f"a {b['type']} cannot be put to sleep (its panel has no sleep button)")
         with open(f"/proc/{self.pid}/mem", "rb") as mem:
-            mem.seek(ASLEEP + bt)
+            mem.seek(ASLEEP + STRIDE * (player - 1) + bt)
             asleep = mem.read(1)[0] != 0
         if asleep == active:  # the button toggles; only press it when the state differs
-            queue_command(SLEEP, bt, pid=self.pid)
+            queue_command(SLEEP, bt, pid=self.pid, player=player)
         return {"queued": "set_building_active", "type": b["type"], "active": active,
                 "note": f"every {b['type']} of yours {'works' if active else 'sleeps'} from when game time next moves"}
 
-    def set_workshop_product(self, building_id, weapon):
+    def set_workshop_product(self, building_id, weapon, player=1):
         """A workshop panel's weapon button (0x465200): GCT 33 (id, weapon good, uid); then the UI notes the choice in your
         player record (+0x10). Only the two weapons of that workshop, and only those this map's panel offers."""
         self._check_budget()
-        b = self._own_building(building_id, {"fletcher", "poleturner", "blacksmith"}, "fletcher, poleturner or blacksmith")
+        b = self._own_building(building_id, {"fletcher", "poleturner", "blacksmith"}, "fletcher, poleturner or blacksmith", player=player)
         pair = WORKSHOP_PRODUCTS[BT_OF[b["type"]]]
         self._check(weapon in pair, f"a {b['type']} makes {pair[0]} or {pair[1]}")
         good = GOODS[weapon]
         self._check(i32(self.pid, WEAPON_UI[good]) != 0, f"this map does not let you make {weapon}")
-        queue_command(PRODUCT, building_id, good, b["uid"], pid=self.pid)
-        ui_write(LAST_WEAPON, good, pid=self.pid)
+        queue_command(PRODUCT, building_id, good, b["uid"], pid=self.pid, player=player)
+        ui_write(LAST_WEAPON + STRIDE * (player - 1), good, pid=self.pid)
         return {"queued": "set_workshop_product", "building_id": building_id, "weapon": weapon,
                 "note": "it makes this from its next piece of work"}
 
-    def set_food_allowed(self, food, allowed):
+    def set_food_allowed(self, food, allowed, player=1):
         """A granary panel's food toggle (0x43FBB0): the UI flips your "do not eat" flag for that food itself, with no
         command; the bridge makes the same write inside a frame."""
         self._check_budget()
         self._check(food in FOOD_SLOT, f"food must be one of {sorted(FOOD_SLOT)}")
         self._check(type(allowed) is bool, "allowed must be true or false")
         self._check(i32(self.pid, AI_MATCH) in (0, 99), "the granary's food toggles are not available here")
-        self._check(any(b["owner"] == 1 and b["type"] == "granary" for b in buildings(self.pid, Terrain(self.pid))),
+        self._check(any(b["owner"] == player and b["type"] == "granary" for b in buildings(self.pid, Terrain(self.pid))),
                     "you need a granary: its panel has the food toggles")
-        addr = FOOD_BANNED + 2 * FOOD_SLOT[food]
+        addr = FOOD_BANNED + STRIDE * (player - 1) + 2 * FOOD_SLOT[food]
         with open(f"/proc/{self.pid}/mem", "rb") as mem:
             mem.seek(addr)
             banned = struct.unpack("<h", mem.read(2))[0] != 0
@@ -1550,8 +1549,8 @@ class Game:
     def _rec(self, off, p=1):
         return i32(self.pid, REC0 + STRIDE * p + off)
 
-    def _popularity_page(self):
-        r = self._rec
+    def _popularity_page(self, player=1):
+        r = lambda off: self._rec(off, player)
         gated = r(0x2180) != 0  # food, tax and crowding show 0 until the town has started (0x43E6C0)
         food = (-200 if r(0x20A0) == 0 else {0: -200, 1: -100, 2: 0, 3: 100, 4: 200}.get(r(0x218C), 0)) \
             + {2: 25, 3: 50, 4: 75}.get(r(0x20A8), 0)
@@ -1560,7 +1559,7 @@ class Game:
         crowding = 0 if crowd <= 100 else -50 * min((crowd - 81) // 20, 5)
         blessed = r(0x240)
         religion = RELIGION_POP(blessed) + (25 if r(0x28C) else 0) + (50 if r(0x290) else 0)
-        ale_pct = game_call(ALE_COVERAGE, GAME_CORE, 1, pid=self.pid)
+        ale_pct = game_call(ALE_COVERAGE, GAME_CORE, player, pid=self.pid)
         ale = 0 if ale_pct < 25 else 50 * min(ale_pct // 25, 4)
         factors = {"food": food if gated else 0, "tax": tax if gated else 0, "crowding": crowding if gated else 0,
                    "fear_factor": 25 * r(0x2134), "religion": religion, "ale_coverage": ale}
@@ -1575,13 +1574,13 @@ class Game:
         out["coming_month"] = _pop_drawn(sum(raw.values()))
         return out
 
-    def report(self, page):
+    def report(self, page, player=1):
         """One scribe page, the numbers it draws (overview book, then a page button). Pages: popularity, fear, religion,
         army, food, population, stores, weapons; and 'merit' (the crown's Order of Merit)."""
         self._check(page in REPORT_PAGES, f"unknown page {page!r}; one of {list(REPORT_PAGES)}")
-        r = self._rec
+        r = lambda off: self._rec(off, player)
         if page == "popularity":
-            return self._popularity_page()
+            return self._popularity_page(player=player)
         if page == "fear":
             lvl = r(0x2134)
             return {"good_things": r(0x212C), "bad_things": r(0x2130), "popularity_effect": lvl,
@@ -1591,13 +1590,13 @@ class Game:
             return {"priests": r(0x2298), "blessed_pct": b, "popularity_effect": RELIGION_POP(b) // 25,
                     **({"next_level_at": 25 if b < 25 else 50 if b < 50 else 75 if b < 75 else 100} if b < 95 else {})}
         if page == "food":
-            st = self._stock()
+            st = self._stock(player)
             return {f: st[f] for f in ("meat", "cheese", "bread", "apples")}  # 0x43FAC0: stock indexes 12, 11, 10, 13
         if page in ("stores", "weapons"):
-            st = self._stock()
+            st = self._stock(player)
             return {k: st[k] for k in (STORE_GOODS if page == "stores" else WEAPON_GOODS)}
         if page == "army":
-            mine = [u for u in units(self.pid) if u["owner"] == 1 and u["hp"] > 0]
+            mine = [u for u in units(self.pid) if u["owner"] == player and u["hp"] > 0]
             counts = {}
             for u in mine:
                 name = self.unit_names.get(u["type"])
@@ -1606,7 +1605,7 @@ class Game:
             return {"troops": counts, "fear_bonus": 5 * r(0x2134)}
         if page == "population":  # a graph of the population, one point per month (0x43F6A0)
             n = min(i32(self.pid, POP_MONTHS), 300)
-            raw = read_bytes(self.pid, POP_HISTORY + 0x258, 2 * n) if n else b""
+            raw = read_bytes(self.pid, POP_HISTORY + player * 0x258, 2 * n) if n else b""
             return {"history": list(struct.unpack(f"<{n}h", raw))}
         return self._merit()
 
@@ -1615,13 +1614,13 @@ class Game:
         ptr = game_call(GAME_TEXT, GAME_TEXT_THIS, group, idx, pid=self.pid) & 0xFFFFFFFF
         return read_bytes(self.pid, ptr, 200).split(b"\0")[0].decode("latin-1") if ptr else None
 
-    def building_info(self, building_id):
+    def building_info(self, building_id, player=1):
         """What one of your buildings' panel prints (select it): its numbers and status lines, per panel
         (docs/re-findings-allies.md). Other players' buildings have no panel."""
         self._check(type(building_id) is int, "building_id must be an integer")
         b = next((b for b in buildings(self.pid, Terrain(self.pid), self.bt_names) if b["id"] == building_id), None)
-        self._check(b is not None and b["owner"] == 1, f"building {building_id} is not one of yours")
-        kind, r = b["type"], self._rec
+        self._check(b is not None and b["owner"] == player, f"building {building_id} is not one of yours")
+        kind, r = b["type"], lambda off: self._rec(off, player)
         out = {"id": building_id, "type": kind}
         if kind == "hovel":  # 0x43BD60: a fixed text
             out["houses"] = 8
@@ -1719,7 +1718,7 @@ class Game:
         self._drop_orders(unit_ids)
         return {"queued": "dig_moat", "units": len(unit_ids), "x": x, "y": y}
 
-    def _mount(self, name, x, y):
+    def _mount(self, name, x, y, player=1):
         """The military page's mangonel or ballista icon, then a click on one of your square or round towers: the UI checks
         the price with the game's own 0x457B80 and queues GCT 42 at the tower's mount spot (its corner + 2)."""
         self._check(type(x) is int and type(y) is int, "x and y must be integers")
@@ -1733,14 +1732,14 @@ class Game:
             bt = struct.unpack("<h", mem.read(2))[0] if bid > 0 else 0
             mem.seek(BUILDINGS_BASE + bid * BUILDING_SIZE + TOWER_ENGINE)
             has_engine = mem.read(1)[0] if bid > 0 else 0
-        self._check(b is not None and b["owner"] == 1 and bt in MOUNT_TOWERS and t.logic[i] & L_TOWER_TOP,
+        self._check(b is not None and b["owner"] == player and bt in MOUNT_TOWERS and t.logic[i] & L_TOWER_TOP,
                     f"a {name} goes on top of one of your square or round towers; ({x},{y}) is not one")
         self._check(not has_engine, f"tower {bid} already carries an engine")
         self._check(t.unit[i] == 0, f"a unit stands on ({x},{y}); click a free spot on the tower top")
         mapper, unit = MOUNTS[name]
-        self._check(game_call(CAN_PAY, 0x0112B0B8, mapper, 1, 0, pid=self.pid) != 0, f"you cannot pay for a {name}")
+        self._check(game_call(CAN_PAY, 0x0112B0B8, mapper, player, 0, pid=self.pid) != 0, f"you cannot pay for a {name}")
         mx, my = b["x"] + 2, b["y"] + 2
-        queue_command(MOUNT, mx * 8 + 4, my * 8 + 4, t.height[t.tile(mx, my)], unit, pid=self.pid)
+        queue_command(MOUNT, mx * 8 + 4, my * 8 + 4, t.height[t.tile(mx, my)], unit, pid=self.pid, player=player)
         return {"queued": name, "tower_id": bid, "note": "put up when game time next moves; engineers man it (man())"}
 
     def oil_duty(self, engineer_ids, smelter_id, player=1):
@@ -1905,7 +1904,7 @@ class Game:
     def _taken(self):
         """Tiles of the builds and walls queued in this pause, which the map does not show until time moves."""
         out = {}
-        for b, x, y in self._pending:
+        for b, x, y, _ in self._pending:
             n = footprint(b)[1]
             out.update({(x + dx, y + dy): f"a queued {b}" for dy in range(n) for dx in range(n)})
         for kind, line, _ in self._pending_walls:
@@ -2259,11 +2258,11 @@ class Game:
             mem.seek(UNITS + unit_id * UNIT_SIZE + off)
             return struct.unpack("<h", mem.read(2))[0]
 
-    def _engine_panel(self, u):
+    def _engine_panel(self, u, player=1):
         """What the panel of one of your catapults or trebuchets shows besides its picture: shots left."""
-        if u["owner"] != 1 or u["type"] not in AMMO_ENGINES or self.level < 3:
+        if u["owner"] != player or u["type"] not in AMMO_ENGINES or self.level < 3:
             return {}
-        cows = i32(self.pid, COWS)  # the Launch Cow button shows the count only while there are cows (0x438D6B)
+        cows = i32(self.pid, COWS + STRIDE * (player - 1))  # the Launch Cow button shows the count only while there are cows (0x438D6B)
         return {"ammo": self._unit_short(u["id"], U_AMMO), **({"cows": cows} if cows > 0 else {})}
 
     def _engineers(self, unit_ids, player=1):
@@ -2292,7 +2291,7 @@ class Game:
         self._check(stock["wood"] >= wood and stock["stone"] >= stone and stock["gold"] >= gold,
                     f"a {engine} needs {gold} gold; you have {stock['gold']}")
         queue_command(PLACE_BUILDING, x, y, mapper, TENT_SIDE, 15, select(engineer_ids, self.pid, player=player), pid=self.pid, player=player)
-        self._pending.append((engine, x, y))
+        self._pending.append((engine, x, y, player))
         return {"queued": "build_siege", "engine": engine, "x": x, "y": y, "gold": gold,
                 "note": f"the engineers walk to the tent and build it; it needs a crew of {CREW_SIZE[SIEGE_ENGINES[engine][2]]} "
                         "engineers and appears in state()['units']"}
@@ -2345,54 +2344,54 @@ class Game:
         self._order([engine_id], I_UNMAN, engine_id, e["uid"], 0, player=player)
         return {"queued": "unman", "engine_id": engine_id}
 
-    def buy_ammo(self, engine_id):
+    def buy_ammo(self, engine_id, player=1):
         """The ammo button on a catapult's or trebuchet's panel (command 86): 10 stone from the stockpile for 20 shots."""
         self._check_budget()
-        e = self._engine(engine_id)
+        e = self._engine(engine_id, player=player)
         self._check(e["type"] in AMMO_ENGINES, f"only catapults and trebuchets take ammo; {engine_id} is a {self.engine_names[e['type']]}")
-        stone = self._stock()["stone"]
+        stone = self._stock(player)["stone"]
         self._check(stone >= AMMO_STONE, f"ammo costs {AMMO_STONE} stone; you have {stone}")
-        queue_command(BUY_AMMO, engine_id, pid=self.pid)
+        queue_command(BUY_AMMO, engine_id, pid=self.pid, player=player)
         return {"queued": "buy_ammo", "engine_id": engine_id, "stone": AMMO_STONE, "shots": AMMO_SHOTS}
 
-    def throw_cow(self, engine_id, x, y):
+    def throw_cow(self, engine_id, x, y, player=1):
         """The Launch Cow button on a catapult's or trebuchet's panel, then a click on the map: instruction 22 (x, y, 15).
         The crew throws one of your cows (from a dairy farm) at the spot; the carcass lies where it lands."""
         self._check_budget()
-        e = self._engine(engine_id)
+        e = self._engine(engine_id, player=player)
         self._check(e["type"] in AMMO_ENGINES, f"only catapults and trebuchets throw cows; {engine_id} is a {self.engine_names[e['type']]}")
         self._check(self._unit_short(engine_id, U_CREW) > 0, f"{self.engine_names[e['type']]} {engine_id} has no crew")
-        self._check(i32(self.pid, COWS) > 0, "you have no cows to throw (a dairy farm's cattle are your cows)")
+        self._check(i32(self.pid, COWS + STRIDE * (player - 1)) > 0, "you have no cows to throw (a dairy farm's cattle are your cows)")
         self._check(type(x) is int and type(y) is int and Terrain(self.pid).tile(x, y) is not None, f"({x},{y}) is off the map")
-        self._order([engine_id], I_THROW_COW, x, y, GROUND_RADIUS)
-        return {"queued": "throw_cow", "engine_id": engine_id, "x": x, "y": y, "cows": i32(self.pid, COWS)}
+        self._order([engine_id], I_THROW_COW, x, y, GROUND_RADIUS, player=player)
+        return {"queued": "throw_cow", "engine_id": engine_id, "x": x, "y": y, "cows": i32(self.pid, COWS + STRIDE * (player - 1))}
 
-    def set_ladder(self, unit_ids, x, y):
+    def set_ladder(self, unit_ids, x, y, player=1):
         """Laddermen selected, a click on an enemy wall (the ladder cursor): instruction 24 with the wall tile's index.
         They carry a ladder to the wall and raise it; soldiers can then climb onto the wall there."""
         self._check_budget()
-        live = self._own_army(unit_ids)
+        live = self._own_army(unit_ids, player=player)
         self._check(all(live[i]["type"] == UNIT_TYPE["laddermen"] for i in unit_ids), "only laddermen can set a ladder; select laddermen")
         t = Terrain(self.pid)
         i = t.tile(x, y) if type(x) is int and type(y) is int else None
         self._check(i is not None and t.logic[i] & L_WALL, f"({x},{y}) is not a wall tile")
         owner = self._wall_owner(i)
-        self._check(owner != 1 and owner not in self.allies, f"the wall at ({x},{y}) is not an enemy's (player {owner})")
-        self._order(unit_ids, I_SET_LADDER, i)
+        self._check(owner != player and owner not in self.allies, f"the wall at ({x},{y}) is not an enemy's (player {owner})")
+        self._order(unit_ids, I_SET_LADDER, i, player=player)
         self._drop_orders(unit_ids)
         return {"queued": "set_ladder", "units": len(unit_ids), "x": x, "y": y}
 
-    def dig_tunnel(self, unit_ids, x, y):
+    def dig_tunnel(self, unit_ids, x, y, player=1):
         """Tunnelers selected, "Dig Tunnel Here", then a click on the map: a tunnel entrance with its top-left corner at
         (x, y) (PLACE_BUILDING, mapper 66, with the tunnelers' tribe). A tunneler digs from it towards the nearest enemy
         building; when the tunnel collapses under it, that building is damaged."""
         self._check_budget()
-        live = self._own_army(unit_ids)
+        live = self._own_army(unit_ids, player=player)
         self._check(all(live[i]["type"] == UNIT_TYPE["tunneler"] for i in unit_ids), "only tunnelers can dig a tunnel; select tunnelers")
         self._check(type(x) is int and type(y) is int and Terrain(self.pid).tile(x, y) is not None, f"({x},{y}) is off the map")
-        reason = game_refuses("tunnel", x, y, self.pid)
+        reason = game_refuses("tunnel", x, y, self.pid, player=player)
         self._check(reason is None, f"cannot dig a tunnel at ({x},{y}): the game refuses it ({place_reason(reason)})")
-        queue_command(PLACE_BUILDING, x, y, *TUNNEL, 15, select(unit_ids, self.pid), pid=self.pid)
+        queue_command(PLACE_BUILDING, x, y, *TUNNEL, 15, select(unit_ids, self.pid, player=player), pid=self.pid, player=player)
         self._drop_orders(unit_ids)
         return {"queued": "dig_tunnel", "units": len(unit_ids), "x": x, "y": y}
 
@@ -2704,10 +2703,10 @@ class Game:
             if built < len(line):
                 self._emit("build_refused", building=kind, x=line[0][0], y=line[0][1], tiles=len(line), built=built)
         self._pending_walls = []
-        for building, x, y in self._pending:
+        for building, x, y, player in self._pending:
             i = t.tile(x, y)
             if i is None or t.building[i] <= 0:
-                reason = game_refuses(building, x, y, self.pid)  # asked again now: usually a unit walked onto the spot
+                reason = game_refuses(building, x, y, self.pid, player=player)  # asked again now: usually a unit walked onto the spot
                 self._emit("build_refused", building=building, x=x, y=y,
                            reason=place_reason(reason) if reason is not None else "the spot was not free when time moved")
         self._pending = []
@@ -2732,7 +2731,7 @@ class Game:
             "buildings": [{k: b[k] for k in ("id", "type", "x", "y")} for b in buildings(self.pid, t, self.bt_names) if b["owner"] == player],
             "idle_peasants": idle_peasants(self.pid, player=player),
             "units": [{"id": u["id"], "type": self.unit_names[u["type"]], "owner": u["owner"], "x": u["x"], "y": u["y"], "hp": u["hp"],
-                       **self._engine_panel(u)}
+                       **self._engine_panel(u, player=player)}
                       for u in live if u["type"] in self.unit_names and (u["hp"] > 0 or not self.mission)],
             # missions leave out dying units (hp 0, gone in a few ticks); the scored tasks keep listing them, unchanged
             "lord_alive": not self.lord_died if player == 1 else lord_alive(self.pid, i32(self.pid, LORD_UID + STRIDE * (player - 1)), live=live, player=player),
