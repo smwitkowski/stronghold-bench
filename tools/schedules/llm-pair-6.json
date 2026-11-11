@@ -1,0 +1,4 @@
+[
+ {"match_id": "llm6-haiku-vs-sonnet-s1-a", "unit_id": "llm6-haiku-sonnet-s1", "seed": 1, "scenario": "mvm-ltn-peace-v1", "p1": "llm:anthropic/claude-haiku-5.5", "p2": "llm:anthropic/claude-sonnet-5.5"},
+ {"match_id": "llm6-haiku-vs-sonnet-s1-b", "unit_id": "llm6-haiku-sonnet-s1", "seed": 1, "scenario": "mvm-ltn-peace-v1", "p1": "llm:anthropic/claude-sonnet-5.5", "p2": "llm:anthropic/claude-haiku-5.5"}
+]

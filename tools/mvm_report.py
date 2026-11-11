@@ -141,8 +141,12 @@ def main():
         return
     notes = []
     if a.trace:
+        players = {1: tel["meta"]["p1"].removeprefix("llm:"), 2: tel["meta"]["p2"].removeprefix("llm:")}
         for line in open(a.trace):
             t = json.loads(line)
+            # a run's trace holds every match of the run: keep this match's lines (by id, or by model and seat)
+            if t.get("match_id", tel["meta"]["match_id"]) != tel["meta"]["match_id"] or players.get(t["player"]) != t["model"]:
+                continue
             notes.append({"player": t["player"], "turn": t["turn"], "tick": t["saw"]["state"].get("tick"), "note": t["note"]})
     data = {"facts": f, "grid": tel["grid"], "frames": tel["frames"], "buildings": tel["buildings"],
             "economy": tel["economy"], "notes": notes, "film": a.film}

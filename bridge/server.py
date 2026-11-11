@@ -519,6 +519,9 @@ class MatchReferee:
         self.slice = 0
         self.queues = {1: [], 2: []}
         self.ai_seat = scenario["mvm"].get("ai_seat")
+        self.peace = scenario["mvm"].get("peace_ticks", 0)
+        if type(self.peace) is not int or self.peace < 0:
+            raise ValueError("peace_ticks must be a non-negative integer")
         if self.ai_seat is not None and (type(self.ai_seat) is not int or self.ai_seat != 2):
             raise ValueError("ai_seat must be 2")
         self.ready = {self.ai_seat} if self.ai_seat else set()
@@ -669,6 +672,23 @@ class MatchReferee:
         if not all(match_own_half(self.keeps, player, x, y) for x, y in points):
             raise ToolError("building footprint must be entirely in your own half")
 
+    PEACE_REFUSED = ("attack", "attack_building", "attack_ground", "attack_wall", "dig_tunnel", "throw_cow", "set_ladder")
+
+    def _validate_peace(self, player, cmd, args):
+        """mvm.peace_ticks (no-rush rule): until that match tick no order may reach the enemy. Attacks of any kind
+        are refused, and moves and patrols must stay in the player's own half (the build-half rule)."""
+        if game.tick >= self.peace:
+            return
+        if cmd in self.PEACE_REFUSED:
+            raise ToolError(f"peace time: no attacks before tick {self.peace} ({self.peace - game.tick} ticks left)")
+        points = []
+        if cmd == "move":
+            points = [(args.get("x"), args.get("y"))] + [tuple(p) for p in (args.get("waypoints") or [])]
+        elif cmd == "patrol":
+            points = [tuple(p) for p in (args.get("points") or [])]
+        if any(not match_own_half(self.keeps, player, x, y) for x, y in points):
+            raise ToolError(f"peace time: until tick {self.peace} soldiers may only move inside your own half")
+
     def _validate_target(self, player, cmd, args):
         if cmd not in ("attack", "attack_building"):
             return
@@ -710,6 +730,7 @@ class MatchReferee:
                         if used > cap:
                             raise ToolError(f"order cap exceeded ({cap} for {requested} ticks)")
                         self._validate_build_half(p, cmd, args)
+                        self._validate_peace(p, cmd, args)
                         self._validate_target(p, cmd, args)
                         method = game.attack if cmd == "attack_building" else getattr(game, cmd)
                         value = method(**args, player=p)
@@ -923,6 +944,7 @@ class MatchReferee:
                     raise ToolError(f"{key} must be a string")
                 if key == "count" and value is not None and value < 1:
                     raise ToolError("count must be positive")
+            self._validate_peace(player, cmd, args)
             self._validate_target(player, cmd, args)
             if cmd in READS and cmd != "state":
                 try:
@@ -931,7 +953,10 @@ class MatchReferee:
                     raise ToolError(str(exc)) from None
             if cmd == "state":
                 from mvm_view import game_state
-                return game_state(game, player, self.cameras[player], self.full_hp[player])
+                view = game_state(game, player, self.cameras[player], self.full_hp[player])
+                if self.peace:
+                    view["peace_ticks_left"] = max(0, self.peace - game.tick)
+                return view
             count = 1 + (len(args.get("waypoints") or []) if cmd == "move" else 0)
             used = sum(n for _, _, n in self.queues[player])
             cap = match_order_cap(min(*self.hints.values(), max(0, game.budget - game.tick)))

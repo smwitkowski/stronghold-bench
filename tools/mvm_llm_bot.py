@@ -25,7 +25,9 @@ _lock = threading.Lock()
 _spent = None
 
 SYSTEM = """You command one side of a 1v1 Stronghold Crusader skirmish through tools. You win when the enemy lord dies; \
-if neither lord dies by the tick cap, the higher score wins. No peace time: the enemy may attack at once.
+if neither lord dies by the tick cap, the higher score wins (the score counts gold earned, buildings and enemy soldiers \
+killed). If state has peace_ticks_left above 0, attacks are refused and soldiers may only move inside your own half \
+until it reaches 0: build your economy and army then. Without it, the enemy may attack at once.
 Each turn the game is paused: read the state, queue at most 12 orders, then call end_turn. The game then runs about \
 200 ticks. Orders resolve after end_turn; last turn's results are shown to you next turn. You have at most 6 messages \
 per turn, so call several tools in one message and finish with end_turn(note). The note is your only memory between \
@@ -110,7 +112,7 @@ def enemy_view(state, me):
 def summary(state, me):
     """A compact view of redact_state's output: counts instead of long lists, ids kept for own soldiers."""
     out = {k: state[k] for k in ("tick", "month", "ticks_left", "gold", "popularity", "population", "housing", "tax",
-                                 "rations", "idle_peasants", "lord_alive") if k in state}
+                                 "rations", "idle_peasants", "lord_alive", "peace_ticks_left") if k in state}
     out["stock"] = {g: n for g, n in state.get("stock", {}).items() if n}
     mine = {}
     for u in state.get("units", []):
@@ -251,7 +253,7 @@ class LLMBot(RushBot):
         finally:
             if os.environ.get("MVM_LLM_TRACE") and turn:  # what the model saw, said and did: needed to explain a match
                 with open(os.environ["MVM_LLM_TRACE"], "a") as out:
-                    out.write(json.dumps({"model": self.model, "player": self.player, "turn": self.turn, "saw": turn,
+                    out.write(json.dumps({"match_id": getattr(self, "match_id", None), "model": self.model, "player": self.player, "turn": self.turn, "saw": turn,
                                           "exchange": messages[2:], "note": self.note}) + "\n")
             self.turn += 1
 
