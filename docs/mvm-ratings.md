@@ -388,7 +388,7 @@ above as its baseline.
 `python3 tools/mvm_castle_check.py --turtle-doc logs/mvm-league/cas-turtle/results.jsonl docs/mvm-ratings.md` checks
 this table against the results file row for row.
 
-### Pairs on each new scenario (run `cas-pairs`)
+## Castle pairs on each new scenario (run `cas-pairs`, F1, crusader-bench, 2026-11-11)
 
 Castle vs rush, seed 1, both seat orders, on each sdk_level 5 scenario (`tools/schedules/cas-pairs.json`). All 6 logs
 verify (`mvm_league.py verify --run cas-pairs` prints `LOGS VERIFIED 6`), and each pair replays the same.
