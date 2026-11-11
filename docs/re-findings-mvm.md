@@ -375,5 +375,14 @@ checked ownership, stock and walls against player 1. Live smokes are `tools/mvm_
   9 (short at unit +0x2C0).
 - **Costs, both seats alike:** mercenary post 10 wood, engineers' guild 10 wood + 100 gold, oil smelter 10 iron + 100
   gold, killing pit 6 wood, dog cage 10 wood + 100 gold, drawbridge 10 wood.
+  Pitch ditches cost less than the table's 1 pitch each: 7 single-tile ditches took 2 pitch from each seat's stock
+  (`pitch-same-cost`). A brazier costs nothing (wood, iron, pitch and gold unchanged) and has no owner field: it is a
+  kind-14 fire entity, and it is the seat's because it can only stand on the seat's own wall (`pN-braziers-on-own-wall`).
+- **Wall stone per seat:** a 3-tile low wall puts 3 quarters into the laying seat's carry (`+0x2150 + STRIDE*(p-1)`) and
+  takes no stone; a 5-tile wall on a carry of 3 takes 3 stone and leaves a carry of 1. The other seat's stone and carry
+  do not move (`pN-wall-charge`, `pN-wall-other-seat-same`).
+- **A closed gate stops its own seat's units:** in a closed ring of seat 2's wall with seat 2's gatehouse in its side, 3
+  spearmen inside stayed in for 1600 ticks once seat 2 closed the gate; seat 1's 3 in the same ring with its gate open
+  all walked out (`p2-units-stopped-by-own-gate`).
 - **`ascii_map` shows every wall as `^` with no owner**, both seats' walls alike (parity's renderer, frozen by older
   replays). Enemy walls with owners are in `state()["enemy"]["walls"]`, inside the camera only, at sdk_level 5.

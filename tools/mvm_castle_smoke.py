@@ -215,6 +215,26 @@ def cmd_mvm_castle_walls(a):
             test(f"p{s}-deleted", not wall_at((x1, y))[0] and wall_at((x1 - 1, y))[0], f"{wall_at((x1, y))} {wall_at((x1 - 1, y))}")
             ow = wall_at((o[0][0] + 1, o[0][1]))
             test(f"p{s}-enemy-wall-kept", ow[0] and ow[2] == 3 - s, str(ow))
+        # stone and quarter-stone carry, one seat at a time (seat 2 first; the other seat's stock and carry are the
+        # counterfactual): a 3-tile low wall (3 quarters, so the carry moves) then a 5-tile stone wall (10 quarters).
+        # The carry is exact; the stock record comes back up by a stone or two after a lay, so the drop has slack 2.
+        pid = g.game_pid()
+        carry = lambda s: g.i32(pid, g.HALF_STONE + g.STRIDE * (s - 1))
+        for s in (2, 1):
+            me, o = players[s - 1], 3 - s
+            k = keeps[s - 1]
+            for j, (kind, n, q) in enumerate((("low_wall", 3, 1), ("wall", 5, 2))):
+                line = free_line((k["x"] - 12, k["y"] + 22 + 4 * j), n=n)
+                s0, c0, so0, co0 = stone(me), carry(s), stone(players[o - 1]), carry(o)
+                me.build_wall(*line[0], *line[1], kind=kind)
+                out = _turn(players, 50)[s - 1]
+                s1, c1, so1, co1 = stone(me), carry(s), stone(players[o - 1]), carry(o)
+                want = c0 + q * n
+                test(f"p{s}-{kind}-charge", res(out).get("ok") is True and c1 == want & 3 and want >> 2 >= s0 - s1 >= (want >> 2) - 2
+                     and res(out).get("result", {}).get("stone") == -(want >> 2),
+                     f"{n} tiles: stone {s0} -> {s1}, carry {c0} -> {c1}, {want} quarters; reply {res(out)}")
+                test(f"p{s}-{kind}-other-seat-same", (so1, co1) == (so0, co0), f"seat {o} stone {so0} -> {so1}, carry {co0} -> {co1}")
+                test(f"p{s}-{kind}-charge-owner", all(w[0] and w[2] == s for w in walls(line)), str(walls(line)))
     run_both("MVM-CASTLE-WALLS", check)
 
 
@@ -344,7 +364,8 @@ def cmd_mvm_castle_buildings(a):
         base = lines_for(players, keeps, n=6, dy=16)
         for s, p in enumerate(players, 1):
             p.build_wall(*base[s][0], *base[s][1], kind="wall")
-        _turn(players, 20)
+        _turn(players, 200)  # the line's stone settles before the brazier's (nil) charge is read
+        b0 = [p.state()["stock"] for p in players]
         for s, p in enumerate(players, 1):
             (x0, y), o = base[s][0], base[3 - s][0]
             ok_ = keeps[2 - s]
@@ -363,6 +384,15 @@ def cmd_mvm_castle_buildings(a):
             test(f"p{s}-enemy-half-tower-refused", refused(res(out, 3), "own half"), str(res(out, 3)))
             test(f"p{s}-enemy-drawbridge-refused", refused(res(out, 4)), str(res(out, 4)))
             test(f"p{s}-mangonel-refused", refused(res(out, 5), "both seats"), str(res(out, 5)))
+            # a brazier is a fire effect (kind 14), not a building: no owner field of its own; it is the seat's by
+            # standing on the seat's wall (owner byte), and it costs nothing (re-findings-defences: brazier 0)
+            (x0, y) = base[s][0]
+            fx = [(x0 + d, y) for d in (1, 4) if fire_near((x0 + d, y))]
+            test(f"p{s}-braziers-on-own-wall", len(fx) == 2 and all(wall_at(xy)[2] == s for xy in fx),
+                 f"kind-14 entities at {fx} on walls {[wall_at(xy) for xy in fx]}; {kind14()}")
+            b1 = players[s - 1].state()["stock"]
+            test(f"p{s}-brazier-free", all(b1[k] == b0[s - 1][k] for k in ("wood", "iron", "pitch", "gold")),
+                 f"{ {k: (b0[s - 1][k], b1[k]) for k in ('wood', 'stone', 'iron', 'pitch', 'gold')} }")
         # the brazier now holds the spot: a second one there is refused for its seat
         for s, p in enumerate(players, 1):
             p.build("brazier", base[s][0][0] + 1, base[s][0][1])
@@ -567,7 +597,71 @@ def cmd_mvm_castle_gates_moats(a):
             ticks += 200
         for s in (1, 2):
             test(f"p{s}-moat-filled-by-other", filled(s), f"seat {s}'s moat after {ticks} ticks: {[hex(logic(xy)) for xy in tl[s]]}")
+        gate_ring(players, keeps, army, test)
     run_both("MVM-CASTLE-GATES-MOATS", check, "mvm-rush-v3")
+
+
+def gate_ring(players, keeps, army, test):
+    """A closed gate stops its own seat's units (G5 GATE, re-findings-defences "Gates"): each seat rings a clear 13x9 area
+    with stone wall, a new small gatehouse in its south side, and walks 3 spearmen inside; seat 2 closes its gate, seat 1
+    leaves its open (the counterfactual); both groups are then ordered to a point 8 tiles south of the gate."""
+    pid = g.game_pid()
+    for s, p in enumerate(players, 1):  # the moat fillers stand in the other half: home first (no building near an enemy)
+        p.move([i for i in army[s] if live([i])[0]], keeps[s - 1]["x"], keeps[s - 1]["y"] - 6)
+    for _ in range(6):
+        _turn(players, 200)
+    box = [(a, b) for a in range(13) for b in range(-9, 12)]
+    region = {s: free_line((keeps[s - 1]["x"] - 6, keeps[s - 1]["y"] + 24), n=13, extra=box)[0] for s in (1, 2)}
+    gh = {}
+    for s, p in enumerate(players, 1):
+        x0, y = region[s]
+        p.build("gatehouse", x0 + 4, y - 2)  # tiles x0+4..x0+8, y-2..y+2: its middle row is the ring's south side
+    outs = _turn(players, 50)
+    for s in (1, 2):
+        x0, y = region[s]
+        gh[s] = next((b for b in g.buildings(pid, g.Terrain(pid), BT5) if b["type"] == "gatehouse" and (b["x"], b["y"]) == (x0 + 4, y - 2)
+                      and b["owner"] == s), None)
+        test(f"p{s}-ring-gate-ok", res(outs[s - 1]).get("ok") is True and gh[s] is not None, f"{res(outs[s - 1])} {gh[s]}")
+    if not all(gh.values()):
+        return
+    ring = {}
+    for s, p in enumerate(players, 1):
+        gx, gy = gh[s]["x"], gh[s]["y"]
+        row = gy + 2
+        x0, x1, y0 = gx - 4, gx + 8, row - 9
+        ring[s] = (x0, y0, x1, row)
+        for a, b in (((x0, row), (gx - 1, row)), ((gx + 5, row), (x1, row)), ((x0, y0), (x1, y0)),
+                     ((x0, y0 + 1), (x0, row - 1)), ((x1, y0 + 1), (x1, row - 1))):
+            p.build_wall(*a, *b, kind="wall")
+    outs = _turn(players, 200)  # 5 orders: the cap is 3 per 50 ticks
+    for s in (1, 2):
+        x0, y0, x1, row = ring[s]
+        t = g.Terrain(pid)
+        edge = [(x, y_) for x in range(x0, x1 + 1) for y_ in (y0, row)] + [(x, y_) for x in (x0, x1) for y_ in range(y0, row)]
+        gaps = [xy for xy in edge if not t.logic[t.tile(*xy)] & g.L_WALL and t.building[t.tile(*xy)] != gh[s]["id"]]
+        test(f"p{s}-ring-closed", all(res(outs[s - 1], i).get("ok") for i in range(5)) and not gaps,
+             f"{[res(outs[s - 1], i).get('ok') or res(outs[s - 1], i) for i in range(5)]} gaps {gaps}")
+    spears = {s: [i for i in army[s][:3] if live([i])[0]] for s in (1, 2)}
+    for s, p in enumerate(players, 1):
+        p.move(spears[s], gh[s]["x"] + 2, ring[s][1] + 3)
+    for _ in range(5):
+        _turn(players, 200)
+    inside = lambda s: sum(ring[s][0] < u["x"] < ring[s][2] and ring[s][1] < u["y"] < ring[s][3] for u in live(spears[s]) if u)
+    in0 = {s: inside(s) for s in (1, 2)}
+    players[1].set_gate(gh[2]["id"], False)
+    out = _turn(players, 200)[1]
+    _turn(players, 100)
+    phase = {s: gate_phase(gh[s]["id"]) for s in (1, 2)}
+    test("p2-ring-gate-closed", res(out).get("ok") is True and phase == {1: 0, 2: 2}, f"{res(out)} phases {phase}")
+    for s, p in enumerate(players, 1):
+        p.move(spears[s], gh[s]["x"] + 2, gh[s]["y"] + 13)
+    for _ in range(8):
+        _turn(players, 200)
+    out_n = {s: sum(u["y"] > ring[s][3] + 2 for u in live(spears[s]) if u) for s in (1, 2)}
+    test("p2-units-stopped-by-own-gate", in0[2] == len(spears[2]) == 3 and out_n[2] == 0,
+         f"seat 2: {in0[2]}/{len(spears[2])} inside, {out_n[2]} got out; at {[(u['x'], u['y']) for u in live(spears[2]) if u]}")
+    test("p1-units-through-open-gate", in0[1] == len(spears[1]) == 3 and out_n[1] == 3,
+         f"seat 1: {in0[1]}/{len(spears[1])} inside, {out_n[1]} got out; at {[(u['x'], u['y']) for u in live(spears[1]) if u]}")
 
 
 def fire_spots():
@@ -595,6 +689,19 @@ def campfire(k, r=14):
         if kind == 14 and st == 2 and max(abs(x - k["x"]), abs(y - k["y"])) <= r:
             fires.append((max(abs(x - k["x"]), abs(y - k["y"])), x, y))
     return min(fires)[1:] if fires else None
+
+
+def fire_near(xy, r=1):
+    """A kind-14 fire entity (any state) within r tiles of xy."""
+    pid = g.game_pid()
+    n = min(g.i32(pid, g.ENTITIES + 4), 20000)
+    blob = g.read_bytes(pid, g.ENTITIES, (n + 1) * 0xE8)
+    for i in range(1, n):
+        if struct.unpack_from("<h", blob, i * 0xE8 + 0x3E)[0] == 14:
+            x, y = struct.unpack_from("<hh", blob, i * 0xE8 + 0x58)
+            if max(abs(x - xy[0]), abs(y - xy[1])) <= r:
+                return True
+    return False
 
 
 def kind14():
@@ -646,6 +753,7 @@ def cmd_mvm_castle_fire_traps(a):
         if not all(fires.values()):
             return
         tried = {1: [], 2: []}
+        d0 = [goods(p) for p in players]
         for s, p in enumerate(players, 1):
             (x0, y), _ = post[s]
             for dx, dy in ditches:
@@ -656,10 +764,20 @@ def cmd_mvm_castle_fire_traps(a):
             p.build("pitch_ditch", ok["x"] + 6, ok["y"] + 8)
         outs = _turn(players, 200)
         spots = fire_spots()
+        d1 = [goods(p) for p in players]
         ditch = {}
         for s in (1, 2):
             mine = [xy for xy in tried[s] if spots.get(xy, (0,))[0] == s]
             test(f"p{s}-pitch-owner", mine, f"accepted {[res(outs[s - 1], i).get('ok') for i in range(8)]}; own list tiles {mine}")
+            # the game charges a fraction of the table's 1 pitch per ditch (7 ditches took 2 pitch for each seat in the
+            # first run), so the check is: pitch taken from the seat's own stock, the same for both seats
+            paid = {k: d0[s - 1][k] - d1[s - 1][k] for k in ("wood", "iron", "pitch")}
+            test(f"p{s}-pitch-paid", paid["pitch"] > 0 and not paid["wood"] and not paid["iron"], f"{len(mine)} ditches paid {paid}")
+            ditch[s] = (mine, paid)
+        test("pitch-same-cost", len(ditch[1][0]) == len(ditch[2][0]) and ditch[1][1] == ditch[2][1],
+             f"seat 1 {len(ditch[1][0])} ditches paid {ditch[1][1]}, seat 2 {len(ditch[2][0])} paid {ditch[2][1]}")
+        for s in (1, 2):
+            mine = ditch[s][0]
             ditch[s] = mine[0] if mine else tried[s][0]
             test(f"p{s}-pit-other-half-refused", refused(res(outs[s - 1], 8), "own half"), str(res(outs[s - 1], 8)))
             test(f"p{s}-ditch-other-half-refused", refused(res(outs[s - 1], 9), "own half"), str(res(outs[s - 1], 9)))
@@ -792,11 +910,13 @@ def trap_effects(players, keeps, test):
     dogs = lambda c=cage, r=12: {u["id"]: (u["x"], u["y"]) for u in g.units(pid) if u["type"] == DOG
                                  and max(abs(u["x"] - c["x"]), abs(u["y"] - c["y"])) <= r}
     caged = dogs()
+    caged1 = dogs(cage1, 6)
     near = {s: len(dogs(c, 4)) for s, c in ((1, cage1), (2, cage))}
     test("cages-4-dogs-both-seats", near == {1: 4, 2: 4} and cage_dogs(cage["id"]) == cage_dogs(cage1["id"]),
          f"dogs within 4 tiles {near}; held {cage_dogs(cage1['id'])}, {cage_dogs(cage['id'])}")
     _turn(players, 200)
     still = dogs()
+    still1 = dogs(cage1, 6)
     hb = hp_of(B)
     p1.move([i for i in B if h1[i] > 0], cage["x"] - 3, cage["y"])
     for _ in range(3):
@@ -808,6 +928,9 @@ def trap_effects(players, keeps, test):
          f"released toward seat 1 at 3 tiles: {len(moved)} dogs moved >= 2 tiles, seat 1's spearmen lost {bit} hp; "
          f"cage {cage['id']} at {cage['x'], cage['y']}: dogs {caged}, 200 ticks later with seat 1 far {still}, after seat 1 "
          f"came near {after}; seat 1 now {[(u['x'], u['y'], u['hp']) for u in live(B) if u]}")
+    after1 = dogs(cage1, 6)
+    test("p1-cage-dogs-stay-unprovoked", len(caged1) == 4 and still1 == caged1 == after1,
+         f"cage {cage1['id']} at {cage1['x'], cage1['y']}: dogs {caged1}, 200 ticks later {still1}, 300 more {after1}")
 
 
 def cmd_mvm_castle_view(a):
