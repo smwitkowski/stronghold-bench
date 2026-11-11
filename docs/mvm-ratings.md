@@ -353,6 +353,23 @@ Probe: `python3 tools/mvm_seat_probe.py P1 P2 [--seed N] [--scenario S] [--out F
 droplet; `BENCH_IMAGE` picks the image). Policies are the league's, plus the probe-only `fed`. Data from these runs:
 `logs/seat/*.jsonl` (not committed).
 
+## Castle2 vs rush
+
+`castle2` is an extra scripted policy for `mvm-ltn-v2`, not part of the default M2 league or sampler.
+It attempts a closed stone perimeter with a gatehouse, towers and archers. The game-side diagnostic reports
+whether the enemy can reach the keep; `ring_closed` in the castle2 seat's result records that test. This is
+not evidence that the castle holds against a siege or that a live run succeeded.
+
+The schedule covers seeds 1–3 in both seat orders. Run it in the supervisor's live-game environment:
+
+```sh
+python3 tools/mvm_league.py play --schedule tools/schedules/sie-castle2.json --run sie-castle2 --jobs 2
+python3 tools/mvm_siege_check.py --castle2-doc logs/mvm-league/sie-castle2/results.jsonl docs/mvm-ratings.md
+```
+
+Results have not yet been supplied. When available, add a table here with columns `seed`, `p1`, `p2`,
+`winner`, `reason`, `ticks`, and `ring_closed`; use the castle2 seat's `ring_closed` value.
+
 ## Turtle vs rush (run `cas-turtle`, F1, crusader-bench, 2026-11-10)
 
 Does a castle hold against the rush? Policy `castle` (`tools/mvm_bots.py` CastleBot) lays a square ring of stone wall 9

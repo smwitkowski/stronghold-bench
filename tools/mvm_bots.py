@@ -198,3 +198,228 @@ class CastleBot(RushBot):
 
 
 POLICIES["castle"] = CastleBot
+
+
+class Castle2Bot(RushBot):
+    """Build a rectangular stone enclosure around the keep, then defend it.
+
+    The selected perimeter and gate footprint must be free on the visible map.
+    The game diagnostic, not the planned geometry, decides whether it closed.
+    """
+    def __init__(self, player=1):
+        super().__init__(player)
+        self.walls = 0
+        self.towers = 0
+        self.gatehouses = 0
+        self.ring_closed = False
+        self.ring_baseline_open = None
+        self.ring_done = False
+        self.ring_inside = None
+        self.ring_outside = None
+        self._wall_tiles = []
+        self._pending_lines = []
+        self._plan = None
+        self._phase = "stockpiles"
+        self._stockpiles = 0
+        self._stairs = False
+        self._moves_sent = False
+        self.error = None
+
+    def resolved(self, result):
+        results = result.get("results")
+        if not isinstance(results, list) or len(results) != len(self.pending):
+            raise ValueError(f"player {self.player}: command/result count mismatch")
+        lines = iter(self._pending_lines)
+        for name, item in zip(self.pending, results):
+            if name == "build_wall":
+                line = next(lines)
+                if line is not None and item.get("ok") is True:
+                    n = (item.get("result") or {}).get("tiles", 0)
+                    self.walls += n
+                    self._wall_tiles.extend(line[:n])
+            if item.get("ok") is not True:
+                self.error = f"{name}: {item.get('error')}"
+        self._pending_lines.clear()
+        super().resolved(result)
+
+    @staticmethod
+    def _line(a, b):
+        dx = (b[0] > a[0]) - (b[0] < a[0])
+        dy = (b[1] > a[1]) - (b[1] < a[1])
+        return [(a[0] + i * dx, a[1] + i * dy)
+                for i in range(max(abs(b[0] - a[0]), abs(b[1] - a[1])) + 1)]
+
+    def _wall(self, game, a, b, kind="wall"):
+        before = len(self.pending)
+        self.order(game, "build_wall", *a, *b, kind)
+        if len(self.pending) > before:
+            self._pending_lines.append(self._line(a, b) if kind == "wall" else None)
+        else:
+            self.error = "wall submission refused"
+
+    def _plan_ring(self, game, keep):
+        cx, cy = keep["x"] + 3, keep["y"] + 3
+        x0, y0 = max(0, cx - 45), max(0, cy - 45)
+        x1, y1 = min(399, cx + 45), min(399, cy + 45)
+        rows = game.map(x0, y0, x1, y1).splitlines()
+        placement = game._call("mvm_diagnostics", action="placement", building="gatehouse")
+        home, enemy = placement["home"], placement["enemy"]
+        def free(x, y):
+            return (x0 <= x <= x1 and y0 <= y <= y1 and
+                    (x-home[0])**2 + (y-home[1])**2 <= (x-enemy[0])**2 + (y-enemy[1])**2 and
+                    rows[y-y0][x-x0] in ".,")
+        # Choose a clear rectangle around the keep and a clear 5x5 gate footprint.
+        for r in range(11, 41):
+            left, right, top, bottom = cx-r, cx+r, cy-r, cy+r
+            edge = (self._line((left, top), (right, top)) +
+                    self._line((left, bottom), (right, bottom)) +
+                    self._line((left, top+1), (left, bottom-1)) +
+                    self._line((right, top+1), (right, bottom-1)))
+            if not all(free(*p) for p in edge):
+                continue
+            if not all(free(left+1, y) for y in range(top+1, top+7)):
+                continue
+            for gx in range(cx-2, right-5):
+                gy = bottom-2
+                if not all(free(x, y) for x in range(gx, gx+5) for y in range(gy, gy+5)):
+                    continue
+                inside = next(((x, y) for y in range(cy-5, cy+6)
+                               for x in range(cx-5, cx+6) if free(x, y)), None)
+                outside = (left, top-1)
+                if inside is None or not free(*outside):
+                    continue
+                lines = [((left, top), (right, top)),
+                         ((left, bottom), (gx-1, bottom)),
+                         ((gx+5, bottom), (right, bottom)),
+                         ((left, top+1), (left, bottom-1)),
+                         ((right, top+1), (right, bottom-1))]
+                self.ring_inside = dict(x=inside[0], y=inside[1])
+                self.ring_outside = dict(x=outside[0], y=outside[1])
+                return {"lines": lines, "gate": (gx, gy), "bounds": (left, top, right, bottom)}
+        return None
+
+    def _build_near(self, game, building, near):
+        sites = game.find_sites(building, limit=20, near=near)
+        # Do not build over the planned boundary or its gate footprint.
+        protected = set()
+        if self._plan:
+            for a, b in self._plan["lines"]:
+                protected.update(self._line(a, b))
+            gx, gy = self._plan["gate"]
+            protected.update((x, y) for x in range(gx, gx+5) for y in range(gy, gy+5))
+            left, top, _, _ = self._plan["bounds"]
+            protected.update((left+1, y) for y in range(top+1, top+7))
+        sizes = {"stockpile": 5, "market": 5, "lookout_tower": 3, "mercenary_post": 4}
+        size = sizes[building]
+        site = next((s for s in sites if not any((x, y) in protected
+                     for x in range(s["x"], s["x"]+size)
+                     for y in range(s["y"], s["y"]+size))), None)
+        if site is None:
+            self.error = f"no site for {building} away from ring"
+            return False
+        n = len(self.pending)
+        self.order(game, "build", building, site["x"], site["y"])
+        return len(self.pending) > n
+
+    def step(self, game):
+        try:
+            state = game.state()
+            own = state.get("buildings", [])
+            keep = next((b for b in own if b.get("type") == "keep"), None)
+            if keep is None or self.error:
+                return
+            center = (keep["x"] + 3, keep["y"] + 3)
+            if self._phase == "plan":
+                self._plan = self._plan_ring(game, keep)
+                if not self._plan:
+                    self.error = "no clear rectangular ring found"
+                    return
+                # Verify the samples start connected; this avoids treating terrain as a wall.
+                probe = game._call("mvm_diagnostics", action="ring", inside=self.ring_inside,
+                                   outside=self.ring_outside)
+                self.ring_baseline_open = probe.get("ring_closed") is False
+                if not self.ring_baseline_open:
+                    self.error = "ring samples are not connected before construction"
+                    return
+                self._phase = "stone"
+            if self._phase == "stockpiles":
+                if self._stockpiles < 3:
+                    piles = [b for b in own if b.get("type") == "stockpile"]
+                    if piles and self._build_near(game, "stockpile", (piles[-1]["x"], piles[-1]["y"])):
+                        self._stockpiles += 1
+                    return
+                self._phase = "market"
+            if self._phase == "market":
+                if not any(b.get("type") == "market" for b in own):
+                    self._build_near(game, "market", center)
+                    return
+                self._phase = "plan"
+                return
+            if self._phase == "stone":
+                needed = (sum(len(self._line(*line)) for line in self._plan["lines"]) + 1) // 2 + 35
+                have = state.get("stock", {}).get("stone", 0)
+                if have < needed:
+                    amount = min(500, ((needed-have+4)//5)*5, (state.get("gold", 0)//70)*5)
+                    if amount < 5:
+                        self.error = "insufficient gold for ring stone"
+                        return
+                    self.order(game, "trade", "stone", amount)
+                    return
+                self._phase = "gate"
+            if self._phase == "gate":
+                self.order(game, "build", "gatehouse", *self._plan["gate"])
+                self._phase = "walls"
+                return
+            if self._phase == "walls":
+                for a, b in self._plan["lines"]:
+                    self._wall(game, a, b)
+                self._phase = "close"
+                return
+            if self._phase == "close":
+                gx, gy = self._plan["gate"]
+                gate = next((b for b in own if b.get("type") in ("gatehouse", "gatehouse_turned")
+                             and (b["x"], b["y"]) == (gx, gy)), None)
+                if gate is None:
+                    self.error = "gatehouse not built"
+                    return
+                self.gatehouses = 1
+                self.order(game, "set_gate", gate["id"], False)
+                self._phase = "diagnose"
+                return
+            if self._phase == "diagnose":
+                self.ring_done = True
+                answer = game._call("mvm_diagnostics", action="ring", inside=self.ring_inside,
+                                    outside=self.ring_outside)
+                self.ring_closed = answer.get("ring_closed") is True
+                self._phase = "defend"
+            if self._phase == "defend":
+                # A six-tile stair starts adjacent to a wall and leads inward.
+                left, top, right, bottom = self._plan["bounds"]
+                if not self._stairs:
+                    self._wall(game, (left+1, top+1), (left+1, top+6), "stairs")
+                    self._stairs = True
+                    return
+                towers = [b for b in own if b.get("type") == "lookout_tower"]
+                self.towers = len(towers)
+                if not towers:
+                    self._build_near(game, "lookout_tower", (left+2, top+2))
+                    return
+                if not any(b.get("type") == "mercenary_post" for b in own):
+                    self._build_near(game, "mercenary_post", center)
+                    return
+                archers = [u for u in state.get("units", []) if u.get("type") == "arabian_archer"
+                           and u.get("owner") == self.player]
+                if len(archers) < 8 and state.get("gold", 0) >= 75:
+                    count = min(8-len(archers), state["gold"]//75, state.get("idle_peasants", 0))
+                    if count:
+                        self.order(game, "recruit", "arabian_archer", count)
+                if archers and not self._moves_sent:
+                    self.order(game, "move", [a["id"] for a in archers], left+1, top)
+                    self._moves_sent = True
+        except CrusaderError as exc:
+            self.error = str(exc)
+        finally:
+            self.turn += 1
+
+
+POLICIES["castle2"] = Castle2Bot
