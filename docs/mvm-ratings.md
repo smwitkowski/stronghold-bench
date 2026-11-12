@@ -525,7 +525,7 @@ on, all logs verify. Model spend for the four matches below: $2.06 (rush $1.10, 
 smoke and the discarded first recordings (see "The referee race") cost $2.27 more (`f3-usage-race.jsonl`).
 
 **Result: Luna won three of four, every one on the game's score at the 14,400-tick cap. No lord died. Luna built
-castle pieces in three matches (68 wall tiles in two lines, a gatehouse, 3 perimeter towers, 5 defense turrets) and,
+castle pieces in all four matches (68 wall tiles in two lines, a gatehouse, 3 perimeter towers, 5 defense turrets) and,
 in rush a, a catapult that shelled Haiku's keep for most of the match. Haiku built none.** Haiku's one win was peace a,
 from seat 1. Seat 1 won three of four. That is one seed per condition; it is a description of these four games, not a
 rating.
@@ -571,8 +571,8 @@ It ended with one spearman and 4 people. Order cap refusals in this match: 0.
 
 ### Castle, siege and the order cap
 
-- **Castle:** Luna built in three of four matches: wall lines of 40 and 28 tiles (peace a and b), 3 perimeter towers,
-  5 defense turrets and one gatehouse (rush a). Haiku built no castle piece in any match. No moat, pitch, killing pit
+- **Castle:** Luna built castle pieces in all four matches (in rush b only two defense turrets): wall lines of 40
+  and 28 tiles (peace a and b), 3 perimeter towers, 5 defense turrets and one gatehouse (rush a). Haiku built no castle piece in any match. No moat, pitch, killing pit
   or stone tower was ordered. Both models had every one of these in the tools list and the reference.
 - **Siege:** one catapult (Luna, rush a), crewed by two engineers from its own engineer's guild, resupplied once with
   `buy_ammo` and aimed at Haiku's keep 16 times. No other engine, laddermen or tunnelers.
