@@ -128,10 +128,50 @@ Prime workers implement (Shared context): one worker named `mvm-siege-economy`. 
 after 3 documented approaches, record it as refused for both seats with the reason and move on.
 
 ## F3 brief: mvm-llm-full-seat
-Rewritten by the manager from F2's archive. Outline: the LLM seat's tools generated from the referee's command list
-and SDK docstrings (every command both seats support, nothing hand-picked); the strategy primer replaced by a neutral
-game reference (rules, costs, what each building, unit and defence does; no advice on what to do); offline checks
-that the tool list equals the referee's; Haiku 5.5 (`anthropic/claude-haiku-5.5`) vs GPT-6 Luna (`openai/gpt-6-luna`,
-user's pick 2026-11-10; same price as Haiku) side-swapped pairs on the newest rush-allowed and
-peace scenarios with traces, telemetry and published reports; a summary of what the models built and why who won;
-spend at most $10.
+Rewritten by the manager from F1's and F2's archives (`.ultragoal/goals/archive/mvm-castle-two-seat.md` and
+`mvm-siege-economy-two-seat.md`, both PASS). Start from those, `docs/re-findings-mvm.md` ("F1 castle audit", "F2 siege
+and economy audit"), `docs/mvm-match.md` (the referee's command rules per scenario), `docs/mvm-ratings.md` (castle and
+siege tables, the earlier LLM runs), `docs/mvm-match-reports.md` (telemetry, reports, traces) and
+`tools/mvm_llm_bot.py`.
+
+What F1 and F2 established:
+- **Both seats now have the whole 1v1 game** on the newest scenarios `mvm-ltn-v3` (rush allowed),
+  `mvm-ltn-peace-v3` (no attacks before tick 4800) and `mvm-rush-v4` (Inches Apart): castle defences (walls, stairs,
+  towers, gatehouses, drawbridge, gates, moats, pitch, oil duty, killing pits, braziers, dog cages), siege engines and
+  crews, ammo, ladders, tunnels, workshop products, building on/off, food toggles, building info and reports. Known gaps
+  for both seats: pouring oil, releasing caged dogs. Use these scenarios (the `mvm.siege_economy` flag gates F2's
+  commands; older scenarios are frozen).
+- **Defences matter now:** a closed stone ring with a gatehouse and towers held against the rush bot in 6 of 6 games
+  and against two firing catapults in 6 of 6; F1's ring with gaps lost 12 of 12. When both castles hold, the game goes
+  to the 14,400-tick cap and the skirmish score decides (siege side won 5 of 6 on score). So the score rule decides
+  many full-game matches: report what decided each LLM match.
+- Practical facts a model needs (put them in the neutral reference, not as advice): the order cap (12 orders per
+  200-tick turn, a wall line or moat drag is one order), market buys need free stockpile room, building costs, wall
+  stone per tile, what each unit and engine does, peace time, own-half building, the win and score rules.
+- Process lessons: resumed headless sessions need `--allowedTools Bash Edit Write Read Grep Glob Agent Skill`; a prime
+  worker whose login expired must be restarted (`PA_KEEP_WORKTREE=1 prime-worker stop`, then `start`); prime-worker
+  commits are exempt from the Claude Co-Authored-By rule (user decision 2026-11-12), Claude's own commits keep it; a
+  rubric check must be able to see the field it reads (F2 lost turns to one that could never pass).
+
+Deliver:
+1. **Full tool surface:** the LLM seat's tools generated from the referee's own command list and the SDK docstrings
+   for the scenario being played (every command both seats support there, with its real argument schema), nothing
+   hand-picked; reads (`state`, `look`, `events`, `find_sites`, `building_info`, `report`, `ascii_map`) included. An
+   offline check proves the tool list equals the referee's accepted commands for each of the three scenarios.
+2. **Neutral game reference** replacing the strategy primer: rules, costs, what each building, unit, engine and
+   defence does, the facts above; no advice on what to do, no `attack_enemy_lord` shortcut, no "30 swordsmen". The
+   model must still be able to find and attack the enemy lord with the general tools (`look`, `attack`).
+3. **Both models through the full surface:** a smoke where Haiku 5.5 (`anthropic/claude-haiku-5.5`) and GPT-6 Luna
+   (`openai/gpt-6-luna`) each play a short match (`mvm-short-cap` or a few slices) on OpenRouter with tool calls
+   accepted (GPT tool calling through Chat Completions with `tool_choice: auto`), cost recorded.
+4. **Haiku 5.5 vs GPT-6 Luna**, side-swapped, seed 1, on `mvm-ltn-v3` and on `mvm-ltn-peace-v3`, traces on
+   (`MVM_LLM_TRACE`), signed logs verified, every match replayed `REPLAY-SAME` with telemetry, a published report per
+   match (`tools/mvm_report.py`).
+5. **What the models did and why who won:** a write-up per match from the reports and traces: what each model built
+   (walls, towers, engines, economy), whether it used castle or siege at all, and what decided the result (lord kill or
+   score). A table of buildings and commands used per model across the four matches.
+6. If the order cap visibly blocks castle building (orders refused for the cap), measure and report it; do not change
+   the rule without the manager.
+LLM spend at most $10 for this goal (`MVM_LLM_BUDGET_USD` on every run; the OpenRouter key only through
+`scripts/with-or-key.sh`, never to the worker). Prime workers implement (Shared context): one worker named
+`mvm-llm-full-seat`; live runs, LLM runs and reports stay with Claude.
