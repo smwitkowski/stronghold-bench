@@ -74,7 +74,8 @@ class Director:
     RANK = {"fight": 3, "order": 2, "march": 1, "home": 0}
     MIN_SHOT, MIN_CUT = 4.0, 2.0
 
-    def __init__(self):
+    def __init__(self, seat=1):
+        self.seat = seat  # whose soldiers and lord the camera follows when no fight or order calls it away
         self.hp, self.pos, self.orders = {}, {}, []
         self.kind, self.where, self.start, self.seen_at = None, None, 0.0, 0.0
 
@@ -92,11 +93,11 @@ class Director:
     def pick(self, now, live):
         soldiers = [u for u in live if u["type"] in g.UNIT_NAMES]
         hurt = [u for u in soldiers if u["id"] in self.hp and u["hp"] < self.hp[u["id"]]]
-        movers = [u for u in soldiers if u["owner"] == 1 and u["type"] != g.UNIT_TYPE["lord"] and u["id"] in self.pos
+        movers = [u for u in soldiers if u["owner"] == self.seat and u["type"] != g.UNIT_TYPE["lord"] and u["id"] in self.pos
                   and abs(u["x"] - self.pos[u["id"]][0]) + abs(u["y"] - self.pos[u["id"]][1]) >= 2]
         self.hp = {u["id"]: u["hp"] for u in soldiers}
         self.pos = {u["id"]: (u["x"], u["y"]) for u in soldiers}
-        lord = next((u for u in soldiers if u["owner"] == 1 and u["type"] == g.UNIT_TYPE["lord"]), None)
+        lord = next((u for u in soldiers if u["owner"] == self.seat and u["type"] == g.UNIT_TYPE["lord"]), None)
         mid = lambda us: (sorted(u["x"] for u in us)[len(us) // 2], sorted(u["y"] for u in us)[len(us) // 2])  # noqa: E731
         seen = {}
         if len(hurt) >= 2:
@@ -122,9 +123,9 @@ class Director:
 
 
 class Film:
-    def __init__(self, out, camera=True, follow=False):
+    def __init__(self, out, camera=True, follow=False, seat=1):
         self.out, self.stop, self.camera, self.follow = out, threading.Event(), camera and not follow, follow
-        self.director, self.pending = Director(), []
+        self.director, self.pending = Director(seat), []
 
     def start(self):
         self.pid = g.game_pid()

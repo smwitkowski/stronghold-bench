@@ -173,6 +173,14 @@ python3 tools/mvm_league.py replay --run llm3 --pair llm3-haiku-sonnet-s1 --matc
   differs from the log is not a film of the match.
 - No model is called and nothing is spent: the orders come from the log.
 - Videos are data, not source: keep them under `logs/replays/` (not committed).
+- `--film-seat 2` makes the camera follow seat 2 (its marching soldiers and its lord) when no fight or fresh order
+  calls it away; the default is seat 1. A seat-2 film is named `<match_id>.seat2.mp4`.
+- Every film also gets a 4x sped-up copy, `<name>.x4.mp4`: an 18-month match (14,400 ticks) films to about 18
+  minutes, about 4.5 at 4x.
+- **Film every match as it is played:** `play --film DIR [--film-seat N]` replays each finished match with the camera
+  on, in the same worker, so it never runs more games at once than `--jobs`. The replay also proves the match
+  `REPLAY-SAME`. The result row gets `film` (the path) or `film_error`; a failed film never changes the match result.
+  It costs droplet time (the filmed replay draws every frame) but no model spend.
 
 ## First LLM pair on the identical start (run `llm4`, 2026-11-10)
 

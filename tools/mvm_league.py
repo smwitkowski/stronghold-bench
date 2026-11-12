@@ -251,6 +251,7 @@ def cmd_play(args):
     seen = {row['match_id'] for row in existing if 'error' not in row}  # error rows are retried
     rows = [r for r in load_schedule(args.schedule) if r['match_id'] not in seen]
     launcher = DockerLauncher('mvm-league-' + args.run)
+    film_launcher = DockerLauncher('mvm-replay-' + args.run) if args.film else None
     env = dict(os.environ)
     replay_env = {name: env.get(name) for name in ('BENCH_DRAW_EVERY', 'BENCH_NO_CHARGE')}
     sha = git_sha()
@@ -263,6 +264,11 @@ def cmd_play(args):
             tmp.replace(dest)
         except Exception as exc:
             result = dict(row, error=f'{type(exc).__name__}: {exc}')
+        if args.film and 'error' not in result:  # film every match: a free replay, which also proves REPLAY-SAME
+            try:
+                result['film'] = str(replay_match(result, directory, key, film_launcher, args.film, args.film_seat))
+            except Exception as exc:  # a failed film or replay is recorded, the match result stands
+                result['film_error'] = f'{type(exc).__name__}: {exc}'
         result.update(git_sha=sha, image=env.get('BENCH_IMAGE', 'crusader-base:1.41'),
                       replay_env=replay_env)
         return result
@@ -297,21 +303,81 @@ def replay_environment(row, current):
     return env
 
 
-def start_film(container, out, players):
+PID_LOCK = __import__('threading').Lock()  # BENCH_CONTAINER_ID is process-wide: pick each game's pid one at a time
+
+
+def start_film(container, out, players, seat=1):
     """Record the replay's game screen with tools/film.py (droplet host, root): ffmpeg through nsenter, and the
     director's camera following fights and orders. Camera writes come from outside the game."""
     sys.path.insert(0, str(ROOT / 'tools'))
-    os.environ['BENCH_CONTAINER_ID'] = container
     import film as film_mod
     out.parent.mkdir(parents=True, exist_ok=True)
-    film = film_mod.Film(str(out))
-    film.start()
+    film = film_mod.Film(str(out), seat=seat)
+    with PID_LOCK:
+        os.environ['BENCH_CONTAINER_ID'] = container
+        film.start()  # reads the game pid once and keeps it
     for game in players.values():
         def noted(cmd, _call=game._call, **kw):
             film.note(cmd, kw)
             return _call(cmd, **kw)
         game._call = noted
     return film
+
+
+def speed_up(src, factor=4):
+    """A sped-up copy of a match film (<name>.x4.mp4), for watching a whole 18-month match in a few minutes."""
+    dest = src.with_name(src.stem + f'.x{factor}.mp4')
+    subprocess.run(['ffmpeg', '-loglevel', 'error', '-y', '-i', str(src), '-filter:v', f'setpts=PTS/{factor}', '-an',
+                    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '30', '-movflags', '+faststart', str(dest)], check=True)
+    return dest
+
+
+def replay_match(row, directory, key, launcher, film_dir=None, film_seat=1, telemetry_dir=None):
+    """Replay one match from its signed log; compare it with the log (REPLAY-SAME), optionally filming it from one
+    seat's side and recording telemetry. Raises if the replay differs."""
+    original = read_jsonl(directory / 'logs' / (row['match_id'] + '.jsonl'))
+    mvm_replay.verify(original, key.encode())
+    env = replay_environment(row, os.environ)
+    if film_dir:  # every frame drawn; in skirmish this leaves results unchanged (compare below still checks it)
+        env['BENCH_DRAW_EVERY'] = '1'
+    url, tokens, handle = launcher.start(row['scenario'], row['seed'], key, env)
+    film = recorder = None
+    out = Path(film_dir) / (row['match_id'] + ('.mp4' if film_seat == 1 else f'.seat{film_seat}.mp4')) if film_dir else None
+    try:
+        ai = row['p2'].startswith('lord:')
+        players = _players(url, tokens, ai)
+        if film_dir:
+            film = start_film(handle, out, players, film_seat)
+        if telemetry_dir:
+            import mvm_telemetry
+            with PID_LOCK:
+                recorder = mvm_telemetry.Recorder(handle, Path(telemetry_dir) / (row['match_id'] + '.telemetry.json.gz'),
+                                                  {k: row.get(k) for k in ('match_id', 'unit_id', 'seed', 'scenario', 'p1', 'p2',
+                                                                           'winner', 'reason', 'ticks', 'slices')})
+            def ended(n, _end=players[1].end_turn):  # both seats' end_turn return once the slice has run
+                result = _end(n)
+                recorder.slice_end()
+                return result
+            players[1].end_turn = ended
+        if ai:
+            replay_ai(original, players, key)
+        else:
+            mvm_replay.replay(original, players, key.encode())
+        mvm_replay.compare(original, launcher.log(handle), key.encode())
+        outcome = mvm_replay.slices(original)[-1]['match_over']
+        if outcome.get('winner') != row['winner']:
+            raise ValueError('result winner differs from signed log')
+        print(f"REPLAY-SAME {row['match_id']} winner={row['winner']}", flush=True)
+    finally:
+        if recorder:
+            print(f"TELEMETRY {recorder.finish()}", flush=True)
+        if film:
+            film.finish()
+            film.save_clock(1)
+        launcher.stop(handle)
+    if out:
+        print(f"FILM {out} {speed_up(out)}", flush=True)
+    return out
 
 
 def cmd_replay(args):
@@ -326,44 +392,7 @@ def cmd_replay(args):
     if args.match:
         rows = [r for r in rows if r['match_id'] == args.match]
     for row in rows:
-        original = read_jsonl(directory / 'logs' / (row['match_id'] + '.jsonl'))
-        mvm_replay.verify(original, key.encode())
-        env = replay_environment(row, os.environ)
-        if args.film:  # every frame drawn; in skirmish this leaves results unchanged (compare below still checks it)
-            env['BENCH_DRAW_EVERY'] = '1'
-        url, tokens, handle = launcher.start(row['scenario'], row['seed'], key, env)
-        film = recorder = None
-        try:
-            ai = row['p2'].startswith('lord:')
-            players = _players(url, tokens, ai)
-            if args.film:
-                film = start_film(handle, Path(args.film) / (row['match_id'] + '.mp4'), players)
-            if args.telemetry:
-                import mvm_telemetry
-                recorder = mvm_telemetry.Recorder(handle, Path(args.telemetry) / (row['match_id'] + '.telemetry.json.gz'),
-                                                  {k: row.get(k) for k in ('match_id', 'unit_id', 'seed', 'scenario', 'p1', 'p2',
-                                                                           'winner', 'reason', 'ticks', 'slices')})
-                def ended(n, _end=players[1].end_turn):  # both seats' end_turn return once the slice has run
-                    result = _end(n)
-                    recorder.slice_end()
-                    return result
-                players[1].end_turn = ended
-            if ai:
-                replay_ai(original, players, key)
-            else:
-                mvm_replay.replay(original, players, key.encode())
-            mvm_replay.compare(original, launcher.log(handle), key.encode())
-            outcome = mvm_replay.slices(original)[-1]['match_over']
-            if outcome.get('winner') != row['winner']:
-                raise ValueError('result winner differs from signed log')
-            print(f"REPLAY-SAME {row['match_id']} winner={row['winner']}")
-        finally:
-            if recorder:
-                print(f"TELEMETRY {recorder.finish()}")
-            if film:
-                film.finish()
-                film.save_clock(1)
-            launcher.stop(handle)
+        replay_match(row, directory, key, launcher, args.film, args.film_seat, args.telemetry)
 
 def cmd_league(args):
     if not args.dry_run:
@@ -393,6 +422,8 @@ def main():
     play.add_argument('--schedule', required=True)
     play.add_argument('--run', required=True)
     play.add_argument('--jobs', type=int, default=1)
+    play.add_argument('--film', help='film every finished match by replaying it (also checks REPLAY-SAME); droplet host, as root')
+    play.add_argument('--film-seat', type=int, choices=(1, 2), default=1, help='seat the camera follows')
     for name, func in [('verify', cmd_verify), ('replay', cmd_replay)]:
         p = sub.add_parser(name)
         p.add_argument('--run', required=True)
@@ -401,6 +432,7 @@ def main():
             p.add_argument('--pair', required=True)
             p.add_argument('--match', help='only this match of the pair')
             p.add_argument('--film', help='directory for one MP4 per replayed match (droplet host, as root)')
+            p.add_argument('--film-seat', type=int, choices=(1, 2), default=1, help='seat the camera follows')
             p.add_argument('--telemetry', help='directory: record full-state telemetry of the replay (tools/mvm_telemetry.py)')
         p.set_defaults(func=func)
     play.add_argument('--dir', default='logs/mvm-league')
