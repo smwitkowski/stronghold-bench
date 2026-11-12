@@ -1,4 +1,6 @@
 """SDK-only rush and economy-then-rush players for referee matches."""
+import math
+
 from crusader import CrusaderError
 
 
@@ -557,15 +559,29 @@ class SiegeBot(RushBot):
                             self.order(game, "build", "market", sites[0]["x"], sites[0]["y"])
                 buildings = [b for b in enemy.get("buildings", []) if b.get("type") in
                              ("gatehouse", "gatehouse_turned", "lookout_tower")]
-                buildings.sort(key=lambda b: b.get("type") == "lookout_tower")
-                if buildings:
-                    target = buildings[0]
-                    if target.get("type") in ("gatehouse", "gatehouse_turned"):
-                        self._building_target = (target["id"], target["x"], target["y"])
-                    position = (target["x"], target["y"])
-                    attack = ("attack_building", target["id"])
-                elif walls:
-                    wall = min(walls, key=lambda w: min((w[0]-e["x"])**2 + (w[1]-e["y"])**2 for e in engines))
+                distance_to_engines = lambda x, y: min(
+                    ((x - e["x"]) ** 2 + (y - e["y"]) ** 2) ** 0.5 for e in engines)
+                wall = min(walls, key=lambda w: distance_to_engines(w[0], w[1]), default=None)
+                building = min(buildings, key=lambda b: distance_to_engines(b["x"], b["y"]), default=None)
+                # Avoid changing targets for small changes in relative distance while moving.
+                prior_wall = next((w for w in walls if (w[0], w[1]) == self._wall_target), None)
+                if prior_wall and distance_to_engines(*prior_wall[:2]) <= distance_to_engines(*wall[:2]) + 3:
+                    wall = prior_wall
+                prior_building = next((b for b in buildings if self._building_target
+                                       and b["id"] == self._building_target[0]), None)
+                if prior_building and distance_to_engines(prior_building["x"], prior_building["y"]) <= (
+                        distance_to_engines(building["x"], building["y"]) + 3):
+                    building = prior_building
+                if building and (not wall or distance_to_engines(building["x"], building["y"])
+                                 <= distance_to_engines(wall[0], wall[1]) + 10):
+                    self._wall_target = None
+                    self._building_target = ((building["id"], building["x"], building["y"])
+                                             if building.get("type") in ("gatehouse", "gatehouse_turned")
+                                             else None)
+                    position = (building["x"], building["y"])
+                    attack = ("attack_building", building["id"])
+                elif wall:
+                    self._building_target = None
                     self._wall_target = (wall[0], wall[1])
                     position = self._wall_target
                     attack = ("attack_wall", *position)
@@ -589,17 +605,49 @@ class SiegeBot(RushBot):
                             intent = ("move", *position)
                             if (not previous or previous[0] != intent or
                                     (previous[1] == current and self.turn - previous[2] >= 3)):
-                                # Aim 24 tiles from the target, on the keep-facing side.
-                                kx, ky = keep["x"] - position[0], keep["y"] - position[1]
-                                length = (kx * kx + ky * ky) ** 0.5
+                                if walls:
+                                    cx = sum(w[0] for w in walls) / len(walls)
+                                    cy = sum(w[1] for w in walls) / len(walls)
+                                    bounds = (min(w[0] for w in walls), min(w[1] for w in walls),
+                                              max(w[0] for w in walls), max(w[1] for w in walls))
+                                else:
+                                    enemy_keep = next((b for b in enemy.get("buildings", [])
+                                                       if b.get("type") == "keep"), None)
+                                    cx = enemy_keep["x"] if enemy_keep else position[0]
+                                    cy = enemy_keep["y"] if enemy_keep else position[1]
+                                    bounds = None
+                                vx, vy = position[0] - cx, position[1] - cy
+                                length = (vx * vx + vy * vy) ** 0.5
                                 if not length:
-                                    kx, ky, length = -dx, -dy, distance
-                                x = position[0] + int(24 * kx / length)
-                                y = position[1] + int(24 * ky / length)
-                                n = len(self.pending)
-                                self.order(game, "move", [ident], x, y)
-                                if len(self.pending) > n:
-                                    self._engine_orders[ident] = (intent, current, self.turn)
+                                    vx, vy, length = -dx, -dy, distance
+                                vx, vy = vx / length, vy / length
+                                # Rotate toward the engine when the direct outward point is blocked.
+                                side = 1 if vx * (-dy) - vy * (-dx) >= 0 else -1
+                                directions = [(vx, vy)]
+                                for angle in (30, 60, 90):
+                                    a = math.radians(angle * side)
+                                    directions.append((vx * math.cos(a) - vy * math.sin(a),
+                                                       vx * math.sin(a) + vy * math.cos(a)))
+                                destination = None
+                                for ux, uy in directions:
+                                    for radius in (22, 18):
+                                        x = round(position[0] + radius * ux)
+                                        y = round(position[1] + radius * uy)
+                                        if not (0 <= x < 400 and 0 <= y < 400):
+                                            continue
+                                        if bounds and bounds[0] <= x <= bounds[2] and bounds[1] <= y <= bounds[3]:
+                                            continue
+                                        if game.map(x, y, x, y).strip() not in (".", ",", "f"):
+                                            continue
+                                        destination = (x, y)
+                                        break
+                                    if destination:
+                                        break
+                                if destination:
+                                    n = len(self.pending)
+                                    self.order(game, "move", [ident], *destination)
+                                    if len(self.pending) > n:
+                                        self._engine_orders[ident] = (intent, current, self.turn)
                             else:
                                 self._engine_orders[ident] = (intent, current, previous[2])
             if self._breached:
