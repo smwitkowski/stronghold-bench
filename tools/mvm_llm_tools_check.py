@@ -222,13 +222,14 @@ def main():
     if args.table or args.writeup:
         from mvm_llm_analysis import analyze, render, writeup
         try:
+            usage_path = args.usage or os.environ.get("MVM_LLM_USAGE")
             if args.table:
-                aggregate, detail = render(analyze(args.table))
+                aggregate, detail = render(analyze(args.table, usage_path))
                 print("## Per model across all given runs\n\n" + aggregate + "\n\n## Per match\n\n" + detail)
                 return 0
             if len(args.writeup) < 2:
                 raise ValueError("--writeup requires DOC and at least one RUN")
-            errors = writeup(args.writeup[0], analyze(args.writeup[1:]))
+            errors = writeup(args.writeup[0], analyze(args.writeup[1:], usage_path))
             for error in errors:
                 print("F3-WRITEUP FAIL: " + error)
             if errors:

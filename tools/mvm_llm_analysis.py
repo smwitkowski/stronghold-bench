@@ -23,13 +23,13 @@ def table(headers, rows):
                      ["| " + " | ".join(cell(x) for x in row) + " |" for row in rows])
 
 
-def analyze(runs):
+def analyze(runs, usage_path=None):
     seats = []
     seen = set()
     for directory in map(Path, runs):
         latest = {r["match_id"]: r for r in read_jsonl(directory / "results.jsonl")}
         traces = read_jsonl(directory / "trace.jsonl")
-        usage = read_jsonl(directory / "usage.jsonl")
+        usage = read_jsonl(Path(usage_path) if usage_path else directory / "usage.jsonl")
         for match_id, result in sorted(latest.items()):
             if match_id in seen:
                 raise ValueError(f"duplicate match id: {match_id}")
@@ -164,6 +164,9 @@ def self_test():
         save(root / "usage.jsonl", [{"match_id": "fixture-a", "player": 1, "model": "alpha", "cost": .01},
                                    {"match_id": "fixture-a", "player": 2, "model": "beta", "cost": .02}])
         seats = analyze([root])
+        shared = root / "shared-ledger.jsonl"
+        (root / "usage.jsonl").rename(shared)
+        assert analyze([root], shared) == seats
         assert seats[0]["walls"]["wall"] == 3 and seats[0]["recruits"]["archer"] == 3
         assert seats[0]["submission_cap"] == 1 and seats[1]["execution_cap"] == 1
         aggregate, detail = render(seats)
