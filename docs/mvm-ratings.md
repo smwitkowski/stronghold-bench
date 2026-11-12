@@ -514,6 +514,77 @@ execution refusals are its second lookout tower ("needs ... 10 stone; have ... 8
 tower site, and, on peace-v2 from seat 1, 7 archer recruits with no idle peasant at the campfire. On the small
 `mvm-rush-v3` map the rush arrives soonest (3946-4440 ticks).
 
+## Full-surface LLM matches (F3)
+
+Runs `f3-smoke`, `f3-rush` and `f3-peace`, crusader-bench, 2026-11-12. Haiku 5.5 (`anthropic/claude-haiku-5.5`) vs
+GPT-6 Luna (`openai/gpt-6-luna`), side-swapped, seed 1, image `crusader-base:f3`. Both seats got the full referee
+command list as tools (45 on these scenarios, generated from the referee's `commands` read) and the neutral reference
+`docs/mvm-llm-reference.md` as the system prompt, with no strategy primer and no `attack_enemy_lord` shortcut. Traces
+on, all logs verify, total model spend $2.27 for the six matches (smoke $0.09, rush $1.17, peace $1.01).
+
+**Result: seat 1 won all four, every one on score at the 14,400-tick cap. No lord died, no siege engine was built, and
+only one short wall was queued.** Each model won once per scenario, always from seat 1. That is one seed per condition;
+it says nothing about which model is stronger, and the seat-1 sweep is itself the main finding to chase.
+
+Per model, across the four matches (`python3 tools/mvm_llm_tools_check.py --table logs/mvm-league/f3-rush
+logs/mvm-league/f3-peace --usage logs/mvm-league/f3-usage.jsonl`; buildings and walls count accepted orders, and
+"Wall tiles requested" counts tiles in accepted `build_wall` lines):
+
+| Model | Matches | Wins | Buildings | Wall tiles requested | Towers | Gatehouses | Engines | Recruits | Commands used | Order-cap refusals | Cost |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| anthropic/claude-haiku-5.5 | 4 | 2 | apple_orchard: 4, armory: 4, barracks: 4, fletcher: 1, granary: 1, hovel: 18, hunters_post: 2, market: 4, mercenary_post: 4, mill: 1, poleturner: 4, well: 1, wheat_farm: 6, woodcutter: 43 | — | 0 | 0 | — | arabian_archer: 10, slave: 76, spearman: 13 | attack: 65, build: 97, demolish: 5, move: 68, recruit: 19, set_rations: 15, set_stance: 2, set_tax: 25, trade: 307 | 0 submission; 0 execution | $1.629781 |
+| openai/gpt-6-luna | 4 | 2 | apple_orchard: 7, armory: 2, barracks: 9, chapel: 1, dairy_farm: 1, defense_turret: 2, fletcher: 2, granary: 3, hovel: 14, hunters_post: 4, market: 3, mercenary_post: 11, poleturner: 1, small_garden: 7, woodcutter: 25 | wall: 9 | 2 | 0 | — | arabian_archer: 77, archer: 1, slave: 12, slinger: 82, spearman: 3 | attack: 235, build: 92, build_wall: 1, demolish: 5, move: 94, recruit: 40, set_rations: 12, set_stance: 17, set_tax: 38, set_workshop_product: 2, trade: 38 | 0 submission; 0 execution | $0.543919 |
+
+What happened in each match (from the signed logs, the traces' turn notes and the replay telemetry):
+
+f3-rush-haiku-vs-luna-s1-a (mvm-ltn-v3, Haiku seat 1): anthropic/claude-haiku-5.5 won on score at the tick cap. Haiku built an economy (13 woodcutters, mill, well, armory, poleturner) and spent most of its orders on the market (114 trades, buying food), recruiting a few spearmen, Arabian archers and 22 slaves; Luna built almost no economy (2 woodcutters, 4 orchards) and put its gold into 22 Arabian archers and 45 slingers, then sent 70 attack orders, including focus fire on Haiku's lord in the last turn. Neither side built a wall, tower or engine; the armies ended at 27 (Haiku) and 25 soldiers, Haiku's lord ended at 99% health, and Haiku's score (164, from kill points) led by more than 5%. Order cap refusals in this match: 0.
+
+f3-rush-haiku-vs-luna-s1-b (mvm-ltn-v3, Luna seat 1): openai/gpt-6-luna won on score at the tick cap. Luna built only hovels, a hunter's post and a mercenary post and recruited 26 Arabian archers and 15 slingers; Haiku built a fuller town (10 woodcutters, 3 wheat farms, armory, poleturner) but 6 of its spearman orders were refused for lack of spears, so it recruited only 6 spearmen and 19 slaves. By the end Luna had 41 soldiers and Haiku 1; Luna chased Haiku's retreating lord and had it down to 78% health when the cap came. No walls, towers or engines. Order cap refusals in this match: 0.
+
+f3-peace-haiku-vs-luna-s1-a (mvm-ltn-peace-v3, Haiku seat 1): anthropic/claude-haiku-5.5 won on score at the tick cap. Luna was the only model in the four matches to use castle pieces: two defense turrets and a 9-tile wall line queued at tick 1600 (its first two wall orders were refused, one for a blocked tile and one for crossing into the enemy half), plus 21 woodcutters, 7 small gardens and a dairy farm, with tax raised to 8 and 26 Arabian archers. Haiku again bought food on the market (112 executed trades; most of its 60 execution refusals were buys it could not pay for) with tax at -3 and half rations, and recruited archers, spearmen and slaves. Both towns starved down to 4-6 people at popularity 0-9; Haiku's score (193, from kill points) led at the cap. No siege engine was built. Order cap refusals in this match: 0.
+
+f3-peace-haiku-vs-luna-s1-b (mvm-ltn-peace-v3, Luna seat 1): openai/gpt-6-luna won on score at the tick cap. Luna ordered 8 barracks and 8 mercenary posts and recruited 22 slingers plus a few archers, spearmen and slaves, with tax between -1 and 8; Haiku built farms, orchards and woodcutters, but its only recruits were 25 slaves; its 3 spearman orders were refused for lack of spears. Luna ended with 22 soldiers against 1 and its score led at the cap. No walls, towers or engines. Order cap refusals in this match: 0.
+
+### Castle, siege and the order cap
+
+- **Castle:** across 1,177 executed orders in the four matches, one wall line (9 tiles, Luna, peace a) and two
+  defense turrets were built. No gatehouse, stone tower, moat, pitch or killing pit was ordered, by either model.
+  Both models know these exist: the tools list carries every one, and the reference gives their prices.
+- **Siege:** no `build_siege`, no engineers, laddermen or tunnelers, in any match.
+- **Order cap: it did not block castle building.** 0 refusals for the order cap in all four matches, at submission and
+  at execution (counted from the traces and the signed logs). Measured from the signed logs, the most orders a seat
+  queued in one turn was 4-6 for Haiku and 5-12 for Luna, depending on the match. Luna queued exactly 12 in
+  3 of its 77 turns in peace a, which the cap allows. The rule stays as it is.
+- **Where orders were refused instead:** Haiku's refusals were mostly market buys it could not pay for (it kept
+  buying food each turn) and spearmen without spears; Luna's were placements on taken tiles.
+
+### Replays and a referee race found on the way
+
+All four matches replay to the same slice fingerprints and the same winner. The two peace matches failed the replay
+check more than once with `executed commands or results differ`: the game was identical, only the text of some
+refusals differed. Cause: inside a paused turn, the bridge's affordability check (`trade` and recruits in
+`bridge/real_game.py`) reads live gold minus this pause's reservations, and the game sometimes processes an earlier
+queued buy during the pause, so the same spend is counted twice ("you have -127 not yet spent" in one run, 28 in the
+other). It depends on droplet load; LLM seats, which queue many refused buys, expose it far more than the scripted
+bots did. It changed no outcome here, but near a gold boundary it could turn a refusal into an acceptance. The fix
+(read stock once per pause) is in the bridge's game code, outside F3, and is left as follow-up work.
+
+Reports: one HTML page per match, built from the replay telemetry, the signed log and the trace
+(`tools/mvm_report.py`), in `logs/reports/f3/` on crusader-bench.
+
+### Per match
+
+| Match | Model | Seat | Winner | Reason | Ticks | Executed commands | Buildings | Wall tiles requested | Engines | Recruits | Tax/rations | Accepted | Refused | Order-cap refusals | Cost |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| f3-peace-haiku-vs-luna-s1-a | anthropic/claude-haiku-5.5 | 1 | anthropic/claude-haiku-5.5 | tick cap | 14400 | attack: 31, build: 21, move: 3, recruit: 6, set_rations: 9, set_tax: 5, trade: 112 | armory: 1, barracks: 1, fletcher: 1, hovel: 5, hunters_post: 1, market: 1, mercenary_post: 1, poleturner: 1, woodcutter: 9 | — | — | arabian_archer: 5, slave: 10, spearman: 6 | set_rations=half: 6, set_rations=normal: 3, set_tax=-1: 1, set_tax=-3: 4 | 187 | 2 submission; 60 execution | 0 submission; 0 execution | $0.459202 |
+| f3-peace-haiku-vs-luna-s1-a | openai/gpt-6-luna | 2 | anthropic/claude-haiku-5.5 | tick cap | 14400 | attack: 54, build: 43, build_wall: 1, move: 35, recruit: 10, set_rations: 6, set_stance: 11, set_tax: 13, trade: 15 | apple_orchard: 1, armory: 1, barracks: 1, chapel: 1, dairy_farm: 1, defense_turret: 2, fletcher: 1, granary: 1, hovel: 3, hunters_post: 1, market: 1, mercenary_post: 1, small_garden: 7, woodcutter: 21 | wall: 9 | — | arabian_archer: 26 | set_rations=extra: 1, set_rations=half: 2, set_rations=none: 1, set_rations=normal: 2, set_tax=0: 2, set_tax=2: 4, set_tax=4: 4, set_tax=8: 3 | 188 | 4 submission; 7 execution | 0 submission; 0 execution | $0.137493 |
+| f3-peace-haiku-vs-luna-s1-b | openai/gpt-6-luna | 1 | openai/gpt-6-luna | tick cap | 14400 | attack: 47, build: 29, demolish: 5, move: 19, recruit: 11, set_rations: 6, set_stance: 4, set_tax: 20, set_workshop_product: 2, trade: 23 | apple_orchard: 2, armory: 1, barracks: 8, fletcher: 1, granary: 1, hovel: 3, hunters_post: 1, market: 1, mercenary_post: 8, poleturner: 1, woodcutter: 2 | — | — | arabian_archer: 3, archer: 1, slave: 12, slinger: 22, spearman: 3 | set_rations=extra: 1, set_rations=half: 2, set_rations=normal: 3, set_tax=-1: 1, set_tax=0: 5, set_tax=1: 4, set_tax=2: 6, set_tax=3: 2, set_tax=8: 2 | 166 | 1 submission; 12 execution | 0 submission; 0 execution | $0.135880 |
+| f3-peace-haiku-vs-luna-s1-b | anthropic/claude-haiku-5.5 | 2 | openai/gpt-6-luna | tick cap | 14400 | attack: 16, build: 27, demolish: 5, move: 5, recruit: 2, set_rations: 1, set_stance: 1, set_tax: 3, trade: 12 | apple_orchard: 3, armory: 1, barracks: 1, granary: 1, hovel: 4, market: 1, mercenary_post: 1, poleturner: 1, wheat_farm: 3, woodcutter: 11 | — | — | slave: 25 | set_rations=normal: 1, set_tax=0: 2, set_tax=2: 1 | 72 | 1 submission; 11 execution | 0 submission; 0 execution | $0.272868 |
+| f3-rush-haiku-vs-luna-s1-a | anthropic/claude-haiku-5.5 | 1 | anthropic/claude-haiku-5.5 | tick cap | 14400 | attack: 7, build: 25, move: 2, recruit: 5, set_rations: 2, set_tax: 7, trade: 114 | armory: 1, barracks: 1, hovel: 5, market: 1, mercenary_post: 1, mill: 1, poleturner: 1, well: 1, woodcutter: 13 | — | — | arabian_archer: 5, slave: 22, spearman: 1 | set_rations=half: 1, set_rations=normal: 1, set_tax=-1: 1, set_tax=-2: 1, set_tax=-3: 1, set_tax=0: 3, set_tax=2: 1 | 162 | 2 submission; 53 execution | 0 submission; 0 execution | $0.438083 |
+| f3-rush-haiku-vs-luna-s1-a | openai/gpt-6-luna | 2 | anthropic/claude-haiku-5.5 | tick cap | 14400 | attack: 70, build: 14, move: 20, recruit: 12, set_stance: 2, set_tax: 2 | apple_orchard: 4, granary: 1, hovel: 4, hunters_post: 1, market: 1, mercenary_post: 1, woodcutter: 2 | — | — | arabian_archer: 22, slinger: 45 | set_tax=2: 1, set_tax=3: 1 | 120 | 12 submission; 3 execution | 0 submission; 0 execution | $0.156393 |
+| f3-rush-haiku-vs-luna-s1-b | openai/gpt-6-luna | 1 | openai/gpt-6-luna | tick cap | 14400 | attack: 64, build: 6, move: 20, recruit: 7, set_tax: 3 | hovel: 4, hunters_post: 1, mercenary_post: 1 | — | — | arabian_archer: 26, slinger: 15 | set_tax=-3: 1, set_tax=2: 2 | 100 | 2 submission; 2 execution | 0 submission; 0 execution | $0.114153 |
+| f3-rush-haiku-vs-luna-s1-b | anthropic/claude-haiku-5.5 | 2 | openai/gpt-6-luna | tick cap | 14400 | attack: 11, build: 24, move: 58, recruit: 6, set_rations: 3, set_stance: 1, set_tax: 10, trade: 69 | apple_orchard: 1, armory: 1, barracks: 1, hovel: 4, hunters_post: 1, market: 1, mercenary_post: 1, poleturner: 1, wheat_farm: 3, woodcutter: 10 | — | — | slave: 19, spearman: 6 | set_rations=half: 2, set_rations=normal: 1, set_tax=-1: 2, set_tax=-2: 1, set_tax=-3: 4, set_tax=0: 2, set_tax=2: 1 | 182 | 3 submission; 19 execution | 0 submission; 0 execution | $0.459627 |
+
 ## League sampler
 
 `tools/mvm_league_sampler.py` samples training opponents as data, not a trainer: the current policy (self-play),
