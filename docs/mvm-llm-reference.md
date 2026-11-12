@@ -14,7 +14,7 @@ The model is skipped on alert-shortened slices until at least 150 game ticks hav
 
 ## Economy and buildings
 
-The scenario sets 2,000 starting gold per side. In the equal-start setup, 400 idle setup ticks pass before match tick 0; one seed-1 probe observed each side with 2,442 gold, 90 wood, 50 stone and 60 bread at tick 0. Starting goods arrive during setup, so observed gold can differ from the configured amount.
+The scenario sets 2,000 starting gold per side. Starting gold and goods are equal for both seats and shown in `state` (`gold`, `stock`) at turn 0.
 
 A market buy needs free stockpile room: a queued buy can otherwise do nothing. Rations control food consumption and popularity; taxes exchange popularity for gold, while negative taxes spend gold for popularity. Food variety contributes to popularity. Population needs housing and idle peasants supply workers and recruits. Granary food bans control which stored foods are eaten. A quarry needs an ox tether to deliver stone. A pitch rig needs marsh and stockpile room. Workshops make weapons for the armory.
 

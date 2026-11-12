@@ -216,7 +216,29 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--smoke", type=Path)
     parser.add_argument("--usage")
+    parser.add_argument("--table", nargs="+", type=Path)
+    parser.add_argument("--writeup", nargs="+", type=Path, metavar="PATH")
     args = parser.parse_args()
+    if args.table or args.writeup:
+        from mvm_llm_analysis import analyze, render, writeup
+        try:
+            usage_path = args.usage or os.environ.get("MVM_LLM_USAGE")
+            if args.table:
+                aggregate, detail = render(analyze(args.table, usage_path))
+                print("## Per model across all given runs\n\n" + aggregate + "\n\n## Per match\n\n" + detail)
+                return 0
+            if len(args.writeup) < 2:
+                raise ValueError("--writeup requires DOC and at least one RUN")
+            errors = writeup(args.writeup[0], analyze(args.writeup[1:], usage_path))
+            for error in errors:
+                print("F3-WRITEUP FAIL: " + error)
+            if errors:
+                return 1
+            print("F3-WRITEUP PASS")
+            return 0
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            print(f"F3-ANALYSIS FAIL: {exc}")
+            return 1
     if args.smoke:
         try:
             return smoke(args.smoke, args.usage or os.environ.get("MVM_LLM_USAGE"))
@@ -225,6 +247,8 @@ def main():
             return 1
     check_catalogs()
     smoke_self_test()
+    from mvm_llm_analysis import self_test
+    self_test()
     return 0
 
 
