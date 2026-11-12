@@ -1189,7 +1189,7 @@ class Game:
         self._months_done = 0
         self._pending = []  # builds queued but not yet seen on the map
         self._pending_demolish = []  # (id, uid) queued but not yet gone
-        self._reserved = {}  # stock and idle peasants promised to commands queued in this pause
+        self._reserved = {}  # stock, idle peasants and horses promised to commands queued in this pause
         self._snapshot_stock()
         self.lord_uid = i32(self.pid, LORD_UID)  # the run's lord; a respawned lord is a new unit, not this one
         self.lord_died = False
@@ -1267,11 +1267,20 @@ class Game:
         # Both commanding seats are captured before either can queue an order.
         if not self.realtime:
             self._stock_snapshot = {player: dict(self._stock(player)) for player in (1, 2)}
+            self._peasants_snapshot = {player: idle_peasants(self.pid, player=player) for player in (1, 2)}
+            self._horses_snapshot = {player: i32(self.pid, HORSES + STRIDE * (player - 1)) & 0xFFFF
+                                     for player in (1, 2)}
             self._wall_carry = {player: i32(self.pid, HALF_STONE + STRIDE * (player - 1)) for player in (1, 2)}
             self._wall_sim = {}
 
     def _check_stock(self, player=1):
         return self._stock(player) if self.realtime else self._stock_snapshot[player]
+
+    def _check_peasants(self, player):
+        return idle_peasants(self.pid, player=player) if self.realtime else self._peasants_snapshot[player]
+
+    def _check_horses(self, player):
+        return (i32(self.pid, HORSES + STRIDE * (player - 1)) & 0xFFFF) if self.realtime else self._horses_snapshot[player]
 
     def _available_stock(self, player=1):
         stock = self._check_stock(player)
@@ -2003,9 +2012,9 @@ class Game:
             have = stock[names[r]] - res.get(names[r], 0)
             self._check(have >= count, f"each {unit} needs one {names[r]}; you have {have} not yet used")
         if unit == "knight" and self.level >= 2:  # the barracks greys the knight out without a horse (fail reason 4)
-            horses = (i32(self.pid, HORSES + STRIDE * (player - 1)) & 0xFFFF) - res.get("horses", 0)
+            horses = self._check_horses(player) - res.get("horses", 0)
             self._check(horses >= count, f"each knight needs a horse from your stables; you have {horses} not yet used")
-        idle = idle_peasants(self.pid, player=player) - res.get("peasants", 0)
+        idle = self._check_peasants(player) - res.get("peasants", 0)
         self._check(idle >= count, f"each recruit needs an idle peasant at the campfire; you have {idle} not yet used")
         if unit == "knight" and self.level >= 2:
             res["horses"] = res.get("horses", 0) + count
@@ -2023,7 +2032,7 @@ class Game:
         gold, res = MERCENARIES[unit] * count, self._reserved.setdefault(player, {})
         have = self._check_stock(player)["gold"] - res.get("gold", 0)
         self._check(have >= gold, f"{count} {unit} cost {gold} gold; you have {have} not yet spent")
-        idle = idle_peasants(self.pid, player=player) - res.get("peasants", 0)
+        idle = self._check_peasants(player) - res.get("peasants", 0)
         self._check(idle >= count, f"each recruit needs an idle peasant at the campfire; you have {idle} not yet used")
         for _ in range(count):
             queue_command(RECRUIT, UNIT_TYPE[unit], post, pid=self.pid, player=player)
@@ -2048,7 +2057,7 @@ class Game:
         gold, res = G2_RECRUITS[unit] * count, self._reserved.setdefault(player, {})
         have = self._check_stock(player)["gold"] - res.get("gold", 0)
         self._check(have >= gold, f"{count} {unit} cost {gold} gold; you have {have} not yet spent")
-        idle = idle_peasants(self.pid, player=player) - res.get("peasants", 0)
+        idle = self._check_peasants(player) - res.get("peasants", 0)
         self._check(idle >= count, f"each recruit needs an idle peasant at the campfire; you have {idle} not yet used")
         for _ in range(count):
             queue_command(RECRUIT, UNIT_TYPE[unit], 0 if unit == "tunneler" else home, pid=self.pid, player=player)

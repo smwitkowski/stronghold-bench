@@ -30,6 +30,10 @@ class StockChecks(unittest.TestCase):
         self.i32 = patch.object(rg, "i32", return_value=1)
         self.i32.start()
         self.addCleanup(self.i32.stop)
+        self.peasants = {1: 10, 2: 10}
+        peasants = patch.object(rg, "idle_peasants", side_effect=lambda pid, player=1: self.peasants[player])
+        peasants.start()
+        self.addCleanup(peasants.stop)
         g._snapshot_stock()
 
     def test_snapshot_is_per_seat_and_frozen(self):
@@ -233,6 +237,151 @@ class StockChecks(unittest.TestCase):
         self.assertEqual(g._reserved[1]["gold"], 90)
         self.live[1]["gold"] = 15
         self.assertEqual(g._check_stock(1)["gold"], 15)
+
+    def test_recruit_peasants_use_pause_snapshot_and_seat_reservations(self):
+        g = self.game
+        self.peasants.update({1: 2, 2: 2})
+        g._snapshot_stock()
+        def read(pid, addr):
+            if rg.RECRUIT_GOODS <= addr < rg.RECRUIT_GOODS + 16 * 100:
+                return 0
+            return 1
+        with patch.object(rg, "i32", side_effect=read), patch.object(rg, "queue_command") as queue:
+            g.recruit("archer", 1, player=1)
+            self.peasants[1] = 0  # The engine may already have consumed the queued peasant.
+            g.recruit("archer", 1, player=1)
+            with self.assertRaisesRegex(rg.RealGameError, "you have 0 not yet used"):
+                g.recruit("archer", 1, player=1)
+            g.recruit("archer", 2, player=2)
+            self.assertEqual(queue.call_count, 4)
+
+    def test_knight_horses_use_pause_snapshot_and_seat_reservations(self):
+        g = self.game
+        horses = {1: 2, 2: 1}
+        def read(pid, addr):
+            for player in (1, 2):
+                if addr == rg.HORSES + rg.STRIDE * (player - 1):
+                    return horses[player]
+            if rg.RECRUIT_GOODS <= addr < rg.RECRUIT_GOODS + 16 * 100:
+                return 0
+            return 1
+        with patch.object(rg, "i32", side_effect=read), patch.object(rg, "queue_command") as queue:
+            g._snapshot_stock()
+            g.recruit("knight", player=1)
+            horses[1] = 0
+            g.recruit("knight", player=1)
+            with self.assertRaisesRegex(rg.RealGameError, "you have 0 not yet used"):
+                g.recruit("knight", player=1)
+            g.recruit("knight", player=2)
+            self.assertEqual(queue.call_count, 3)
+
+    def test_second_recruit_error_is_independent_of_live_peasant_consumption(self):
+        g = self.game
+        def read(pid, addr):
+            if rg.RECRUIT_GOODS <= addr < rg.RECRUIT_GOODS + 16 * 100:
+                return 0
+            return 1
+        with patch.object(rg, "i32", side_effect=read), patch.object(rg, "queue_command") as queue:
+            for unit in ("archer", "slave", "engineer"):
+                outcomes = []
+                for consumed in (False, True):
+                    g._reserved = {}
+                    self.peasants[1] = 1
+                    g._snapshot_stock()
+                    first = g.recruit(unit)
+                    if consumed:
+                        self.peasants[1] = 0
+                    before = queue.call_count
+                    with self.assertRaises(rg.RealGameError) as error:
+                        g.recruit(unit)
+                    outcomes.append((first, str(error.exception), queue.call_count - before))
+                self.assertEqual(outcomes[0], outcomes[1], unit)
+                self.assertEqual(outcomes[0][1],
+                                 "each recruit needs an idle peasant at the campfire; you have 0 not yet used")
+                self.assertEqual(outcomes[0][2], 0)
+
+    def test_second_knight_error_is_independent_of_live_horse_consumption(self):
+        g = self.game
+        horses = {1: 1, 2: 1}
+        def read(pid, addr):
+            for player in (1, 2):
+                if addr == rg.HORSES + rg.STRIDE * (player - 1):
+                    return horses[player]
+            if rg.RECRUIT_GOODS <= addr < rg.RECRUIT_GOODS + 16 * 100:
+                return 0
+            return 1
+        outcomes = []
+        with patch.object(rg, "i32", side_effect=read), patch.object(rg, "queue_command") as queue:
+            for consumed in (False, True):
+                g._reserved = {}
+                horses[1] = 1
+                g._snapshot_stock()
+                first = g.recruit("knight")
+                if consumed:
+                    horses[1] = 0
+                before = queue.call_count
+                with self.assertRaises(rg.RealGameError) as error:
+                    g.recruit("knight")
+                outcomes.append((first, str(error.exception), queue.call_count - before))
+        self.assertEqual(outcomes[0], outcomes[1])
+        self.assertEqual(outcomes[0][1], "each knight needs a horse from your stables; you have 0 not yet used")
+        self.assertEqual(outcomes[0][2], 0)
+
+    def test_realtime_recruit_checks_live_peasants_and_horses(self):
+        g = self.game
+        horses = {1: 1, 2: 1}
+        def read(pid, addr):
+            for player in (1, 2):
+                if addr == rg.HORSES + rg.STRIDE * (player - 1):
+                    return horses[player]
+            if rg.RECRUIT_GOODS <= addr < rg.RECRUIT_GOODS + 16 * 100:
+                return 0
+            return 1
+        g.realtime = {"speed": 40}
+        with patch.object(rg, "i32", side_effect=read), patch.object(rg, "queue_command") as queue:
+            self.peasants[1] = 0
+            with self.assertRaises(rg.RealGameError) as error:
+                g.recruit("archer")
+            self.assertEqual(str(error.exception),
+                             "each recruit needs an idle peasant at the campfire; you have 0 not yet used")
+            self.peasants[1] = 2
+            horses[1] = 0
+            with self.assertRaises(rg.RealGameError) as error:
+                g.recruit("knight")
+            self.assertEqual(str(error.exception), "each knight needs a horse from your stables; you have 0 not yet used")
+            horses[1] = 1
+            g.recruit("knight")
+            self.assertEqual(queue.call_count, 1)
+
+    def test_resolve_refreshes_peasant_and_horse_snapshots(self):
+        g = self.game
+        horses = {1: 3, 2: 4}
+        def read(pid, addr):
+            for player in (1, 2):
+                if addr == rg.HORSES + rg.STRIDE * (player - 1):
+                    return horses[player]
+            return 1
+        with patch.object(rg, "i32", side_effect=read):
+            g._snapshot_stock()
+            g._reserve_stock(1, peasants=1, horses=1)
+            self.peasants.update({1: 5, 2: 6})
+            horses.update({1: 7, 2: 8})
+            g._resolve_pending()
+            self.assertEqual(g._reserved, {})
+            self.assertEqual([g._check_peasants(p) for p in (1, 2)], [5, 6])
+            self.assertEqual([g._check_horses(p) for p in (1, 2)], [7, 8])
+
+    def test_realtime_peasants_and_horses_read_live(self):
+        g = self.game
+        g.realtime = {"speed": 40}
+        with patch.object(rg, "i32", return_value=4):
+            self.peasants[1] = 3
+            self.assertEqual(g._check_peasants(1), 3)
+            self.assertEqual(g._check_horses(1), 4)
+        with patch.object(rg, "i32", return_value=2):
+            self.peasants[1] = 1
+            self.assertEqual(g._check_peasants(1), 1)
+            self.assertEqual(g._check_horses(1), 2)
 
     def test_realtime_resolve_clears_promises(self):
         g = self.game
