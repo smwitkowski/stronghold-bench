@@ -271,7 +271,11 @@ G5 result (2026-10-29, .ultragoal/goals/archive/siege-defense-real.md):
   defeated at tick 5000), naive 5.0625, nop 0.0 (lord dies at tick 4900), CV 0 at the task seed; Harbor oracle 1.0 / nop 0.0.
 - Military surface for G6 (all through the game's own commands, verified live): state()["units"] = every soldier and
   lord {id, type, owner, x, y, hp} plus idle_peasants and lord_alive; recruit (31; the game has no barracks check, the
-  bridge adds it and reserves gold, weapons and peasants per pause); move / attack = GCT_ESCAPE (15) deselect, select
+  bridge adds it and reserves gold, weapons and peasants per pause). In paused turns, stock checks use a per-player
+  snapshot captured before either seat queues orders, less reservations for earlier commands; this prevents commands
+  processed during the pause from changing later checks and improves replay determinism. The “not yet spent” refusal
+  describes that accounting balance, not necessarily the live stock. Wall stone shares the same reservations, with
+  fractional carry tracked across queued lines (see re-findings-g7.md); move / attack = GCT_ESCAPE (15) deselect, select
   (16, tribe id from getAvailableTribeID in the mailbox stub), then 17 or 36 (instruction 4); trade (38) with a market,
   gold and stock check (game sell lots 5/10/20/50); events siege_arrived, siege_defeated, lord_died; month_end gains
   army, enemy_army, lord_alive. Purchases never count as production (granary filter; nothing else is counted).

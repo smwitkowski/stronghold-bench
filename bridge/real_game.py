@@ -1189,7 +1189,8 @@ class Game:
         self._months_done = 0
         self._pending = []  # builds queued but not yet seen on the map
         self._pending_demolish = []  # (id, uid) queued but not yet gone
-        self._reserved = {}  # gold, goods and idle peasants promised to commands queued in this pause
+        self._reserved = {}  # stock and idle peasants promised to commands queued in this pause
+        self._snapshot_stock()
         self.lord_uid = i32(self.pid, LORD_UID)  # the run's lord; a respawned lord is a new unit, not this one
         self.lord_died = False
         self.siege = scenario.get("siege")
@@ -1262,6 +1263,27 @@ class Game:
     def _stock(self, player=1):
         return read_state(self.pid, player=player)["stock"]
 
+    def _snapshot_stock(self):
+        # Both commanding seats are captured before either can queue an order.
+        if not self.realtime:
+            self._stock_snapshot = {player: dict(self._stock(player)) for player in (1, 2)}
+            self._wall_carry = {player: i32(self.pid, HALF_STONE + STRIDE * (player - 1)) for player in (1, 2)}
+            self._wall_sim = {}
+
+    def _check_stock(self, player=1):
+        return self._stock(player) if self.realtime else self._stock_snapshot[player]
+
+    def _available_stock(self, player=1):
+        stock = self._check_stock(player)
+        reserved = self._reserved.get(player, {}) if not self.realtime else {}
+        return {good: amount - reserved.get(good, 0) for good, amount in stock.items()}
+
+    def _reserve_stock(self, player, **costs):
+        if not self.realtime:
+            res = self._reserved.setdefault(player, {})
+            for good, amount in costs.items():
+                res[good] = res.get(good, 0) + amount
+
     def _check(self, cond, msg):
         if self.finished or self.rt_runout:
             raise RealGameError("the run is over")
@@ -1294,7 +1316,7 @@ class Game:
         with open(f"/proc/{self.pid}/mem", "rb") as mem:
             mem.seek(COSTS + BT_OF[building] * 20)
             wood, stone, iron, pitch, gold = struct.unpack("<5i", mem.read(20))
-        stock = self._stock(player)
+        stock = self._available_stock(player)
         if self.level >= 5:  # the oil smelter takes iron and a pitch ditch pitch (the cost table's other columns)
             self._check(stock["iron"] >= iron and stock["pitch"] >= pitch,
                         f"{building} needs {iron} iron and {pitch} pitch; have {stock['iron']}, {stock['pitch']}")
@@ -1308,6 +1330,7 @@ class Game:
                         f"a drawbridge goes in front of the gate of one of your gatehouses; ({x},{y}) is not such a spot")
             p4 = i32(self.pid, DB_SIDE)
         build(building, x, y, self.pid, p4, player=player)
+        self._reserve_stock(player, wood=wood, stone=stone, gold=gold, **({"iron": iron, "pitch": pitch} if self.level >= 5 else {}))
         self._pending.append((building, x, y, player))
         return {"queued": building, "x": x, "y": y, "note": "placed when game time next moves"}
 
@@ -1376,10 +1399,11 @@ class Game:
         self._check(game_call(ENEMY_NEAR, 0x012BB8C8, player, bx, by, radius, pid=self.pid) == 0,
                     f"cannot repair while the enemy is near (within {radius} tiles)")
         wood, stone = i32(self.pid, REPAIR_WOOD), i32(self.pid, REPAIR_STONE)
-        stock = self._stock(player)
+        stock = self._available_stock(player)
         self._check(stock["wood"] >= wood, f"repairing needs {wood} wood; you have {stock['wood']}")
         self._check(stock["stone"] >= stone, f"repairing needs {stone} stone; you have {stock['stone']}")
         queue_command(REPAIR, building_id, wood, stone, b["uid"], pid=self.pid, player=player)
+        self._reserve_stock(player, wood=wood, stone=stone)
         return {"queued": "repair", "building_id": building_id, "wood": wood, "stone": stone,
                 "note": "repaired to full hp when game time next moves"}
 
@@ -1477,16 +1501,18 @@ class Game:
         return game_call(STORE_ROOM, STORE_ROOM_THIS, player, gid, pid=self.pid)
 
     def _send(self, ally, gid, qty, what):
+        stock = self._available_stock()
         if gid == GOODS["gold"]:
-            self._check(self._stock()["gold"] >= qty, f"you have {self._stock()['gold']} gold, not {qty}")
+            self._check(stock["gold"] >= qty, f"you have {stock['gold']} gold, not {qty}")
         else:
-            have = self._stock()[what]  # 0x115C2C8 + (me*0xE7D + good)*4, as the panel reads it
+            have = stock[what]  # 0x115C2C8 + (me*0xE7D + good)*4, as the panel reads it
             self._check(have >= qty, f"you have {have} {what}, not {qty}")
             room = self._room(ally, gid)
             self._check(room >= 0, f"your ally has no store for {what}")
             self._check(room > 0, f"your ally has no room for {what}")
             qty = min(qty, room)  # the panel sends only what fits (0x4B1870)
         queue_command(ALLY_REQUEST, ALLY_SEND, ally, gid, qty, 1, pid=self.pid)
+        self._reserve_stock(1, **{what: qty})
         return qty
 
     def ally_send_goods(self, ally, good, qty):
@@ -1922,7 +1948,7 @@ class Game:
                     "qty must be a non-zero multiple of 5 (at most 500): > 0 buys, < 0 sells")
         self._check(i32(self.pid, MARKET_ID + STRIDE * (player - 1)) > 0, "you need a market to trade")
         buy, sell = i32(self.pid, PRICES + 8 * res), i32(self.pid, PRICES + 8 * res + 4)
-        stock = self._stock(player)
+        stock = self._check_stock(player)
         if qty > 0:
             lots = qty // 5
             gold = stock["gold"] - self._reserved.setdefault(player, {}).get("gold", 0)
@@ -1934,9 +1960,10 @@ class Game:
         # The game sells all of a stock below 5, else 5 below 50, 10 below 100, 20 below 200, otherwise 50 (0x458940).
         reserved = self._reserved.setdefault(player, {})
         have, left, plan = stock[good] - reserved.get(good, 0), -qty, []
+        available = stock[good] if self.realtime else have
         while left > 0:
             lot = have if have < 5 else 5 if have < 50 else 10 if have < 100 else 20 if have < 200 else 50
-            self._check(0 < lot <= left, f"cannot sell exactly {-qty} {good} from {stock[good]}: the game sells "
+            self._check(0 < lot <= left, f"cannot sell exactly {-qty} {good} from {available}: the game sells "
                                          "5 at a time below 50 in stock, 10 below 100, 20 below 200, else 50")
             plan.append(lot)
             have, left = have - lot, left - lot
@@ -1965,7 +1992,7 @@ class Game:
         gold = i32(self.pid, RECRUIT_GOLD + 4 * (t - 22))
         goods = [r for r in (i32(self.pid, RECRUIT_GOODS + 16 * (t - 22) + 4 * k) for k in range(4)) if r > 0]
         names = {v: k for k, v in GOODS.items()}
-        stock, res = self._stock(player), self._reserved.setdefault(player, {})  # what this pause's queued commands have not yet spent
+        stock, res = self._check_stock(player), self._reserved.setdefault(player, {})  # stock promised to queued commands
         have = stock["gold"] - res.get("gold", 0)
         self._check(have >= count * gold, f"{count} {unit} cost {count * gold} gold; you have {have} not yet spent")
         for r in goods:
@@ -1990,7 +2017,7 @@ class Game:
         post = i32(self.pid, MERC_POST_ID + STRIDE * (player - 1))
         self._check(post > 0, "you need a mercenary post to hire mercenaries")
         gold, res = MERCENARIES[unit] * count, self._reserved.setdefault(player, {})
-        have = self._stock(player)["gold"] - res.get("gold", 0)
+        have = self._check_stock(player)["gold"] - res.get("gold", 0)
         self._check(have >= gold, f"{count} {unit} cost {gold} gold; you have {have} not yet spent")
         idle = idle_peasants(self.pid, player=player) - res.get("peasants", 0)
         self._check(idle >= count, f"each recruit needs an idle peasant at the campfire; you have {idle} not yet used")
@@ -2015,7 +2042,7 @@ class Game:
             guild = "a tunnelers' guild" if unit == "tunneler" else "an engineers' guild"
             self._check(home > 0, f"you need {guild} to recruit {unit}")
         gold, res = G2_RECRUITS[unit] * count, self._reserved.setdefault(player, {})
-        have = self._stock(player)["gold"] - res.get("gold", 0)
+        have = self._check_stock(player)["gold"] - res.get("gold", 0)
         self._check(have >= gold, f"{count} {unit} cost {gold} gold; you have {have} not yet spent")
         idle = idle_peasants(self.pid, player=player) - res.get("peasants", 0)
         self._check(idle >= count, f"each recruit needs an idle peasant at the campfire; you have {idle} not yet used")
@@ -2030,9 +2057,8 @@ class Game:
         stairs leading off an own wall. Half a stone per tile; the game stops a line where the stone runs out, so the
         bridge asks for all of it up front. The game builds the line (and takes the stone) when the queued command
         runs, at the next frame that runs commands (another command queued, or time moving), not when ordered; the stock
-        in memory lags the lines of this pause (G5b verifier; at level 5 _wall_sim keeps the account). Stone promised to
-        other commands of the same pause (buildings, ammo, repair) is not reserved: the game then stops the line short,
-        as for a human dragging with too little stone (docs/re-findings-g7.md)."""
+        during a pause may already reflect queued commands. The bridge checks the pause-start snapshot less all queued
+        reservations, including walls, so replay checks do not depend on when the game executes them."""
         self._check_budget()
         self._check(kind in self.wall_kinds, f"kind must be one of {list(self.wall_kinds)}")
         self._check(all(type(v) is int for v in (x1, y1, x2, y2)), "x1, y1, x2, y2 must be integers")
@@ -2065,23 +2091,24 @@ class Game:
             self._check(any(i is not None and t.logic[i] & L_WALL and not t.logic[i] & L_STAIRS and self._wall_owner(i) == player
                             for i in near), f"stairs must start next to one of your walls; ({x},{y}) is not")
         # mvm-castle: the carry is the player's own (player record +0x2150), like the stock
-        stone, carry = self._stock(player)["stone"], i32(self.pid, HALF_STONE + STRIDE * (player - 1))
+        stone = self._available_stock(player)["stone"]
         lines = sum(1 for *_, p in self._pending_walls if p == player)
         sim = getattr(self, "_wall_sim", {}).get(player)
-        if self.level >= 5 and sim and sim[0] == lines > 0:
-            # G5b: earlier lines of this pause have not run yet, so the stock and carry in memory are stale; continue from
-            # the bridge's own account of what those lines will take
+        carry = i32(self.pid, HALF_STONE + STRIDE * (player - 1)) if self.realtime else self._wall_carry[player]
+        if self.realtime and self.level >= 5 and sim and sim[0] == lines > 0:
             stone, carry = sim[1], sim[2]
+        elif not self.realtime and sim:
+            carry = sim[2]
         half = 2 * stone - (1 if carry else 0)
         self._check(half >= new, f"{new} tiles of {kind} cost {new / 2:g} stone; you have {half / 2:g}")
         queue_command(PLACE_WALL, x1, y1, x2, y2, self.wall_kinds[kind], min(half, 250), pid=self.pid, player=player)
         self._pending_walls.append((kind, line, player))
+        # The executor charges quarter stones, carrying the remainder at player +0x2150.
+        quarters = (1 if kind == "low_wall" else 2) * new + carry
+        self._reserve_stock(player, stone=quarters >> 2)
+        self._wall_sim = {**getattr(self, "_wall_sim", {}), player: (lines + 1, stone - (quarters >> 2), quarters & 3)}
         if self.level < 5:  # frozen reply below level 5
             return {"queued": kind, "tiles": n, "stone": -n / 2, "note": "built when game time next moves"}
-        # G5b: the executor charges quarter stones through 0x41C190 (a low-wall tile 1, every other kind 2), carrying
-        # the remainder at player +0x2150, so this is the stone the game takes
-        quarters = (1 if kind == "low_wall" else 2) * new + carry
-        self._wall_sim = {**getattr(self, "_wall_sim", {}), player: (lines + 1, stone - (quarters >> 2), quarters & 3)}
         return {"queued": kind, "tiles": new, "stone": -(quarters >> 2), "note": "built when game time next moves"}
 
     def _wall_owner(self, i):
@@ -2287,10 +2314,11 @@ class Game:
         with open(f"/proc/{self.pid}/mem", "rb") as mem:
             mem.seek(COSTS + bt * 20)
             wood, stone, _, _, gold = struct.unpack("<5i", mem.read(20))
-        stock = self._stock(player=player)
+        stock = self._available_stock(player=player)
         self._check(stock["wood"] >= wood and stock["stone"] >= stone and stock["gold"] >= gold,
                     f"a {engine} needs {gold} gold; you have {stock['gold']}")
         queue_command(PLACE_BUILDING, x, y, mapper, TENT_SIDE, 15, select(engineer_ids, self.pid, player=player), pid=self.pid, player=player)
+        self._reserve_stock(player, wood=wood, stone=stone, gold=gold)
         self._pending.append((engine, x, y, player))
         return {"queued": "build_siege", "engine": engine, "x": x, "y": y, "gold": gold,
                 "note": f"the engineers walk to the tent and build it; it needs a crew of {CREW_SIZE[SIEGE_ENGINES[engine][2]]} "
@@ -2349,9 +2377,10 @@ class Game:
         self._check_budget()
         e = self._engine(engine_id, player=player)
         self._check(e["type"] in AMMO_ENGINES, f"only catapults and trebuchets take ammo; {engine_id} is a {self.engine_names[e['type']]}")
-        stone = self._stock(player)["stone"]
+        stone = self._available_stock(player)["stone"]
         self._check(stone >= AMMO_STONE, f"ammo costs {AMMO_STONE} stone; you have {stone}")
         queue_command(BUY_AMMO, engine_id, pid=self.pid, player=player)
+        self._reserve_stock(player, stone=AMMO_STONE)
         return {"queued": "buy_ammo", "engine_id": engine_id, "stone": AMMO_STONE, "shots": AMMO_SHOTS}
 
     def throw_cow(self, engine_id, x, y, player=1):
@@ -2695,6 +2724,7 @@ class Game:
 
     def _resolve_pending(self):
         self._reserved = {}
+        self._snapshot_stock()
         if not self._pending and not self._pending_demolish and not self._pending_walls:
             return
         t = Terrain(self.pid)
