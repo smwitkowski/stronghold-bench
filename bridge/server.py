@@ -914,14 +914,20 @@ class MatchReferee:
                                         region=region, diagnostics=diagnostic, probe_limit=None)
                 return {"home": home, "enemy": enemy, "half": "tiles no farther from home than enemy",
                         "diagnostics": diagnostic, "sites": sites}
+            if cmd == "commands":
+                if args:
+                    raise ToolError("commands accepts no arguments")
+                from mvm_commands import catalog
+                return catalog(scenario, API, game)
             if cmd not in API or cmd == "advance":
                 raise ToolError(f"{cmd} is not supported in referee mode")
-            method = getattr(game, "attack" if cmd == "attack_building" else cmd, None)
-            # Preserve the old refusal even after Game methods gain player-aware signatures.
+            # Preserve the historical refusal before loading the shared predicate.
             if cmd in self.SIEGE_ECONOMY_COMMANDS and not scenario["mvm"].get("siege_economy"):
                 raise ToolError(f"{cmd} does not yet support player-aware execution")
-            if method is None or "player" not in self.inspect.signature(method).parameters:
+            from mvm_commands import accepted_order
+            if not accepted_order(cmd, scenario, API, game):
                 raise ToolError(f"{cmd} does not yet support player-aware execution")
+            method = getattr(game, "attack" if cmd == "attack_building" else cmd, None)
             if cmd == "find_sites":
                 import real_game as real
                 if set(args) - {"building", "limit", "near_x", "near_y"} or "building" not in args:
