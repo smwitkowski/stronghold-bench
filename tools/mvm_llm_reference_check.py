@@ -8,7 +8,7 @@ reference = (ROOT / "docs/mvm-llm-reference.md").read_text(encoding="utf-8")
 bot = (ROOT / "tools/mvm_llm_bot.py").read_text(encoding="utf-8")
 
 # These cover each reference topic and every building and recruit offered in the
-# level-five game. Prices not present in the repository are identified as such.
+# level-five game.
 required = """
 paused end_turn 200 alerts 12 wall moat waypoints stockpile market
 woodcutter quarry ox_tether iron_mine pitch_rig wheat_farm hops_farm apple_orchard
@@ -30,6 +30,17 @@ missing = [word for word in required if word.lower() not in reference.lower()]
 advice = re.findall(r"\b(?:should|best|recommend(?:ed|ation)?|must build|build .+ first)\b|attack_enemy_lord", reference, re.I)
 assert not missing, f"missing reference topics: {missing}"
 assert not advice, f"advice markers: {advice}"
+# Check prices on their own rows, rather than accepting unrelated numbers elsewhere.
+prices = {
+    "hovel": "6 wood", "woodcutter": "3 wood", "stockpile": "free",
+    "barracks": "15 stone", "round_tower": "40 stone", "square_tower": "35 stone",
+    "gatehouse": "10 stone", "engineers_guild": "10 wood, 100 gold",
+    "swordsman": "40 gold", "archer": "12 gold",
+}
+for name, price in prices.items():
+    assert re.search(rf"^\| `?{name}`? \| [^\n]*\b{re.escape(price)}\b", reference, re.M), f"missing price for {name}: {price}"
+assert re.search(r"\bCatapult \(150 gold, crew 2\)", reference), "missing catapult cost"
+
 assert re.search(r'SYSTEM\s*=\s*open\(REFERENCE,\s*encoding=[\"\']utf-8[\"\']\)\.read\(\)', bot), "system prompt is not the reference file"
 assert 'mvm-llm-reference.md' in bot, "reference path missing"
 print("MVM-LLM-REFERENCE PASS")

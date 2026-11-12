@@ -21,6 +21,7 @@ from mvm_bots import RushBot
 URL = os.environ.get("MVM_MODEL_API_URL", "https://openrouter.ai/api/v1/chat/completions")
 MAX_REQUESTS = 8      # more requests for the full command surface
 ORDER_CAP = 12        # the referee's cap per 200-tick slice
+TOOL_MESSAGE_CAP = 6000  # maximum characters in each serialized tool result
 _lock = threading.Lock()
 _spent = None
 
@@ -52,6 +53,24 @@ def schemas(catalog):
     if "end_turn" not in names:
         raise RuntimeError("referee command catalog lacks end_turn")
     return tools
+
+
+def tool_content(result):
+    """Serialize a tool result, retaining a bounded preview if it is too large."""
+    content = json.dumps(result)
+    if len(content) <= TOOL_MESSAGE_CAP:
+        return content
+    guidance = ("Result truncated; preview is incomplete. For ascii_map, narrow x0, y0, x1, y1 "
+                "to a smaller area. For events, increase since to a more recent event sequence number.")
+    low, high = 0, len(content)
+    while low < high:
+        mid = (low + high + 1) // 2
+        preview = json.dumps({"truncated": True, "guidance": guidance, "preview": content[:mid]})
+        if len(preview) <= TOOL_MESSAGE_CAP:
+            low = mid
+        else:
+            high = mid - 1
+    return json.dumps({"truncated": True, "guidance": guidance, "preview": content[:low]})
 
 
 class BudgetExceeded(RuntimeError):
@@ -224,7 +243,7 @@ class LLMBot(RushBot):
                             result = self.call(game, name, args)
                     except (CrusaderError, ValueError, TypeError, KeyError) as exc:
                         result = {"error": str(exc)}
-                    messages.append({"role": "tool", "tool_call_id": item["id"], "content": json.dumps(result)})
+                    messages.append({"role": "tool", "tool_call_id": item["id"], "content": tool_content(result)})
                 if finished:
                     break
         finally:
@@ -280,6 +299,12 @@ def demo():
     bot.ask = None
     bot.step(fake)
     assert bot.turn == 2 and bot.since == 25
+    assert json.loads(tool_content({"small": "result"})) == {"small": "result"}
+    bounded = tool_content({"map": "\\\"" * 10000})
+    truncated = json.loads(bounded)
+    assert len(bounded) <= TOOL_MESSAGE_CAP and truncated["truncated"] is True
+    assert "x0, y0, x1, y1" in truncated["guidance"] and "since" in truncated["guidance"]
+    assert truncated["preview"] and json.dumps({"map": "\\\"" * 10000}).startswith(truncated["preview"])
     view = summary(fake.state(), 1)
     assert view["enemy_units"][0]["id"] == 7 and view["my_buildings"]["keep"] == [[1, 9, 9]]
     import tempfile

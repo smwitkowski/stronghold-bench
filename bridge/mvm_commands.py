@@ -16,7 +16,7 @@ def accepted_order(name, scenario, registered, game):
     if name in SIEGE_ECONOMY_COMMANDS and not scenario.get("mvm", {}).get("siege_economy"):
         return False
     method = getattr(game, "attack" if name == "attack_building" else name, None)
-    return method is not None and "player" in inspect.signature(method).parameters
+    return callable(method) and "player" in inspect.signature(method).parameters
 
 
 def _schema(annotation):
