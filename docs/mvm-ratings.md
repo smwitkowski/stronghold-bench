@@ -391,8 +391,8 @@ waits. Its walls are 141 tiles for seat 1 and 181 for seat 2 (the ring follows e
 ## Siege vs castle2
 
 The `siege` policy builds an engineers guild, recruits engineers and builds catapults. It selects a visible
-gatehouse, tower or wall, then moves catapults toward a point about 24 tiles from the target on the keep-facing
-side. It retries stalled moves and attacks once in range; it buys ammunition when empty. Once a targeted gatehouse
+nearby gatehouse, tower or wall, then moves catapults toward a point about 22 tiles outside the visible ring.
+It retries stalled moves and attacks once in range; it buys ammunition when empty. Once a targeted gatehouse
 or wall disappears from view, it treats that as a breach, recruits Arabian swordsmen and sends them through it toward the lord.
 Disappearance from view is the bot’s observation, not proof that a breach occurred.
 The `sie-siege` schedule uses `mvm-ltn-v3`, seeds 1–3, with both seat orders. The `sie-pairs`

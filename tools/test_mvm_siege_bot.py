@@ -15,6 +15,8 @@ class FakeGame:
         self.orders = []
         self.site_queries = []
         self.views = []
+        self.blocked = set()
+        self.map_queries = []
 
     def state(self):
         return copy.deepcopy(self.current)
@@ -22,6 +24,12 @@ class FakeGame:
     def look(self, x, y):
         self.views.append((x, y))
         return {}
+
+    def map(self, x0, y0, x1, y1):
+        self.map_queries.append((x0, y0, x1, y1))
+        return "\n".join("".join("#" if (x, y) in self.blocked else "."
+                                 for x in range(x0, x1 + 1))
+                         for y in range(y0, y1 + 1))
 
     def find_sites(self, kind, limit=1, near=None):
         self.site_queries.append((kind, near))
@@ -144,7 +152,7 @@ class SiegeBotTest(unittest.TestCase):
         self.assertFalse(any(name == "attack_wall" for name, _ in game.orders))
         x, y = moves[0][1:]
         distance = ((x - 101)**2 + (y - 100)**2) ** 0.5
-        self.assertGreaterEqual(distance, 22)
+        self.assertGreaterEqual(distance, 21)
         self.assertLessEqual(distance, 25)
         self.assertLess(x, 101)
         self.assertLess(y, 100)
@@ -181,6 +189,57 @@ class SiegeBotTest(unittest.TestCase):
         for turn in retry_turns:
             self.assertGreaterEqual(turn - previous, 3)
             previous = turn
+
+    def test_ring_approach_targets_near_side_and_stays_outside(self):
+        bot = SiegeBot(1)
+        bot.turn = 1
+        walls = ([[x, y, 2, "wall"] for x in range(113, 162) for y in (183, 231)] +
+                 [[x, y, 2, "wall"] for x in (113, 161) for y in range(184, 231)])
+        game = FakeGame(state(units=[unit(9, "catapult", ammo=5, x=219, y=198)], walls=walls))
+        game.current["idle_peasants"] = 0
+        game.current["enemy"]["buildings"] = [{"id": 42, "type": "gatehouse", "x": 135, "y": 229}]
+        bot.step(game)
+        moves = [args for name, args in game.orders if name == "move"]
+        self.assertEqual(len(moves), 1)
+        x, y = moves[0][1:]
+        self.assertGreater(x, 176)
+        self.assertFalse(113 <= x <= 161 and 183 <= y <= 231)
+        self.assertIsNotNone(bot._wall_target)
+        wx, wy = bot._wall_target
+        self.assertTrue(wx == 161 or (wx >= 151 and wy in (183, 231)))
+        self.assertIsNone(bot._building_target)
+
+    def test_standoff_avoids_blocked_tile(self):
+        def run(blocked):
+            bot = SiegeBot(1)
+            bot.turn = 1
+            game = FakeGame(state(units=[unit(9, "catapult", ammo=5, x=219, y=198)],
+                                  walls=[[161, y, 2, "wall"] for y in range(183, 232)]))
+            game.current["idle_peasants"] = 0
+            game.blocked = blocked
+            bot.step(game)
+            return game
+
+        initial = run(set())
+        initial_move = next(args[1:] for name, args in initial.orders if name == "move")
+        game = run({initial_move})
+        moves = [args[1:] for name, args in game.orders if name == "move"]
+        self.assertEqual(len(moves), 1)
+        self.assertNotEqual(moves[0], initial_move)
+        self.assertNotIn(moves[0], game.blocked)
+        self.assertTrue(all(0 <= coordinate < 400 for coordinate in moves[0]))
+
+    def test_standoff_near_map_edge_stays_in_bounds(self):
+        bot = SiegeBot(1)
+        bot.turn = 1
+        game = FakeGame(state(units=[unit(9, "catapult", ammo=5, x=399, y=150)],
+                              walls=[[395, 200, 2, "wall"]]))
+        game.current["idle_peasants"] = 0
+        bot.step(game)
+        moves = [args[1:] for name, args in game.orders if name == "move"]
+        self.assertEqual(len(moves), 1)
+        self.assertTrue(all(0 <= coordinate < 400 for coordinate in moves[0]))
+        self.assertTrue(all(0 <= coordinate < 400 for query in game.map_queries for coordinate in query))
 
     def test_enemy_units_not_controlled_and_low_resources_not_spent(self):
         bot = SiegeBot(1)
