@@ -19,7 +19,7 @@ import mvm_replay
 from mvm_league_sampler import LeagueSampler, DEFAULT_WEIGHTS
 
 POLICY_NAMES = ("nop", "turtle", "economy", "rush")  # the M2 league's policies (schedule m2, the sampler's weights)
-EXTRA_POLICIES = ("castle", "castle2", "siege")  # additional policies; in schedule files only
+EXTRA_POLICIES = ("castle", "castle2", "siege", "assault")  # additional policies; in schedule files only
 
 def known_policy(name):
     """A scripted policy, or llm:<model id> (tools/mvm_llm_bot.py)."""
@@ -264,13 +264,13 @@ def cmd_play(args):
             tmp.replace(dest)
         except Exception as exc:
             result = dict(row, error=f'{type(exc).__name__}: {exc}')
+        result.update(git_sha=sha, image=env.get('BENCH_IMAGE', 'crusader-base:1.41'),
+                      replay_env=replay_env)
         if args.film and 'error' not in result:  # film every match: a free replay, which also proves REPLAY-SAME
             try:
                 result['film'] = str(replay_match(result, directory, key, film_launcher, args.film, args.film_seat))
             except Exception as exc:  # a failed film or replay is recorded, the match result stands
                 result['film_error'] = f'{type(exc).__name__}: {exc}'
-        result.update(git_sha=sha, image=env.get('BENCH_IMAGE', 'crusader-base:1.41'),
-                      replay_env=replay_env)
         return result
     with ThreadPoolExecutor(max_workers=args.jobs) as pool, results.open('a') as output:
         futures = [pool.submit(work, row) for row in rows]

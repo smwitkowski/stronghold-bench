@@ -671,3 +671,89 @@ class SiegeBot(RushBot):
 
 
 POLICIES["siege"] = SiegeBot
+
+
+class AssaultBot(RushBot):
+    """RushBot that breaks into a walled keep. When its army is stuck (standing still or next to the enemy lord, and
+    the lord takes no damage, for STALL turns) it picks ONE enemy wall tile next to the army (the nearest gatehouse is
+    preferred when one is in view) and orders the attack once; it then leaves the soldiers hacking until that tile is
+    gone (checked through the camera), and goes back to the lord. Re-ordering every turn, or switching tiles as the
+    army shifts, resets the attack and no tile ever falls (live, 2026-11-12); a single order brings a wall tile down
+    (`real_smoke.py attack-wall`). RushBot itself stays unchanged (its league results are recorded)."""
+    STALL, NEAR, GIVE_UP = 3, 25, 40
+
+    def __init__(self, player=1):
+        super().__init__(player)
+        self.lord_hp, self.stalled, self.army_at = None, 0, None
+        self.wall, self.gate, self.since, self.breaches = None, None, 0, 0
+
+    def attack(self, game, state):
+        units = [u for u in state.get("units", [])
+                 if u.get("owner") == self.player and u.get("type") == "arabian_swordsman"]
+        if not units:
+            return
+        ids = [u["id"] for u in units]
+        if self.wall or self.gate:  # an attack on a wall tile or gatehouse is under way: leave it alone until it falls
+            self.since += 1
+            spot = self.wall or (self.gate[1], self.gate[2])
+            game.look(*spot)
+            enemy = game.state().get("enemy", {})
+            standing = (self.wall and any((w[0], w[1]) == self.wall for w in enemy.get("walls", []))) or \
+                (self.gate and any(b.get("id") == self.gate[0] for b in enemy.get("buildings", [])))
+            if __import__("os").environ.get("MVM_BOT_DEBUG"):
+                print(f"assault p{self.player} t{self.turn} breach {spot} standing {standing} for {self.since}", flush=True)
+            if standing and self.since < self.GIVE_UP:
+                return
+            self.wall = self.gate = None
+            self.stalled, self.lord_hp, self.army_at = 0, None, None
+        view = state
+        target = next((u for u in view.get("units", []) if u.get("owner") not in (None, 0, self.player)
+                       and u.get("type") == "lord"), None)
+        dots = [d for d in state.get("minimap", []) if d[2] not in (0, self.player)]
+        if not target and dots:
+            x, y, _ = dots[self.turn % len(dots)]
+            game.look(x, y)
+            view = game.state()
+            target = next((u for u in view.get("units", []) if u.get("owner") not in (None, 0, self.player)
+                           and u.get("type") == "lord"), None)
+        if not target:
+            if dots:
+                x, y, _ = dots[self.turn % len(dots)]
+                self.order(game, "move", ids, x, y)
+            return
+        cx = sorted(u["x"] for u in units)[len(units) // 2]
+        cy = sorted(u["y"] for u in units)[len(units) // 2]
+        held = self.army_at is not None and abs(cx - self.army_at[0]) + abs(cy - self.army_at[1]) <= 2
+        near = held or abs(cx - target["x"]) + abs(cy - target["y"]) <= self.NEAR
+        self.army_at = (cx, cy)
+        hp = target.get("health")
+        progress = self.lord_hp is None or hp is None or hp < self.lord_hp
+        self.lord_hp = hp
+        self.stalled = 0 if progress or not near else self.stalled + 1
+        if __import__("os").environ.get("MVM_BOT_DEBUG"):
+            print(f"assault p{self.player} t{self.turn} lord {target['x']},{target['y']} hp {hp} army {cx},{cy} "
+                  f"stalled {self.stalled}", flush=True)
+        if self.stalled >= self.STALL:
+            game.look(cx, cy)  # the wall in the army's way, which may be far from the lord
+            enemy = game.state().get("enemy", {})
+            dist = lambda o: abs(o["x"] - cx) + abs(o["y"] - cy)  # noqa: E731
+            gates = [b for b in enemy.get("buildings", []) if "gatehouse" in str(b.get("type")) and dist(b) <= 12]
+            walls = [{"x": w[0], "y": w[1]} for w in enemy.get("walls", []) if len(w) >= 4 and w[3] == "wall"]
+            if gates:
+                g = min(gates, key=dist)
+                n = len(self.pending)
+                self.order(game, "attack_building", ids, g["id"])
+                if len(self.pending) > n:
+                    self.gate, self.since, self.breaches = (g["id"], g["x"], g["y"]), 0, self.breaches + 1
+                return
+            if walls:
+                w = min(walls, key=dist)
+                n = len(self.pending)
+                self.order(game, "attack_wall", ids, w["x"], w["y"])
+                if len(self.pending) > n:
+                    self.wall, self.since, self.breaches = (w["x"], w["y"]), 0, self.breaches + 1
+                return
+        self.order(game, "attack", ids, target["id"])
+
+
+POLICIES["assault"] = AssaultBot
