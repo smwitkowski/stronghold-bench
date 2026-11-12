@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+__import__("sys").path.insert(0, str(ROOT / "bridge"))
 
 
 def check_registration():

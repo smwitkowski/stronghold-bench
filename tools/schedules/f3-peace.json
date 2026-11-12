@@ -1,0 +1,18 @@
+[
+  {
+    "match_id": "f3-peace-haiku-vs-luna-s1-a",
+    "unit_id": "f3-peace-haiku-luna-s1",
+    "seed": 1,
+    "scenario": "mvm-ltn-peace-v3",
+    "p1": "llm:anthropic/claude-haiku-5.5",
+    "p2": "llm:openai/gpt-6-luna"
+  },
+  {
+    "match_id": "f3-peace-haiku-vs-luna-s1-b",
+    "unit_id": "f3-peace-haiku-luna-s1",
+    "seed": 1,
+    "scenario": "mvm-ltn-peace-v3",
+    "p1": "llm:openai/gpt-6-luna",
+    "p2": "llm:anthropic/claude-haiku-5.5"
+  }
+]
