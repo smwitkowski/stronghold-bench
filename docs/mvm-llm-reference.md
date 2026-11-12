@@ -18,7 +18,7 @@ The scenario sets 2,000 starting gold per side. Starting gold and goods are equa
 
 A market buy needs free stockpile room: a queued buy can otherwise do nothing. Rations control food consumption and popularity; taxes exchange popularity for gold, while negative taxes spend gold for popularity. Food variety contributes to popularity. Population needs housing and idle peasants supply workers and recruits. Granary food bans control which stored foods are eaten. A quarry needs an ox tether to deliver stone. A pitch rig needs marsh and stockpile room. Workshops make weapons for the armory.
 
-Building costs charged by the game on execution (unlisted resources cost zero). Source: BuildingsState.buildingCosts from crusader-base:1.41, read 2026-11-12.
+Building costs charged by the game on execution (unlisted resources cost zero). Same-turn market trades are credited in queue order, like the game. Source: BuildingsState.buildingCosts from crusader-base:1.41, read 2026-11-12.
 
 | Building | Cost |
 | --- | --- |

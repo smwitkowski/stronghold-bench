@@ -1956,6 +1956,8 @@ class Game:
             self._reserved.setdefault(player, {})["gold"] = self._reserved.setdefault(player, {}).get("gold", 0) + lots * buy
             for _ in range(lots):
                 queue_command(BUY_OR_SELL, 0, res, pid=self.pid, player=player)
+            if not self.realtime:
+                self._reserve_stock(player, **{good: -qty})
             return {"queued": "buy", "good": good, "qty": qty, "gold": -lots * buy, "note": "bought when game time next moves"}
         # The game sells all of a stock below 5, else 5 below 50, 10 below 100, 20 below 200, otherwise 50 (0x458940).
         reserved = self._reserved.setdefault(player, {})
@@ -1970,6 +1972,8 @@ class Game:
         reserved[good] = reserved.get(good, 0) - qty
         for _ in plan:
             queue_command(BUY_OR_SELL, 1, res, pid=self.pid, player=player)
+        if not self.realtime:
+            self._reserve_stock(player, gold=-(sum(plan) * sell // 5))
         return {"queued": "sell", "good": good, "qty": qty, "gold": sum(plan) * sell // 5,
                 "note": "sold when game time next moves"}
 
@@ -2057,8 +2061,9 @@ class Game:
         stairs leading off an own wall. Half a stone per tile; the game stops a line where the stone runs out, so the
         bridge asks for all of it up front. The game builds the line (and takes the stone) when the queued command
         runs, at the next frame that runs commands (another command queued, or time moving), not when ordered; the stock
-        during a pause may already reflect queued commands. The bridge checks the pause-start snapshot less all queued
-        reservations, including walls, so replay checks do not depend on when the game executes them."""
+        during a pause may already reflect queued commands. The bridge checks the pause-start snapshot, applying queued
+        reservations and same-turn trade credits in queue order, so replay checks do not depend on when the game executes
+        them."""
         self._check_budget()
         self._check(kind in self.wall_kinds, f"kind must be one of {list(self.wall_kinds)}")
         self._check(all(type(v) is int for v in (x1, y1, x2, y2)), "x1, y1, x2, y2 must be integers")

@@ -41,14 +41,87 @@ class StockChecks(unittest.TestCase):
         self.assertEqual(self.game._available_stock(1)["gold"], 70)
         self.assertEqual(self.game._available_stock(2)["gold"], 200)
 
-    def test_buys_reserve_gold_without_crediting_purchased_goods(self):
+    def test_buys_reserve_gold_and_credit_purchased_goods(self):
         g = self.game
         with patch.object(rg, "queue_command") as queue:
             g.trade("wood", 10, player=1)
             self.assertEqual(queue.call_count, 2)
             self.assertEqual(g._available_stock(1)["gold"], 98)
-            self.assertEqual(g._available_stock(1)["wood"], 10)
+            self.assertEqual(g._available_stock(1)["wood"], 20)
             self.assertEqual(g._available_stock(2)["gold"], 200)
+            self.assertEqual(g._available_stock(2)["wood"], 20)
+
+    def test_buy_stone_then_build_uses_credit_once(self):
+        g = self.game
+        costs = struct.pack("<5i", 0, 15, 0, 0, 0)
+        class CostFile(io.BytesIO):
+            def seek(self, *args): return 0
+        class Terrain:
+            def __init__(self, pid): pass
+            def site_error(self, *args): return None
+        with patch.object(rg, "Terrain", Terrain), patch.object(rg, "game_refuses", return_value=None), \
+             patch("builtins.open", side_effect=lambda *args, **kwargs: CostFile(costs)), \
+             patch.object(rg, "build") as build, patch.object(rg, "queue_command"):
+            g.trade("stone", 5)
+            self.assertEqual(g._available_stock(1)["stone"], 15)
+            self.assertEqual(g._available_stock(2)["stone"], 20)
+            g.build("woodcutter", 1, 1)
+            self.assertEqual(g._available_stock(1)["stone"], 0)
+            with self.assertRaises(rg.RealGameError):
+                g.build("woodcutter", 2, 2)
+            self.assertEqual(build.call_count, 1)
+
+    def test_buy_bows_then_recruit_uses_credit_once(self):
+        g = self.game
+        self.live[1]["bows"] = self.live[2]["bows"] = 0
+        g._snapshot_stock()
+        goods_addr = rg.RECRUIT_GOODS + 16 * (rg.UNIT_TYPE["archer"] - 22)
+        def read(pid, addr):
+            if goods_addr <= addr < goods_addr + 16:
+                return rg.GOODS["bows"] if addr == goods_addr else 0
+            return 1
+        with patch.object(rg, "i32", side_effect=read), patch.object(rg, "idle_peasants", return_value=10), \
+             patch.object(rg, "queue_command") as queue:
+            g.trade("bows", 5)
+            self.assertEqual(g._available_stock(2)["bows"], 0)
+            g.recruit("archer", 5)
+            with self.assertRaises(rg.RealGameError):
+                g.recruit("archer")
+            self.assertEqual(queue.call_count, 6)
+
+    def test_sell_proceeds_fund_buy_without_leaking_to_other_seat(self):
+        g = self.game
+        self.live[1]["gold"] = self.live[2]["gold"] = 0
+        g._snapshot_stock()
+        with patch.object(rg, "queue_command") as queue:
+            g.trade("wood", -5, player=1)
+            self.assertEqual(g._available_stock(1)["gold"], 1)
+            self.assertEqual(g._available_stock(1)["wood"], 5)
+            with self.assertRaises(rg.RealGameError):
+                g.trade("stone", 5, player=2)
+            g.trade("stone", 5, player=1)
+            with self.assertRaises(rg.RealGameError):
+                g.trade("stone", 5, player=1)
+            self.assertEqual(queue.call_count, 2)
+
+    def test_trade_credits_reset_on_resolve(self):
+        g = self.game
+        with patch.object(rg, "queue_command"):
+            g.trade("stone", 5)
+            g.trade("wood", -5)
+            self.assertEqual(g._available_stock(1)["stone"], 15)
+            g._resolve_pending()
+            self.assertEqual(g._available_stock(1), self.live[1])
+            self.assertEqual(g._available_stock(2), self.live[2])
+
+    def test_realtime_trade_does_not_credit_queued_goods_or_proceeds(self):
+        g = self.game
+        g.realtime = {"speed": 40}
+        with patch.object(rg, "queue_command"):
+            g.trade("stone", 5)
+            g.trade("wood", -5)
+            self.assertEqual(g._available_stock(1), self.live[1])
+            self.assertEqual(g._available_stock(2), self.live[2])
 
     def test_build_reserves_all_level_five_costs_and_rejects_overspend(self):
         g = self.game
@@ -104,7 +177,7 @@ class StockChecks(unittest.TestCase):
             g.trade("wood", 205)
             with self.assertRaises(rg.RealGameError) as error:
                 g.build("woodcutter", 2, 2)
-            self.assertEqual(str(error.exception), "woodcutter needs 0 wood, 0 stone, 60 gold; have 10, 10, 59")
+            self.assertEqual(str(error.exception), "woodcutter needs 0 wood, 0 stone, 60 gold; have 215, 10, 59")
 
     def test_two_builds_report_wood_and_gold_refusal(self):
         g = self.game

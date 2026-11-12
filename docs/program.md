@@ -273,7 +273,8 @@ G5 result (2026-10-29, .ultragoal/goals/archive/siege-defense-real.md):
   lord {id, type, owner, x, y, hp} plus idle_peasants and lord_alive; recruit (31; the game has no barracks check, the
   bridge adds it and reserves gold, weapons and peasants per pause). In paused turns, stock checks use a per-player
   snapshot captured before either seat queues orders, less reservations for earlier commands; this prevents commands
-  processed during the pause from changing later checks and improves replay determinism. The “not yet spent” refusal
+  processed during the pause from changing later checks and improves replay determinism. Same-turn market trades are
+  credited in queue order, like the game. The “not yet spent” refusal
   describes that accounting balance, not necessarily the live stock. Wall stone shares the same reservations, with
   fractional carry tracked across queued lines (see re-findings-g7.md); move / attack = GCT_ESCAPE (15) deselect, select
   (16, tribe id from getAvailableTribeID in the mailbox stub), then 17 or 36 (instruction 4); trade (38) with a market,

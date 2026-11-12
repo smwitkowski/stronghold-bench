@@ -233,6 +233,112 @@ def side_log():
     return [json.loads(line) for line in out.splitlines()]
 
 
+def cmd_mvm_buy_build(a):
+    """Exercise the referee's trade/build ordering without modifying game state directly."""
+    import concurrent.futures
+    import urllib.error
+    import urllib.request
+    from mvm_llm_tools_smoke import call
+    from mvm_match_smoke import TOKENS
+
+    label = "MVM-BUY-BUILD"
+    side, container = os.environ.get("BENCH_SIDE"), os.environ.get("CRUSADER_CONTAINER")
+    if not side or not container or side == container or {side, container} & {"sc", "rg", "peek8", "g5walls"}:
+        fail(f"{label} FAIL set distinct isolated BENCH_SIDE and CRUSADER_CONTAINER")
+    checks, cid = [], None
+
+    def check(name, condition, detail):
+        checks.append(bool(condition))
+        print(f"{label} {name} {'PASS' if condition else 'FAIL'} {detail}", flush=True)
+
+    def request(command, **args):
+        status, body = call(url, command, TOKENS[0], **args)
+        if status != 200:
+            raise RuntimeError(f"{command} failed: {status} {body}")
+        return body["result"]
+
+    def turn():
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda token: call(url, "end_turn", token), TOKENS))
+        if any(status != 200 for status, _ in results):
+            raise RuntimeError(f"end_turn failed: {results}")
+        return results[0][1]["result"]
+
+    def state():
+        return request("state")
+
+    try:
+        cid = subprocess.run(["docker", "run", "-d", "--name", side, "-p", "127.0.0.1::8000",
+                              "-e", "SCENARIO=mvm-ltn-v3", "-e", "SEED=1", "-e", "BENCH_LOG_KEY=smoke-key",
+                              "-e", "BENCH_P1_TOKEN=" + TOKENS[0], "-e", "BENCH_P2_TOKEN=" + TOKENS[1],
+                              os.environ.get("BENCH_IMAGE", "crusader-base:1.41")],
+                             check=True, capture_output=True, text=True).stdout.strip()
+        if not cid:
+            raise RuntimeError("docker did not return a container ID")
+        port = subprocess.run(["docker", "port", cid, "8000"], check=True,
+                              capture_output=True, text=True).stdout.split()[0]
+        url = "http://" + port
+        deadline = time.monotonic() + 240
+        while True:
+            try:
+                with urllib.request.urlopen(url + "/health", timeout=2):
+                    break
+            except (OSError, urllib.error.URLError):
+                if time.monotonic() >= deadline:
+                    raise RuntimeError("bridge health did not start within 240s")
+                time.sleep(1)
+        initial = state()
+        if not any(b.get("type") == "market" for b in initial["buildings"]):
+            sites = request("find_sites", building="market", limit=1)
+            if not sites:
+                raise RuntimeError("no marketplace site")
+            request("build", building="market", x=sites[0]["x"], y=sites[0]["y"])
+            result = turn()
+            if not result.get("results") or not result["results"][0].get("ok"):
+                raise RuntimeError(f"marketplace build refused: {result}")
+        # Leave three order slots for the refused build, purchase and retry.
+        # Lookout towers cost 10 stone; all spending builds are in the test turn.
+        before = state()
+        stone = before["stock"]["stone"]
+        count = stone // 10
+        if not 1 <= count <= 9:
+            raise RuntimeError(f"need 10..99 stone to demonstrate reservations in one turn; got {stone}")
+        sites = request("find_sites", building="lookout_tower", limit=count + 1)
+        if len(sites) < count + 1:
+            raise RuntimeError(f"need {count + 1} non-overlapping tower sites, got {len(sites)}")
+        sites = [{k: site[k] for k in ("x", "y")} for site in sites[:count + 1]]
+        ids = {b["id"] for b in before["buildings"]}
+        for site in sites[:count]:
+            request("build", building="lookout_tower", **site)
+        target = sites[-1]
+        request("build", building="lookout_tower", **target)
+        request("trade", good="stone", qty=10)
+        request("build", building="lookout_tower", **target)
+        results = turn().get("results", [])
+        after = state()
+        refusal = results[count] if len(results) > count else {}
+        check("refused", len(results) == count + 3 and all(r.get("ok") is True for r in results[:count])
+              and refusal.get("ok") is False
+              and refusal.get("error") == (f"lookout_tower needs 0 wood, 10 stone, 0 gold; "
+                                           f"have {before['stock']['wood']}, {stone - count * 10}, {before['stock']['gold']}"),
+              f"starting_stone={stone} spend_builds={count} reserved={count * 10} refusal={refusal}")
+        built = [b for b in after["buildings"] if b.get("id") not in ids
+                 and b.get("type") == "lookout_tower" and (b.get("x"), b.get("y")) == (target["x"], target["y"])]
+        check("buy-build", len(results) == count + 3 and all(r.get("ok") is True for r in results[count + 1:])
+              and bool(built), f"final_turn_stone={stone} bought=10 "
+              f"after={after['stock']['stone']} site={target} results={results} built={built}")
+    except Exception as exc:
+        check("execution", False, repr(exc))
+    finally:
+        if cid:
+            cleanup = subprocess.run(["docker", "rm", "-f", cid], capture_output=True, text=True)
+            check("cleanup", cleanup.returncode == 0, f"exit={cleanup.returncode}")
+    ok = bool(checks) and all(checks)
+    print(f"{label} {'PASS' if ok else 'FAIL'} {sum(checks)}/{len(checks)} assertions")
+    if not ok:
+        raise SystemExit(1)
+
+
 def cmd_sdk(a):
     sdk = fresh_bridge()
     from crusader import CrusaderError
@@ -4279,7 +4385,7 @@ if __name__ == "__main__":
         sub.add_parser(name)
     for name in ("mvm-referee", "mvm-turns", "mvm-log", "mvm-llm-dry", "mvm-cap",
                  "mvm-visibility", "mvm-rules", "mvm-map", "mvm-result", "mvm-pair",
-                 "mvm-ai-seat", "mvm-events", "mvm-draw", "mvm-llm-tools", "mvm-castle2-ring", "mvm-siege-slice", "mvm-siege-assault", "mvm-siege-engines", "mvm-siege-crew", "mvm-econ-controls", "mvm-econ-reports", *CASTLE_CMDS):
+                 "mvm-ai-seat", "mvm-events", "mvm-draw", "mvm-llm-tools", "mvm-buy-build", "mvm-castle2-ring", "mvm-siege-slice", "mvm-siege-assault", "mvm-siege-engines", "mvm-siege-crew", "mvm-econ-controls", "mvm-econ-reports", *CASTLE_CMDS):
         sub.add_parser(name)
     fo = sub.add_parser("fb-one")
     fo.add_argument("order", type=int)
@@ -4339,6 +4445,9 @@ if __name__ == "__main__":
     if a.cmd in ("mvm-log", "mvm-llm-dry"):
         import mvm_match_checks
         mvm_match_checks.run(a.cmd)
+        sys.exit(0)
+    if a.cmd == "mvm-buy-build":
+        cmd_mvm_buy_build(a)
         sys.exit(0)
     if a.cmd == "mvm-llm-tools":
         import mvm_llm_tools_smoke
