@@ -122,7 +122,30 @@ finished with signed logs (`LOGS VERIFIED 2`), no timeouts.
   (stopped after about one cent; kept on the droplet as `llm1-void-toolchoice`).
 - Submission acceptance: Haiku 100% in seat 2, 99% in seat 1; Sonnet 96% and 100%.
 
-How to run an LLM pair (the key is piped from the vault, never stored; the limit is a hard stop across the run):
+### How to run an LLM pair
+
+The current LLM seat fetches `commands` from the referee at match start and exposes the returned scenario-specific
+schemas as tools. There is no hand-maintained fallback: a missing command list stops the match. Its system prompt is
+the neutral game reference in `docs/mvm-llm-reference.md`. The historical runs below used earlier tool sets and
+primers; their observations should not be treated as measurements of the current seat.
+
+The supervisor runs live matches in an isolated environment. The short `f3-smoke` schedule uses
+`mvm-ltn-smoke-v3` (the `mvm-ltn-v3` rules with a 1,000-tick cap), Haiku 5.5 and Luna in both seat orders.
+Use one shared usage ledger and one budget across all seats and jobs in the run; the budget is a hard stop, not a
+per-seat allowance. The key is piped from the vault, never stored:
+
+```sh
+sh scripts/with-or-key.sh "MVM_LLM_BUDGET_USD=10 MVM_LLM_TRACE=logs/mvm-league/RUN/trace.jsonl MVM_LLM_USAGE=logs/mvm-league/RUN/usage.jsonl BENCH_TURN_TIMEOUT=900 \
+  python3 tools/mvm_league.py play --schedule tools/schedules/f3-smoke.json --run RUN --jobs 2"
+python3 tools/mvm_llm_tools_check.py --smoke logs/mvm-league/RUN --usage logs/mvm-league/RUN/usage.jsonl
+```
+
+The smoke check requires every model seat to finish and at least five accepted orders per seat, and reports accepted
+and refused order counts and cost. A submission acknowledgement alone does not establish that an order was accepted
+at execution. The longer `f3-rush.json` and `f3-peace.json` schedules use the same side-swapped models on
+`mvm-ltn-v3` and `mvm-ltn-peace-v3` respectively. Verify signed logs separately with `mvm_league.py verify`.
+
+The original pair used this command:
 
 ```sh
 sh scripts/with-or-key.sh "MVM_LLM_BUDGET_USD=10 MVM_LLM_TRACE=logs/mvm-league/<run>/trace.jsonl MVM_LLM_USAGE=logs/mvm-league/RUN/usage.jsonl BENCH_TURN_TIMEOUT=900 \

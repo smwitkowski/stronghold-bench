@@ -13,6 +13,10 @@ says who won; this is the tooling that explains it, built so it scales to dozens
 | Every unit's position and health, buildings, both economies | telemetry, `replay --telemetry DIR` | any time afterwards, free |
 | The game's own picture | film, `replay --film DIR` | any time afterwards, free |
 
+The current LLM trace records tool calls and their results, including referee refusal text for orders. Reads and
+queued orders are different from the signed log's eventual command results: use those results to count accepted and
+refused orders at execution. The trace also contains the model's observations and notes, so treat it as match data.
+
 Because a match replays identically from its signed log, everything except the model's own words can be collected
 after the fact, at no model cost. Play runs only need the log and the trace.
 
