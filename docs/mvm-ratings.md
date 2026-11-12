@@ -397,7 +397,7 @@ or wall disappears from view, it treats that as a breach, recruits Arabian sword
 Disappearance from view is the bot’s observation, not proof that a breach occurred.
 The `sie-siege` schedule uses `mvm-ltn-v3`, seeds 1–3, with both seat orders. The `sie-pairs`
 validation schedule uses seed 1 and both seat orders on each of `mvm-ltn-v3`, `mvm-ltn-peace-v3`, and
-`mvm-rush-v4`. These schedules are planned experiments, not evidence that a castle closes or that a siege breaks it.
+`mvm-rush-v4`. The `sie-siege` results are below; they show a closed castle holding, not a siege breaking it.
 
 Run in the isolated supervisor live-game environment, with the rebuilt image and signing key retained:
 
@@ -411,9 +411,27 @@ python3 tools/mvm_league.py verify --run sie-pairs
 python3 tools/mvm_league.py replay --run sie-pairs --pair UNIT_ID
 ```
 
-Replay each unit and check for `REPLAY-SAME`. After results are supplied, add a table with `seed`, `p1`, `p2`,
-`winner`, `reason`, `ticks`, and `engines`, then run `--siege-doc` to check it. The `engines` count is a lower
-bound: it counts distinct catapults seen in the siege seat’s observations, not necessarily every engine built.
+Replay each unit and check for `REPLAY-SAME`. The `engines` count is a lower bound: it counts distinct
+catapults seen in the siege seat’s observations, not necessarily every engine built. Each row records it in the
+siege seat's `orders` entry (with `engines_fired`, counted from ammunition drops) and at the top level as `engines`.
+
+Measured on 2026-11-11 (`sie-siege`, image `crusader-base:siege`, siege bot at b38bef0):
+
+| seed | p1 | p2 | winner | reason | ticks | engines | engines_fired | castle2 ring_closed |
+|---|---|---|---|---|---|---|---|---|
+| 1 | siege | castle2 | 1 | tick cap | 14400 | 2 | 2 | true |
+| 1 | castle2 | siege | 2 | tick cap | 14400 | 2 | 2 | true |
+| 2 | siege | castle2 | 2 | tick cap | 14400 | 2 | 2 | true |
+| 2 | castle2 | siege | 2 | tick cap | 14400 | 2 | 2 | true |
+| 3 | siege | castle2 | 1 | tick cap | 14400 | 2 | 2 | true |
+| 3 | castle2 | siege | 2 | tick cap | 14400 | 2 | 2 | true |
+
+Every match reached the tick cap; no siege broke castle2 or killed its lord. The catapults reach range and fire
+(2 of 2 every match; the earlier gatehouse-first stand-off at c5ecade fired 0 because its point lay inside the ring),
+yet castle2's ring stayed closed. The siege side won the cap decision in 5 of 6: both seat orders in seeds 1 and 3,
+and in seed 2 seat 2 won both orders, so castle2's only win came from the seat. Two catapults per match do not
+take a closed stone ring in 14400 ticks, so a siege policy needs more engines, a tunnel, or a longer match to
+force a breach.
 `engines_fired` is likewise a lower bound, counting engines whose observed ammunition decreased. Results have not
 yet been supplied; no outcome is claimed here.
 

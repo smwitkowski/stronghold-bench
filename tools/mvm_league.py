@@ -178,9 +178,12 @@ def play_match(row, launcher, key, env):
                   for p, bot in bots.items()}
         castle2_seats = [str(p) for p in (1, 2) if row[f'p{p}'] == 'castle2']
         ring_closed = all(orders[p]['ring_closed'] for p in castle2_seats) if castle2_seats else None
+        # Siege seats' engines built, summed (None when no siege seat), like ring_closed.
+        siege_seats = [p for p in orders if 'engines' in orders[p]]
+        engines = sum(orders[p]['engines'] for p in siege_seats) if siege_seats else None
         return dict(row, winner=outcome.get('winner'), reason=outcome.get('reason'),
                     ticks=sum(e['ticks_run'] for e in slices), slices=len(slices), acceptance=acceptance,
-                    orders=orders, ring_closed=ring_closed), entries
+                    orders=orders, ring_closed=ring_closed, engines=engines), entries
     finally:
         if handle is not None:
             launcher.stop(handle)
