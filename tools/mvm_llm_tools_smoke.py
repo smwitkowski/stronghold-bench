@@ -7,8 +7,27 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from mvm_match_smoke import TOKENS, call
+from mvm_match_smoke import TOKENS
 from mvm_llm_tools_check import offline_catalog
+
+
+def call(url, command, token=None, **args):
+    """Return status and JSON, retaining a useful preview for non-JSON errors."""
+    headers = {"Content-Type": "application/json"}
+    if token is not None:
+        headers["Authorization"] = "Bearer " + token
+    request = urllib.request.Request(url + "/api/" + command, data=json.dumps(args).encode(),
+                                     headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=240) as response:
+            status, body = response.status, response.read()
+    except urllib.error.HTTPError as error:
+        status, body = error.code, error.read()
+    try:
+        payload = json.loads(body)
+    except (ValueError, UnicodeDecodeError):
+        payload = {"error": f"HTTP {status} non-JSON response: {body[:300]!r}"}
+    return (400 if status == 200 and "error" in payload else status), payload
 
 
 def run():

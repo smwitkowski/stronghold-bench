@@ -49,6 +49,13 @@ def offline_catalog(scenario):
     collect(source.body)
     exec(compile(ast.fix_missing_locations(ast.Module(body=nodes, type_ignores=[])), "server.py", "exec"), {"command": command})
     game = ns["Game"].__new__(ns["Game"])
+    # Reproduce instance data attributes, including names also registered as reads.
+    original_game = ast.parse((ROOT / "bridge/real_game.py").read_text())
+    original_class = next(n for n in original_game.body if isinstance(n, ast.ClassDef) and n.name == "Game")
+    init = next(n for n in original_class.body if isinstance(n, ast.FunctionDef) and n.name == "__init__")
+    attributes = {n.attr for n in ast.walk(init) if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == "self" and isinstance(n.ctx, ast.Store)}
+    for name in attributes & registered.keys():
+        setattr(game, name, [] if name == "events" else None)
     return catalog(scenario, registered, game), registered, game
 
 
