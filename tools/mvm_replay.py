@@ -34,8 +34,8 @@ def slices(entries):
     return result
 
 
-def compare(original, replayed, key):
-    """Compare only after both complete HMAC chains and match outcomes verify."""
+def compare(original, replayed, key, *, refusal_wording=False):
+    """Verify and compare logs; tolerant mode returns refusal wording differences."""
     verify(original, key)
     verify(replayed, key)
     left, right = slices(original), slices(replayed)
@@ -48,9 +48,24 @@ def compare(original, replayed, key):
     def commands(entries):
         fields = ("slice", "player", "cmd", "args", "result", "queue_order")
         return [tuple(e.get(field) for field in fields) for e in entries if e.get("kind") == "command"]
-    if commands(original) != commands(replayed):
+    original_commands, replayed_commands = commands(original), commands(replayed)
+    differences = []
+    if len(original_commands) != len(replayed_commands):
         raise ValueError("executed commands or results differ")
-    return True
+    for a, b in zip(original_commands, replayed_commands):
+        if a == b:
+            continue
+        left_result, right_result = a[4], b[4]
+        if (refusal_wording and a[:4] == b[:4] and a[5] == b[5]
+                and isinstance(left_result, dict) and isinstance(right_result, dict)
+                and left_result.get("ok") is False and right_result.get("ok") is False
+                and isinstance(left_result.get("error"), str) and isinstance(right_result.get("error"), str)
+                and {k: v for k, v in left_result.items() if k != "error"}
+                == {k: v for k, v in right_result.items() if k != "error"}):
+            differences.append((a[0], a[1], a[2], left_result["error"], right_result["error"]))
+        else:
+            raise ValueError("executed commands or results differ")
+    return differences if refusal_wording else True
 
 
 def replay(original, players, key):

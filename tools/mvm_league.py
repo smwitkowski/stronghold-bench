@@ -352,11 +352,17 @@ def cmd_replay(args):
                 replay_ai(original, players, key)
             else:
                 mvm_replay.replay(original, players, key.encode())
-            mvm_replay.compare(original, launcher.log(handle), key.encode())
+            differences = mvm_replay.compare(original, launcher.log(handle), key.encode(),
+                                             refusal_wording=args.allow_refusal_wording)
             outcome = mvm_replay.slices(original)[-1]['match_over']
             if outcome.get('winner') != row['winner']:
                 raise ValueError('result winner differs from signed log')
-            print(f"REPLAY-SAME {row['match_id']} winner={row['winner']}")
+            if args.allow_refusal_wording and differences:
+                print(f"REPLAY-SAME-EXCEPT-WORDING {row['match_id']} winner={row['winner']} refusals={len(differences)}")
+                for slice_no, player, cmd, orig, repl in differences:
+                    print(f"WORDING slice={slice_no} player={player} cmd={cmd} orig={orig[:200]} repl={repl[:200]}")
+            else:
+                print(f"REPLAY-SAME {row['match_id']} winner={row['winner']}")
         finally:
             if recorder:
                 print(f"TELEMETRY {recorder.finish()}")
@@ -400,6 +406,7 @@ def main():
         if name == 'replay':
             p.add_argument('--pair', required=True)
             p.add_argument('--match', help='only this match of the pair')
+            p.add_argument('--allow-refusal-wording', action='store_true', help='allow refusal error text to differ')
             p.add_argument('--film', help='directory for one MP4 per replayed match (droplet host, as root)')
             p.add_argument('--telemetry', help='directory: record full-state telemetry of the replay (tools/mvm_telemetry.py)')
         p.set_defaults(func=func)
