@@ -53,6 +53,8 @@ def equalize_start(game, real, keeps):
     if odd:
         game.disband(odd, player=1)
         game.disband([i for i, kind in army[2] if kind == "spearman"][:len(odd)], player=2)
+    # Setup orders must enter the game before the ticks that settle them.
+    game.flush_deferred_effects()
     real.advance(SETTLE_TICKS, game.pid)
     game.start_tick += SETTLE_TICKS
     game._resolve_pending()
