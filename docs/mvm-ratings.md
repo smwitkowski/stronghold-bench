@@ -679,7 +679,32 @@ previous building already shows there depends on timing (rush a: player 2 at (13
 (257,195)). The game state is unaffected, but in a live match that text reaches the model, so it is a real, small
 source of nondeterminism. Check: `tools/mvm_league.py replay --allow-refusal-wording` passes a match only when
 the replay matches the recording except for refusal text, printing `REPLAY-SAME-EXCEPT-WORDING` and each
-differing refusal. Without the flag, the replay check stays strict. The R1 follow-up uses paused-turn snapshots, pending-order overlays and deferred game-side writes; native read-only probes still run against the paused game. Strict live replay and the determinism soak must verify the change before this historical difference can be considered resolved.
+differing refusal. Without the flag, the replay check stays strict.
+
+**R1 (image `crusader-base:r1`, also tagged 1.41, 2026-11-13).** Every paused-turn check now reads one snapshot taken
+when the pause starts, plus an overlay of this turn's queued orders, and the game-side writes of accepted orders are
+buffered and written in queue order just before time moves (docs/re-findings-mvm.md). The determinism soak
+(`tools/mvm_soak.py`, docs/mvm-match.md) passes 3/3 on `crusader-base:r1`: 3 spam-bot matches on `mvm-ltn-v4`, each
+replayed twice strictly while other games run, 6 `REPLAY-SAME`. The same soak on the previous image
+(`crusader-base:1.41-pre-r1`, `mvm-ltn-v3`) fails 0/3 with 6 `REPLAY-DIFF`. New recordings therefore replay strictly;
+the wording difference above belongs to recordings made before R1.
+
+Old recordings on `crusader-base:r1` (`mvm_league.py replay --image crusader-base:r1`): F2's `sie-pairs` and
+`cas-pairs` and `assault3` replay strictly (`REPLAY-SAME`). `llm4` does not, for a known reason. Match a replays
+exactly the same (170 slices, 103 commands). Match b reaches the same game (all 84 slice fingerprints and the
+result, seat 2 kills seat 1's lord, are the same) but two slice-0 orders get a different reply: seat 1 queues a
+`mercenary_post` at (235,184) and then hovels at (235,190) and (239,190). The recording refused both hovels ("tile is
+not free: a building") because the old bridge read the live map after the game had already placed the post; on r1
+the check sees the pause-start map plus the queued post's 4x4 table footprint, accepts both, and the game drops them
+when time moves. The game is unchanged, but the reply the model saw is not, so `llm4` b is not strictly replayable on
+r1. The 4x4 footprint used for queued mercenary posts is smaller than the area the placed post blocks (compare the
+placement gap for mercenary posts in the ratings history); that is a known limit of the queued-build overlay.
+
+One regression was found and fixed on the way: the first r1 build also buffered the equal-start setup orders
+(seat 1's granary and orchard, the disbands), so they reached the game only after the first turn and every
+equal_start scenario started differently. `equalize_start` now writes them before the setup ticks
+(`tools/mvm_equal_start_check.py`); the soak could not catch it because the shift was itself deterministic, while the
+old-log replays did.
 
 Reports: one HTML page per match, built from the replay telemetry, the signed log and the trace
 (`tools/mvm_report.py`), in `logs/reports/f3/` on crusader-bench (the first recordings' reports are in
