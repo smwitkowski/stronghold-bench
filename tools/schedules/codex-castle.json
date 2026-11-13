@@ -1,0 +1,4 @@
+[
+ {"match_id": "codex-vs-castle2-s1-a", "unit_id": "codex-castle2-s1", "seed": 1, "scenario": "mvm-ltn-v4", "p1": "llm:codex/gpt-6.1-sol", "p2": "castle2"},
+ {"match_id": "codex-vs-castle2-s1-b", "unit_id": "codex-castle2-s1", "seed": 1, "scenario": "mvm-ltn-v4", "p1": "castle2", "p2": "llm:codex/gpt-6.1-sol"}
+]

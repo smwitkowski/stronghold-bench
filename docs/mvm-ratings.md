@@ -477,6 +477,39 @@ force a breach.
 `engines_fired` is likewise a lower bound, counting engines whose observed ammunition decreased. Results have not
 yet been supplied; no outcome is claimed here.
 
+## Testing the LLM seat with Codex (2026-11-13)
+
+When the OpenRouter key is at its monthly limit, the LLM seat can be tested through the user's ChatGPT subscription
+with the Codex CLI: `tools/codex_relay.py` serves a Chat Completions endpoint on the Mac, each request becomes one
+`codex exec --output-schema` run (empty folder, read-only sandbox) that returns the tool calls, and a reverse SSH
+tunnel lets the droplet's league runner reach it:
+
+```sh
+python3 tools/codex_relay.py --port 18080 --jobs 2                      # Mac
+ssh -N -R 18080:127.0.0.1:18080 crusader-bench-pml                      # Mac, keep running
+MVM_MODEL_API_URL=http://127.0.0.1:18080/chat/completions OPENROUTER_API_KEY=codex MVM_LLM_BUDGET_USD=1 \
+  MVM_LLM_USAGE=... python3 tools/mvm_league.py play --schedule tools/schedules/codex-test.json --run codex1  # droplet
+```
+
+Policy `llm:codex/<model>` (e.g. `llm:codex/gpt-6.1-sol`, the subscription's default); `llm:codex` uses Codex's default.
+Usage rows record cost 0, provider `codex-subscription` and Codex's own token count. This is for testing, not rated
+runs: Codex wraps every call in its own agent prompt (about 25,000 tokens a call) and its own reasoning, a call takes
+about 8-20 s, and heavy use counts against the subscription's limits. Only the Mac has the Codex login; no credential
+goes to the droplet.
+
+Results (run `codex2`, `mvm-ltn-v4`, seed 1, Codex `gpt-6.1-sol` against the scripted closed castle `castle2`):
+
+| match | Codex seat | result | tick |
+|---|---|---|---|
+| codex-vs-castle2-s1-a | 1 | Codex kills the castle's lord | 13,717 |
+| codex-vs-castle2-s1-b | 2 | Codex kills the castle's lord | 12,793 |
+
+Both logs verify (`LOGS VERIFIED 2`) and both replay strictly (`REPLAY-SAME`) with telemetry. The first model to break
+the closed castle: it built an economy, bought 21 horse archers, filled the moat with spearmen and assassins, attacked
+the gatehouse, then wore the lord down. 368 Codex calls, $0 on OpenRouter. One seed against a scripted defender, so a
+test, not a rating. The first test (run `codex1`, Codex in seat 1 against `rush`) lost: its archers could not hurt the
+rush bot's lord behind the keep, and its own lord was caught while fleeing at tick 11,508.
+
 ## Assault vs the closed castle (run `assault3`, crusader-bench-pml, 2026-11-12)
 
 The rush bot's soldiers reach a walled keep and stop: `RushBot` only ever orders an attack on the lord, and with the
