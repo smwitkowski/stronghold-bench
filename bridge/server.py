@@ -801,6 +801,14 @@ class MatchReferee:
                 game.advance_observed(requested, observe)
                 ran = game.tick - before
                 self.over = self._match_result()
+                if not self.over and game.game_over:
+                    # The game can end the match (a lord's death) a few ticks before the lord's unit reads dead to the
+                    # referee (live, ladder run, 4 of 180 games). Its own winners record (WINNERS, a short per player,
+                    # 1 for the winner) is set by then; one winner decides the match exactly as a lord death does.
+                    import real_game as real
+                    winners = [p for p in (1, 2) if real.i32(game.pid, real.WINNERS + 2 * p) & 0xFFFF == 1]
+                    if len(winners) == 1:
+                        self.over = {"reason": "lord dead", "winner": winners[0]}
                 if not self.over and (game.game_over or game.match_over or ran < requested and not any(alerts.values())):
                     self.over = {"error": "game halted before a referee-decided outcome"}
             pending_events = list(game.events)
