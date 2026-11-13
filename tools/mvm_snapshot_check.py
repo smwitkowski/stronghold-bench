@@ -243,7 +243,7 @@ class ChangingWorldChecks(unittest.TestCase):
 class RefereeDroppedBuildChecks(QueuedFootprintChecks):
     """Run a referee slice with real pending resolution and a fake game map."""
 
-    def run_turn(self, orders, placed, wall_tiles=()):
+    def run_turn(self, orders, placed, wall_tiles=(), occupants=None, preexisting=()):
         import ast
         import hashlib
         import threading
@@ -268,7 +268,8 @@ class RefereeDroppedBuildChecks(QueuedFootprintChecks):
         game.finished = game.rt_runout = False
         game.level, game.menu, game.decorations = 2, False, []
         game.building_names = list(rg.BUILDINGS)
-        game._snapshot_stock = lambda: None
+        game._buildings_snapshot = list(preexisting)
+        game._snapshot_stock = lambda: setattr(game, "_buildings_snapshot", list(occupants) if game.tick == 1 else list(preexisting))
         game._check_budget = lambda: None
         game._check_terrain = lambda: terrain
         game._available_stock = lambda player: dict(wood=1000, stone=1000, gold=1000)
@@ -284,7 +285,8 @@ class RefereeDroppedBuildChecks(QueuedFootprintChecks):
             game.tick += ticks
             if game.tick == 1:
                 for x, y in placed:
-                    terrain.building[terrain.tile(x, y)] = 1
+                    record = next((b for b in occupants if (b["x"], b["y"]) == (x, y)), None)
+                    terrain.building[terrain.tile(x, y)] = record["id"] if record else 1
                 for x, y in wall_tiles:
                     terrain.logic[terrain.tile(x, y)] |= rg.L_WALL
             elif game.tick == 2:
@@ -292,6 +294,11 @@ class RefereeDroppedBuildChecks(QueuedFootprintChecks):
                 for x, y in placed:
                     terrain.building[terrain.tile(x, y)] = 0
         game._run = run_tick
+        if occupants is None:
+            occupants = [dict(id=i + 1, uid=i + 101, owner=player, type=args["building"],
+                              x=args["x"], y=args["y"])
+                         for i, (player, cmd, args) in enumerate(orders)
+                         if cmd == "build" and (args["x"], args["y"]) in placed]
         class Log:
             def __init__(self):
                 self.entries, self.events = [], []
@@ -323,7 +330,7 @@ class RefereeDroppedBuildChecks(QueuedFootprintChecks):
                 from bridge import mvm_view
         with patch.dict(sys.modules, {"real_game": rg, "mvm_view": mvm_view}), \
              patch.object(rg, "Terrain", return_value=terrain), \
-             patch.object(rg, "buildings", return_value=[]), \
+             patch.object(rg, "buildings", side_effect=lambda *a, **kw: occupants if game.tick == 1 else []), \
              patch.object(rg, "units", return_value=[]), \
              patch.object(rg, "i32", return_value=0), \
              patch.object(rg, "game_refuses", return_value=None), \
@@ -355,6 +362,84 @@ class RefereeDroppedBuildChecks(QueuedFootprintChecks):
         command_positions = [i for i, (kind, _) in enumerate(entries) if kind == "command"]
         event_positions = [i for i, (kind, _) in enumerate(entries) if kind == "event"]
         self.assertLess(max(command_positions), min(event_positions))
+
+    def test_origin_occupant_must_match_placed_building(self):
+        for player in (1, 2):
+            for case in ("empty", "wrong_owner", "wrong_type", "preexisting", "match"):
+                with self.subTest(player=player, case=case):
+                    self.setUp()
+                    order = [(player, "build", {"building": "hovel", "x": 20, "y": 20})]
+                    record = dict(id=1, uid=101, owner=player, type="hovel", x=20, y=20)
+                    if case == "wrong_owner":
+                        record["owner"] = 3 - player
+                    elif case == "wrong_type":
+                        record["type"] = "woodcutter"
+                    occupants = [] if case == "empty" else [record]
+                    placed = set() if case == "empty" else {(20, 20)}
+                    results, _ = self.run_turn(order, placed, occupants=occupants,
+                                               preexisting=occupants if case == "preexisting" else ())
+                    result = results[(0, player)]["results"][0]
+                    self.assertEqual(result["ok"], case == "match")
+                    if case != "match":
+                        self.assertIn("the game did not place it", result["error"])
+
+    def test_overlapping_orders_cannot_claim_same_new_building(self):
+        for player in (1, 2):
+            with self.subTest(player=player):
+                self.setUp()
+                first = ("hovel", 20, 20, player)
+                second = ("hovel", 24, 20, player)
+                record = dict(id=1, uid=101, owner=player, type="hovel", x=24, y=20)
+                self.terrain.building[self.terrain.tile(23, 20)] = 1
+                self.terrain.building[self.terrain.tile(24, 20)] = 1
+                game = self.game
+                game.pid, game.bt_names = 123, {}
+                game._pending = [first, second]
+                game._pending_demolish = []
+                game._mvm_pending_orders = {id(first): 0, id(second): 1}
+                game._toggle_overlay, game._buildings_snapshot = {}, []
+                game._snapshot_stock = lambda: setattr(game, "_buildings_snapshot", [record])
+                events = []
+                game._emit = lambda kind, **kw: events.append((kind, kw))
+                with patch.object(rg, "Terrain", return_value=self.terrain), \
+                     patch.object(rg, "buildings", return_value=[record]), \
+                     patch.object(rg, "game_refuses", return_value=None):
+                    game._resolve_pending()
+                self.assertEqual(len(events), 1)
+                self.assertEqual(events[0][0], "build_refused")
+                self.assertEqual(events[0][1]["_order"], 0)
+
+    def test_siege_pending_keeps_origin_occupancy_check(self):
+        for occupied in (False, True):
+            with self.subTest(occupied=occupied):
+                self.setUp()
+                pending = ("catapult", 20, 20, 1)
+                game = self.game
+                game.pid, game.bt_names = 123, {}
+                game._pending = [pending]
+                game._pending_demolish = []
+                game._mvm_pending_orders = {id(pending): 0}
+                game._toggle_overlay, game._buildings_snapshot = {}, []
+                game._snapshot_stock = lambda: None
+                self.terrain.building[self.terrain.tile(20, 20)] = int(occupied)
+                events = []
+                game._emit = lambda kind, **kw: events.append((kind, kw))
+                with patch.object(rg, "Terrain", return_value=self.terrain), \
+                     patch.object(rg, "buildings", return_value=[]), \
+                     patch.object(rg, "game_refuses", return_value=None):
+                    game._resolve_pending()
+                self.assertEqual(len(events), 0 if occupied else 1)
+                if events:
+                    self.assertEqual(events[0][0], "build_refused")
+
+    def test_type_alias_and_non_origin_footprint_tile_are_accepted(self):
+        for player in (1, 2):
+            with self.subTest(player=player):
+                self.setUp()
+                order = [(player, "build", {"building": "gatehouse", "x": 20, "y": 20})]
+                occupants = [dict(id=1, uid=101, owner=player, type="gatehouse_turned", x=21, y=20)]
+                results, _ = self.run_turn(order, {(21, 20)}, occupants=occupants)
+                self.assertTrue(results[(0, player)]["results"][0]["ok"])
 
     def test_post_and_hovels_accepted_then_reported(self):
         orders = [(1, "build", {"building": kind, "x": x, "y": y}) for kind, x, y in

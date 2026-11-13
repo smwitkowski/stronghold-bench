@@ -461,4 +461,6 @@ The paused-MVM queued overlay checks only building footprints, without speculati
 
 **Known limit:** `build_siege` and `dig_tunnel` are outside this change. Their order results are not converted to same-turn placement refusals. The existing pending resolver can emit a `build_refused` event for a siege tent; `dig_tunnel` does not currently register a pending placement, so this mechanism does not report its drops. Neither command's first-tick placement timing has been established.
 
+The referee identifies new buildings by their ID and UID, owner and building type, preferring an exact recorded origin before using an occupied footprint tile. The fallback supports sparse building-ID footprints, but can be ambiguous if multiple same-type buildings overlap the candidate footprints without an exact origin match. Resolution observes the first tick; a building removed later in the slice may be absent from the smoke’s end-of-slice map even though it was placed.
+
 Referee result events now pass through event redaction and can include fields such as `seq` and `reason` that older result events omitted. Old recordings may therefore differ in event fields on replay, even when the underlying game outcome is unchanged; strict replay compatibility needs live verification.

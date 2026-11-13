@@ -2810,8 +2810,10 @@ class Game:
 
     def _resolve_pending(self):
         self._reserved = {}
-        if getattr(self, "_mvm_paused", False):
+        mvm = getattr(self, "_mvm_paused", False)
+        if mvm:
             self._toggle_overlay.clear()
+            before_buildings = {(b["id"], b["uid"]) for b in self._buildings_snapshot}
         self._snapshot_stock()
         if not self._pending and not self._pending_demolish and not self._pending_walls:
             return
@@ -2825,10 +2827,44 @@ class Game:
                            **({"player": player, "_order": pending_orders.get(id(pending))}
                               if getattr(self, "_mvm_paused", False) else {}))
         self._pending_walls = []
+        if mvm and self._pending:
+            new_buildings = {b["id"]: b for b in self._buildings_snapshot
+                             if (b["id"], b["uid"]) not in before_buildings}
+            candidates = {}
+            for pending in self._pending:
+                building, x, y, player = pending
+                if id(pending) not in pending_orders or building not in BUILDINGS:
+                    continue
+                size = footprint(building)[1]
+                ids = {t.building[j] for dy in range(size) for dx in range(size)
+                       if (j := t.tile(x + dx, y + dy)) is not None and t.building[j] > 0}
+                candidates[id(pending)] = [bid for bid in sorted(ids)
+                                           if (b := new_buildings.get(bid)) is not None
+                                           and b["owner"] == player and BT_OF.get(b["type"]) == BT_OF[building]]
+            matches = {}
+            matched_buildings = set()
+            # Give exact recorded origins priority across the entire batch. Farm footprints can be sparse,
+            # so a missing exact origin still falls back to an unmatched identity in the requested footprint.
+            for pending in self._pending:
+                _, x, y, _ = pending
+                match = next((bid for bid in candidates.get(id(pending), ()) if bid not in matched_buildings
+                              and (new_buildings[bid]["x"], new_buildings[bid]["y"]) == (x, y)), None)
+                if match is not None:
+                    matches[id(pending)] = match
+                    matched_buildings.add(match)
+            for pending in self._pending:
+                match = next((bid for bid in candidates.get(id(pending), ()) if bid not in matched_buildings), None)
+                if id(pending) not in matches and match is not None:
+                    matches[id(pending)] = match
+                    matched_buildings.add(match)
         for pending in self._pending:
             building, x, y, player = pending
             i = t.tile(x, y)
-            if i is None or t.building[i] <= 0:
+            if mvm and id(pending) in pending_orders and building in BUILDINGS:
+                placed = id(pending) in matches
+            else:
+                placed = i is not None and t.building[i] > 0
+            if not placed:
                 reason = game_refuses(building, x, y, self.pid, player=player)  # asked again now: usually a unit walked onto the spot
                 self._emit("build_refused", building=building, x=x, y=y,
                            reason=place_reason(reason) if reason is not None else "the spot was not free when time moved",
