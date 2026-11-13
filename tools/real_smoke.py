@@ -339,8 +339,21 @@ def cmd_mvm_buy_build(a):
         raise SystemExit(1)
 
 
+def classify_footprint_samples(samples):
+    """Summarize sampled native checks without treating reason code 0 as success."""
+    eligible = sorted((r for r in samples if r.get("observed") and r.get("baseline") is None), key=lambda r: r["gap"])
+    first = next((r["gap"] for r in eligible if r["after"] is None), None)
+    flips = [(a["gap"], b["gap"]) for a, b in zip(eligible, eligible[1:])
+             if (a["after"] is None) != (b["after"] is None)]
+    nonmonotone = any(a["after"] is None and b["after"] is not None for a, b in zip(eligible, eligible[1:]))
+    return {"first_allowed_gap": first,
+            "reason_codes": sorted({str(r["after"]) for r in eligible if r["after"] is not None}),
+            "flips": flips,
+            "uncertain": len(eligible) != len(samples) or nonmonotone or not eligible}
+
+
 def cmd_mvm_queued_footprint(a):
-    """Measure queued placement against the running game; never infer success from missing evidence."""
+    """Measure native placement checks before and after one building on fresh fixtures."""
     import concurrent.futures
     import urllib.error
     import urllib.request
@@ -349,13 +362,53 @@ def cmd_mvm_queued_footprint(a):
     from mvm_match_smoke import TOKENS
 
     label = "MVM-QUEUED-FOOTPRINT"
-    run_deadline = time.monotonic() + 1450
-    failures = []
+    deadline = time.monotonic() + 1450
+    gaps = (0, 2, 4, 6, 8, 12, 16, 20, 24, 32, 40)
+    directions = ("east", "west", "south", "north", "southeast")
+    pairs = {"hovel": ("barracks", "mercenary_post"),
+             "hops_farm": ("barracks", "mercenary_post"),
+             "woodcutter": ("barracks", "mercenary_post"),
+             "barracks": ("hovel", "barracks"),
+             "mercenary_post": ("hovel", "barracks")}
     cid = None
+    side, _ = smoke_names()
+    samples = {}
+    edges = {}
+    incomplete = []
+    url = pid = None
 
-    def problem(message):
-        failures.append(message)
-        print(f"{label} FAIL {message}", flush=True)
+    def cleanup():
+        nonlocal cid
+        if cid:
+            result = subprocess.run(["docker", "rm", "-f", cid], capture_output=True, text=True)
+            if result.returncode:
+                incomplete.append(f"cleanup failed {result.stderr}")
+            cid = None
+
+    def fresh():
+        nonlocal cid, url, pid
+        cleanup()
+        cid = start_container(side, ["-e", "SCENARIO=mvm-ltn-v4", "-e", "SEED=1",
+              "-e", "BENCH_LOG_KEY=smoke-key", "-e", "BENCH_TURN_TIMEOUT=3600",
+              "-e", "BENCH_P1_TOKEN=" + TOKENS[0], "-e", "BENCH_P2_TOKEN=" + TOKENS[1],
+              os.environ.get("BENCH_IMAGE", "crusader-base:1.41")])
+        os.environ["BENCH_CONTAINER_ID"] = cid
+        port = subprocess.run(["docker", "port", cid, "8000"], check=True, capture_output=True, text=True).stdout.split()[0]
+        url = "http://" + port
+        until = time.monotonic() + 240
+        while True:
+            try:
+                with urllib.request.urlopen(url + "/health", timeout=2):
+                    break
+            except (OSError, urllib.error.URLError):
+                if time.monotonic() >= until:
+                    raise RuntimeError("bridge health timed out")
+                time.sleep(1)
+        pid = g.game_pid()
+        for bt in sorted({g.BT_OF[name] for name in g.BUILDINGS if name in g.BT_OF}):
+            for col in range(5):
+                g.write_i32(pid, g.COSTS + bt * 20 + col * 4, 0)
+        print(f"{label} SETUP zeroed cost rows in disposable fixture", flush=True)
 
     def request(command, **kwargs):
         return call(url, command, TOKENS[0], **kwargs)
@@ -367,358 +420,187 @@ def cmd_mvm_queued_footprint(a):
             raise RuntimeError(f"end_turn: {replies}")
         return replies[0][1]["result"]
 
-    try:
-        side, _ = smoke_names()
-        def fresh_fixture():
-            nonlocal cid, url, pid
-            cid = start_container(side, ["-e", "SCENARIO=mvm-ltn-v4", "-e", "SEED=1",
-                                                    "-e", "BENCH_LOG_KEY=smoke-key", "-e", "BENCH_TURN_TIMEOUT=3600",
-                                                    "-e", "BENCH_P1_TOKEN=" + TOKENS[0], "-e", "BENCH_P2_TOKEN=" + TOKENS[1],
-                                                    os.environ.get("BENCH_IMAGE", "crusader-base:1.41")])
-            os.environ["BENCH_CONTAINER_ID"] = cid
-            port = subprocess.run(["docker", "port", cid, "8000"], check=True, capture_output=True, text=True).stdout.split()[0]
-            url = "http://" + port
-            deadline = time.monotonic() + 240
-            while True:
-                try:
-                        with urllib.request.urlopen(url + "/health", timeout=2):
-                            break
-                except (OSError, urllib.error.URLError):
-                        if time.monotonic() >= deadline:
-                            raise RuntimeError("bridge health timed out")
-                        time.sleep(1)
-            pid = g.game_pid()
-            # Measurement fixture only: zero the game's own cost rows in this disposable
-            # container, so game and bridge use the same costs throughout the test.
-            # Unlike stock writes, these rows are not recomputed from stores each tick.
-            cost_types = sorted({g.BT_OF[name] for name in g.BUILDINGS if name in g.BT_OF})
-            for bt in cost_types:
-                for column in range(5):
-                        g.write_i32(pid, g.COSTS + bt * 20 + column * 4, 0)
-            print(f"{label} SETUP zeroed cost rows={cost_types} (disposable container only)", flush=True)
-        url, pid = None, None
-        fresh_fixture()
-        # Commands are validated in order during end_turn, not on HTTP submission.
-        status, data = request("find_sites", building="mercenary_post", limit=50)
+    def offset(an, bn, direction, gap):
+        sa, sb = g.footprint(an)[1], g.footprint(bn)[1]
+        return {"east": (sa + gap, 0), "west": (-sb - gap, 0),
+                "south": (0, sa + gap), "north": (0, -sb - gap),
+                "southeast": (sa + gap, sa + gap)}[direction]
+
+    def find_a(name):
+        status, body = request("find_sites", building=name, limit=50, near_x=230, near_y=230)
         if status != 200:
-            raise RuntimeError(f"mercenary sites: {data}")
+            return None
         terrain = g.Terrain(pid)
-        site = next((p for p in data["result"] if all(
-            terrain.site_error("hovel", p["x"] + dx, p["y"] + dy) is None and
-            g.game_refuses("hovel", p["x"] + dx, p["y"] + dy, pid) is None
-            for dx, dy in ((0, 6), (0, 12)))), None)
-        if site is None:
-            raise RuntimeError("no counterfactual site with both baseline hovels placeable")
-        x, y = site["x"], site["y"]
-        orders = [("mercenary_post", x, y), ("hovel", x, y + 6), ("hovel", x, y + 12)]
-        for name, px, py in orders:
-            status, body = request("build", building=name, x=px, y=py)
-            if status != 200:
-                raise RuntimeError(f"build submission {name} {(px, py)}: {body}")
-        resolved = turn().get("results", [])
-        if len(resolved) != len(orders):
-            raise RuntimeError(f"unexpected results: {resolved}")
-        after = g.buildings(pid, g.Terrain(pid))
-        for (name, px, py), result in zip(orders, resolved):
-            if result.get("ok") is True and not any(b["type"] == name and (b["x"], b["y"]) == (px, py) for b in after):
-                problem(f"accepted-then-dropped {name} at ({px},{py})")
-        if not resolved[0].get("ok") or resolved[1].get("ok") is not False or not resolved[2].get("ok"):
-            problem(f"counterfactual unexpected resolution: {resolved}")
-        elif "queued" not in str(resolved[1].get("error", "")).lower():
-            problem(f"inside refusal did not identify queued collision: {resolved[1]}")
-        print(f"{label} counterfactual site=({x},{y}) results={resolved}", flush=True)
+        return next(((p["x"], p["y"]) for p in body.get("result", [])
+                     if terrain.site_error(name, p["x"], p["y"]) is None
+                     and g.game_refuses(name, p["x"], p["y"], pid) is None), None)
 
-        # The counterfactual leaves a post on the map; never reuse that fixture.
-        subprocess.run(["docker", "rm", "-f", cid], check=True, capture_output=True)
-        cid = None
-        fresh_fixture()
-        # Test each important A alone on the pristine fixture before any queued pairs.
-        alone = []
-        for kind, near in (("mercenary_post", (180, 180)), ("barracks", (280, 280))):
-            status, response = request("find_sites", building=kind, limit=50,
-                                       near_x=near[0], near_y=near[1])
-            sites = response.get("result", []) if status == 200 else []
-            terrain = g.Terrain(pid)
-            site = next(((p["x"], p["y"]) for p in sites
-                         if terrain.site_error(kind, p["x"], p["y"]) is None
-                         and g.game_refuses(kind, p["x"], p["y"], pid) is None
-                         and all(abs(p["x"] - x) > 25 or abs(p["y"] - y) > 25
-                                 for _, x, y in alone)), None)
-            if site is None:
-                problem(f"A-ONLY UNOBSERVED {kind}: no baseline-clean site")
-            else:
-                alone.append((kind, *site))
-        for kind, x, y in alone:
-            g.build(kind, x, y, pid, g.GATEHOUSE_P4.get(g.footprint(kind)[0], 15), player=1)
-        if alone:
-            turn()
-            placed = {(b["type"], b["x"], b["y"]) for b in g.buildings(pid, g.Terrain(pid))}
-            for kind, x, y in alone:
-                exists = (kind, x, y) in placed
-                print(f"{label} A-ONLY {kind} ({x},{y}) placed={exists}", flush=True)
-                if not exists:
-                    problem(f"A-ONLY dropped {kind} at ({x},{y}); baseline checks accepted")
-        subprocess.run(["docker", "rm", "-f", cid], check=True, capture_output=True)
-        cid = None
-        fresh_fixture()
-        skip = sorted(set(g.DECORATIONS) | set(g.MOUNTS) | {"brazier"})
-        print(f"{label} skipped (not PLACE_BUILDING): {skip}; keep is not offered", flush=True)
-        rules = getattr(g, "QUEUED_BUILDING_RULES", {})
-        names = sorted(set(g.BUILDINGS) & set(g.BT_OF))
-        probes = ("hovel", "barracks", "mercenary_post")
-        directions = ("east", "west", "south", "north")
-        # Spread the limited budget across both directions and all distances.
-        priority = (("mercenary_post", "hovel"), ("hovel", "mercenary_post"),
-                    ("barracks", "hovel"), ("hovel", "barracks"))
-        # Parts 1-4 each own one direction of the high-clearance sweep.
-        # Parts 5-8 divide the remaining building types deterministically.
-        if a.part <= 4:
-            cases = [(name, probe, directions[a.part - 1], gap)
-                     for gap in range(9) for name, probe in priority]
-        else:
-            selected = [name for i, name in enumerate(names) if i % 4 == a.part - 5]
-            cases = [(name, "hovel", direction, gap) for gap in range(2)
-                     for direction in directions for name in selected
-                     if (name, "hovel") not in priority]
-        print(f"{label} PART {a.part}/8 planned={len(cases)}; run all parts; "
-              "high-clearance gaps 0..8, other types gaps 0..1", flush=True)
-        first_placed = {}
-        outcomes = {}
-        stopped = 0
-        coverage = {name: {"observed": 0, "unobserved": 0, "mismatches": 0,
-                           "occupied": None} for name in names}
-        cursor = 0
-        deadline = run_deadline
-        # Each observation uses three isolated areas in the same turn: A+B, A only,
-        # B only. These are controls, not proof that the terrain is identical.
-        print(f"{label} LIMIT spatial controls are not identical terrain; unit snapshots can miss transient units; raw placements bypass referee; 1450s deadline checked between rounds only, not a hard runtime bound", flush=True)
-        for round_no in range(80):
-            if cursor >= len(cases) or time.monotonic() >= deadline:
+    print(f"{label} LIMIT 1450s deadline checked between operations, not a hard runtime bound; "
+          "terrain, existing buildings, uniqueness and moving units may confound checks; "
+          "first allowed is a sampled upper bound, not an exact edge", flush=True)
+    try:
+        for an, probes in pairs.items():
+            if time.monotonic() >= deadline:
+                incomplete.append(f"deadline before {an}")
                 break
-            # Restart before accumulated buildings and units consume the test map.
-            if round_no and round_no % 5 == 0:
-                subprocess.run(["docker", "rm", "-f", cid], check=True, capture_output=True)
-                cid = None
-                fresh_fixture()
-                print(f"{label} RESET round={round_no}", flush=True)
-            before = g.Terrain(pid)
-            buildings_before = g.buildings(pid, before)
-            reserved, batch = [], []
-            def box(x, y, size):
-                return (x - 10, y - 10, x + size + 10, y + size + 10)
-            def separate(rect):
-                return all(rect[2] < r[0] or r[2] < rect[0] or
-                           rect[3] < r[1] or r[3] < rect[1] for r in reserved)
-            def candidates(name):
-                found = []
-                for nx, ny in ((180, 180), (230, 180), (280, 180),
-                               (180, 230), (230, 230), (280, 230),
-                               (180, 280), (230, 280), (280, 280)):
-                    status, response = request("find_sites", building=name, limit=50,
-                                               near_x=nx, near_y=ny)
-                    if status == 200:
-                        found.extend(response.get("result", []))
-                return found
-            cache = {}
-            # Failed fixture searches are reported and skipped, not counted as game refusals.
-            for _ in range(min(10, len(cases) - cursor)):
-                name, probe, direction, gap = cases[cursor]
-                if a.part <= 4 and any((n, b, d) == (name, probe, direction)
-                                       for n, b, d, *_ in batch):
-                    break
-                cursor += 1
-                row = coverage[name]
-                outcomes[(name, probe, direction, gap)] = "unobserved"
-                if a.part <= 4 and (name, probe, direction) in first_placed:
-                    outcomes[(name, probe, direction, gap)] = "stopped"
-                    stopped += 1
-                    continue
-                if name == "drawbridge" or probe == "drawbridge":
-                    row["unobserved"] += 1
-                    print(f"{label} UNOBSERVED {name}/{probe} {direction} gap={gap} drawbridge requires gatehouse fixture", flush=True)
-                    continue
-                for kind in (name, probe):
-                    if kind not in cache:
-                        cache[kind] = candidates(kind)
-                a_side, b_side = g.footprint(name)[1], g.footprint(probe)[1]
-                dx, dy = {"east": (a_side + gap, 0), "west": (-b_side - gap, 0),
-                          "south": (0, a_side + gap), "north": (0, -b_side - gap)}[direction]
-                def clean(kind, x, y):
-                    return (before.site_error(kind, x, y) is None and
-                            g.game_refuses(kind, x, y, pid) is None)
-                pair = next(((p["x"], p["y"]) for p in cache[name]
-                             if separate(box(p["x"], p["y"], a_side + b_side + gap))
-                             and clean(name, p["x"], p["y"])
-                             and clean(probe, p["x"] + dx, p["y"] + dy)), None)
-                if pair is None:
-                    row["unobserved"] += 1
-                    print(f"{label} UNOBSERVED {name}/{probe} {direction} gap={gap} no baseline-clean isolated pair", flush=True)
-                    continue
-                px, py = pair
-                # Cover negative offsets as well as positive offsets.
-                rect = (min(px, px + dx) - 10, min(py, py + dy) - 10,
-                        max(px + a_side, px + dx + b_side) + 10,
-                        max(py + a_side, py + dy + b_side) + 10)
-                if not separate(rect):
-                    row["unobserved"] += 1
-                    continue
-                reservation_start = len(reserved)
-                reserved.append(rect)
-                controls = []
-                for kind in (name, probe):
-                    size = g.footprint(kind)[1]
-                    site = next(((p["x"], p["y"]) for p in cache[kind]
-                                 if separate(box(p["x"], p["y"], size)) and
-                                 clean(kind, p["x"], p["y"])), None)
-                    if site is None:
-                        break
-                    controls.append(site)
-                    reserved.append(box(*site, size))
-                if len(controls) != 2:
-                    del reserved[reservation_start:]
-                    row["unobserved"] += 1
-                    print(f"{label} UNOBSERVED {name}/{probe} {direction} gap={gap} no isolated controls", flush=True)
-                    continue
-                batch.append((name, probe, direction, gap, pair, controls, dx, dy))
-                if len(batch) == 3:
-                    break
-            if not batch:
+            fresh()
+            site = find_a(an)
+            if site is None:
+                incomplete.append(f"UNOBSERVED {an}: no clean A site")
                 continue
-            for name, probe, direction, gap, (px, py), controls, dx, dy in batch:
-                for kind, (x, y) in ((name, (px, py)), (probe, (px + dx, py + dy)),
-                                     (name, controls[0]), (probe, controls[1])):
-                    mapper = g.footprint(kind)[0]
-                    p4 = g.GATEHOUSE_P4.get(mapper, 15)
-                    g.build(kind, x, y, pid, p4, player=1)
+            x, y = site
+            baseline = {}
+            for bn in probes:
+                for direction in directions:
+                    for gap in gaps:
+                        dx, dy = offset(an, bn, direction, gap)
+                        value = g.game_refuses(bn, x + dx, y + dy, pid)
+                        baseline[bn, direction, gap] = value
+            # Refine hovel/east using every integer; sparse samples cannot identify an edge.
+            if an == "hovel":
+                for bn in probes:
+                    for gap in range(41):
+                        if (bn, "east", gap) not in baseline:
+                            dx, dy = offset(an, bn, "east", gap)
+                            baseline[bn, "east", gap] = g.game_refuses(bn, x + dx, y + dy, pid)
+            g.build(an, x, y, pid, g.GATEHOUSE_P4.get(g.footprint(an)[0], 15), player=1)
             turn()
-            after = g.Terrain(pid)
-            buildings_after = g.buildings(pid, after)
-            placed = {(b["type"], b["x"], b["y"]) for b in buildings_after}
-            for name, probe, direction, gap, (px, py), controls, dx, dy in batch:
-                row = coverage[name]
-                # Check moving units and other pair/control placements in every
-                # relevant area; baseline-free alone does not rule these out.
-                regions = [(min(px, px + dx) - 5, min(py, py + dy) - 5,
-                            max(px + g.footprint(name)[1], px + dx + g.footprint(probe)[1]) + 5,
-                            max(py + g.footprint(name)[1], py + dy + g.footprint(probe)[1]) + 5)]
-                regions += [(x - 5, y - 5, x + g.footprint(kind)[1] + 5,
-                             y + g.footprint(kind)[1] + 5)
-                            for kind, (x, y) in zip((name, probe), controls)]
-                unit_changes = []
-                for left, top, right, bottom in regions:
-                    for yy in range(top, bottom + 1):
-                        for xx in range(left, right + 1):
-                            i = after.tile(xx, yy)
-                            if i is not None and before.unit[i] != after.unit[i]:
-                                unit_changes.append((xx, yy, before.unit[i], after.unit[i]))
-                expected = {(name, px, py), (probe, px + dx, py + dy),
-                            (name, *controls[0]), (probe, *controls[1])}
-                intruders = [(b["type"], b["x"], b["y"]) for b in buildings_after
-                             if (b["type"], b["x"], b["y"]) not in expected
-                             and any(l <= b["x"] <= r and t <= b["y"] <= bot
-                                     for l, t, r, bot in regions)
-                             and (b["type"], b["x"], b["y"]) not in
-                                 {(b0["type"], b0["x"], b0["y"]) for b0 in buildings_before}]
-                if unit_changes or intruders:
-                    row["unobserved"] += 1
-                    problem(f"UNOBSERVED {name}/{probe} {direction} gap={gap} unit_changes={unit_changes} cross_pair={intruders}")
+            placed = any(b["type"] == an and (b["x"], b["y"]) == site
+                         for b in g.buildings(pid, g.Terrain(pid)))
+            print(f"{label} A {an} site={site} placed={placed}", flush=True)
+            if not placed:
+                incomplete.append(f"UNOBSERVED {an}: A was not placed")
+            for bn in probes:
+                for direction in directions:
+                    rows = []
+                    for gap in gaps:
+                        base = baseline[bn, direction, gap]
+                        dx, dy = offset(an, bn, direction, gap)
+                        observed = placed and time.monotonic() < deadline
+                        after = g.game_refuses(bn, x + dx, y + dy, pid) if observed else None
+                        row = {"gap": gap, "baseline": base, "after": after, "observed": observed}
+                        rows.append(row)
+                        print(f"{label} PROBE A={an} B={bn} direction={direction} gap={gap} "
+                              f"site=({x+dx},{y+dy}) baseline_refused={base is not None} baseline_reason={base!r} "
+                              f"after_refused={after is not None if observed else 'UNOBSERVED'} after_reason={after!r}", flush=True)
+                    samples[an, bn, direction] = rows
+                    summary = classify_footprint_samples(rows)
+                    print(f"{label} THRESHOLD A={an} B={bn} direction={direction} "
+                          f"first_allowed_gap={summary['first_allowed_gap']} reason_codes={summary['reason_codes']} "
+                          f"flips={summary['flips']} uncertain={summary['uncertain']} "
+                          "(sampled upper bound; not necessarily geometric)", flush=True)
+                    if summary["uncertain"] or summary["first_allowed_gap"] is None:
+                        incomplete.append(f"UNOBSERVED/confounded {an}/{bn}/{direction}")
+            if an == "hovel":
+                for bn in probes:
+                    refined = []
+                    for gap in range(41):
+                        dx, dy = offset(an, bn, "east", gap)
+                        observed = placed and time.monotonic() < deadline
+                        after = g.game_refuses(bn, x + dx, y + dy, pid) if observed else None
+                        row = {"gap": gap, "baseline": baseline[bn, "east", gap],
+                               "after": after, "observed": observed}
+                        refined.append(row)
+                        print(f"{label} REFINE A={an} B={bn} direction=east gap={gap} "
+                              f"baseline_reason={row['baseline']!r} after_reason={after!r} observed={observed}", flush=True)
+                    edges[bn] = (site, refined)
+        for bn in ("barracks", "mercenary_post"):
+            for direction in directions:
+                vals = {an: classify_footprint_samples(samples.get((an, bn, direction), []))
+                        for an in ("hovel", "hops_farm", "woodcutter")}
+                origin_offsets = {an: (None if vals[an]["first_allowed_gap"] is None else
+                                   offset(an, bn, direction, vals[an]["first_allowed_gap"]))
+                                  for an in vals}
+                print(f"{label} RULE B={bn} direction={direction} comparison={vals} "
+                      f"A_sizes={ {an: g.footprint(an)[1] for an in vals} } "
+                      f"sampled_origin_offset_magnitudes={origin_offsets}; "
+                      "compare gap across A for edge dependence and origin offsets for fixed radius; "
+                      "UNDETERMINED: sparse, confounded samples cannot establish either rule", flush=True)
+        print(f"{label} RULE cardinal versus diagonal: UNDETERMINED absent controlled, unconfounded comparisons; "
+              "baseline refusal, terrain, uniqueness and moving units can mask geometry", flush=True)
+        # Each confirmation uses a fresh fixture. The B-only control is independent;
+        # a referee rejection is not a native execution result.
+        for bn in ("barracks", "mercenary_post"):
+            site, refined = edges.get(bn, (None, []))
+            valid = [r for r in refined if r["observed"] and r["baseline"] is None]
+            edge = next((r["gap"] for r in valid if r["after"] is None), None)
+            by_gap = {r["gap"]: r for r in valid}
+            if (edge is None or edge == 0 or edge - 1 not in by_gap
+                    or by_gap[edge - 1]["after"] is None):
+                incomplete.append(f"UNOBSERVED edge hovel/{bn}: no adjacent eligible refusal/allow")
+                continue
+            # Later baseline-ineligible points do not invalidate this local edge.
+            # Missing earlier points limit confidence that it is the first edge.
+            prefix_complete = all(gap in by_gap for gap in range(edge + 1))
+            prefix_monotone = all(by_gap[gap]["after"] is not None for gap in range(edge)
+                                  if gap in by_gap)
+            confidence = "first-observed-edge" if prefix_complete and prefix_monotone else "local-transition-only"
+            print(f"{label} EDGE B={bn} gap={edge} confidence={confidence} "
+                  f"prefix_complete={prefix_complete} prefix_monotone={prefix_monotone}", flush=True)
+            for gap in (edge - 1, edge):
+                confirmation = {}
+                for mode in ("B-only-control", "referee", "raw"):
+                    if time.monotonic() >= deadline:
+                        incomplete.append(f"UNOBSERVED confirmation hovel/{bn} gap={gap} mode={mode}: deadline")
+                        continue
+                    fresh()
+                    x, y = site
+                    dx, dy = offset("hovel", bn, "east", gap)
+                    bx, by = x + dx, y + dy
+                    terrain = g.Terrain(pid)
+                    reasons = {"A": g.game_refuses("hovel", x, y, pid),
+                               "B": g.game_refuses(bn, bx, by, pid)}
+                    errors = {"A": terrain.site_error("hovel", x, y),
+                              "B": terrain.site_error(bn, bx, by)}
+                    if any(v is not None for v in reasons.values()) or any(v is not None for v in errors.values()):
+                        incomplete.append(f"UNOBSERVED confirmation {bn}/{gap}/{mode}: baseline")
+                        print(f"{label} CONFIRM UNOBSERVED B={bn} gap={gap} mode={mode} reasons={reasons} terrain={errors}", flush=True)
+                        continue
+                    orders = [(bn, bx, by)] if mode == "B-only-control" else [("hovel", x, y), (bn, bx, by)]
+                    submissions = []
+                    for kind, px, py in orders:
+                        if mode == "referee":
+                            submissions.append(request("build", building=kind, x=px, y=py))
+                        else:
+                            g.build(kind, px, py, pid, g.GATEHOUSE_P4.get(g.footprint(kind)[0], 15), player=1)
+                    result = turn()
+                    placed = {(b["type"], b["x"], b["y"]) for b in g.buildings(pid, g.Terrain(pid))}
+                    present = [(kind, px, py, (kind, px, py) in placed) for kind, px, py in orders]
+                    confirmation[mode] = {"present": present, "turn": result, "submissions": submissions}
+                    print(f"{label} CONFIRM B={bn} gap={gap} mode={mode} baseline_reasons={reasons} "
+                          f"baseline_terrain={errors} submissions={submissions} turn={result} present={present}; "
+                          "separate fixture; terrain and moving units may confound execution", flush=True)
+                    if mode == "B-only-control" and not present[0][3]:
+                        incomplete.append(f"UNOBSERVED B-only control {bn}/{gap} dropped")
+                    if mode != "B-only-control" and not present[0][3]:
+                        incomplete.append(f"UNOBSERVED A confirmation {bn}/{gap}/{mode} dropped")
+                control = confirmation.get("B-only-control")
+                raw = confirmation.get("raw")
+                ref = confirmation.get("referee")
+                if (not all((control, raw, ref)) or not control["present"][0][3]
+                        or not raw["present"][0][3] or not ref["present"][0][3]):
+                    incomplete.append(f"UNOBSERVED confirmation comparison {bn}/{gap}: missing valid controls")
                     continue
-                a_ok = (name, px, py) in placed
-                b_ok = (probe, px + dx, py + dy) in placed
-                ac_ok = (name, *controls[0]) in placed
-                bc_ok = (probe, *controls[1]) in placed
-                if not (a_ok and ac_ok and bc_ok):
-                    row["unobserved"] += 1
-                    problem(f"UNOBSERVED {name}/{probe} {direction} gap={gap} pair_A={a_ok} pair_B={b_ok} A_control={ac_ok} B_control={bc_ok} pair=({px},{py}) controls={controls}; execution or terrain confounding")
-                    continue
-                ai = after.tile(*controls[0])
-                bid = after.building[ai] if ai is not None else 0
-                size = g.footprint(name)[1]
-                occupied = [(x, y) for y in range(-5, size + 5) for x in range(-5, size + 5)
-                            if (i := after.tile(controls[0][0] + x, controls[0][1] + y)) is not None
-                            and bid and after.building[i] == bid and before.building[i] != bid]
-                layer_changes = {layer: [] for layer in ("logic", "logic2", "building", "height", "unit")}
-                for y in range(-5, size + 5):
-                    for x in range(-5, size + 5):
-                        i = after.tile(controls[0][0] + x, controls[0][1] + y)
-                        if i is None:
-                            continue
-                        for layer, changes in layer_changes.items():
-                            old_value = getattr(before, layer)[i]
-                            new_value = getattr(after, layer)[i]
-                            if old_value != new_value:
-                                changes.append((x, y, old_value, new_value))
-                terrain_blocked = [(x, y) for y in range(-5, size + 5) for x in range(-5, size + 5)
-                                   if (i := after.tile(controls[0][0] + x, controls[0][1] + y)) is not None
-                                   and before.free(i) and not after.free(i)
-                                   and not after.unit[i]]
-                print(f"{label} A-CONTROL {name} site={controls[0]} building_id_tiles={occupied} "
-                      f"new_terrain_blocked={terrain_blocked} layer_changes={layer_changes}", flush=True)
-                if row["occupied"] is not None and set(row["occupied"]) != set(occupied):
-                    print(f"{label} SHAPE-VARIATION {name} raw building-id tiles differ; "
-                          "crop sprites and surroundings can vary", flush=True)
-                row["occupied"] = occupied
-                rule, other = rules.get(name), rules.get(probe)
-                if not rule or not other:
-                    row["unobserved"] += 1
-                    problem(f"missing overlay rule {name}/{probe}")
-                    continue
-                border = max(rule["clearance"], other["clearance"])
-                overlay = (dx < rule["occupied"] + border and dx + other["occupied"] > -border and
-                           dy < rule["occupied"] + border and dy + other["occupied"] > -border)
-                expected_tiles = {(x, y) for y in range(rule["occupied"]) for x in range(rule["occupied"])}
-                # Building-id tiles include farm crops and are not a collision mask.
-                # Report the raw shape separately; only pair acceptance tests the rule.
-                shape_diff = set(occupied) != expected_tiles
-                print(f"{label} SHAPE {name} raw_building_id_differs_from_overlay={shape_diff} "
-                      "(raw layer, not a collision mask)", flush=True)
-                mismatch = overlay != (not b_ok)
-                outcomes[(name, probe, direction, gap)] = "placed" if b_ok else "refused"
-                if a.part <= 4 and b_ok:
-                    first_placed.setdefault((name, probe, direction), gap)
-                row["observed"] += 1
-                row["mismatches"] += int(mismatch)
-                print(f"{label} PAIR {name}/{probe} {direction} gap={gap} pair=({px},{py}) controls={controls} A={a_ok} B={b_ok} A_control={ac_ok} B_control={bc_ok} overlay_block={overlay} mismatch={mismatch}", flush=True)
-                if mismatch:
-                    problem(f"overlay mismatch {name}/{probe} {direction} gap={gap}")
-        if a.part <= 4:
-            for name, probe in priority:
-                direction = directions[a.part - 1]
-                gaps = {gap: outcomes.get((name, probe, direction, gap), "not_attempted")
-                        for gap in range(9)}
-                first = first_placed.get((name, probe, direction))
-                complete = first is not None and all(gaps[k] == "refused" for k in range(first))
-                print(f"{label} THRESHOLD {name}/{probe} {direction} "
-                      f"first_placed={first} complete={complete} gaps={gaps}", flush=True)
-                if not complete:
-                    problem(f"incomplete threshold {name}/{probe} {direction}")
-        for name in names:
-            row = coverage[name]
-            planned = sum(1 for a_name, _, _, _ in cases if a_name == name)
-            not_attempted = sum(1 for a_name, _, _, _ in cases[cursor:] if a_name == name)
-            reason = ("not-selected-in-part" if not planned else
-                      "no-successful-controlled-pair" if not row["observed"] else "none")
-            print(f"{label} TABLE {name} part={a.part}/8 planned={planned} observed={row['observed']} "
-                  f"unobserved={row['unobserved']} not_attempted={not_attempted} zero_observed_reason={reason} "
-                  f"occupied={row['occupied']} occupancy_reason={'controlled-pair-unavailable-or-confounded' if row['occupied'] is None else 'none'} "
-                  f"mismatches={row['mismatches']} overlay={rules.get(name)}", flush=True)
-            if planned and not row["observed"]:
-                problem(f"ZERO-COVERAGE {name} part={a.part} reason={reason}")
-        if cursor < len(cases) or any(row["unobserved"] for row in coverage.values()):
-            problem(f"incomplete coverage part={a.part}/8 attempted={cursor}/{len(cases)} stopped_after_placement={stopped}; referee overlay rejections are not game outcomes; controls are spatially separate")
+                native_allowed = by_gap[gap]["after"] is None
+                raw_allowed = raw["present"][1][3]
+                resolved = ref["turn"].get("results", [])
+                ref_b = resolved[1].get("ok") if len(resolved) == 2 else None
+                print(f"{label} CONFIRM-COMPARISON B={bn} gap={gap} native_after_A_allowed={native_allowed} "
+                      f"raw_same_turn_B_placed={raw_allowed} referee_B_accepted={ref_b} "
+                      f"referee_B_placed={ref['present'][1][3]} control_B_placed=True; "
+                      "native-after-A, raw execution and referee validation are distinct observations", flush=True)
+                if raw_allowed != native_allowed:
+                    incomplete.append(f"raw/native disagreement {bn}/{gap}: possible execution confounding")
+                if ref_b is None or (ref_b and not ref["present"][1][3]):
+                    incomplete.append(f"referee result missing or accepted-then-dropped {bn}/{gap}")
     except Exception as exc:
-        problem(f"execution {type(exc).__name__}: {exc}")
+        incomplete.append(f"execution {type(exc).__name__}: {exc}")
     finally:
-        if cid:
-            cleanup = subprocess.run(["docker", "rm", "-f", cid], capture_output=True, text=True)
-            if cleanup.returncode:
-                problem(f"cleanup exit={cleanup.returncode}")
-    print(f"{label} {'FAIL' if failures else 'PART-PASS'} part={a.part}/8 failures={len(failures)}; "
-          "all eight parts are required for requested coverage", flush=True)
-    if failures:
+        cleanup()
+    print(f"{label} {'INCOMPLETE' if incomplete else 'OBSERVED'} elapsed_deadline_remaining={deadline-time.monotonic():.1f}s "
+          f"limitations={incomplete}", flush=True)
+    if incomplete:
         raise SystemExit(1)
-
-
 def cmd_sdk(a):
     sdk = fresh_bridge()
     from crusader import CrusaderError
@@ -4834,8 +4716,6 @@ if __name__ == "__main__":
     for name in MVM_CMDS:  # M0 mvm-spike (tools/mvm_smoke.py)
         sub.add_parser(name)
     fp = sub.add_parser("mvm-queued-footprint")
-    fp.add_argument("--part", type=int, choices=range(1, 9), default=1,
-                    help="run partition 1..8; run all parts for full coverage")
     for name in ("mvm-referee", "mvm-turns", "mvm-log", "mvm-llm-dry", "mvm-cap",
                  "mvm-visibility", "mvm-rules", "mvm-map", "mvm-result", "mvm-pair", "mvm-walls-view",
                  "mvm-ai-seat", "mvm-events", "mvm-draw", "mvm-llm-tools", "mvm-buy-build", "mvm-castle2-ring", "mvm-siege-slice", "mvm-siege-assault", "mvm-siege-engines", "mvm-siege-crew", "mvm-econ-controls", "mvm-econ-reports", *CASTLE_CMDS):
