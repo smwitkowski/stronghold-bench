@@ -789,6 +789,7 @@ class MatchReferee:
                     self.over = self._match_result()
                     return bool(self.over) or (game.tick - before >= 25 and any(alerts.values()))
 
+                game.flush_deferred_effects()
                 game.advance_observed(requested, observe)
                 ran = game.tick - before
                 self.over = self._match_result()

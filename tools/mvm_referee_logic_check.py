@@ -25,6 +25,7 @@ class Real(types.ModuleType):
 real = Real("real_game")
 sys.modules["real_game"] = real
 ns["game"] = types.SimpleNamespace(pid=1, tick=0, budget=100)
+ns["scenario"] = {"mvm": {}}
 r = Ref.__new__(Ref)
 r.lord_uids = {1: 10, 2: 20}
 assert r._match_result() is None

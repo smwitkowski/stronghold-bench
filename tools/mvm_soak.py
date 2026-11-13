@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run signed mirrored stress matches and strictly replay each twice."""
 import argparse
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -59,6 +59,10 @@ def dry_run():
         calls.append(game.calls)
     assert calls[0] == calls[1]
     assert {name for name, _ in calls[0]} >= {"build", "build_wall", "trade", "recruit", "move", "attack"}
+    sample = [{"kind": "command", "result": {"ok": False, "error": error}}
+              for error in ("cost 100 gold", "needs an idle peasant", "needs a horse",
+                            "tile is not free", "you need a market")]
+    assert refusal_counts(sample) == dict.fromkeys(("gold", "peasants", "horses", "placement", "other"), 1)
     print("MVM-SOAK DRY-RUN PASS")
 
 
@@ -95,20 +99,34 @@ def main():
                 return "REPLAY-SAME"
             except Exception as exc:
                 return f"REPLAY-DIFF {type(exc).__name__}: {exc}"
-        games = {pool.submit(play, row): row for row in rows}
+        # Bound queued plays so replays are not starved by a large run count.
+        from concurrent.futures import wait, FIRST_COMPLETED
+        remaining = iter(rows)
+        games = {}
+        for _ in range(min(3, len(rows))):
+            row = next(remaining)
+            games[pool.submit(play, row)] = row
         replay_futures = {}
         records = {}
-        for future in as_completed(games):
-            row = games[future]
-            try:
-                result, counts = future.result()
-                records[row["match_id"]] = (result, counts)
-                replay_futures[row["match_id"]] = [pool.submit(replay, result) for _ in range(2)]
-            except Exception as exc:
-                print(f"{row['match_id']} FAIL {type(exc).__name__}: {exc}", flush=True)
+        while games:
+            done, _ = wait(games, return_when=FIRST_COMPLETED)
+            for future in done:
+                row = games.pop(future)
+                try:
+                    result, counts = future.result()
+                    records[row["match_id"]] = (result, counts)
+                    replay_futures[row["match_id"]] = [pool.submit(replay, result) for _ in range(2)]
+                except Exception as exc:
+                    print(f"{row['match_id']} FAIL {type(exc).__name__}: {exc}", flush=True)
+                next_row = next(remaining, None)
+                if next_row is not None:
+                    games[pool.submit(play, next_row)] = next_row
         for match_id, (row, counts) in records.items():
             replay_results = [future.result() for future in replay_futures[match_id]]
-            ok = all(counts[k] >= 1 for k in ("gold", "peasants", "horses", "placement")) and all(x == "REPLAY-SAME" for x in replay_results)
+            ok = (all(counts[k] >= 1 for k in ("gold", "peasants", "horses", "placement"))
+                  and all(x == "REPLAY-SAME" for x in replay_results)
+                  and (row["scenario"] != "mvm-ltn-v4" or
+                       (row["reason"] == "tick cap" and row["winner"] is None)))
             passed += ok
             print(f"{match_id} reason={row['reason']} winner={row['winner']} refusals={json.dumps(counts, sort_keys=True)} {'PASS' if ok else 'FAIL'}", flush=True)
             for i, result in enumerate(replay_results, 1):

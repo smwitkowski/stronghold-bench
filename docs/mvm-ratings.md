@@ -679,9 +679,7 @@ previous building already shows there depends on timing (rush a: player 2 at (13
 (257,195)). The game state is unaffected, but in a live match that text reaches the model, so it is a real, small
 source of nondeterminism. Check: `tools/mvm_league.py replay --allow-refusal-wording` passes a match only when
 the replay matches the recording except for refusal text, printing `REPLAY-SAME-EXCEPT-WORDING` and each
-differing refusal. Without the flag, the replay check stays strict. The fix is to read every paused-turn check
-from one snapshot taken at the start of the pause. It moves to the next milestone, together with a
-determinism soak test.
+differing refusal. Without the flag, the replay check stays strict. The R1 follow-up uses paused-turn snapshots, pending-order overlays and deferred game-side writes; native read-only probes still run against the paused game. Strict live replay and the determinism soak must verify the change before this historical difference can be considered resolved.
 
 Reports: one HTML page per match, built from the replay telemetry, the signed log and the trace
 (`tools/mvm_report.py`), in `logs/reports/f3/` on crusader-bench (the first recordings' reports are in

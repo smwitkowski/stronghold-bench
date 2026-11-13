@@ -44,7 +44,7 @@ Deliver:
    frozen older scenarios are unaffected; say so with evidence.
 4. **R2 scenario:** a new scenario version on Love Thy Neighbour with the full 1v1 command set (as `mvm-ltn-v3`) where
    a match with no lord killed by the tick cap is a draw (the referee's result engine; old scenarios keep their rule).
-   Name it in the docs as R2's scenario.
+   R2 uses `mvm-ltn-v4`; older scenarios retain their score-based cap rule.
 5. **Per-match model settings:** the LLM seat records per request and per match the model id, temperature (set it
    explicitly; pick and document one value), the OpenRouter provider that served it, and a hash plus version of the
    game reference text; the results row carries them. Offline check.

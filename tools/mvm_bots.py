@@ -786,13 +786,14 @@ class SoakBot(RushBot):
             ids = ids or [999999]
             orders = [
                 ("build", (missing, x, y)), ("build", (missing, x, y)),
-                ("build", ("woodcutter", x + 1, y)),
-                ("build_wall", (x, y, x + 3, y)),
+                ("build_wall", (x + 1, y, x + 4, y)),
                 ("build_wall", (x, y + 1, x + 3, y + 1, "stairs")),
-                ("trade", (("swords", "metal_armor", "stone")[self.turn % 3], 5)),
+                # Knights need both weapons before their horse check is reached.
+                ("trade", ("swords", 5)),
+                ("trade", ("metal_armor", 5)),
                 ("trade", ("wood", -5)),
-                ("recruit", ("arabian_swordsman", 50)),
-                ("recruit", ("slave", min(50, max(1, state.get("idle_peasants", 0) + 1)))),
+                ("trade", ("stone", 500)),
+                ("recruit", ("slave", 50)),
                 ("recruit", ("knight", 1)),
                 ("move", (ids, keep["x"], keep["y"])),
                 ("attack", (ids, 999999)),
