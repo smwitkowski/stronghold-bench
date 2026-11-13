@@ -1,0 +1,38 @@
+#!/bin/sh
+# Pure offline checks; live checks excluded: allow_check, ally_check,
+# lord_death_check, parity_check, place_check, rt_check, live/mission_fix_check.
+cd "$(dirname "$0")/.." || exit 1
+passed=0
+total=0
+run() {
+    name=$1
+    shift
+    total=$((total + 1))
+    output=$("$@" 2>&1)
+    status=$?
+    if [ "$status" -eq 0 ]; then
+        printf '%s PASS\n' "$name"
+        passed=$((passed + 1))
+    else
+        printf '%s FAIL\n%s\n' "$name" "$output"
+    fi
+}
+for check in tools/*_check.py; do
+    case "$check" in
+        tools/allow_check.py|tools/ally_check.py|tools/lord_death_check.py|tools/parity_check.py|tools/place_check.py|tools/rt_check.py) continue ;;
+    esac
+    run "$check" python3 "$check"
+done
+run mvm_llm_bot python3 tools/mvm_llm_bot.py
+run mvm_soak_dry_run python3 tools/mvm_soak.py --dry-run
+run siege_unittests python3 -m unittest discover -s tools -p 'test_mvm_siege*.py'
+run more_smokes_unittests python3 -m unittest discover -s tools -p 'test_mvm_more_smokes.py'
+run league_ring_unittests python3 -m unittest discover -s tools -p 'test_mvm_league_ring.py'
+# Brief 1's frozen existing-scenarios check.
+run frozen_scenarios sh -c 'git diff --quiet fb163e7 -- $(git ls-tree -r --name-only fb163e7 bridge/scenarios)'
+if [ "$passed" -eq "$total" ]; then
+    printf 'OFFLINE-CHECKS PASS %s/%s\n' "$passed" "$total"
+else
+    printf 'OFFLINE-CHECKS FAIL %s/%s\n' "$((total - passed))" "$total"
+    exit 1
+fi

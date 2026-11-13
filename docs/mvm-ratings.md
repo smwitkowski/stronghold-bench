@@ -709,6 +709,8 @@ others. `league --dry-run --n N` prints N sampled rows from a small example pool
 
 ## Running a league
 
+- At SDK level 5, the enemy wall view excludes keep-compound and building-footprint tiles, which are not breakable walls. Older scenarios below level 5 do not expose this wall view.
+- Each LLM seat in a result row has `model_settings` with `model`, `temperature` (explicitly 0), `providers`, `reference_sha256`, and `reference_version` (the first 12 characters of that hash). The request usage ledger records the serving `provider` for each response. Scripted seats have no model settings.
 - Run long schedules detached on the droplet:
   `BENCH_GIT_SHA=<sha> BENCH_IMAGE=<image> nohup python3 tools/mvm_league.py play --schedule m2 --run <run> --jobs 2 > logs/<run>.log 2>&1 < /dev/null &`.
   A dying ssh session otherwise breaks stdout and fails matches. Count the other sessions' game containers against

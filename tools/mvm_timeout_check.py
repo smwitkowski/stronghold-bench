@@ -2,10 +2,13 @@
 import ast
 import inspect
 import os
+import sys
 from pathlib import Path
 import threading
 from types import SimpleNamespace
 from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bridge"))
 
 source = (Path(__file__).resolve().parents[1] / "bridge/server.py").read_text()
 tree = ast.parse(source)
@@ -18,13 +21,15 @@ class Log:
 log = Log()
 game = SimpleNamespace(tick=7)
 namespace = {"ToolError": ToolError, "threading": threading, "time": __import__("time"),
-             "log": log, "game": game, "os": os, "API": {}}
+             "log": log, "game": game, "os": os, "API": {}, "scenario": {}}
 exec(compile(ast.Module(body=[cls], type_ignores=[]), "server.py", "exec"), namespace)
 Referee = namespace["MatchReferee"]
 
 def referee(counts, ready=()):
     r = Referee.__new__(Referee)
     r.condition = threading.Condition()
+    r.ai_seat = None
+    r.peace = 0
     r.opened, r.timeout, r.slice = 0, 1, 4
     r.queues = {1: [("order", {}, 1)], 2: [("order", {}, 1)]}
     r.ready, r.timeouts, r.over = set(ready), dict(counts), None

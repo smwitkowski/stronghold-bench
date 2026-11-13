@@ -4289,6 +4289,76 @@ def _siege_uitap_cmd(action):
     sys.exit(0 if ok else 1)
 
 
+def cmd_mvm_walls_view(a):
+    """Live castle2 wall-view check; requires an isolated container and game image."""
+    import mvm_league as league
+    from mvm_bots import Castle2Bot
+    label = "MVM-WALLS-VIEW"
+    base = os.environ.get("CRUSADER_CONTAINER", "")
+    side = os.environ.get("BENCH_SIDE") or (base + "r" if base else "")
+    if (not base or not side or base == side or
+            any(n in {"sc", "rg", "peek8", "g5walls"} for n in (base, side))):
+        print(f"{label} FAIL set distinct isolated BENCH_SIDE and CRUSADER_CONTAINER")
+        raise SystemExit(1)
+    launcher = None
+    handle = None
+    previous = os.environ.get("BENCH_CONTAINER_ID")
+    try:
+        launcher = league.DockerLauncher(side)
+        env = dict(os.environ, BENCH_MVM_DIAGNOSTICS="1")
+        url, tokens, handle = launcher.start("mvm-ltn-v4", 1, "walls-view-smoke", env)
+        os.environ["BENCH_CONTAINER_ID"] = handle
+        import real_game as game
+        players = league._players(url, tokens, False)
+        bots = {p: Castle2Bot(p) for p in (1, 2)}
+        for _ in range(200):
+            for p in (1, 2):
+                bots[p].step(players[p])
+            result = league._end(players)
+            for p in (1, 2):
+                bots[p].resolved(result[p])
+            if any(r.get("match_over") for r in result.values()):
+                raise RuntimeError("match ended before both rings stood")
+            if all(b.ring_done for b in bots.values()):
+                break
+        if not all(b.ring_done for b in bots.values()):
+            raise RuntimeError("castle2 rings did not finish")
+        terrain = game.Terrain(game.game_pid())
+        for p in (1, 2):
+            enemy = bots[3 - p]
+            left, top, right, bottom = enemy._plan["bounds"]
+            points = {(left, top), (left, bottom), (right, top), (right, bottom),
+                      ((left + right) // 2, (top + bottom) // 2)}
+            observed = set()
+            for x, y in points:
+                players[p].look(x, y)
+                for xw, yw, owner, kind in players[p].state()["enemy"]["walls"]:
+                    tile = terrain.tile(xw, yw)
+                    if (tile is None or terrain.logic[tile] & (0x2 | game.L_BUILDING)
+                            or terrain.building[tile]):
+                        raise AssertionError(f"seat {p} sees footprint tile {(xw, yw)}")
+                    if owner == 3 - p and kind == "wall" and (xw, yw) in enemy._wall_tiles:
+                        observed.add((xw, yw))
+            if not observed:
+                raise AssertionError(f"seat {p} sees no enemy ring wall")
+            print(f"{label} seat {p} ring tiles {len(observed)}")
+    except Exception as exc:
+        print(f"{label} FAIL {exc!r}")
+        raise SystemExit(1)
+    finally:
+        if previous is None:
+            os.environ.pop("BENCH_CONTAINER_ID", None)
+        else:
+            os.environ["BENCH_CONTAINER_ID"] = previous
+        if handle is not None:
+            try:
+                launcher.stop(handle)
+            except Exception as exc:
+                print(f"{label} FAIL cleanup: {exc!r}")
+                raise SystemExit(1)
+    print(f"{label} PASS")
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -4384,7 +4454,7 @@ if __name__ == "__main__":
     for name in MVM_CMDS:  # M0 mvm-spike (tools/mvm_smoke.py)
         sub.add_parser(name)
     for name in ("mvm-referee", "mvm-turns", "mvm-log", "mvm-llm-dry", "mvm-cap",
-                 "mvm-visibility", "mvm-rules", "mvm-map", "mvm-result", "mvm-pair",
+                 "mvm-visibility", "mvm-rules", "mvm-map", "mvm-result", "mvm-pair", "mvm-walls-view",
                  "mvm-ai-seat", "mvm-events", "mvm-draw", "mvm-llm-tools", "mvm-buy-build", "mvm-castle2-ring", "mvm-siege-slice", "mvm-siege-assault", "mvm-siege-engines", "mvm-siege-crew", "mvm-econ-controls", "mvm-econ-reports", *CASTLE_CMDS):
         sub.add_parser(name)
     fo = sub.add_parser("fb-one")
@@ -4445,6 +4515,9 @@ if __name__ == "__main__":
     if a.cmd in ("mvm-log", "mvm-llm-dry"):
         import mvm_match_checks
         mvm_match_checks.run(a.cmd)
+        sys.exit(0)
+    if a.cmd == "mvm-walls-view":
+        cmd_mvm_walls_view(a)
         sys.exit(0)
     if a.cmd == "mvm-buy-build":
         cmd_mvm_buy_build(a)

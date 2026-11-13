@@ -6,7 +6,7 @@ actual game viewport. Each player must have a separate Camera instance.
 import struct
 
 from parity import DOT, GRID_START, MAP_SIZE, VIEW_COLS, VIEW_ROWS, VRS, bar
-from real_game import L_STAIRS, L_WALL, N_TILES, TMS, WALL_OWNER, RealGameError, Terrain, buildings, i32, units
+from real_game import L_BUILDING, L_STAIRS, L_WALL, N_TILES, TMS, WALL_OWNER, RealGameError, Terrain, buildings, i32, units
 
 
 class Camera:
@@ -65,7 +65,9 @@ class Camera:
         for y, (a, b) in sorted(self.region.items()):
             for x in range(a, b + 1):
                 tile = terrain.tile(x, y)
-                if tile is not None and terrain.logic[tile] & L_WALL and (owners[tile] & 7) + 1 != player:
+                if (tile is not None and terrain.logic[tile] & L_WALL
+                        and not terrain.logic[tile] & (0x2 | L_BUILDING) and not terrain.building[tile]
+                        and (owners[tile] & 7) + 1 != player):
                     out.append([x, y, (owners[tile] & 7) + 1, "stairs" if terrain.logic[tile] & L_STAIRS else "wall"])
         return out
 

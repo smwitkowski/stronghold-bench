@@ -8,6 +8,8 @@ import time
 import urllib.error
 import urllib.request
 
+from mvm_container import smoke_names, start_container as docker_start_container
+
 TOKENS = ("smoke-player-one", "smoke-player-two")
 
 
@@ -26,9 +28,9 @@ def call(url, command, token=None, **args):
 
 
 def run(name):
-    side, container = os.environ.get("BENCH_SIDE"), os.environ.get("CRUSADER_CONTAINER")
-    generated = {side, container, side + "-simultaneous"} if side and container else set()
-    if not side or not container or len(generated) != 3 or generated & {"sc", "rg", "peek8", "g5walls"}:
+    try:
+        side, container = smoke_names(extra=((os.environ.get("BENCH_SIDE") or "") + "-simultaneous",))
+    except ValueError:
         print(f"{name.upper()} FAIL explicitly set distinct BENCH_SIDE and CRUSADER_CONTAINER, not reserved names")
         raise SystemExit(1)
     checks = []
@@ -39,15 +41,12 @@ def run(name):
     failed = True
 
     def start_container(container_name):
-        created = subprocess.run(["docker", "run", "-d", "--name", container_name, "-p", "127.0.0.1::8000",
+        container_id = docker_start_container(container_name, [
                         "-e", "SCENARIO=mvm-rush-v1", "-e", "SEED=1", "-e", "BENCH_LOG_KEY=smoke-key",
                         "-e", "BENCH_MVM_DIAGNOSTICS=1",
                         "-e", "BENCH_TURN_TIMEOUT=" + ("10" if name == "mvm-turns" else "180"),
                         "-e", "BENCH_P1_TOKEN=" + TOKENS[0], "-e", "BENCH_P2_TOKEN=" + TOKENS[1],
-                        os.environ.get("BENCH_IMAGE", "crusader-base:1.41")], check=True, capture_output=True, text=True)
-        container_id = created.stdout.strip()
-        if not container_id:
-            raise RuntimeError("docker did not return a container ID")
+                        os.environ.get("BENCH_IMAGE", "crusader-base:1.41")])
         container_ids.append(container_id)
         port = subprocess.run(["docker", "port", container_id, "8000"], capture_output=True, text=True, check=True).stdout.split()[0]
         url = "http://" + port

@@ -5,6 +5,7 @@ import time
 import urllib.error
 import urllib.request
 
+from mvm_container import smoke_names, start_container
 from mvm_match_smoke import TOKENS
 from mvm_more_smokes import _turn
 from mvm_bots import Castle2Bot
@@ -185,9 +186,9 @@ def _check(players, test, g):
 
 def cmd_mvm_castle2_ring(a):
     label = "MVM-CASTLE2-RING"
-    names = [os.environ.get("BENCH_SIDE") or (os.environ.get("CRUSADER_CONTAINER", "") + "r"),
-             os.environ.get("CRUSADER_CONTAINER")]
-    if any(not n or n in {"sc", "rg", "peek8", "g5walls"} for n in names) or names[0] == names[1]:
+    try:
+        names = smoke_names(fallback_side=True)
+    except ValueError:
         print(f"{label} FAIL set distinct isolated BENCH_SIDE and CRUSADER_CONTAINER")
         raise SystemExit(1)
     checks = []
@@ -196,12 +197,11 @@ def cmd_mvm_castle2_ring(a):
         print(f"{label} {name} {'PASS' if condition else 'FAIL'} {detail}")
     cid = None
     try:
-        cid = subprocess.run(["docker", "run", "-d", "--name", names[0], "-p", "127.0.0.1::8000",
+        cid = start_container(names[0], [
                               "-e", "SCENARIO=mvm-ltn-v2", "-e", "SEED=1", "-e", "BENCH_LOG_KEY=smoke-key",
                               "-e", "BENCH_MVM_DIAGNOSTICS=1", "-e", "BENCH_P1_TOKEN=" + TOKENS[0],
                               "-e", "BENCH_P2_TOKEN=" + TOKENS[1],
-                              os.environ.get("BENCH_IMAGE", "crusader-base:1.41")],
-                             check=True, capture_output=True, text=True).stdout.strip()
+                              os.environ.get("BENCH_IMAGE", "crusader-base:1.41")])
         if not cid:
             raise RuntimeError("docker did not return a container ID")
         port = subprocess.run(["docker", "port", cid, "8000"], check=True,

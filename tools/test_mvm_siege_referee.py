@@ -1,6 +1,7 @@
 """Offline referee feature-gate and mounted-engine regression tests."""
 import ast
 import inspect
+import sys
 from pathlib import Path
 import time
 import types
@@ -8,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "bridge"))
 server = ast.parse((ROOT / "bridge/server.py").read_text())
 cls = next(n for n in server.body if isinstance(n, ast.ClassDef) and n.name == "MatchReferee")
 commands = {"build_siege", "man", "unman", "buy_ammo", "throw_cow", "set_ladder", "dig_tunnel",
