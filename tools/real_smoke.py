@@ -339,6 +339,297 @@ def cmd_mvm_buy_build(a):
         raise SystemExit(1)
 
 
+def cmd_mvm_queued_footprint(a):
+    """Measure queued placement against the running game; never infer success from missing evidence."""
+    import concurrent.futures
+    import urllib.error
+    import urllib.request
+    from mvm_container import smoke_names, start_container
+    from mvm_llm_tools_smoke import call
+    from mvm_match_smoke import TOKENS
+
+    label = "MVM-QUEUED-FOOTPRINT"
+    failures = []
+    cid = None
+
+    def problem(message):
+        failures.append(message)
+        print(f"{label} FAIL {message}", flush=True)
+
+    def request(command, **kwargs):
+        return call(url, command, TOKENS[0], **kwargs)
+
+    def turn():
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            replies = list(pool.map(lambda token: call(url, "end_turn", token), TOKENS))
+        if any(status != 200 for status, _ in replies):
+            raise RuntimeError(f"end_turn: {replies}")
+        return replies[0][1]["result"]
+
+    try:
+        side, _ = smoke_names()
+        cid = start_container(side, ["-e", "SCENARIO=mvm-ltn-v4", "-e", "SEED=1",
+                                    "-e", "BENCH_LOG_KEY=smoke-key", "-e", "BENCH_TURN_TIMEOUT=3600",
+                                    "-e", "BENCH_P1_TOKEN=" + TOKENS[0], "-e", "BENCH_P2_TOKEN=" + TOKENS[1],
+                                    os.environ.get("BENCH_IMAGE", "crusader-base:1.41")])
+        os.environ["BENCH_CONTAINER_ID"] = cid
+        port = subprocess.run(["docker", "port", cid, "8000"], check=True, capture_output=True, text=True).stdout.split()[0]
+        url = "http://" + port
+        deadline = time.monotonic() + 240
+        while True:
+            try:
+                with urllib.request.urlopen(url + "/health", timeout=2):
+                    break
+            except (OSError, urllib.error.URLError):
+                if time.monotonic() >= deadline:
+                    raise RuntimeError("bridge health timed out")
+                time.sleep(1)
+        pid = g.game_pid()
+        # Measurement fixture only: zero the game's own cost rows in this disposable
+        # container, so game and bridge use the same costs throughout the test.
+        # Unlike stock writes, these rows are not recomputed from stores each tick.
+        cost_types = sorted({g.BT_OF[name] for name in g.BUILDINGS if name in g.BT_OF})
+        for bt in cost_types:
+            for column in range(5):
+                g.write_i32(pid, g.COSTS + bt * 20 + column * 4, 0)
+        print(f"{label} SETUP zeroed cost rows={cost_types} (disposable container only)", flush=True)
+        # Commands are validated in order during end_turn, not on HTTP submission.
+        status, data = request("find_sites", building="mercenary_post", limit=50)
+        if status != 200:
+            raise RuntimeError(f"mercenary sites: {data}")
+        terrain = g.Terrain(pid)
+        site = next((p for p in data["result"] if all(
+            terrain.site_error("hovel", p["x"] + dx, p["y"] + dy) is None and
+            g.game_refuses("hovel", p["x"] + dx, p["y"] + dy, pid) is None
+            for dx, dy in ((0, 6), (0, 12)))), None)
+        if site is None:
+            raise RuntimeError("no counterfactual site with both baseline hovels placeable")
+        x, y = site["x"], site["y"]
+        orders = [("mercenary_post", x, y), ("hovel", x, y + 6), ("hovel", x, y + 12)]
+        for name, px, py in orders:
+            status, body = request("build", building=name, x=px, y=py)
+            if status != 200:
+                raise RuntimeError(f"build submission {name} {(px, py)}: {body}")
+        resolved = turn().get("results", [])
+        if len(resolved) != len(orders):
+            raise RuntimeError(f"unexpected results: {resolved}")
+        after = g.buildings(pid, g.Terrain(pid))
+        for (name, px, py), result in zip(orders, resolved):
+            if result.get("ok") is True and not any(b["type"] == name and (b["x"], b["y"]) == (px, py) for b in after):
+                problem(f"accepted-then-dropped {name} at ({px},{py})")
+        if not resolved[0].get("ok") or resolved[1].get("ok") is not False or not resolved[2].get("ok"):
+            problem(f"counterfactual unexpected resolution: {resolved}")
+        elif "queued" not in str(resolved[1].get("error", "")).lower():
+            problem(f"inside refusal did not identify queued collision: {resolved[1]}")
+        print(f"{label} counterfactual site=({x},{y}) results={resolved}", flush=True)
+
+        skip = sorted(set(g.DECORATIONS) | set(g.MOUNTS) | {"brazier"})
+        print(f"{label} skipped (not PLACE_BUILDING): {skip}", flush=True)
+        # The supervisor runs the old image with this checkout mounted on the host:
+        # use the checkout's table, never assume it exists inside the image.
+        rules = getattr(g, "QUEUED_BUILDING_RULES", None)
+        if rules is None:
+            problem("local checkout lacks QUEUED_BUILDING_RULES; comparisons unavailable")
+            rules = {}
+        names = sorted(set(g.BUILDINGS) & set(g.BT_OF))
+        print(f"{label} skipped keep: scenario already has a keep; it is not offered by Game.build", flush=True)
+        # Reverse direction: compare each candidate around one newly placed hovel.
+        status, response = request("find_sites", building="hovel", limit=50)
+        sites = response.get("result", []) if status == 200 else []
+        if not sites:
+            problem(f"reverse probes unmeasured: no hovel site {response}")
+        else:
+            hx, hy = sites[0]["x"], sites[0]["y"]
+            baseline = {}
+            for candidate in names:
+                n = g.footprint(candidate)[1]
+                for gap in range(5):
+                    for dx, dy in ((4 + gap, 0), (-n - gap, 0), (0, 4 + gap), (0, -n - gap)):
+                        baseline[candidate, dx, dy] = g.game_refuses(candidate, hx + dx, hy + dy, pid)
+            status, response = request("build", building="hovel", x=hx, y=hy)
+            if status != 200:
+                problem(f"reverse probes unmeasured: hovel submission {response}")
+            else:
+                results = turn().get("results", [])
+                terrain_after = g.Terrain(pid)
+                index = terrain_after.tile(hx, hy)
+                if len(results) != 1 or not results[0].get("ok") or index is None or not terrain_after.building[index]:
+                    problem(f"reverse probes unmeasured: hovel not placed {results}")
+                else:
+                    for candidate in names:
+                        count, changed = 0, []
+                        for (name, dx, dy), before_reason in baseline.items():
+                            if name != candidate or before_reason is not None:
+                                continue
+                            count += 1
+                            reason = g.game_refuses(candidate, hx + dx, hy + dy, pid)
+                            if reason is not None:
+                                changed.append((dx, dy, reason))
+                            cr, hr = rules.get(candidate), rules.get("hovel")
+                            if cr is None or hr is None:
+                                problem(f"reverse {candidate}: missing overlay rule")
+                                continue
+                            n, hs = cr["occupied"], hr["occupied"]
+                            border = max(cr["clearance"], hr["clearance"])
+                            expected = dx < hs + border and dx + n > -border and dy < hs + border and dy + n > -border
+                            if (reason is not None) != expected:
+                                problem(f"reverse hovel/{candidate} offset=({dx},{dy}) overlay={expected} game_reason={reason}")
+                        if count != 20:
+                            problem(f"reverse {candidate} unmeasured: only {count}/20 baseline-accepted probes")
+                        print(f"{label} REVERSE {candidate} baseline_count={count} newly_refused={changed}", flush=True)
+        # Each pair is measured against the *same* coordinates before and after A.
+        # Long offsets provide controls; all four sides detect asymmetric borders.
+        probes = ("hovel", "barracks", "mercenary_post")
+        # The drawbridge needs an already placed gatehouse; establish it first.
+        drawbridge_site = None
+        status, response = request("find_sites", building="gatehouse", limit=1)
+        gates = response.get("result", []) if status == 200 else []
+        if gates:
+            gate = gates[0]
+            status, response = request("build", building="gatehouse", x=gate["x"], y=gate["y"])
+            if status == 200:
+                result = turn().get("results", [])
+                gt = g.Terrain(pid)
+                gi = gt.tile(gate["x"], gate["y"])
+                if len(result) == 1 and result[0].get("ok") and gi is not None and gt.building[gi]:
+                    from mvm_castle_smoke import db_spot
+                    candidate = db_spot((gate["x"], gate["y"]))
+                    if candidate:
+                        drawbridge_site = {"x": candidate[0], "y": candidate[1]}
+        if drawbridge_site is None:
+            problem("drawbridge fixture unmeasured: could not place gatehouse and find gate axis")
+        else:
+            print(f"{label} SETUP drawbridge gatehouse={gate} site={drawbridge_site}", flush=True)
+        for start in range(0, len(names), 6):
+            before = g.Terrain(pid)
+            batch = []
+            for name in names[start:start + 6]:
+                sites = []
+                response = {}
+                # Search several centres: the first 50 near the keep are often clustered
+                # and cannot provide isolated sites for a multi-building batch.
+                for near in ([235, 230], [190, 190], [260, 190], [190, 260], [260, 260]):
+                    status, response = request("find_sites", building=name, limit=50, near_x=near[0], near_y=near[1])
+                    if status == 200:
+                        sites.extend(response.get("result", []))
+                if name == "drawbridge":
+                    sites = [drawbridge_site] if drawbridge_site is not None else []
+                side_len = g.footprint(name)[1]
+                # Include the entire probe footprint, not only its top-left corner.
+                def bounds(x, y, size):
+                    extent = max(g.footprint(candidate)[1] for candidate in probes) + 4
+                    return (x - extent, y - extent, x + size + extent, y + size + extent)
+                def disjoint(a, b):
+                    return a[2] < b[0] or b[2] < a[0] or a[3] < b[1] or b[3] < a[1]
+                options = []
+                seen = set()
+                for p in sites:
+                    px, py = p["x"], p["y"]
+                    if (px, py) in seen or not all(disjoint(bounds(px, py, side_len),
+                            bounds(q[1], q[2], g.footprint(q[0])[1])) for q in batch):
+                        continue
+                    seen.add((px, py))
+                    measurements = []
+                    for candidate in probes:
+                        n = g.footprint(candidate)[1]
+                        for gap in range(5):
+                            for dx, dy in ((side_len + gap, 0), (-n - gap, 0),
+                                           (0, side_len + gap), (0, -n - gap)):
+                                baseline = g.game_refuses(candidate, px + dx, py + dy, pid)
+                                measurements.append((candidate, dx, dy, baseline))
+                    score = sum(reason is None for _, _, _, reason in measurements)
+                    options.append((score, px, py, measurements))
+                    if score == len(measurements):
+                        break
+                    if len(options) == 12:
+                        break
+                if not options:
+                    problem(f"unmeasured {name}: no isolated site ({response})")
+                    continue
+                score, px, py, measurements = max(options, key=lambda option: option[0])
+                print(f"{label} SITE {name} ({px},{py}) baseline={score}/{len(measurements)} tested={len(options)}", flush=True)
+                status, response = request("build", building=name, x=px, y=py)
+                if status != 200:
+                    problem(f"unmeasured {name}: submission failed {response}")
+                    continue
+                batch.append((name, px, py, measurements))
+            if not batch:
+                continue
+            resolved = turn().get("results", [])
+            if len(resolved) != len(batch):
+                problem(f"measurement result count mismatch: {resolved}")
+                continue
+            after_terrain = g.Terrain(pid)
+            for (name, px, py, measurements), result in zip(batch, resolved):
+                idx = after_terrain.tile(px, py)
+                bid = after_terrain.building[idx] if idx is not None else 0
+                if not result.get("ok") or not bid or before.building[idx]:
+                    problem(f"unmeasured {name}: build not accepted and placed at ({px},{py}): {result}")
+                    continue
+                radius = g.footprint(name)[1] + 5
+                occupied = []
+                layer_changes = {layer: [] for layer in ("logic", "logic2", "building", "height", "unit")}
+                for dy in range(-5, radius):
+                    for dx in range(-5, radius):
+                        i = after_terrain.tile(px + dx, py + dy)
+                        if i is None:
+                            continue
+                        for layer, changes in layer_changes.items():
+                            old_value, new_value = getattr(before, layer)[i], getattr(after_terrain, layer)[i]
+                            if old_value != new_value:
+                                changes.append((dx, dy, old_value, new_value))
+                        if after_terrain.building[i] == bid and before.building[i] != bid:
+                            occupied.append((dx, dy))
+                rule = rules.get(name)
+                if rule is None:
+                    problem(f"{name}: missing overlay rule")
+                    continue
+                side_len = rule["occupied"]
+                expected_tiles = {(dx, dy) for dy in range(side_len) for dx in range(side_len)}
+                if set(occupied) != expected_tiles:
+                    problem(f"{name}: occupied tiles differ from overlay expected={sorted(expected_tiles)} actual={occupied}")
+                comparisons = {candidate: 0 for candidate in probes}
+                coverage = {candidate: set() for candidate in probes}
+                changed = {candidate: [] for candidate in probes}
+                for candidate, dx, dy, baseline in measurements:
+                    if baseline is not None:
+                        continue
+                    reason = g.game_refuses(candidate, px + dx, py + dy, pid)
+                    comparisons[candidate] += 1
+                    n = g.footprint(candidate)[1]
+                    direction = "east" if dx > 0 else "west" if dx < 0 else "south" if dy > 0 else "north"
+                    gap = dx - g.footprint(name)[1] if direction == "east" else -n - dx if direction == "west" else dy - g.footprint(name)[1] if direction == "south" else -n - dy
+                    coverage[candidate].add((direction, gap))
+                    if reason is not None:
+                        changed[candidate].append((dx, dy, reason))
+                    candidate_rule = rules.get(candidate)
+                    if candidate_rule is None:
+                        problem(f"{name}/{candidate}: missing overlay rule")
+                        continue
+                    n = candidate_rule["occupied"]
+                    border = max(rule["clearance"], candidate_rule["clearance"])
+                    expected_block = (dx < side_len + border and dx + n > -border and
+                                      dy < side_len + border and dy + n > -border)
+                    if (reason is not None) != expected_block:
+                        problem(f"{name}/{candidate} offset=({dx},{dy}) overlay={expected_block} game_reason={reason}")
+                for candidate, count in comparisons.items():
+                    missing = {(direction, gap) for direction in ("east", "west", "north", "south")
+                               for gap in range(5)} - coverage[candidate]
+                    if missing:
+                        problem(f"unmeasured {name}/{candidate}: baseline refused {sorted(missing)}")
+                print(f"{label} TABLE {name} occupied={occupied} layer_changes={layer_changes} baseline_counts={comparisons} newly_refused={changed} overlay={rule}", flush=True)
+    except Exception as exc:
+        problem(f"execution {type(exc).__name__}: {exc}")
+    finally:
+        if cid:
+            cleanup = subprocess.run(["docker", "rm", "-f", cid], capture_output=True, text=True)
+            if cleanup.returncode:
+                problem(f"cleanup exit={cleanup.returncode}")
+    print(f"{label} {'FAIL' if failures else 'PASS'} failures={len(failures)}", flush=True)
+    if failures:
+        raise SystemExit(1)
+
+
 def cmd_sdk(a):
     sdk = fresh_bridge()
     from crusader import CrusaderError
@@ -4455,7 +4746,7 @@ if __name__ == "__main__":
         sub.add_parser(name)
     for name in ("mvm-referee", "mvm-turns", "mvm-log", "mvm-llm-dry", "mvm-cap",
                  "mvm-visibility", "mvm-rules", "mvm-map", "mvm-result", "mvm-pair", "mvm-walls-view",
-                 "mvm-ai-seat", "mvm-events", "mvm-draw", "mvm-llm-tools", "mvm-buy-build", "mvm-castle2-ring", "mvm-siege-slice", "mvm-siege-assault", "mvm-siege-engines", "mvm-siege-crew", "mvm-econ-controls", "mvm-econ-reports", *CASTLE_CMDS):
+                 "mvm-ai-seat", "mvm-events", "mvm-draw", "mvm-llm-tools", "mvm-buy-build", "mvm-queued-footprint", "mvm-castle2-ring", "mvm-siege-slice", "mvm-siege-assault", "mvm-siege-engines", "mvm-siege-crew", "mvm-econ-controls", "mvm-econ-reports", *CASTLE_CMDS):
         sub.add_parser(name)
     fo = sub.add_parser("fb-one")
     fo.add_argument("order", type=int)
@@ -4518,6 +4809,9 @@ if __name__ == "__main__":
         sys.exit(0)
     if a.cmd == "mvm-walls-view":
         cmd_mvm_walls_view(a)
+        sys.exit(0)
+    if a.cmd == "mvm-queued-footprint":
+        cmd_mvm_queued_footprint(a)
         sys.exit(0)
     if a.cmd == "mvm-buy-build":
         cmd_mvm_buy_build(a)

@@ -698,7 +698,7 @@ not free: a building") because the old bridge read the live map after the game h
 the check sees the pause-start map plus the queued post's 4x4 table footprint, accepts both, and the game drops them
 when time moves. The game is unchanged, but the reply the model saw is not, so `llm4` b is not strictly replayable on
 r1. The 4x4 footprint used for queued mercenary posts is smaller than the area the placed post blocks (compare the
-placement gap for mercenary posts in the ratings history); that is a known limit of the queued-build overlay.
+placement gap for mercenary posts in the ratings history). The queued-build overlay now accounts for the suspected clearance around these buildings; its exact dimensions await the `mvm-queued-footprint` live measurement.
 
 One regression was found and fixed on the way: the first r1 build also buffered the equal-start setup orders
 (seat 1's granary and orchard, the disbands), so they reached the game only after the first turn and every

@@ -186,6 +186,13 @@ GATEHOUSE_P4 = {144: 81, 145: 80, 146: 81, 147: 80}
 # UI sends as PLACE_BUILDING p4 (0x4ED79D; recorded: 0 south, 4 north).
 DRAWBRIDGE_SIDE, DB_REFUSED, DB_SIDE = 0x004FA2D0, TMS + 0x554934, TMS + 0x554940
 BUILDINGS.update(G5_BUILDINGS)
+
+# Provisional until tools/real_smoke.py mvm-queued-footprint measures every type.
+# MEASURE: both square occupied sides and these clearances need live verification.
+QUEUED_BUILDING_RULES = {
+    name: {"occupied": side, "clearance": 3 if name in ("barracks", "mercenary_post") else 0}
+    for name, (_, side) in BUILDINGS.items()
+}
 # Flags and heads on spikes are not buildings: their icon, then a click on the top of one of your walls or towers, queues
 # GCT 69 (player, x*8, y*8, the spot's height from TileMapState 0x4FFBA0, kind, p5) at 0x4467BC / 0x445751. Flag kinds
 # 10..13 (mappers 120..123), p5 = player; heads kind 15, p5 = the UI's variant counter (0x01FE7C24, cosmetic).
@@ -1371,7 +1378,7 @@ class Game:
             return self._mount(building, x, y, player=player)
         self._check(building in self.building_names, f"unknown building {building!r}; one of {self.building_names}")
         self._check(type(x) is int and type(y) is int, "x and y must be integers")
-        err = self._check_terrain().site_error(building, x, y, self._taken())
+        err = self._check_terrain().site_error(building, x, y, (self._taken(building) if getattr(self, "_mvm_paused", False) else self._taken()))
         self._check(err is None, f"cannot place {building} at ({x},{y}): {err}")
         reason = game_refuses(building, x, y, self.pid, menu=self.menu, player=player)
         self._check(reason != HIDDEN, f"cannot build {building}: this mission's build menu does not offer it")
@@ -1989,7 +1996,7 @@ class Game:
 
         if diagnostics is not None:
             diagnostics["game_refusals"] = {}
-        return self._check_terrain().find_sites(building, limit, near or self._home(player), self._taken(),
+        return self._check_terrain().find_sites(building, limit, near or self._home(player), (self._taken(building) if getattr(self, "_mvm_paused", False) else self._taken()),
                                             accept, region=region, diagnostics=diagnostics, probe_limit=probe_limit)
 
     def _home(self, player=1):
@@ -2000,14 +2007,21 @@ class Game:
                 return keep["x"], keep["y"]
         return 235, 230
 
-    def _taken(self):
-        """Tiles of the builds and walls queued in this pause, which the map does not show until time moves."""
+    def _taken(self, candidate=None):
+        """Tiles blocked for a candidate by builds and walls queued in this pause."""
         out = {}
+        candidate_clearance = (QUEUED_BUILDING_RULES.get(candidate, {}).get("clearance", 0)
+                               if getattr(self, "_mvm_paused", False) else 0)
         for b, x, y, _ in self._pending:
-            n = footprint(b)[1]
-            out.update({(x + dx, y + dy): f"a queued {b}" for dy in range(n) for dx in range(n)})
+            rule = QUEUED_BUILDING_RULES.get(b, {}) if getattr(self, "_mvm_paused", False) else {}
+            n = rule.get("occupied", footprint(b)[1])
+            border = max(rule.get("clearance", 0), candidate_clearance)
+            out.update({(x + dx, y + dy): f"a queued {b}" for dy in range(-border, n + border)
+                        for dx in range(-border, n + border)})
         for kind, line, _ in self._pending_walls:
-            out.update({p: f"a queued {kind}" for p in line})
+            out.update({(x + dx, y + dy): f"a queued {kind}" for x, y in line
+                        for dy in range(-candidate_clearance, candidate_clearance + 1)
+                        for dx in range(-candidate_clearance, candidate_clearance + 1)})
         return out
 
     def trade(self, good, qty, player=1):
@@ -2146,7 +2160,8 @@ class Game:
         dx, dy = (x2 > x1) - (x2 < x1), (y2 > y1) - (y2 < y1)
         line = [(x1 + k * dx, y1 + k * dy) for k in range(n)]
         t = self._check_terrain()
-        busy = {p for _, tiles, _ in self._pending_walls for p in tiles}
+        busy = (set(self._taken()) if getattr(self, "_mvm_paused", False) else
+                {p for _, tiles, _ in self._pending_walls for p in tiles})
         new = n
         for x, y in line:
             i = t.tile(x, y)
@@ -2384,7 +2399,7 @@ class Game:
                     f"cannot build {engine}: this mission's siege menu does not offer it")  # no icon, whoever is selected
         self._engineers(engineer_ids, player=player)
         self._check(type(x) is int and type(y) is int, "x and y must be integers")
-        err = self._check_terrain().site_error(engine, x, y, self._taken())
+        err = self._check_terrain().site_error(engine, x, y, (self._taken(engine) if getattr(self, "_mvm_paused", False) else self._taken()))
         self._check(err is None, f"cannot place a {engine} tent at ({x},{y}): {err}")
         reason = game_refuses(engine, x, y, self.pid, player=player)
         self._check(reason is None, f"cannot place a {engine} tent at ({x},{y}): the game refuses it ({place_reason(reason)})")

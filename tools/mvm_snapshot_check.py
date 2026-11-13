@@ -35,6 +35,51 @@ class SnapshotChecks(unittest.TestCase):
             self.assertIsNot(game._check_terrain(), game._check_terrain())
 
 
+class QueuedFootprintChecks(unittest.TestCase):
+    def setUp(self):
+        import array
+        self.terrain = rg.Terrain.__new__(rg.Terrain)
+        n = rg.MAP_SIDE ** 2
+        self.terrain.row_start = [y * rg.MAP_SIDE for y in range(rg.MAP_SIDE)]
+        self.terrain.row_lo = self.terrain.row_start[:]
+        self.terrain.row_hi = [(y + 1) * rg.MAP_SIDE for y in range(rg.MAP_SIDE)]
+        self.terrain.logic = array.array("i", [rg.L_LAND]) * n
+        self.terrain.logic2 = array.array("B", [rg.FARMABLE]) * n
+        self.terrain.building = array.array("h", [0]) * n
+        self.terrain.unit = array.array("h", [0]) * n
+        self.terrain.height = array.array("B", [0]) * n
+        self.game = rg.Game.__new__(rg.Game)
+        self.game._mvm_paused = True
+        self.game._pending = [("mercenary_post", 235, 184, 1)]
+        self.game._pending_walls = []
+
+    def test_provisional_rules_cover_buildings(self):
+        self.assertEqual(set(rg.QUEUED_BUILDING_RULES), set(rg.BUILDINGS))
+
+    def test_post_border_and_candidate_border(self):
+        taken = self.game._taken("hovel")
+        for x in (235, 239):
+            self.assertIn("queued mercenary_post", self.terrain.site_error("hovel", x, 190, taken))
+        self.assertIsNone(self.terrain.site_error("hovel", 235, 191, taken))
+        self.game._pending = [("hovel", 235, 184, 1)]
+        taken = self.game._taken("barracks")
+        self.assertIn("queued hovel", self.terrain.site_error("barracks", 235, 190, taken))
+        self.assertIsNone(self.terrain.site_error("barracks", 235, 191, taken))
+
+    def test_find_sites_respects_candidate_clearance(self):
+        self.game._pending = [("hovel", 235, 184, 1)]
+        taken = self.game._taken("barracks")
+        sites = self.terrain.find_sites("barracks", limit=1, near=(235, 190), taken=taken)
+        self.assertNotEqual(sites, [{"x": 235, "y": 190}])
+        self.assertIsNone(self.terrain.site_error("barracks", sites[0]["x"], sites[0]["y"], taken))
+
+    def test_non_mvm_keeps_original_footprint(self):
+        self.game._mvm_paused = False
+        taken = self.game._taken("barracks")
+        self.assertEqual(len(taken), 16)
+        self.assertIsNone(self.terrain.site_error("hovel", 235, 190, taken))
+
+
 class DeferredEffectsChecks(unittest.TestCase):
     def game(self, paused=True):
         game = rg.Game.__new__(rg.Game)
