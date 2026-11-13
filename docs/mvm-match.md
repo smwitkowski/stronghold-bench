@@ -96,7 +96,7 @@ Static and live evidence are in the F2 audit in `docs/re-findings-mvm.md`.
 
 ## Offline checks and isolated containers
 
-Run `sh scripts/offline-checks.sh` from the repository root for the pure offline suite; live Docker checks are excluded. MVM smoke tools share `tools/mvm_container.py` for isolated container naming and startup. It rejects protected names including `sc`, `peek8`, and `g5walls`. Set distinct `BENCH_SIDE` and `CRUSADER_CONTAINER` names for the live wall smoke, then run `python3 tools/real_smoke.py mvm-walls-view` with the test image in `BENCH_IMAGE`. The in-progress `python3 tools/real_smoke.py mvm-queued-footprint` smoke uses bounded paired-placement diagnostics for queued-building clearance. Its incomplete coverage, including drawbridges, is reported as a failure; it is not yet a complete live verification.
+Run `sh scripts/offline-checks.sh` from the repository root for the pure offline suite; live Docker checks are excluded. MVM smoke tools share `tools/mvm_container.py` for isolated container naming and startup. It rejects protected names including `sc`, `peek8`, and `g5walls`. Set distinct `BENCH_SIDE` and `CRUSADER_CONTAINER` names for the live wall smoke, then run `python3 tools/real_smoke.py mvm-walls-view` with the test image in `BENCH_IMAGE`. The in-progress `python3 tools/real_smoke.py mvm-queued-footprint --part N` smoke uses eight bounded paired-placement diagnostic parts for queued-building clearance. Run parts 1 through 8 to collect the planned observations; incomplete coverage, including drawbridges, is reported as a failure. It is not yet a complete live verification.
 
 ## View and alerts
 

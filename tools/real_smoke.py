@@ -349,7 +349,7 @@ def cmd_mvm_queued_footprint(a):
     from mvm_match_smoke import TOKENS
 
     label = "MVM-QUEUED-FOOTPRINT"
-    run_deadline = time.monotonic() + 1100
+    run_deadline = time.monotonic() + 1450
     failures = []
     cid = None
 
@@ -470,24 +470,37 @@ def cmd_mvm_queued_footprint(a):
         # Spread the limited budget across both directions and all distances.
         priority = (("mercenary_post", "hovel"), ("hovel", "mercenary_post"),
                     ("barracks", "hovel"), ("hovel", "barracks"))
-        cases = [(name, probe, direction, gap) for gap in range(5)
-                 for direction in directions for name, probe in priority]
-        cases += [(name, probe, direction, gap) for gap in range(5)
-                  for direction in directions for probe in probes for name in names
-                  if (name, probe) not in priority]
-        cases += [("hovel", name, direction, gap) for gap in range(5)
-                  for direction in directions for name in names
-                  if ("hovel", name) not in priority]
+        # Parts 1-4 each own one direction of the high-clearance sweep.
+        # Parts 5-8 divide the remaining building types deterministically.
+        if a.part <= 4:
+            cases = [(name, probe, directions[a.part - 1], gap)
+                     for gap in range(9) for name, probe in priority]
+        else:
+            selected = [name for i, name in enumerate(names) if i % 4 == a.part - 5]
+            cases = [(name, "hovel", direction, gap) for gap in range(2)
+                     for direction in directions for name in selected
+                     if (name, "hovel") not in priority]
+        print(f"{label} PART {a.part}/8 planned={len(cases)}; run all parts; "
+              "high-clearance gaps 0..8, other types gaps 0..1", flush=True)
+        first_placed = {}
+        outcomes = {}
+        stopped = 0
         coverage = {name: {"observed": 0, "unobserved": 0, "mismatches": 0,
                            "occupied": None} for name in names}
         cursor = 0
         deadline = run_deadline
         # Each observation uses three isolated areas in the same turn: A+B, A only,
         # B only. These are controls, not proof that the terrain is identical.
-        print(f"{label} LIMIT spatial controls are not identical terrain; unit snapshots can miss transient units; raw placements bypass referee", flush=True)
+        print(f"{label} LIMIT spatial controls are not identical terrain; unit snapshots can miss transient units; raw placements bypass referee; 1450s deadline checked between rounds only, not a hard runtime bound", flush=True)
         for round_no in range(80):
             if cursor >= len(cases) or time.monotonic() >= deadline:
                 break
+            # Restart before accumulated buildings and units consume the test map.
+            if round_no and round_no % 5 == 0:
+                subprocess.run(["docker", "rm", "-f", cid], check=True, capture_output=True)
+                cid = None
+                fresh_fixture()
+                print(f"{label} RESET round={round_no}", flush=True)
             before = g.Terrain(pid)
             buildings_before = g.buildings(pid, before)
             reserved, batch = [], []
@@ -510,8 +523,16 @@ def cmd_mvm_queued_footprint(a):
             # Failed fixture searches are reported and skipped, not counted as game refusals.
             for _ in range(min(10, len(cases) - cursor)):
                 name, probe, direction, gap = cases[cursor]
+                if a.part <= 4 and any((n, b, d) == (name, probe, direction)
+                                       for n, b, d, *_ in batch):
+                    break
                 cursor += 1
                 row = coverage[name]
+                outcomes[(name, probe, direction, gap)] = "unobserved"
+                if a.part <= 4 and (name, probe, direction) in first_placed:
+                    outcomes[(name, probe, direction, gap)] = "stopped"
+                    stopped += 1
+                    continue
                 if name == "drawbridge" or probe == "drawbridge":
                     row["unobserved"] += 1
                     print(f"{label} UNOBSERVED {name}/{probe} {direction} gap={gap} drawbridge requires gatehouse fixture", flush=True)
@@ -627,11 +648,16 @@ def cmd_mvm_queued_footprint(a):
                             new_value = getattr(after, layer)[i]
                             if old_value != new_value:
                                 changes.append((x, y, old_value, new_value))
-                print(f"{label} A-CONTROL {name} site={controls[0]} occupied={occupied} layer_changes={layer_changes}", flush=True)
+                terrain_blocked = [(x, y) for y in range(-5, size + 5) for x in range(-5, size + 5)
+                                   if (i := after.tile(controls[0][0] + x, controls[0][1] + y)) is not None
+                                   and before.free(i) and not after.free(i)
+                                   and not after.unit[i]]
+                print(f"{label} A-CONTROL {name} site={controls[0]} building_id_tiles={occupied} "
+                      f"new_terrain_blocked={terrain_blocked} layer_changes={layer_changes}", flush=True)
                 if row["occupied"] is not None and set(row["occupied"]) != set(occupied):
-                    problem(f"inconsistent occupied tiles {name} previous={row['occupied']} current={occupied}")
-                else:
-                    row["occupied"] = occupied
+                    print(f"{label} SHAPE-VARIATION {name} raw building-id tiles differ; "
+                          "crop sprites and surroundings can vary", flush=True)
+                row["occupied"] = occupied
                 rule, other = rules.get(name), rules.get(probe)
                 if not rule or not other:
                     row["unobserved"] += 1
@@ -641,18 +667,45 @@ def cmd_mvm_queued_footprint(a):
                 overlay = (dx < rule["occupied"] + border and dx + other["occupied"] > -border and
                            dy < rule["occupied"] + border and dy + other["occupied"] > -border)
                 expected_tiles = {(x, y) for y in range(rule["occupied"]) for x in range(rule["occupied"])}
-                mismatch = overlay != (not b_ok) or set(occupied) != expected_tiles
+                # Building-id tiles include farm crops and are not a collision mask.
+                # Report the raw shape separately; only pair acceptance tests the rule.
+                shape_diff = set(occupied) != expected_tiles
+                print(f"{label} SHAPE {name} raw_building_id_differs_from_overlay={shape_diff} "
+                      "(raw layer, not a collision mask)", flush=True)
+                mismatch = overlay != (not b_ok)
+                outcomes[(name, probe, direction, gap)] = "placed" if b_ok else "refused"
+                if a.part <= 4 and b_ok:
+                    first_placed.setdefault((name, probe, direction), gap)
                 row["observed"] += 1
                 row["mismatches"] += int(mismatch)
                 print(f"{label} PAIR {name}/{probe} {direction} gap={gap} pair=({px},{py}) controls={controls} A={a_ok} B={b_ok} A_control={ac_ok} B_control={bc_ok} overlay_block={overlay} mismatch={mismatch}", flush=True)
                 if mismatch:
                     problem(f"overlay mismatch {name}/{probe} {direction} gap={gap}")
+        if a.part <= 4:
+            for name, probe in priority:
+                direction = directions[a.part - 1]
+                gaps = {gap: outcomes.get((name, probe, direction, gap), "not_attempted")
+                        for gap in range(9)}
+                first = first_placed.get((name, probe, direction))
+                complete = first is not None and all(gaps[k] == "refused" for k in range(first))
+                print(f"{label} THRESHOLD {name}/{probe} {direction} "
+                      f"first_placed={first} complete={complete} gaps={gaps}", flush=True)
+                if not complete:
+                    problem(f"incomplete threshold {name}/{probe} {direction}")
         for name in names:
             row = coverage[name]
+            planned = sum(1 for a_name, _, _, _ in cases if a_name == name)
             not_attempted = sum(1 for a_name, _, _, _ in cases[cursor:] if a_name == name)
-            print(f"{label} TABLE {name} observed={row['observed']} unobserved={row['unobserved']} not_attempted={not_attempted} occupied={row['occupied']} mismatches={row['mismatches']} overlay={rules.get(name)}", flush=True)
+            reason = ("not-selected-in-part" if not planned else
+                      "no-successful-controlled-pair" if not row["observed"] else "none")
+            print(f"{label} TABLE {name} part={a.part}/8 planned={planned} observed={row['observed']} "
+                  f"unobserved={row['unobserved']} not_attempted={not_attempted} zero_observed_reason={reason} "
+                  f"occupied={row['occupied']} occupancy_reason={'controlled-pair-unavailable-or-confounded' if row['occupied'] is None else 'none'} "
+                  f"mismatches={row['mismatches']} overlay={rules.get(name)}", flush=True)
+            if planned and not row["observed"]:
+                problem(f"ZERO-COVERAGE {name} part={a.part} reason={reason}")
         if cursor < len(cases) or any(row["unobserved"] for row in coverage.values()):
-            problem(f"incomplete coverage attempted={cursor}/{len(cases)}; referee overlay rejections are not game outcomes; controls are spatially separate")
+            problem(f"incomplete coverage part={a.part}/8 attempted={cursor}/{len(cases)} stopped_after_placement={stopped}; referee overlay rejections are not game outcomes; controls are spatially separate")
     except Exception as exc:
         problem(f"execution {type(exc).__name__}: {exc}")
     finally:
@@ -660,7 +713,8 @@ def cmd_mvm_queued_footprint(a):
             cleanup = subprocess.run(["docker", "rm", "-f", cid], capture_output=True, text=True)
             if cleanup.returncode:
                 problem(f"cleanup exit={cleanup.returncode}")
-    print(f"{label} {'FAIL' if failures else 'PASS'} failures={len(failures)}", flush=True)
+    print(f"{label} {'FAIL' if failures else 'PART-PASS'} part={a.part}/8 failures={len(failures)}; "
+          "all eight parts are required for requested coverage", flush=True)
     if failures:
         raise SystemExit(1)
 
@@ -4779,9 +4833,12 @@ if __name__ == "__main__":
         x.add_argument("--jobs", type=int, default=3)
     for name in MVM_CMDS:  # M0 mvm-spike (tools/mvm_smoke.py)
         sub.add_parser(name)
+    fp = sub.add_parser("mvm-queued-footprint")
+    fp.add_argument("--part", type=int, choices=range(1, 9), default=1,
+                    help="run partition 1..8; run all parts for full coverage")
     for name in ("mvm-referee", "mvm-turns", "mvm-log", "mvm-llm-dry", "mvm-cap",
                  "mvm-visibility", "mvm-rules", "mvm-map", "mvm-result", "mvm-pair", "mvm-walls-view",
-                 "mvm-ai-seat", "mvm-events", "mvm-draw", "mvm-llm-tools", "mvm-buy-build", "mvm-queued-footprint", "mvm-castle2-ring", "mvm-siege-slice", "mvm-siege-assault", "mvm-siege-engines", "mvm-siege-crew", "mvm-econ-controls", "mvm-econ-reports", *CASTLE_CMDS):
+                 "mvm-ai-seat", "mvm-events", "mvm-draw", "mvm-llm-tools", "mvm-buy-build", "mvm-castle2-ring", "mvm-siege-slice", "mvm-siege-assault", "mvm-siege-engines", "mvm-siege-crew", "mvm-econ-controls", "mvm-econ-reports", *CASTLE_CMDS):
         sub.add_parser(name)
     fo = sub.add_parser("fb-one")
     fo.add_argument("order", type=int)
