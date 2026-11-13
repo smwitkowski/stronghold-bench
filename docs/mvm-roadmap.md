@@ -63,3 +63,44 @@ the droplet `crusader-bench` (other sessions still use it). Prime workers implem
 worker named `mvm-freeze`); Claude reviews every diff and runs every live check. Prime-worker commits are exempt from
 the Co-Authored-By line; Claude's commits end with "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>". A resumed
 headless session needs `--allowedTools`.
+
+## R2 brief: mvm-result
+
+Written by the manager after R1 (`.ultragoal/goals/archive/mvm-freeze.md`, PASS). Start from R1's results section in
+`docs/mvm-ratings.md`, `docs/mvm-match-reports.md` (telemetry, reports, `tools/mvm_report.py`), `tools/mvm_rating.py`
+and `tools/mvm_league.py`.
+
+**Step 0, before any LLM spend: fix the order-acceptance bug R1 found.** The bridge treats a mercenary post queued
+earlier in the same turn as smaller than the area the game blocks, so a later build there is reported "accepted" and the
+game then drops it: a model is told an order worked when it did not (`docs/mvm-ratings.md`, R1, the llm4 known
+difference). Make the bridge's footprint for every building queued in the turn match the area the game blocks; prove
+it live with a counterfactual; the soak test (`scripts/offline-checks.sh` and the R1 soak) and the guard still pass.
+Fixing bridge determinism and acceptance bugs with the guard passing is pre-authorized.
+
+**The analysis, declared before playing (do not change it after seeing results):**
+- Scenario `mvm-ltn-v4` (Love Thy Neighbour, full 1v1 command set, a match with no lord killed by the tick cap is a
+  draw). Models: Haiku 5.5 (`anthropic/claude-haiku-5.5`) and GPT-6 Luna (`openai/gpt-6-luna`), temperature 0 as R1 set,
+  the R1 game reference version recorded per match.
+- Head-to-head: seeds 1-20, one side-swapped pair per seed (40 games). The pair is the unit. Pair score = Luna's wins
+  minus Haiku's wins in the pair (-2..2; a draw counts 0).
+- Primary test: two-sided sign test over pairs with a non-zero score, alpha 0.05; also the mean pair score with a 95%
+  bootstrap interval (resampling pairs, 10,000 resamples, seed 1). State the conclusion in one sentence either way,
+  including "not separated at this sample size" if so.
+- Secondary: each model against the three scripted anchors `rush`, `castle2` and `assault`, seeds 1-3, side-swapped
+  (36 games); a Bradley-Terry fit over every R2 game (draws as half a win) with bootstrap intervals anchored on
+  `castle2`. Report the draw rate, lord kills, how many games ended at the cap, and a seat effect.
+- Order of play: the 20 head-to-head pairs first, then the anchors. If the budget runs out, report on what finished
+  and say so.
+
+**Budget and running:** LLM spend at most $33 in this goal (`MVM_LLM_BUDGET_USD` on every run; the user's total cap is
+$50 and about $15.2 is spent; F3 measured about $0.53 per Haiku-vs-Luna game, about $0.40 Haiku and $0.13 Luna). Play
+on `crusader-bench-pml` (`BENCH_HOST=crusader-bench-pml`) with `--jobs 4`, traces on (`MVM_LLM_TRACE`), the OpenRouter
+key only through `scripts/with-or-key.sh`. Every match: signed log verified and a strict replay with telemetry
+(`REPLAY-SAME`); films on demand only (film the most interesting 2-3 games).
+
+**Deliver:** the result section in `docs/mvm-ratings.md` (tables, the primary test, the intervals, the anchors fit), the
+per-match reports built with `tools/mvm_report.py`, the analysis script committed with an offline check, docs and
+memory. R3 (the why page) is the next goal, not this one.
+
+Prime workers implement (one worker named `mvm-result`); Claude reviews every diff and runs every live check and LLM
+run. Never use the droplet `crusader-bench`; never touch containers `sc`, `peek8`, `g5walls`.
