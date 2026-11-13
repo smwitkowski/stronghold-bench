@@ -24,6 +24,10 @@ python3 tools/mvm_league.py league --dry-run --n 20 --weights 35,25,25,15 --seed
 
 `play` resumes by skipping match IDs already in the results file. Keep the run's signing key private and retain it with the run for verification and replay. The sampler's default categories are self, snapshots, lords, and exploiters; empty categories are renormalized. Snapshot sampling favors opponents with lower current-policy win rates.
 
+### R2 analysis
+
+Generate the pre-declared schedules with `python3 tools/mvm_r2_analysis.py schedules`; use `schedules --check` to verify the committed files. After the matches, run `python3 tools/mvm_r2_analysis.py report --h2h H2H.jsonl --anchors ANCHORS.jsonl --json r2-report.json` to print the analysis and save its numbers as JSON.
+
 ## How to add a model
 
 Implement a policy class using the SDK seat interface and register it with the policy pool. It must submit legal commands and end each turn through the runner. Alternatively, connect an LLM runner as an SDK seat using its own player token; it must follow the same turn barrier and command limits. Do not share a seat token or signing key with the opponent.
