@@ -397,8 +397,8 @@ def cmd_replay(args):
     if args.match:
         rows = [r for r in rows if r['match_id'] == args.match]
     for row in rows:
-        replay_match(row, directory, key, launcher, args.film, args.film_seat, args.telemetry,
-                     args.allow_refusal_wording)
+        replay_match(row, directory, key, launcher, args.film, getattr(args, 'film_seat', 1), args.telemetry,
+                     getattr(args, 'allow_refusal_wording', False))
 
 def cmd_league(args):
     if not args.dry_run:
