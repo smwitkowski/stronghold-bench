@@ -2,7 +2,7 @@
 
 ## Turns and visibility
 
-The game is paused while both seats read and queue orders. Reads cost no orders. Both seats call `end_turn`; their orders resolve in the same paused frame, then the game advances up to 200 ticks. Alerts can cut the slice short after at least 25 ticks. A queue acknowledgement is not proof that the game executed an order. Each seat has a limit of 12 orders per 200-tick turn; a wall line or moat drag is one order, while move counts 1 plus its waypoints. A shorter `end_turn(max_ticks)` reduces the cap to max(2, ceil(12 * ticks / 200)).
+The game is paused while both seats read and queue orders. Reads cost no orders. Both seats call `end_turn`; their orders resolve in the same paused frame, then the game advances up to 200 ticks. Alerts can cut the slice short after at least 25 ticks. A queue acknowledgement is not proof that the game executed an order. A build can return refused after time moves with "the game did not place it". Each seat has a limit of 12 orders per 200-tick turn; a wall line or moat drag is one order, while move counts 1 plus its waypoints. A shorter `end_turn(max_ticks)` reduces the cap to max(2, ceil(12 * ticks / 200)).
 
 Each seat has a camera moved with `look(x, y)`. Own units and economy remain visible; enemy details are limited to the camera. Elsewhere the minimap shows anonymous enemy dots and buildings as anonymous blocks. Enemy walls in view appear in `state`; the ASCII map renders walls without ownership. IDs in observations identify units and buildings for orders. `select` picks units; a null unit list in an applicable command uses that selection.
 

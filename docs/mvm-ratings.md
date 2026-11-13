@@ -24,6 +24,10 @@ python3 tools/mvm_league.py league --dry-run --n 20 --weights 35,25,25,15 --seed
 
 `play` resumes by skipping match IDs already in the results file. Keep the run's signing key private and retain it with the run for verification and replay. The sampler's default categories are self, snapshots, lords, and exploiters; empty categories are renormalized. Snapshot sampling favors opponents with lower current-policy win rates.
 
+### R2 analysis
+
+Generate the pre-declared schedules with `python3 tools/mvm_r2_analysis.py schedules`; use `schedules --check` to verify the committed files. After the matches, run `python3 tools/mvm_r2_analysis.py report --h2h H2H.jsonl --anchors ANCHORS.jsonl --json r2-report.json` to print the analysis and save its numbers as JSON.
+
 ## How to add a model
 
 Implement a policy class using the SDK seat interface and register it with the policy pool. It must submit legal commands and end each turn through the runner. Alternatively, connect an LLM runner as an SDK seat using its own player token; it must follow the same turn barrier and command limits. Do not share a seat token or signing key with the opponent.
@@ -697,8 +701,7 @@ result, seat 2 kills seat 1's lord, are the same) but two slice-0 orders get a d
 not free: a building") because the old bridge read the live map after the game had already placed the post; on r1
 the check sees the pause-start map plus the queued post's 4x4 table footprint, accepts both, and the game drops them
 when time moves. The game is unchanged, but the reply the model saw is not, so `llm4` b is not strictly replayable on
-r1. The 4x4 footprint used for queued mercenary posts is smaller than the area the placed post blocks (compare the
-placement gap for mercenary posts in the ratings history); that is a known limit of the queued-build overlay.
+r1. The updated referee keeps the footprint-only overlay and reports a build the game drops as refused in that turn, rather than hiding it. This changes the reply wording and does not make the old recording strictly replayable; the underlying game outcome is unchanged. No speculative clearance rule is used.
 
 One regression was found and fixed on the way: the first r1 build also buffered the equal-start setup orders
 (seat 1's granary and orchard, the disbands), so they reached the game only after the first turn and every

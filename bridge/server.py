@@ -743,6 +743,8 @@ class MatchReferee:
         current = self.slice
         first = 1 + ((seed + current) % 2)
         results = {1: [], 2: []}
+        command_records = []
+        game._mvm_pending_orders = {}
         requested = min(*self.hints.values(), max(0, game.budget - game.tick))
         cap = match_order_cap(requested)
         try:
@@ -762,13 +764,19 @@ class MatchReferee:
                         self._validate_peace(p, cmd, args)
                         self._validate_target(p, cmd, args, targets.get(p))
                         method = game.attack if cmd == "attack_building" else getattr(game, cmd)
+                        pending_count = len(getattr(game, "_pending", ()))
+                        wall_count = len(getattr(game, "_pending_walls", ()))
                         value = method(**args, player=p)
                         result = {"ok": True, "result": value}
+                        if cmd in ("build", "build_wall"):
+                            for entry in (list(getattr(game, "_pending", ())[pending_count:]) +
+                                          list(getattr(game, "_pending_walls", ())[wall_count:])):
+                                game._mvm_pending_orders[id(entry)] = queue_order
                     except Exception as exc:
                         result = {"ok": False, "error": str(exc)}
                     results[p].append(result)
-                    log.write("command", player=p, slice=current, tick=game.tick, cmd=cmd, args=args,
-                              result=result, queue_order=queue_order)
+                    command_records.append(dict(player=p, slice=current, tick=game.tick, cmd=cmd, args=args,
+                                                result=result, queue_order=queue_order))
             before = game.tick
             alert_cursor = len(log.events)
             requested = min(*self.hints.values(), game.budget - before)
@@ -796,12 +804,27 @@ class MatchReferee:
                 if not self.over and (game.game_over or game.match_over or ran < requested and not any(alerts.values())):
                     self.over = {"error": "game halted before a referee-decided outcome"}
             pending_events = list(game.events)
+            for event in pending_events:
+                order = event.pop("_order", None)
+                player = event.get("player")
+                if event.get("type") != "build_refused" or order is None or player not in results:
+                    continue
+                result = results[player][order]
+                result["ok"] = False
+                result["error"] = "the game did not place it"
+                if event.get("reason") and event["reason"] != "the spot was not free when time moved":
+                    result["error"] += ": " + event["reason"]
+                for key in ("built", "tiles"):
+                    if key in event:
+                        result[key] = event[key]
+            for record in command_records:
+                log.write("command", **record)
             flush()
+            from mvm_view import redact_event
             for p in (1, 2):
                 if p == self.ai_seat:
                     continue
-                own_events = [{k: e[k] for k in ("type", "tick", "player") if k in e}
-                              for e in pending_events if e.get("player") == p]
+                own_events = [safe for e in pending_events if (safe := redact_event(e, p)) is not None]
                 own_events.extend({k: e[k] for k in ("seq", "type", "tick", "player", "text")}
                                   for e in log.events[alert_cursor:] if e.get("type") == "match_alert" and e.get("player") == p)
                 self.results[(current, p)] = {"slice": current, "ticks_run": ran, "early_stop": ran < requested and not self.over,

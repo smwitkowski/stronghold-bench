@@ -339,6 +339,156 @@ def cmd_mvm_buy_build(a):
         raise SystemExit(1)
 
 
+def footprint_outcome(order, result, placed, wall_tiles):
+    """Classify a resolved order against the game's map, not its submission reply."""
+    if order[0] == "build":
+        present = (order[1], order[2], order[3]) in placed
+    else:
+        _, x, y, x2, y2 = order
+        present = all((x + dx, y + dy) in wall_tiles
+                      for dx in range(x2 - x + 1) for dy in range(y2 - y + 1))
+    if not result.get("ok"):
+        if "the game did not place it" not in result.get("error", ""):
+            return None
+        return "false_refusal" if present else "reported_dropped"
+    return "accepted" if present else "accepted_dropped"
+
+
+def cmd_mvm_queued_footprint(a):
+    """Exercise clustered referee builds and compare each resolved order with the map."""
+    import concurrent.futures
+    import random
+    import uuid
+    import urllib.error
+    import urllib.request
+    from mvm_container import start_container
+    from mvm_llm_tools_smoke import call
+    from mvm_match_smoke import TOKENS
+
+    rng = random.Random(19073)
+    counts = {"accepted": 0, "reported_dropped": 0, "accepted_dropped": 0}
+    turns = 0
+    cid = None
+    errors = []
+    coverage = set()
+    kinds = ("hovel", "woodcutter", "hops_farm", "granary", "barracks",
+             "mercenary_post", "apple_orchard", "large_gatehouse")
+    try:
+        side = "mvm-footprint-" + uuid.uuid4().hex[:12]
+        cid = start_container(side, ["-e", "SCENARIO=mvm-ltn-v4", "-e", "SEED=1",
+              "-e", "BENCH_LOG_KEY=smoke-key", "-e", "BENCH_TURN_TIMEOUT=3600",
+              "-e", "BENCH_P1_TOKEN=" + TOKENS[0], "-e", "BENCH_P2_TOKEN=" + TOKENS[1],
+              os.environ.get("BENCH_IMAGE", "crusader-base:1.41")])
+        os.environ["BENCH_CONTAINER_ID"] = cid
+        port = subprocess.run(["docker", "port", cid, "8000"], check=True, capture_output=True, text=True).stdout.split()[0]
+        url = "http://" + port
+        until = time.monotonic() + 240
+        while True:
+            try:
+                with urllib.request.urlopen(url + "/health", timeout=2):
+                    break
+            except (OSError, urllib.error.URLError):
+                if time.monotonic() >= until:
+                    raise RuntimeError("bridge health timed out")
+                time.sleep(1)
+        pid = g.game_pid()
+        for bt in sorted(set(g.BT_OF.values())):
+            for col in range(5):
+                g.write_i32(pid, g.COSTS + bt * 20 + col * 4, 0)
+        print("MVM-QUEUED-FOOTPRINT SETUP zeroed building cost rows in disposable fixture; wall costs unchanged", flush=True)
+        for turn_index in range(40):
+            if turn_index == 0:
+                orders = [("build", "mercenary_post", 235, 184), ("build", "hovel", 235, 190),
+                          ("build", "hovel", 239, 190)]
+            else:
+                anchor_kind = kinds[(turn_index - 1) % len(kinds)]
+                status, body = call(url, "find_sites", TOKENS[0], building=anchor_kind, limit=50,
+                                    near_x=rng.randint(175, 290), near_y=rng.randint(175, 290))
+                sites = body.get("result", []) if status == 200 else []
+                if not sites:
+                    raise RuntimeError(f"no anchor sites for {anchor_kind}: {body}")
+                anchor = rng.choice(sites)
+                x, y = anchor["x"], anchor["y"]
+                orders = [("build", anchor_kind, x, y)]
+                for j in range(rng.randint(2, 5)):
+                    dx, dy = rng.randint(-12, 12), rng.randint(-12, 12)
+                    if j == 0 and turn_index % 4 == 0:
+                        orders.append(("build_wall", x + dx, y + dy, x + dx + 2, y + dy))
+                    else:
+                        orders.append(("build", rng.choice(kinds), x + dx, y + dy))
+                rng.shuffle(orders)
+            queued = []
+            for order in orders:
+                if order[0] == "build":
+                    _, kind, x, y = order
+                    status, body = call(url, "build", TOKENS[0], building=kind, x=x, y=y)
+                else:
+                    _, x, y, x2, y2 = order
+                    status, body = call(url, "build_wall", TOKENS[0], x1=x, y1=y, x2=x2, y2=y2)
+                if status == 200:
+                    queued.append(order)
+                    coverage.add(order[1] if order[0] == "build" else "wall")
+            if len(queued) < 3:
+                raise RuntimeError(f"fewer than three orders queued on turn {turn_index + 1}: {queued}")
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                replies = list(pool.map(lambda token: call(url, "end_turn", token, max_ticks=84), TOKENS))
+            if any(status != 200 for status, _ in replies):
+                raise RuntimeError(f"end_turn: {replies}")
+            result = replies[0][1]["result"]
+            results = result.get("results", [])
+            if len(results) != len(queued):
+                raise RuntimeError(f"result count {len(results)} != {len(queued)}")
+            if turn_index == 0 and (len(queued) != 3 or any(
+                    not result.get("ok") and "the game did not place it" not in result.get("error", "")
+                    for result in results)):
+                raise RuntimeError(f"counterfactual orders not accepted for execution: {results}")
+            terrain = g.Terrain(pid)
+            placed = {(b["type"], b["x"], b["y"]) for b in g.buildings(pid, terrain) if b["owner"] == 1}
+            wall_tiles = set()
+            for order in queued:
+                if order[0] == "build_wall":
+                    _, x, y, x2, y2 = order
+                    for xx in range(x, x2 + 1):
+                        for yy in range(y, y2 + 1):
+                            i = terrain.tile(xx, yy)
+                            if i is not None and terrain.logic[i] & g.L_WALL:
+                                wall_tiles.add((xx, yy))
+            for order, outcome in zip(queued, results):
+                classification = footprint_outcome(order, outcome, placed, wall_tiles)
+                if outcome.get("ok"):
+                    counts["accepted"] += 1
+                if classification in ("reported_dropped", "accepted_dropped"):
+                    counts[classification] += 1
+                if classification == "false_refusal":
+                    errors.append(f"game placed order reported dropped: {order}")
+                if classification == "accepted_dropped":
+                    if order[0] == "build":
+                        print(f"FAIL accepted-then-dropped {order[1]} at ({order[2]},{order[3]})", flush=True)
+                    else:
+                        print(f"FAIL accepted-then-dropped wall at ({order[1]},{order[2]})", flush=True)
+            turns += 1
+            if result.get("match_over"):
+                raise RuntimeError(f"match ended at turn {turns}: {result['match_over']}")
+    except Exception as exc:
+        errors.append(f"{type(exc).__name__}: {exc}")
+    finally:
+        if cid:
+            cleanup = subprocess.run(["docker", "rm", "-f", cid], capture_output=True, text=True)
+            if cleanup.returncode:
+                errors.append(f"cleanup failed: {cleanup.stderr}")
+    missing = (set(kinds) | {"wall"}) - coverage
+    if missing:
+        errors.append(f"missing queued build types: {sorted(missing)}")
+    print(f"turns={turns} accepted={counts['accepted']} reported_dropped={counts['reported_dropped']} "
+          f"accepted_dropped={counts['accepted_dropped']}", flush=True)
+    for error in errors:
+        print(f"MVM-QUEUED-FOOTPRINT ERROR {error}", flush=True)
+    ok = not errors and turns >= 40 and counts["reported_dropped"] >= 1 and counts["accepted_dropped"] == 0
+    print(f"MVM-QUEUED-FOOTPRINT {'PASS' if ok else 'FAIL'}", flush=True)
+    if not ok:
+        raise SystemExit(1)
+
+
 def cmd_sdk(a):
     sdk = fresh_bridge()
     from crusader import CrusaderError
@@ -4453,6 +4603,7 @@ if __name__ == "__main__":
         x.add_argument("--jobs", type=int, default=3)
     for name in MVM_CMDS:  # M0 mvm-spike (tools/mvm_smoke.py)
         sub.add_parser(name)
+    fp = sub.add_parser("mvm-queued-footprint")
     for name in ("mvm-referee", "mvm-turns", "mvm-log", "mvm-llm-dry", "mvm-cap",
                  "mvm-visibility", "mvm-rules", "mvm-map", "mvm-result", "mvm-pair", "mvm-walls-view",
                  "mvm-ai-seat", "mvm-events", "mvm-draw", "mvm-llm-tools", "mvm-buy-build", "mvm-castle2-ring", "mvm-siege-slice", "mvm-siege-assault", "mvm-siege-engines", "mvm-siege-crew", "mvm-econ-controls", "mvm-econ-reports", *CASTLE_CMDS):
@@ -4518,6 +4669,9 @@ if __name__ == "__main__":
         sys.exit(0)
     if a.cmd == "mvm-walls-view":
         cmd_mvm_walls_view(a)
+        sys.exit(0)
+    if a.cmd == "mvm-queued-footprint":
+        cmd_mvm_queued_footprint(a)
         sys.exit(0)
     if a.cmd == "mvm-buy-build":
         cmd_mvm_buy_build(a)
