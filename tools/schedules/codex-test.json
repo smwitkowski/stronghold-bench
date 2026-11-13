@@ -1,0 +1,3 @@
+[
+ {"match_id": "codex-vs-rush-s1", "unit_id": "codex-vs-rush-s1", "seed": 1, "scenario": "mvm-ltn-v4", "p1": "llm:codex/gpt-6.1-sol", "p2": "rush"}
+]
