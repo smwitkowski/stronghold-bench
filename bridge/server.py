@@ -801,16 +801,17 @@ class MatchReferee:
                 game.advance_observed(requested, observe)
                 ran = game.tick - before
                 self.over = self._match_result()
-                if not self.over and game.game_over:
-                    # The game can end the match (a lord's death) a few ticks before the lord's unit reads dead to the
-                    # referee (live, ladder run, 4 of 180 games). Its own winners record (WINNERS, a short per player,
-                    # 1 for the winner) is set by then; one winner decides the match exactly as a lord death does.
-                    import real_game as real
-                    winners = [p for p in (1, 2) if real.i32(game.pid, real.WINNERS + 2 * p) & 0xFFFF == 1]
-                    if len(winners) == 1:
-                        self.over = {"reason": "lord dead", "winner": winners[0]}
                 if not self.over and (game.game_over or game.match_over or ran < requested and not any(alerts.values())):
-                    self.over = {"error": "game halted before a referee-decided outcome"}
+                    import real_game as real
+                    live = real.units(game.pid)
+                    lords = {p: next(({k: u[k] for k in ("id", "uid", "hp")} for u in live
+                                      if u["id"] == real.i32(game.pid, real.LORD_ID + real.STRIDE * (p - 1))), None)
+                             for p in (1, 2)}
+                    self.over = {"error": "game halted before a referee-decided outcome",
+                                 "why": {"game_over": game.game_over, "match_over": game.match_over, "ran": ran,
+                                         "requested": requested, "gameOver_flag": real.i32(game.pid, real.GAME_OVER),
+                                         "winners": [real.i32(game.pid, real.WINNERS + 2 * p) & 0xFFFF for p in (1, 2)],
+                                         "lord_uids": self.lord_uids, "lords": lords}}
             pending_events = list(game.events)
             for event in pending_events:
                 order = event.pop("_order", None)

@@ -2791,7 +2791,10 @@ class Game:
                    rations=RATION_NAMES[st["rations"]] if 0 <= st["rations"] <= 4 else st["rations"],
                    tax=st["tax"] - 3, game_tick=st["tick"], army=len(mine), enemy_army=len(enemy),
                    lord_alive=not self.lord_died, **self._enemy_month(live))
-        if not self.game_over and not self.mission and st["population"] == 0 and self._months_done >= 3:  # no town in campaign-1
+        # A bench rule for single-player tasks, not a game rule: in referee matches it would end the match for seat 1 only
+        # (ladder run, 2026-11-13: castle2 in seat 1 lost its people and the match halted while the game played on).
+        if (not self.game_over and not self.mission and not self._mvm_paused and st["population"] == 0
+                and self._months_done >= 3):  # no town in campaign-1
             self.game_over = "town abandoned"
             self._emit("game_over", reason=self.game_over)
 
