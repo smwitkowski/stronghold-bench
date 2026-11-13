@@ -201,6 +201,14 @@ python3 tools/mvm_league.py replay --run llm3 --pair llm3-haiku-sonnet-s1 --matc
   `REPLAY-SAME-EXCEPT-WORDING <match> winner=N refusals=K` and one `WORDING` line per difference. It exists because
   paused-turn checks that read live game state can change a refusal's explanation, but not whether the command is
   refused (see the F3 known difference below). Without the flag the comparison is strict.
+- `--film-seat 2` makes the camera follow seat 2 (its marching soldiers and its lord) when no fight or fresh order
+  calls it away; the default is seat 1. A seat-2 film is named `<match_id>.seat2.mp4`.
+- Every film also gets a 4x sped-up copy, `<name>.x4.mp4`: an 18-month match (14,400 ticks) films to about 18
+  minutes, about 4.5 at 4x.
+- **Film every match as it is played:** `play --film DIR [--film-seat N]` replays each finished match with the camera
+  on, in the same worker, so it never runs more games at once than `--jobs`. The replay also proves the match
+  `REPLAY-SAME`. The result row gets `film` (the path) or `film_error`; a failed film never changes the match result.
+  It costs droplet time (the filmed replay draws every frame) but no model spend.
 
 ## First LLM pair on the identical start (run `llm4`, 2026-11-10)
 
@@ -462,6 +470,47 @@ take a closed stone ring in 14400 ticks, so a siege policy needs more engines, a
 force a breach.
 `engines_fired` is likewise a lower bound, counting engines whose observed ammunition decreased. Results have not
 yet been supplied; no outcome is claimed here.
+
+## Assault vs the closed castle (run `assault3`, crusader-bench-pml, 2026-11-12)
+
+The rush bot's soldiers reach a walled keep and stop: `RushBot` only ever orders an attack on the lord, and with the
+keep enclosed there is no path. Policy `assault` (`tools/mvm_bots.py` `AssaultBot`; `RushBot` itself is unchanged, so
+recorded league results stay valid) does what a player does: when its army is stuck (standing still, or near the lord
+without hurting him, for 1,600 game ticks) it orders one attack on the enemy wall tile nearest the army, leaves the
+soldiers hacking until that tile falls (up to 6,000 ticks), and goes back to the lord; once within 10 tiles of him it
+only attacks him.
+
+| seed | p1 | p2 | winner | reason | tick |
+|---|---|---|---|---|---|
+| 1 | assault | castle2 | 1 (assault) | lord dead | 10184 |
+| 1 | castle2 | assault | 2 (assault) | lord dead | 10753 |
+| 2 | assault | castle2 | 1 (assault) | lord dead | 10443 |
+| 2 | castle2 | assault | 2 (assault) | lord dead | 9804 |
+| 3 | assault | castle2 | 1 (assault) | lord dead | 10053 |
+| 3 | castle2 | assault | 2 (assault) | lord dead | 10551 |
+
+**The assault breaks the closed castle and kills its lord in 6 of 6 games, from both seats, at ticks 9,804-10,753**
+(about 12-13 months; the plain rush never killed it). Scenario `mvm-ltn-v3`, schedule
+`tools/schedules/assault-castle2.json`. All 6 logs verify (`LOGS VERIFIED 6`) and every match was replayed with the
+film on (`play --film`), each printing `REPLAY-SAME`. Films: `/root/film/mvm/assault-castle2-s*-{a,b}.mp4` on the
+droplet (copies of seed 1 in `logs/replays/mvm/`).
+
+Why earlier versions failed (all live, `tools/mvm_wall_probe.py`):
+- **Stone walls do fall to infantry.** 26 Arabian swordsmen ordered once at a castle2 ring tile knocked down all 13
+  wall tiles near it, the target about 3,000 ticks after the order; the same army with no order left them standing.
+- **Not every "wall" tile is a wall you can break.** The game sets the wall bit (0x100) on the keep compound too: the
+  4 starting stockpiles read 0x502 (building + wall) and the keep's own walls 0x102 (the 0x2 bit, which the game's own
+  wall code skips). Towers and gatehouses are buildings. `state()["enemy"]["walls"]` lists all of these as walls, so the
+  first versions ordered attacks on stockpiles and a tower edge, which never fall. The bot now skips tiles inside enemy
+  keep, stockpile, tower and gatehouse footprints. (The view itself still lists them; see the open item below.)
+- **One order, then wait.** Re-issuing the wall attack every turn, or switching tiles as the army shifts, resets it.
+- **Count in ticks.** Turns shrink to 25 ticks in a fight, so waits counted in turns gave up after ~1,000 ticks and,
+  inside the walls, turned the army back to the walls after 75 ticks instead of letting it climb to the lord.
+- The probe needs `BENCH_MVM_DIAGNOSTICS=1` in the game container (castle2 asks the referee where a gatehouse fits);
+  without it castle2 builds no ring. League play sets it for castle2 matches.
+
+Open: `state()["enemy"]["walls"]` should leave out keep, stockpile and tower tiles (bridge `mvm_view.py`), so LLM seats
+are not shown unbreakable "walls" either; that changes the bridge and needs a guard run.
 
 ## Turtle vs rush (run `cas-turtle`, F1, crusader-bench, 2026-11-10)
 

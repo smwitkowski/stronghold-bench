@@ -671,3 +671,97 @@ class SiegeBot(RushBot):
 
 
 POLICIES["siege"] = SiegeBot
+
+
+class AssaultBot(RushBot):
+    """RushBot that breaks into a walled keep, as a player does. When its army is stuck (standing still or next to the
+    enemy lord, and the lord takes no damage, for STALL_TICKS game ticks) it orders ONE attack on the enemy wall tile nearest the
+    army and leaves the soldiers hacking until that tile is gone or GIVE_UP_TICKS pass, then goes back to the lord.
+
+    Measured live (tools/mvm_wall_probe.py, 2026-11-12): 26 Arabian swordsmen ordered once at a castle2 wall tile
+    knock down all 13 wall tiles near it, the target about 3,000 ticks after the order; the same army with no order
+    leaves them standing. Three things kept earlier versions out: the view's enemy walls also list the keep's and the
+    starting stockpiles' tiles (logic 0x2 / building tiles), which a wall attack does not break, so tiles inside an
+    enemy keep or stockpile footprint are skipped; re-ordering every turn resets the attack; and turns shrink to 25
+    ticks in a fight, so the wait is counted in game ticks, not turns. RushBot itself stays unchanged."""
+    STALL_TICKS, NEAR, INSIDE, GIVE_UP_TICKS = 1600, 25, 10, 6000
+    # footprints (tiles) whose own wall tiles a wall attack does not break: the keep compound, towers, gatehouses
+    COMPOUND = {"keep": 7, "stockpile": 5, "lookout_tower": 3, "perimeter_tower": 4, "defense_turret": 5,
+                "square_tower": 6, "round_tower": 6, "gatehouse": 5, "gatehouse_turned": 5, "large_gatehouse": 7,
+                "large_gatehouse_turned": 7}
+
+    def __init__(self, player=1):
+        super().__init__(player)
+        self.lord_hp, self.stalled, self.army_at, self.stall_since = None, 0, None, None
+        self.wall, self.since, self.breaches, self.tried = None, None, 0, set()
+
+    def attack(self, game, state):
+        units = [u for u in state.get("units", [])
+                 if u.get("owner") == self.player and u.get("type") == "arabian_swordsman"]
+        if not units:
+            return
+        ids = [u["id"] for u in units]
+        tick = state.get("tick", 0)
+        if self.wall:  # an attack on a wall tile is under way: leave it alone until the tile falls
+            game.look(*self.wall)
+            standing = any((w[0], w[1]) == self.wall for w in game.state().get("enemy", {}).get("walls", []))
+            if __import__("os").environ.get("MVM_BOT_DEBUG"):
+                print(f"assault p{self.player} t{self.turn} tick {tick} breach {self.wall} standing {standing}", flush=True)
+            if standing and tick - self.since < self.GIVE_UP_TICKS:
+                return
+            if standing:
+                self.tried.add(self.wall)
+            self.wall, self.stalled, self.lord_hp, self.army_at, self.stall_since = None, 0, None, None, None
+        view = state
+        target = next((u for u in view.get("units", []) if u.get("owner") not in (None, 0, self.player)
+                       and u.get("type") == "lord"), None)
+        dots = [d for d in state.get("minimap", []) if d[2] not in (0, self.player)]
+        if not target and dots:
+            x, y, _ = dots[self.turn % len(dots)]
+            game.look(x, y)
+            view = game.state()
+            target = next((u for u in view.get("units", []) if u.get("owner") not in (None, 0, self.player)
+                           and u.get("type") == "lord"), None)
+        if not target:
+            if dots:
+                x, y, _ = dots[self.turn % len(dots)]
+                self.order(game, "move", ids, x, y)
+            return
+        cx = sorted(u["x"] for u in units)[len(units) // 2]
+        cy = sorted(u["y"] for u in units)[len(units) // 2]
+        held = self.army_at is not None and abs(cx - self.army_at[0]) + abs(cy - self.army_at[1]) <= 2
+        gap = abs(cx - target["x"]) + abs(cy - target["y"])
+        near = held or gap <= self.NEAR
+        self.army_at = (cx, cy)
+        hp = target.get("health")
+        progress = self.lord_hp is None or hp is None or hp < self.lord_hp
+        self.lord_hp = hp
+        # stalled = game ticks since the lord last lost health while the army was stuck (turns shrink in a fight);
+        # inside the walls (within INSIDE tiles of the lord) the army keeps climbing to him and never turns to walls
+        if progress or not near or gap <= self.INSIDE:
+            self.stall_since = None
+        elif self.stall_since is None:
+            self.stall_since = tick
+        self.stalled = 0 if self.stall_since is None else tick - self.stall_since
+        if __import__("os").environ.get("MVM_BOT_DEBUG"):
+            print(f"assault p{self.player} t{self.turn} tick {tick} lord {target['x']},{target['y']} hp {hp} "
+                  f"army {cx},{cy} stalled {self.stalled}", flush=True)
+        if self.stalled >= self.STALL_TICKS:
+            game.look(cx, cy)  # the wall in the army's way, which may be far from the lord
+            enemy = game.state().get("enemy", {})
+            boxes = [(b["x"], b["y"], self.COMPOUND[b["type"]]) for b in enemy.get("buildings", [])
+                     if b.get("type") in self.COMPOUND]
+            walls = [(w[0], w[1]) for w in enemy.get("walls", []) if len(w) >= 4 and w[3] == "wall"
+                     and (w[0], w[1]) not in self.tried
+                     and not any(bx <= w[0] < bx + n and by <= w[1] < by + n for bx, by, n in boxes)]
+            if walls:
+                w = min(walls, key=lambda o: (o[0] - cx) ** 2 + (o[1] - cy) ** 2)
+                n = len(self.pending)
+                self.order(game, "attack_wall", ids, *w)
+                if len(self.pending) > n:
+                    self.wall, self.since, self.breaches = w, tick, self.breaches + 1
+                return
+        self.order(game, "attack", ids, target["id"])
+
+
+POLICIES["assault"] = AssaultBot
