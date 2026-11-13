@@ -339,55 +339,42 @@ def cmd_mvm_buy_build(a):
         raise SystemExit(1)
 
 
-def classify_footprint_samples(samples):
-    """Summarize sampled native checks without treating reason code 0 as success."""
-    eligible = sorted((r for r in samples if r.get("observed") and r.get("baseline") is None), key=lambda r: r["gap"])
-    first = next((r["gap"] for r in eligible if r["after"] is None), None)
-    flips = [(a["gap"], b["gap"]) for a, b in zip(eligible, eligible[1:])
-             if (a["after"] is None) != (b["after"] is None)]
-    nonmonotone = any(a["after"] is None and b["after"] is not None for a, b in zip(eligible, eligible[1:]))
-    return {"first_allowed_gap": first,
-            "reason_codes": sorted({str(r["after"]) for r in eligible if r["after"] is not None}),
-            "flips": flips,
-            "uncertain": len(eligible) != len(samples) or nonmonotone or not eligible}
+def footprint_outcome(order, result, placed, wall_tiles):
+    """Classify a resolved order against the game's map, not its submission reply."""
+    if order[0] == "build":
+        present = (order[1], order[2], order[3]) in placed
+    else:
+        _, x, y, x2, y2 = order
+        present = all((x + dx, y + dy) in wall_tiles
+                      for dx in range(x2 - x + 1) for dy in range(y2 - y + 1))
+    if not result.get("ok"):
+        if "the game did not place it" not in result.get("error", ""):
+            return None
+        return "false_refusal" if present else "reported_dropped"
+    return "accepted" if present else "accepted_dropped"
 
 
 def cmd_mvm_queued_footprint(a):
-    """Measure native placement checks before and after one building on fresh fixtures."""
+    """Exercise clustered referee builds and compare each resolved order with the map."""
     import concurrent.futures
+    import random
+    import uuid
     import urllib.error
     import urllib.request
-    from mvm_container import smoke_names, start_container
+    from mvm_container import start_container
     from mvm_llm_tools_smoke import call
     from mvm_match_smoke import TOKENS
 
-    label = "MVM-QUEUED-FOOTPRINT"
-    deadline = time.monotonic() + 1450
-    gaps = (0, 2, 4, 6, 8, 12, 16, 20, 24, 32, 40)
-    directions = ("east", "west", "south", "north", "southeast")
-    pairs = {"hovel": ("barracks", "mercenary_post"),
-             "hops_farm": ("barracks", "mercenary_post"),
-             "woodcutter": ("barracks", "mercenary_post"),
-             "barracks": ("hovel", "barracks"),
-             "mercenary_post": ("hovel", "barracks")}
+    rng = random.Random(19073)
+    counts = {"accepted": 0, "reported_dropped": 0, "accepted_dropped": 0}
+    turns = 0
     cid = None
-    side, _ = smoke_names()
-    samples = {}
-    edges = {}
-    incomplete = []
-    url = pid = None
-
-    def cleanup():
-        nonlocal cid
-        if cid:
-            result = subprocess.run(["docker", "rm", "-f", cid], capture_output=True, text=True)
-            if result.returncode:
-                incomplete.append(f"cleanup failed {result.stderr}")
-            cid = None
-
-    def fresh():
-        nonlocal cid, url, pid
-        cleanup()
+    errors = []
+    coverage = set()
+    kinds = ("hovel", "woodcutter", "hops_farm", "granary", "barracks",
+             "mercenary_post", "apple_orchard", "large_gatehouse")
+    try:
+        side = "mvm-footprint-" + uuid.uuid4().hex[:12]
         cid = start_container(side, ["-e", "SCENARIO=mvm-ltn-v4", "-e", "SEED=1",
               "-e", "BENCH_LOG_KEY=smoke-key", "-e", "BENCH_TURN_TIMEOUT=3600",
               "-e", "BENCH_P1_TOKEN=" + TOKENS[0], "-e", "BENCH_P2_TOKEN=" + TOKENS[1],
@@ -405,202 +392,103 @@ def cmd_mvm_queued_footprint(a):
                     raise RuntimeError("bridge health timed out")
                 time.sleep(1)
         pid = g.game_pid()
-        for bt in sorted({g.BT_OF[name] for name in g.BUILDINGS if name in g.BT_OF}):
+        for bt in sorted(set(g.BT_OF.values())):
             for col in range(5):
                 g.write_i32(pid, g.COSTS + bt * 20 + col * 4, 0)
-        print(f"{label} SETUP zeroed cost rows in disposable fixture", flush=True)
-
-    def request(command, **kwargs):
-        return call(url, command, TOKENS[0], **kwargs)
-
-    def turn():
-        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-            replies = list(pool.map(lambda token: call(url, "end_turn", token), TOKENS))
-        if any(status != 200 for status, _ in replies):
-            raise RuntimeError(f"end_turn: {replies}")
-        return replies[0][1]["result"]
-
-    def offset(an, bn, direction, gap):
-        sa, sb = g.footprint(an)[1], g.footprint(bn)[1]
-        return {"east": (sa + gap, 0), "west": (-sb - gap, 0),
-                "south": (0, sa + gap), "north": (0, -sb - gap),
-                "southeast": (sa + gap, sa + gap)}[direction]
-
-    def find_a(name):
-        status, body = request("find_sites", building=name, limit=50, near_x=230, near_y=230)
-        if status != 200:
-            return None
-        terrain = g.Terrain(pid)
-        return next(((p["x"], p["y"]) for p in body.get("result", [])
-                     if terrain.site_error(name, p["x"], p["y"]) is None
-                     and g.game_refuses(name, p["x"], p["y"], pid) is None), None)
-
-    print(f"{label} LIMIT 1450s deadline checked between operations, not a hard runtime bound; "
-          "terrain, existing buildings, uniqueness and moving units may confound checks; "
-          "first allowed is a sampled upper bound, not an exact edge", flush=True)
-    try:
-        for an, probes in pairs.items():
-            if time.monotonic() >= deadline:
-                incomplete.append(f"deadline before {an}")
-                break
-            fresh()
-            site = find_a(an)
-            if site is None:
-                incomplete.append(f"UNOBSERVED {an}: no clean A site")
-                continue
-            x, y = site
-            baseline = {}
-            for bn in probes:
-                for direction in directions:
-                    for gap in gaps:
-                        dx, dy = offset(an, bn, direction, gap)
-                        value = g.game_refuses(bn, x + dx, y + dy, pid)
-                        baseline[bn, direction, gap] = value
-            # Refine hovel/east using every integer; sparse samples cannot identify an edge.
-            if an == "hovel":
-                for bn in probes:
-                    for gap in range(41):
-                        if (bn, "east", gap) not in baseline:
-                            dx, dy = offset(an, bn, "east", gap)
-                            baseline[bn, "east", gap] = g.game_refuses(bn, x + dx, y + dy, pid)
-            g.build(an, x, y, pid, g.GATEHOUSE_P4.get(g.footprint(an)[0], 15), player=1)
-            turn()
-            placed = any(b["type"] == an and (b["x"], b["y"]) == site
-                         for b in g.buildings(pid, g.Terrain(pid)))
-            print(f"{label} A {an} site={site} placed={placed}", flush=True)
-            if not placed:
-                incomplete.append(f"UNOBSERVED {an}: A was not placed")
-            for bn in probes:
-                for direction in directions:
-                    rows = []
-                    for gap in gaps:
-                        base = baseline[bn, direction, gap]
-                        dx, dy = offset(an, bn, direction, gap)
-                        observed = placed and time.monotonic() < deadline
-                        after = g.game_refuses(bn, x + dx, y + dy, pid) if observed else None
-                        row = {"gap": gap, "baseline": base, "after": after, "observed": observed}
-                        rows.append(row)
-                        print(f"{label} PROBE A={an} B={bn} direction={direction} gap={gap} "
-                              f"site=({x+dx},{y+dy}) baseline_refused={base is not None} baseline_reason={base!r} "
-                              f"after_refused={after is not None if observed else 'UNOBSERVED'} after_reason={after!r}", flush=True)
-                    samples[an, bn, direction] = rows
-                    summary = classify_footprint_samples(rows)
-                    print(f"{label} THRESHOLD A={an} B={bn} direction={direction} "
-                          f"first_allowed_gap={summary['first_allowed_gap']} reason_codes={summary['reason_codes']} "
-                          f"flips={summary['flips']} uncertain={summary['uncertain']} "
-                          "(sampled upper bound; not necessarily geometric)", flush=True)
-                    if summary["uncertain"] or summary["first_allowed_gap"] is None:
-                        incomplete.append(f"UNOBSERVED/confounded {an}/{bn}/{direction}")
-            if an == "hovel":
-                for bn in probes:
-                    refined = []
-                    for gap in range(41):
-                        dx, dy = offset(an, bn, "east", gap)
-                        observed = placed and time.monotonic() < deadline
-                        after = g.game_refuses(bn, x + dx, y + dy, pid) if observed else None
-                        row = {"gap": gap, "baseline": baseline[bn, "east", gap],
-                               "after": after, "observed": observed}
-                        refined.append(row)
-                        print(f"{label} REFINE A={an} B={bn} direction=east gap={gap} "
-                              f"baseline_reason={row['baseline']!r} after_reason={after!r} observed={observed}", flush=True)
-                    edges[bn] = (site, refined)
-        for bn in ("barracks", "mercenary_post"):
-            for direction in directions:
-                vals = {an: classify_footprint_samples(samples.get((an, bn, direction), []))
-                        for an in ("hovel", "hops_farm", "woodcutter")}
-                origin_offsets = {an: (None if vals[an]["first_allowed_gap"] is None else
-                                   offset(an, bn, direction, vals[an]["first_allowed_gap"]))
-                                  for an in vals}
-                print(f"{label} RULE B={bn} direction={direction} comparison={vals} "
-                      f"A_sizes={ {an: g.footprint(an)[1] for an in vals} } "
-                      f"sampled_origin_offset_magnitudes={origin_offsets}; "
-                      "compare gap across A for edge dependence and origin offsets for fixed radius; "
-                      "UNDETERMINED: sparse, confounded samples cannot establish either rule", flush=True)
-        print(f"{label} RULE cardinal versus diagonal: UNDETERMINED absent controlled, unconfounded comparisons; "
-              "baseline refusal, terrain, uniqueness and moving units can mask geometry", flush=True)
-        # Each confirmation uses a fresh fixture. The B-only control is independent;
-        # a referee rejection is not a native execution result.
-        for bn in ("barracks", "mercenary_post"):
-            site, refined = edges.get(bn, (None, []))
-            valid = [r for r in refined if r["observed"] and r["baseline"] is None]
-            edge = next((r["gap"] for r in valid if r["after"] is None), None)
-            by_gap = {r["gap"]: r for r in valid}
-            if (edge is None or edge == 0 or edge - 1 not in by_gap
-                    or by_gap[edge - 1]["after"] is None):
-                incomplete.append(f"UNOBSERVED edge hovel/{bn}: no adjacent eligible refusal/allow")
-                continue
-            # Later baseline-ineligible points do not invalidate this local edge.
-            # Missing earlier points limit confidence that it is the first edge.
-            prefix_complete = all(gap in by_gap for gap in range(edge + 1))
-            prefix_monotone = all(by_gap[gap]["after"] is not None for gap in range(edge)
-                                  if gap in by_gap)
-            confidence = "first-observed-edge" if prefix_complete and prefix_monotone else "local-transition-only"
-            print(f"{label} EDGE B={bn} gap={edge} confidence={confidence} "
-                  f"prefix_complete={prefix_complete} prefix_monotone={prefix_monotone}", flush=True)
-            for gap in (edge - 1, edge):
-                confirmation = {}
-                for mode in ("B-only-control", "referee", "raw"):
-                    if time.monotonic() >= deadline:
-                        incomplete.append(f"UNOBSERVED confirmation hovel/{bn} gap={gap} mode={mode}: deadline")
-                        continue
-                    fresh()
-                    x, y = site
-                    dx, dy = offset("hovel", bn, "east", gap)
-                    bx, by = x + dx, y + dy
-                    terrain = g.Terrain(pid)
-                    reasons = {"A": g.game_refuses("hovel", x, y, pid),
-                               "B": g.game_refuses(bn, bx, by, pid)}
-                    errors = {"A": terrain.site_error("hovel", x, y),
-                              "B": terrain.site_error(bn, bx, by)}
-                    if any(v is not None for v in reasons.values()) or any(v is not None for v in errors.values()):
-                        incomplete.append(f"UNOBSERVED confirmation {bn}/{gap}/{mode}: baseline")
-                        print(f"{label} CONFIRM UNOBSERVED B={bn} gap={gap} mode={mode} reasons={reasons} terrain={errors}", flush=True)
-                        continue
-                    orders = [(bn, bx, by)] if mode == "B-only-control" else [("hovel", x, y), (bn, bx, by)]
-                    submissions = []
-                    for kind, px, py in orders:
-                        if mode == "referee":
-                            submissions.append(request("build", building=kind, x=px, y=py))
-                        else:
-                            g.build(kind, px, py, pid, g.GATEHOUSE_P4.get(g.footprint(kind)[0], 15), player=1)
-                    result = turn()
-                    placed = {(b["type"], b["x"], b["y"]) for b in g.buildings(pid, g.Terrain(pid))}
-                    present = [(kind, px, py, (kind, px, py) in placed) for kind, px, py in orders]
-                    confirmation[mode] = {"present": present, "turn": result, "submissions": submissions}
-                    print(f"{label} CONFIRM B={bn} gap={gap} mode={mode} baseline_reasons={reasons} "
-                          f"baseline_terrain={errors} submissions={submissions} turn={result} present={present}; "
-                          "separate fixture; terrain and moving units may confound execution", flush=True)
-                    if mode == "B-only-control" and not present[0][3]:
-                        incomplete.append(f"UNOBSERVED B-only control {bn}/{gap} dropped")
-                    if mode != "B-only-control" and not present[0][3]:
-                        incomplete.append(f"UNOBSERVED A confirmation {bn}/{gap}/{mode} dropped")
-                control = confirmation.get("B-only-control")
-                raw = confirmation.get("raw")
-                ref = confirmation.get("referee")
-                if (not all((control, raw, ref)) or not control["present"][0][3]
-                        or not raw["present"][0][3] or not ref["present"][0][3]):
-                    incomplete.append(f"UNOBSERVED confirmation comparison {bn}/{gap}: missing valid controls")
-                    continue
-                native_allowed = by_gap[gap]["after"] is None
-                raw_allowed = raw["present"][1][3]
-                resolved = ref["turn"].get("results", [])
-                ref_b = resolved[1].get("ok") if len(resolved) == 2 else None
-                print(f"{label} CONFIRM-COMPARISON B={bn} gap={gap} native_after_A_allowed={native_allowed} "
-                      f"raw_same_turn_B_placed={raw_allowed} referee_B_accepted={ref_b} "
-                      f"referee_B_placed={ref['present'][1][3]} control_B_placed=True; "
-                      "native-after-A, raw execution and referee validation are distinct observations", flush=True)
-                if raw_allowed != native_allowed:
-                    incomplete.append(f"raw/native disagreement {bn}/{gap}: possible execution confounding")
-                if ref_b is None or (ref_b and not ref["present"][1][3]):
-                    incomplete.append(f"referee result missing or accepted-then-dropped {bn}/{gap}")
+        print("MVM-QUEUED-FOOTPRINT SETUP zeroed building cost rows in disposable fixture; wall costs unchanged", flush=True)
+        for turn_index in range(40):
+            if turn_index == 0:
+                orders = [("build", "mercenary_post", 235, 184), ("build", "hovel", 235, 190),
+                          ("build", "hovel", 239, 190)]
+            else:
+                anchor_kind = kinds[(turn_index - 1) % len(kinds)]
+                status, body = call(url, "find_sites", TOKENS[0], building=anchor_kind, limit=50,
+                                    near_x=rng.randint(175, 290), near_y=rng.randint(175, 290))
+                sites = body.get("result", []) if status == 200 else []
+                if not sites:
+                    raise RuntimeError(f"no anchor sites for {anchor_kind}: {body}")
+                anchor = rng.choice(sites)
+                x, y = anchor["x"], anchor["y"]
+                orders = [("build", anchor_kind, x, y)]
+                for j in range(rng.randint(2, 5)):
+                    dx, dy = rng.randint(-12, 12), rng.randint(-12, 12)
+                    if j == 0 and turn_index % 4 == 0:
+                        orders.append(("build_wall", x + dx, y + dy, x + dx + 2, y + dy))
+                    else:
+                        orders.append(("build", rng.choice(kinds), x + dx, y + dy))
+                rng.shuffle(orders)
+            queued = []
+            for order in orders:
+                if order[0] == "build":
+                    _, kind, x, y = order
+                    status, body = call(url, "build", TOKENS[0], building=kind, x=x, y=y)
+                else:
+                    _, x, y, x2, y2 = order
+                    status, body = call(url, "build_wall", TOKENS[0], x1=x, y1=y, x2=x2, y2=y2)
+                if status == 200:
+                    queued.append(order)
+                    coverage.add(order[1] if order[0] == "build" else "wall")
+            if len(queued) < 3:
+                raise RuntimeError(f"fewer than three orders queued on turn {turn_index + 1}: {queued}")
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                replies = list(pool.map(lambda token: call(url, "end_turn", token, max_ticks=84), TOKENS))
+            if any(status != 200 for status, _ in replies):
+                raise RuntimeError(f"end_turn: {replies}")
+            result = replies[0][1]["result"]
+            results = result.get("results", [])
+            if len(results) != len(queued):
+                raise RuntimeError(f"result count {len(results)} != {len(queued)}")
+            if turn_index == 0 and (len(queued) != 3 or any(
+                    not result.get("ok") and "the game did not place it" not in result.get("error", "")
+                    for result in results)):
+                raise RuntimeError(f"counterfactual orders not accepted for execution: {results}")
+            terrain = g.Terrain(pid)
+            placed = {(b["type"], b["x"], b["y"]) for b in g.buildings(pid, terrain) if b["owner"] == 1}
+            wall_tiles = set()
+            for order in queued:
+                if order[0] == "build_wall":
+                    _, x, y, x2, y2 = order
+                    for xx in range(x, x2 + 1):
+                        for yy in range(y, y2 + 1):
+                            i = terrain.tile(xx, yy)
+                            if i is not None and terrain.logic[i] & g.L_WALL:
+                                wall_tiles.add((xx, yy))
+            for order, outcome in zip(queued, results):
+                classification = footprint_outcome(order, outcome, placed, wall_tiles)
+                if outcome.get("ok"):
+                    counts["accepted"] += 1
+                if classification in ("reported_dropped", "accepted_dropped"):
+                    counts[classification] += 1
+                if classification == "false_refusal":
+                    errors.append(f"game placed order reported dropped: {order}")
+                if classification == "accepted_dropped":
+                    if order[0] == "build":
+                        print(f"FAIL accepted-then-dropped {order[1]} at ({order[2]},{order[3]})", flush=True)
+                    else:
+                        print(f"FAIL accepted-then-dropped wall at ({order[1]},{order[2]})", flush=True)
+            turns += 1
+            if result.get("match_over"):
+                raise RuntimeError(f"match ended at turn {turns}: {result['match_over']}")
     except Exception as exc:
-        incomplete.append(f"execution {type(exc).__name__}: {exc}")
+        errors.append(f"{type(exc).__name__}: {exc}")
     finally:
-        cleanup()
-    print(f"{label} {'INCOMPLETE' if incomplete else 'OBSERVED'} elapsed_deadline_remaining={deadline-time.monotonic():.1f}s "
-          f"limitations={incomplete}", flush=True)
-    if incomplete:
+        if cid:
+            cleanup = subprocess.run(["docker", "rm", "-f", cid], capture_output=True, text=True)
+            if cleanup.returncode:
+                errors.append(f"cleanup failed: {cleanup.stderr}")
+    missing = (set(kinds) | {"wall"}) - coverage
+    if missing:
+        errors.append(f"missing queued build types: {sorted(missing)}")
+    print(f"turns={turns} accepted={counts['accepted']} reported_dropped={counts['reported_dropped']} "
+          f"accepted_dropped={counts['accepted_dropped']}", flush=True)
+    for error in errors:
+        print(f"MVM-QUEUED-FOOTPRINT ERROR {error}", flush=True)
+    ok = not errors and turns >= 40 and counts["reported_dropped"] >= 1 and counts["accepted_dropped"] == 0
+    print(f"MVM-QUEUED-FOOTPRINT {'PASS' if ok else 'FAIL'}", flush=True)
+    if not ok:
         raise SystemExit(1)
+
+
 def cmd_sdk(a):
     sdk = fresh_bridge()
     from crusader import CrusaderError

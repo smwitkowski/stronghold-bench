@@ -701,8 +701,7 @@ result, seat 2 kills seat 1's lord, are the same) but two slice-0 orders get a d
 not free: a building") because the old bridge read the live map after the game had already placed the post; on r1
 the check sees the pause-start map plus the queued post's 4x4 table footprint, accepts both, and the game drops them
 when time moves. The game is unchanged, but the reply the model saw is not, so `llm4` b is not strictly replayable on
-r1. The 4x4 footprint used for queued mercenary posts is smaller than the area the placed post blocks (compare the
-placement gap for mercenary posts in the ratings history). The queued-build overlay includes provisional clearance around these buildings, but a second diagnostic found cases beyond that clearance that the game dropped; the dimensions await the `mvm-queued-footprint` live sweep.
+r1. The updated referee keeps the footprint-only overlay and reports a build the game drops as refused in that turn, rather than hiding it. This changes the reply wording and does not make the old recording strictly replayable; the underlying game outcome is unchanged. No speculative clearance rule is used.
 
 One regression was found and fixed on the way: the first r1 build also buffered the equal-start setup orders
 (seat 1's granary and orchard, the disbands), so they reached the game only after the first turn and every

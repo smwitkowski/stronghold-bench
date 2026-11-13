@@ -53,25 +53,17 @@ class QueuedFootprintChecks(unittest.TestCase):
         self.game._pending = [("mercenary_post", 235, 184, 1)]
         self.game._pending_walls = []
 
-    def test_provisional_rules_cover_buildings(self):
-        self.assertEqual(set(rg.QUEUED_BUILDING_RULES), set(rg.BUILDINGS))
-
-    def test_post_border_and_candidate_border(self):
+    def test_post_and_hovels_have_no_provisional_clearance(self):
         taken = self.game._taken("hovel")
         for x in (235, 239):
-            self.assertIn("queued mercenary_post", self.terrain.site_error("hovel", x, 190, taken))
-        self.assertIsNone(self.terrain.site_error("hovel", 235, 191, taken))
-        self.game._pending = [("hovel", 235, 184, 1)]
-        taken = self.game._taken("barracks")
-        self.assertIn("queued hovel", self.terrain.site_error("barracks", 235, 190, taken))
-        self.assertIsNone(self.terrain.site_error("barracks", 235, 191, taken))
+            self.assertIsNone(self.terrain.site_error("hovel", x, 190, taken))
+        self.assertIn("queued mercenary_post", self.terrain.site_error("hovel", 235, 184, taken))
 
-    def test_find_sites_respects_candidate_clearance(self):
+    def test_find_sites_uses_footprint_only(self):
         self.game._pending = [("hovel", 235, 184, 1)]
         taken = self.game._taken("barracks")
         sites = self.terrain.find_sites("barracks", limit=1, near=(235, 190), taken=taken)
-        self.assertNotEqual(sites, [{"x": 235, "y": 190}])
-        self.assertIsNone(self.terrain.site_error("barracks", sites[0]["x"], sites[0]["y"], taken))
+        self.assertEqual(sites, [{"x": 235, "y": 190}])
 
     def test_non_mvm_keeps_original_footprint(self):
         self.game._mvm_paused = False
@@ -246,6 +238,147 @@ class ChangingWorldChecks(unittest.TestCase):
         self.assertIn("wood", baseline[3][1])
         self.assertIn("horse", baseline[7][1])
         self.assertIn("peasant", baseline[9][1])
+
+
+class RefereeDroppedBuildChecks(QueuedFootprintChecks):
+    """Run a referee slice with real pending resolution and a fake game map."""
+
+    def run_turn(self, orders, placed, wall_tiles=()):
+        import ast
+        import hashlib
+        import threading
+        import time
+        import types
+
+        tree = ast.parse((Path(__file__).resolve().parents[1] / "bridge/server.py").read_text())
+        cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "MatchReferee")
+        ns = {}
+        exec(compile(ast.Module(body=[cls], type_ignores=[]), "server.py", "exec"), ns)
+        referee = ns["MatchReferee"].__new__(ns["MatchReferee"])
+        terrain = self.terrain
+        class FakeGame(rg.Game):
+            tick = 0
+        game = FakeGame.__new__(FakeGame)
+        game._mvm_paused = True
+        game.pid, game.tick, game.budget = 123, 0, 100
+        game.bt_names = {}
+        game.events, game._pending, game._pending_walls, game._pending_demolish = [], [], [], []
+        game._reserved, game._toggle_overlay = {}, {}
+        game.game_over = game.match_over = None
+        game.finished = game.rt_runout = False
+        game.level, game.menu, game.decorations = 2, False, []
+        game.building_names = list(rg.BUILDINGS)
+        game._snapshot_stock = lambda: None
+        game._check_budget = lambda: None
+        game._check_terrain = lambda: terrain
+        game._available_stock = lambda player: dict(wood=1000, stone=1000, gold=1000)
+        game._reserve_stock = lambda *a, **kw: None
+        game._effect = lambda *a, **kw: None
+        def wall(building, x, y, x2, y2, player):
+            line = [(xx, y) for xx in range(x, x2 + 1)]
+            game._pending_walls.append((building, line, player))
+            return {"building": building, "x": x, "y": y, "x2": x2, "y2": y2}
+        game.build_wall = wall
+        game.flush_deferred_effects = lambda: None
+        def run_tick(ticks):
+            game.tick += ticks
+            if game.tick == 1:
+                for x, y in placed:
+                    terrain.building[terrain.tile(x, y)] = 1
+                for x, y in wall_tiles:
+                    terrain.logic[terrain.tile(x, y)] |= rg.L_WALL
+            elif game.tick == 2:
+                # A placed structure can disappear later without being dropped.
+                for x, y in placed:
+                    terrain.building[terrain.tile(x, y)] = 0
+        game._run = run_tick
+        class Log:
+            def __init__(self):
+                self.entries, self.events = [], []
+            def write(self, kind, **data):
+                self.entries.append((kind, data))
+                if kind == "event":
+                    self.events.append(data)
+        log = Log()
+        def flush():
+            for event in game.events:
+                log.write("event", **event)
+            game.events.clear()
+        ns.update(game=game, log=log, flush=flush, seed=0, hashlib=hashlib, time=time,
+                  match_order_cap=lambda ticks: 100)
+        referee.slice, referee.queues = 0, {1: [], 2: []}
+        for player, cmd, args in orders:
+            referee.queues[player].append((cmd, args, 1))
+        referee.hints, referee.timeouts = {1: 2, 2: 2}, {1: 0, 2: 0}
+        referee.ai_seat, referee.over, referee.results = None, None, {}
+        referee.cameras, referee.full_hp = {1: None, 2: None}, {1: {}, 2: {}}
+        referee._validate_build_half = referee._validate_peace = referee._validate_target = lambda *a: None
+        referee._observation = lambda p: {}
+        referee._alerts = lambda old, now: []
+        referee._match_result = lambda: None
+        referee.condition = threading.Condition()
+        with patch.dict(sys.modules, {"real_game": rg}):
+            from bridge import parity
+            with patch.dict(sys.modules, {"parity": parity}):
+                from bridge import mvm_view
+        with patch.dict(sys.modules, {"real_game": rg, "mvm_view": mvm_view}), \
+             patch.object(rg, "Terrain", return_value=terrain), \
+             patch.object(rg, "buildings", return_value=[]), \
+             patch.object(rg, "units", return_value=[]), \
+             patch.object(rg, "i32", return_value=0), \
+             patch.object(rg, "game_refuses", return_value=None), \
+             patch("builtins.open", side_effect=lambda *a, **kw: __import__("io").BytesIO(
+                 b"\0" * (rg.COSTS + (max(rg.BT_OF.values()) + 1) * 20))):
+            with referee.condition:
+                referee._resolve()
+        self.assertIsNone(referee.over)
+        return referee.results, log.entries
+
+    def test_dropped_build_is_reported_to_own_seat_and_deterministic(self):
+        orders = [(1, "build", {"building": "hovel", "x": 20, "y": 20}),
+                  (1, "build", {"building": "hovel", "x": 30, "y": 20}),
+                  (2, "build", {"building": "hovel", "x": 40, "y": 20})]
+        first = self.run_turn(orders, {(20, 20), (40, 20)})
+        self.assertEqual(first, self.run_turn(orders, {(20, 20), (40, 20)}))
+        results, entries = first
+        own = results[(0, 1)]["results"]
+        self.assertTrue(own[0]["ok"])
+        self.assertFalse(own[1]["ok"])
+        self.assertIn("the game did not place it", own[1]["error"])
+        self.assertTrue(results[(0, 2)]["results"][0]["ok"])
+        self.assertTrue(any(e.get("type") == "build_refused" for e in results[(0, 1)]["events"]))
+        self.assertFalse(any(e.get("type") == "build_refused" for e in results[(0, 2)]["events"]))
+        commands = [data for kind, data in entries if kind == "command"]
+        self.assertEqual(sum(not entry["result"]["ok"] for entry in commands), 1)
+        dropped = next(entry for entry in commands if not entry["result"]["ok"])
+        self.assertEqual(dropped["result"], own[1])
+        command_positions = [i for i, (kind, _) in enumerate(entries) if kind == "command"]
+        event_positions = [i for i, (kind, _) in enumerate(entries) if kind == "event"]
+        self.assertLess(max(command_positions), min(event_positions))
+
+    def test_post_and_hovels_accepted_then_reported(self):
+        orders = [(1, "build", {"building": kind, "x": x, "y": y}) for kind, x, y in
+                  [("mercenary_post", 235, 184), ("hovel", 235, 190), ("hovel", 239, 190)]]
+        results, _ = self.run_turn(orders, set())
+        for result in results[(0, 1)]["results"]:
+            self.assertFalse(result["ok"])
+            self.assertIn("the game did not place it", result["error"])
+
+    def test_partial_wall(self):
+        orders = [(1, "build", {"building": "hovel", "x": 20, "y": 20}),
+                  (1, "build_wall", {"building": "wall", "x": 50, "y": 50, "x2": 52, "y2": 50}),
+                  (2, "build", {"building": "hovel", "x": 30, "y": 20}),
+                  (2, "build_wall", {"building": "wall", "x": 60, "y": 50, "x2": 62, "y2": 50})]
+        results, _ = self.run_turn(orders, {(20, 20)},
+                                   {(50, 50), (51, 50), (60, 50), (61, 50), (62, 50)})
+        self.assertTrue(results[(0, 1)]["results"][0]["ok"])
+        self.assertFalse(results[(0, 2)]["results"][0]["ok"])
+        self.assertTrue(results[(0, 2)]["results"][1]["ok"])
+        result = results[(0, 1)]["results"][1]
+        self.assertFalse(result["ok"])
+        self.assertIn("the game did not place it", result["error"])
+        self.assertEqual((result["built"], result["tiles"]), (2, 3))
+        self.assertEqual(result["result"]["building"], "wall")
 
 
 if __name__ == "__main__":

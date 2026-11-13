@@ -187,12 +187,8 @@ GATEHOUSE_P4 = {144: 81, 145: 80, 146: 81, 147: 80}
 DRAWBRIDGE_SIDE, DB_REFUSED, DB_SIDE = 0x004FA2D0, TMS + 0x554934, TMS + 0x554940
 BUILDINGS.update(G5_BUILDINGS)
 
-# Provisional until tools/real_smoke.py mvm-queued-footprint measures every type.
-# MEASURE: both square occupied sides and these clearances need live verification.
-QUEUED_BUILDING_RULES = {
-    name: {"occupied": side, "clearance": 3 if name in ("barracks", "mercenary_post") else 0}
-    for name, (_, side) in BUILDINGS.items()
-}
+# Queued buildings reserve only their own footprint, including the full farm shape.
+QUEUED_BUILDING_RULES = {name: {"occupied": side} for name, (_, side) in BUILDINGS.items()}
 # Flags and heads on spikes are not buildings: their icon, then a click on the top of one of your walls or towers, queues
 # GCT 69 (player, x*8, y*8, the spot's height from TileMapState 0x4FFBA0, kind, p5) at 0x4467BC / 0x445751. Flag kinds
 # 10..13 (mappers 120..123), p5 = player; heads kind 15, p5 = the UI's variant counter (0x01FE7C24, cosmetic).
@@ -2010,18 +2006,12 @@ class Game:
     def _taken(self, candidate=None):
         """Tiles blocked for a candidate by builds and walls queued in this pause."""
         out = {}
-        candidate_clearance = (QUEUED_BUILDING_RULES.get(candidate, {}).get("clearance", 0)
-                               if getattr(self, "_mvm_paused", False) else 0)
         for b, x, y, _ in self._pending:
             rule = QUEUED_BUILDING_RULES.get(b, {}) if getattr(self, "_mvm_paused", False) else {}
             n = rule.get("occupied", footprint(b)[1])
-            border = max(rule.get("clearance", 0), candidate_clearance)
-            out.update({(x + dx, y + dy): f"a queued {b}" for dy in range(-border, n + border)
-                        for dx in range(-border, n + border)})
+            out.update({(x + dx, y + dy): f"a queued {b}" for dy in range(n) for dx in range(n)})
         for kind, line, _ in self._pending_walls:
-            out.update({(x + dx, y + dy): f"a queued {kind}" for x, y in line
-                        for dy in range(-candidate_clearance, candidate_clearance + 1)
-                        for dx in range(-candidate_clearance, candidate_clearance + 1)})
+            out.update({(x, y): f"a queued {kind}" for x, y in line})
         return out
 
     def trade(self, good, qty, player=1):
@@ -2528,17 +2518,20 @@ class Game:
     def advance_observed(self, ticks, observe):
         """Advance one tick at a time, calling observe after each paused tick.
 
-        A truthy observer result stops the advance. Pending command outcomes are
-        resolved once, after the observed interval, as in advance().
+        A truthy observer result stops the advance. Referee pending outcomes are
+        resolved after the first tick; other outcomes resolve after the interval.
         """
         self._check(type(ticks) is int and 1 <= ticks <= 3000, "ticks must be 1..3000")
         self._check(self.tick < self.budget, "tick budget exhausted")
+        start = self.tick
         end = self.tick + min(ticks, self.budget - self.tick)
         while self.tick < end:
             before = self.tick
             self._run(1)
             if self.tick != before + 1:
                 raise RealGameError(f"advance requested 1 tick but ran {self.tick - before}")
+            if getattr(self, "_mvm_paused", False) and before == start:
+                self._resolve_pending()
             if observe() or self.match_over:
                 break
         self._resolve_pending()
@@ -2823,17 +2816,24 @@ class Game:
         if not self._pending and not self._pending_demolish and not self._pending_walls:
             return
         t = Terrain(self.pid)
-        for kind, line, _ in self._pending_walls:
+        pending_orders = getattr(self, "_mvm_pending_orders", {})
+        for pending in self._pending_walls:
+            kind, line, player = pending
             built = sum(1 for x, y in line if t.logic[t.tile(x, y)] & L_WALL)
             if built < len(line):
-                self._emit("build_refused", building=kind, x=line[0][0], y=line[0][1], tiles=len(line), built=built)
+                self._emit("build_refused", building=kind, x=line[0][0], y=line[0][1], tiles=len(line), built=built,
+                           **({"player": player, "_order": pending_orders.get(id(pending))}
+                              if getattr(self, "_mvm_paused", False) else {}))
         self._pending_walls = []
-        for building, x, y, player in self._pending:
+        for pending in self._pending:
+            building, x, y, player = pending
             i = t.tile(x, y)
             if i is None or t.building[i] <= 0:
                 reason = game_refuses(building, x, y, self.pid, player=player)  # asked again now: usually a unit walked onto the spot
                 self._emit("build_refused", building=building, x=x, y=y,
-                           reason=place_reason(reason) if reason is not None else "the spot was not free when time moved")
+                           reason=place_reason(reason) if reason is not None else "the spot was not free when time moved",
+                           **({"player": player, "_order": pending_orders.get(id(pending))}
+                              if getattr(self, "_mvm_paused", False) else {}))
         self._pending = []
         left = {(b["id"], b["uid"]) for b in buildings(self.pid, t, self.bt_names)}
         for bid, uid, kind in self._pending_demolish:
