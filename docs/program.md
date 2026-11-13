@@ -440,7 +440,6 @@ Built-in missions result (2026-10-30, .ultragoal/goals/archive/builtin-missions.
   army sent at the lord 29 times, 306 kill points, lord survived ($0.18). Campaign: market, stockpiles, quarries, tax +8
   crashed popularity, gold never near 450 ($0.47). Goal spend 0.65 USD.
 - Films logs/film/{trail-1,campaign-1}-deepseek.mp4 replay the logged commands (`film.py run replay`, REPLAY-SAME 2/2).
-- League replay offers `--allow-refusal-wording` because paused-turn live reads can change a refusal’s explanation, but not whether the command is refused.
   In campaign mode every-frame drawing and camera moves change the game (popularity from month 5), so that film uses
   the bridge's draw rate and one fixed view. No bench-bridge change; scripts/reproduce.sh now covers all five real
   tasks (15 runs).
