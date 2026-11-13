@@ -493,6 +493,19 @@ runs: Codex wraps every call in its own agent prompt (about 25,000 tokens a call
 about 8-20 s, and heavy use counts against the subscription's limits. Only the Mac has the Codex login; no credential
 goes to the droplet.
 
+Results (run `codex2`, `mvm-ltn-v4`, seed 1, Codex `gpt-6.1-sol` against the scripted closed castle `castle2`):
+
+| match | Codex seat | result | tick |
+|---|---|---|---|
+| codex-vs-castle2-s1-a | 1 | Codex kills the castle's lord | 13,717 |
+| codex-vs-castle2-s1-b | 2 | Codex kills the castle's lord | 12,793 |
+
+Both logs verify (`LOGS VERIFIED 2`) and both replay strictly (`REPLAY-SAME`) with telemetry. The first model to break
+the closed castle: it built an economy, bought 21 horse archers, filled the moat with spearmen and assassins, attacked
+the gatehouse, then wore the lord down. 368 Codex calls, $0 on OpenRouter. One seed against a scripted defender, so a
+test, not a rating. The first test (run `codex1`, Codex in seat 1 against `rush`) lost: its archers could not hurt the
+rush bot's lord behind the keep, and its own lord was caught while fleeing at tick 11,508.
+
 ## Assault vs the closed castle (run `assault3`, crusader-bench-pml, 2026-11-12)
 
 The rush bot's soldiers reach a walled keep and stop: `RushBot` only ever orders an attack on the lord, and with the
