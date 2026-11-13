@@ -765,3 +765,44 @@ class AssaultBot(RushBot):
 
 
 POLICIES["assault"] = AssaultBot
+
+
+class SoakBot(RushBot):
+    """Exercise mixed queued orders without deliberately attacking enemy lords."""
+    def step(self, game):
+        try:
+            state = game.state()
+            buildings = state.get("buildings", [])
+            keep = next((b for b in buildings if b.get("type") == "keep"), {"x": 100, "y": 100})
+            near = (keep["x"] + 8, keep["y"] + 8)
+            missing = next((name for name in ("market", "armory", "mercenary_post", "barracks")
+                            if not any(b.get("type") == name for b in buildings)), "woodcutter")
+            sites = game.find_sites(missing, limit=1, near=near)
+            x, y = (sites[0]["x"], sites[0]["y"]) if sites else near
+            own = [u for u in state.get("units", []) if u.get("owner") == self.player
+                   and u.get("type") != "lord"]
+            ids = [u["id"] for u in own[:1]]
+            # Invalid IDs still exercise targeting checks when there are no troops.
+            ids = ids or [999999]
+            orders = [
+                ("build", (missing, x, y)), ("build", (missing, x, y)),
+                ("build_wall", (x + 1, y, x + 4, y)),
+                ("build_wall", (x, y + 1, x + 3, y + 1, "stairs")),
+                # Knights need both weapons before their horse check is reached.
+                ("trade", ("swords", 5)),
+                ("trade", ("metal_armor", 5)),
+                ("trade", ("wood", -5)),
+                ("trade", ("stone", 500)),
+                ("recruit", ("slave", 50)),
+                ("recruit", ("knight", 1)),
+                ("move", (ids, keep["x"], keep["y"])),
+                ("attack", (ids, 999999)),
+            ]
+            for name, args in orders:
+                self.order(game, name, *args)
+        finally:
+            self.turn += 1
+
+
+POLICIES["soak"] = SoakBot
+{"ts": "2026-11-13T05:06:59.273049+00:00", "agent": "soak", "event": "verified", "detail": "dry-run and mvm_bot_check executed: MVM-SOAK DRY-RUN PASS\nplayer 1 attack execution refused: test\nplayer 1 build submission refused: refused\nBOT-OFFLINE PASS\n"}

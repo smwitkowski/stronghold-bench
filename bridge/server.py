@@ -558,6 +558,9 @@ class MatchReferee:
                 raise ValueError("equal_start needs both seats controlled by players")
             from mvm_setup import equalize_start
             extra["equal_start"] = equalize_start(game, real, keeps)
+        # The game constructor snapshots before referee setup; both seats need the
+        # same pause-start resources after starting gold and equalization are applied.
+        game._snapshot_stock()
         if self.ai_seat is None:
             log.write("mvm_start", tick=game.tick, ai_off=2, gold_before=gold_before, gold_after=gold_after,
                       input_history_complete=True, **extra)
@@ -708,11 +711,12 @@ class MatchReferee:
         if any(not match_own_half(self.keeps, player, x, y) for x, y in points):
             raise ToolError(f"peace time: until tick {self.peace} soldiers may only move inside your own half")
 
-    def _validate_target(self, player, cmd, args):
+    def _validate_target(self, player, cmd, args, visible=None):
         if cmd not in ("attack", "attack_building"):
             return
-        from mvm_view import game_state
-        visible = game_state(game, player, self.cameras[player], self.full_hp[player])
+        if visible is None:
+            from mvm_view import game_state
+            visible = game_state(game, player, self.cameras[player], self.full_hp[player])
         target, building = args.get("target_id"), args.get("building_id")
         if (target is None) == (building is None):
             raise ToolError("give exactly one of target_id or building_id")
@@ -730,9 +734,10 @@ class MatchReferee:
         from mvm_result_engine import decide
         live = real.units(game.pid)
         alive = {p: real.lord_alive(game.pid, self.lord_uids[p], live=live, player=p) for p in (1, 2)}
+        draw_at_cap = scenario["mvm"].get("draw_at_cap", False)
         scores = ({p: real.skirmish_score(game.pid, player=p)["score"] for p in (1, 2)}
-                  if all(alive.values()) and game.tick >= game.budget else None)
-        return decide(alive, game.tick, game.budget, scores)
+                  if not draw_at_cap and all(alive.values()) and game.tick >= game.budget else None)
+        return decide(alive, game.tick, game.budget, scores, draw_at_cap=draw_at_cap)
 
     def _resolve(self):
         current = self.slice
@@ -741,6 +746,11 @@ class MatchReferee:
         requested = min(*self.hints.values(), max(0, game.budget - game.tick))
         cap = match_order_cap(requested)
         try:
+            # Capture target visibility before either player's orders are dispatched.
+            from mvm_view import game_state
+            targets = {p: game_state(game, p, self.cameras[p], self.full_hp[p])
+                       for p in (1, 2) if any(cmd in ("attack", "attack_building")
+                                                for cmd, _, _ in self.queues[p])}
             for p in (first, 3 - first):
                 used = 0
                 for queue_order, (cmd, args, count) in enumerate(self.queues[p]):
@@ -750,7 +760,7 @@ class MatchReferee:
                             raise ToolError(f"order cap exceeded ({cap} for {requested} ticks)")
                         self._validate_build_half(p, cmd, args)
                         self._validate_peace(p, cmd, args)
-                        self._validate_target(p, cmd, args)
+                        self._validate_target(p, cmd, args, targets.get(p))
                         method = game.attack if cmd == "attack_building" else getattr(game, cmd)
                         value = method(**args, player=p)
                         result = {"ok": True, "result": value}
@@ -779,6 +789,7 @@ class MatchReferee:
                     self.over = self._match_result()
                     return bool(self.over) or (game.tick - before >= 25 and any(alerts.values()))
 
+                game.flush_deferred_effects()
                 game.advance_observed(requested, observe)
                 ran = game.tick - before
                 self.over = self._match_result()

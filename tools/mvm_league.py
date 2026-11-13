@@ -291,9 +291,9 @@ def cmd_verify(args):
         mvm_replay.verify(read_jsonl(path), key)
     print(f'LOGS VERIFIED {len(paths)}')
 
-def replay_environment(row, current):
+def replay_environment(row, current, image=None):
     env = dict(current)
-    env['BENCH_IMAGE'] = row['image']
+    env['BENCH_IMAGE'] = row['image'] if image is None else image
     for name in ('BENCH_DRAW_EVERY', 'BENCH_NO_CHARGE'):
         value = row['replay_env'][name]
         if value is None:
@@ -332,12 +332,12 @@ def speed_up(src, factor=4):
     return dest
 
 
-def replay_match(row, directory, key, launcher, film_dir=None, film_seat=1, telemetry_dir=None, refusal_wording=False):
+def replay_match(row, directory, key, launcher, film_dir=None, film_seat=1, telemetry_dir=None, refusal_wording=False, image=None):
     """Replay one match from its signed log; compare it with the log (REPLAY-SAME), optionally filming it from one
     seat's side and recording telemetry. Raises if the replay differs."""
     original = read_jsonl(directory / 'logs' / (row['match_id'] + '.jsonl'))
     mvm_replay.verify(original, key.encode())
-    env = replay_environment(row, os.environ)
+    env = replay_environment(row, os.environ, image)
     if film_dir:  # every frame drawn; in skirmish this leaves results unchanged (compare below still checks it)
         env['BENCH_DRAW_EVERY'] = '1'
     url, tokens, handle = launcher.start(row['scenario'], row['seed'], key, env)
@@ -398,7 +398,7 @@ def cmd_replay(args):
         rows = [r for r in rows if r['match_id'] == args.match]
     for row in rows:
         replay_match(row, directory, key, launcher, args.film, getattr(args, 'film_seat', 1), args.telemetry,
-                     getattr(args, 'allow_refusal_wording', False))
+                     getattr(args, 'allow_refusal_wording', False), getattr(args, 'image', None))
 
 def cmd_league(args):
     if not args.dry_run:
@@ -437,6 +437,7 @@ def main():
         if name == 'replay':
             p.add_argument('--pair', required=True)
             p.add_argument('--match', help='only this match of the pair')
+            p.add_argument('--image', help='replay using this image instead of the recorded image')
             p.add_argument('--allow-refusal-wording', action='store_true', help='allow refusal error text to differ')
             p.add_argument('--film', help='directory for one MP4 per replayed match (droplet host, as root)')
             p.add_argument('--film-seat', type=int, choices=(1, 2), default=1, help='seat the camera follows')

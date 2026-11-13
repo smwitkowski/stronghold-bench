@@ -7,7 +7,7 @@ is yet defensible (every pairing is one seed, 2-4 games). Three milestones, in o
 | # | Milestone | Done when |
 |---|---|---|
 | R1 | Close and freeze | one paused-turn snapshot (no more live reads), a determinism soak test passing 3 of 3, the enemy-walls view fixed, a draw-at-cap scenario for R2, per-match model settings recorded, one tagged image on `crusader-bench-pml`, small cleanup |
-| R2 | One real result | Haiku 5.5 vs GPT-6 Luna, ~20 side-swapped pairs on one scenario, plus ~5 pairs of each model against the scripted anchors, analysis declared in advance (the pair is the unit); the ratings separate them or the doc says they do not at that size |
+| R2 | One real result | Haiku 5.5 vs GPT-6 Luna, ~20 side-swapped pairs on `mvm-ltn-v4` (draw at the tick cap), plus ~5 pairs of each model against the scripted anchors, analysis declared in advance (the pair is the unit); the ratings separate them or the doc says they do not at that size |
 | R3 | Why page | one page over R2's matches gives three quantified reasons for the result, each linking to match reports |
 
 Deferred: Prime fan-out (only if R2 takes over a day of droplet time), the real-graphics free camera, filming every
@@ -44,7 +44,7 @@ Deliver:
    frozen older scenarios are unaffected; say so with evidence.
 4. **R2 scenario:** a new scenario version on Love Thy Neighbour with the full 1v1 command set (as `mvm-ltn-v3`) where
    a match with no lord killed by the tick cap is a draw (the referee's result engine; old scenarios keep their rule).
-   Name it in the docs as R2's scenario.
+   R2 uses `mvm-ltn-v4`; older scenarios retain their score-based cap rule.
 5. **Per-match model settings:** the LLM seat records per request and per match the model id, temperature (set it
    explicitly; pick and document one value), the OpenRouter provider that served it, and a hash plus version of the
    game reference text; the results row carries them. Offline check.

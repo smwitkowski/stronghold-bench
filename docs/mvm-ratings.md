@@ -2,6 +2,8 @@
 
 The league compares SDK policies in side-swapped pairs and also plays policies against built-in lords. Each game starts in a fresh container. Use isolated container names and the supervisor's live-game environment; do not run live commands on a shared or production container.
 
+R2 uses `mvm-ltn-v4`: if both lords survive to the tick cap, the match is a draw. Older scenarios retain their score-based cap rule.
+
 ## Rating method
 
 Ratings use Bradley–Terry win probabilities. A draw contributes half a win to each player. A weak prior keeps estimates finite even for undefeated players. The default anchor is `lord:rat`, fixed at 1000 Elo; a log-odds difference of ln(10) corresponds to 400 Elo. Bootstrap confidence intervals resample **units**, not individual games: a side-swapped pair is one unit, while a lord game is one unit. The reported 95% interval uses the 2.5th and 97.5th percentiles. Two players are reported as separated when their intervals do not overlap. Error rows are excluded and counted.
@@ -677,9 +679,7 @@ previous building already shows there depends on timing (rush a: player 2 at (13
 (257,195)). The game state is unaffected, but in a live match that text reaches the model, so it is a real, small
 source of nondeterminism. Check: `tools/mvm_league.py replay --allow-refusal-wording` passes a match only when
 the replay matches the recording except for refusal text, printing `REPLAY-SAME-EXCEPT-WORDING` and each
-differing refusal. Without the flag, the replay check stays strict. The fix is to read every paused-turn check
-from one snapshot taken at the start of the pause. It moves to the next milestone, together with a
-determinism soak test.
+differing refusal. Without the flag, the replay check stays strict. The R1 follow-up uses paused-turn snapshots, pending-order overlays and deferred game-side writes; native read-only probes still run against the paused game. Strict live replay and the determinism soak must verify the change before this historical difference can be considered resolved.
 
 Reports: one HTML page per match, built from the replay telemetry, the signed log and the trace
 (`tools/mvm_report.py`), in `logs/reports/f3/` on crusader-bench (the first recordings' reports are in

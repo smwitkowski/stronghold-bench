@@ -35,6 +35,7 @@ def main():
     env = replay_environment(row, current)
     assert env['BENCH_IMAGE'] == 'original' and env['BENCH_DRAW_EVERY'] == '2'
     assert 'BENCH_NO_CHARGE' not in env and current['BENCH_NO_CHARGE'] == '1'
+    assert replay_environment(row, current, 'override')['BENCH_IMAGE'] == 'override'
     print('replay environment PASS')
     print('MVM-LEAGUE-CHECK PASS')
 

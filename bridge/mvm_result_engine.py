@@ -1,7 +1,7 @@
 """Match outcome rules, independent of the game's local end screen."""
 
 
-def decide(alive, tick, cap, scores=None):
+def decide(alive, tick, cap, scores=None, *, draw_at_cap=False):
     """Return a public outcome, or None while play continues.
 
     Scores are the market-sales-excluded ``skirmish_score()["score"]`` values.
@@ -14,6 +14,8 @@ def decide(alive, tick, cap, scores=None):
         return {"reason": "lord dead", "winner": 3 - dead[0]}
     if tick < cap:
         return None
+    if draw_at_cap:
+        return {"reason": "tick cap", "winner": None}
     if scores is None:
         raise ValueError("scores are required at the tick cap")
     a, b = scores[1], scores[2]
@@ -22,7 +24,7 @@ def decide(alive, tick, cap, scores=None):
     return {"reason": "tick cap", "winner": winner}
 
 
-def from_game(game, real):
+def from_game(game, real, *, draw_at_cap=False):
     """Read both lords independently and scores only if needed at the cap."""
     live = real.units(game.pid)
     # Game records the original lord identities at startup. Reading LORD_UID
@@ -31,6 +33,6 @@ def from_game(game, real):
     alive = {p: real.lord_alive(game.pid, original_uids[p], live=live, player=p)
              for p in (1, 2)}
     scores = None
-    if all(alive.values()) and game.tick >= game.budget:
+    if not draw_at_cap and all(alive.values()) and game.tick >= game.budget:
         scores = {p: real.skirmish_score(game.pid, player=p)["score"] for p in (1, 2)}
-    return decide(alive, game.tick, game.budget, scores)
+    return decide(alive, game.tick, game.budget, scores, draw_at_cap=draw_at_cap)
