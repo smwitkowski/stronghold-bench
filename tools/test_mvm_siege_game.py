@@ -14,6 +14,7 @@ class SiegeGameTest(unittest.TestCase):
     def setUp(self):
         self.game = real.Game.__new__(real.Game)
         self.game.pid = 123
+        self.game.realtime = True
         self.game._check_budget = lambda: None
         self.game.finished = False
         self.game.rt_runout = False

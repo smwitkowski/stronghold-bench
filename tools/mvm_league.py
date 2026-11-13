@@ -82,13 +82,13 @@ class DockerLauncher:
 
     def start(self, scenario, seed, key, env):
         name = self.prefix + '-' + secrets.token_hex(6)
-        cmd = ['docker', 'run', '-d', '--name', name, '-p', '127.0.0.1::8000',
-               '-e', f'SCENARIO={scenario}', '-e', f'BENCH_LOG_KEY={key}', '-e', f'SEED={seed}']
+        from mvm_container import start_container
+        cmd = ['-e', f'SCENARIO={scenario}', '-e', f'BENCH_LOG_KEY={key}', '-e', f'SEED={seed}']
         for k in ('BENCH_DRAW_EVERY', 'BENCH_NO_CHARGE', 'BENCH_P1_TOKEN', 'BENCH_P2_TOKEN', 'BENCH_TURN_TIMEOUT', 'BENCH_MVM_DIAGNOSTICS'):
             if k in env:
                 cmd += ['-e', f'{k}={env[k]}']
         cmd.append(env.get('BENCH_IMAGE', 'crusader-base:1.41'))
-        cid = subprocess.run(cmd, check=True, capture_output=True, text=True).stdout.strip()
+        cid = start_container(name, cmd)
         if not cid:
             raise RuntimeError('docker run returned no container ID')
         self.owned.add(cid)
@@ -181,7 +181,10 @@ def play_match(row, launcher, key, env):
         # Siege seats' engines built, summed (None when no siege seat), like ring_closed.
         siege_seats = [p for p in orders if 'engines' in orders[p]]
         engines = sum(orders[p]['engines'] for p in siege_seats) if siege_seats else None
-        return dict(row, winner=outcome.get('winner'), reason=outcome.get('reason'),
+        model_settings = {str(p): bot.model_settings() for p, bot in bots.items()
+                          if row[f'p{p}'].startswith('llm:')}
+        return dict(row, **({'model_settings': model_settings} if model_settings else {}),
+                    winner=outcome.get('winner'), reason=outcome.get('reason'),
                     ticks=sum(e['ticks_run'] for e in slices), slices=len(slices), acceptance=acceptance,
                     orders=orders, ring_closed=ring_closed, engines=engines), entries
     finally:

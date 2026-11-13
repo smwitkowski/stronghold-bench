@@ -6,6 +6,7 @@ import time
 import urllib.error
 import urllib.request
 
+from mvm_container import smoke_names, start_container
 from mvm_match_smoke import TOKENS
 
 
@@ -14,22 +15,20 @@ def cmd_mvm_result(args):
     from crusader import Game, CrusaderError
     from mvm_result_engine import decide
 
-    side, other = os.environ.get("BENCH_SIDE"), os.environ.get("CRUSADER_CONTAINER")
-    if not side or not other or side == other or {side, other} & {"sc", "rg", "peek8", "g5walls"}:
+    try:
+        side, other = smoke_names()
+    except ValueError:
         raise RuntimeError("set distinct isolated BENCH_SIDE and CRUSADER_CONTAINER")
     checks, owned = [], []
     def check(label, ok, detail):
         checks.append(bool(ok))
         print(f"MVM-RESULT {label} {'PASS' if ok else 'FAIL'} {detail}", flush=True)
     def start(scenario):
-        proc = subprocess.run(["docker", "run", "-d", "--name", side, "-p", "127.0.0.1::8000",
+        cid = start_container(side, [
             "-e", f"SCENARIO={scenario}", "-e", "SEED=1", "-e", "BENCH_LOG_KEY=smoke-key",
             "-e", "BENCH_TURN_TIMEOUT=180", "-e", f"BENCH_P1_TOKEN={TOKENS[0]}",
-            "-e", f"BENCH_P2_TOKEN={TOKENS[1]}", os.environ.get("BENCH_IMAGE", "crusader-base:1.41")],
-            check=True, capture_output=True, text=True)
-        cid = proc.stdout.strip()
-        if not cid:
-            raise RuntimeError("docker run returned no container ID")
+            "-e", f"BENCH_P2_TOKEN={TOKENS[1]}", os.environ.get("BENCH_IMAGE", "crusader-base:1.41")])
+
         owned.append(cid)
         os.environ["BENCH_CONTAINER_ID"] = cid
         port = subprocess.run(["docker", "port", cid, "8000"], check=True,

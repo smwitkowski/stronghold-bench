@@ -7,6 +7,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from mvm_container import smoke_names, start_container
 from mvm_match_smoke import TOKENS
 from mvm_llm_tools_check import offline_catalog
 
@@ -32,8 +33,9 @@ def call(url, command, token=None, **args):
 
 def run():
     label = "MVM-LLM-TOOLS-LIVE"
-    side, container = os.environ.get("BENCH_SIDE"), os.environ.get("CRUSADER_CONTAINER")
-    if not side or not container or side == container or {side, container} & {"sc", "rg", "peek8", "g5walls"}:
+    try:
+        side, container = smoke_names()
+    except ValueError:
         print(f"{label} FAIL set distinct isolated BENCH_SIDE and CRUSADER_CONTAINER")
         raise SystemExit(1)
     checks = []
@@ -46,11 +48,10 @@ def run():
     try:
         scenario = json.loads((Path(__file__).resolve().parents[1] / "bridge/scenarios/mvm-ltn-v3.json").read_text())
         expected = offline_catalog(scenario)[0]
-        cid = subprocess.run(["docker", "run", "-d", "--name", side, "-p", "127.0.0.1::8000",
+        cid = start_container(side, [
                               "-e", "SCENARIO=mvm-ltn-v3", "-e", "SEED=1", "-e", "BENCH_LOG_KEY=smoke-key",
                               "-e", "BENCH_P1_TOKEN=" + TOKENS[0], "-e", "BENCH_P2_TOKEN=" + TOKENS[1],
-                              os.environ.get("BENCH_IMAGE", "crusader-base:1.41")],
-                             check=True, capture_output=True, text=True).stdout.strip()
+                              os.environ.get("BENCH_IMAGE", "crusader-base:1.41")])
         if not cid:
             raise RuntimeError("docker did not return a container ID")
         port = subprocess.run(["docker", "port", cid, "8000"], check=True,

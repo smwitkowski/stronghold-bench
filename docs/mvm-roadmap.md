@@ -53,7 +53,7 @@ Deliver:
    promised to replay still do (F2's castle/siege pairs, the assault run `assault3`, llm4). Do not promise the replay
    of pre-F3 LLM logs on the new bridge if the snapshot changes their refusal text: record which still replay.
 7. **Small cleanup** (user-approved scope): fix `tools/mvm_timeout_check.py` (fake referee lacks `ai_seat`),
-   `tools/mvm_siege_smoke_offline_check.py` (import path), move `tools/mission_fix_check.py` (not offline) next to the
+   `tools/mvm_siege_smoke_offline_check.py` (import path), move `tools/live/mission_fix_check.py` (not offline) next to the
    live smokes; one shared helper for starting a game container and choosing its name in the mvm smokes; a
    `scripts/offline-checks.sh` that runs every pure offline check and prints a pass count.
 8. **Docs and memory** for each of the above.

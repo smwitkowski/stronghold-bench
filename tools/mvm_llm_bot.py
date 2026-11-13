@@ -7,6 +7,7 @@ Policy name `llm:<model id>` (for example llm:anthropic/claude-haiku-5.5). Envir
   MVM_MODEL_API_URL    Chat Completions URL (default OpenRouter)
 The provider must return `usage.cost`; a response without it stops the match rather than spend unmetered.
 """
+import hashlib
 import json
 import os
 import threading
@@ -26,7 +27,13 @@ _lock = threading.Lock()
 _spent = None
 
 REFERENCE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "docs", "mvm-llm-reference.md")
-SYSTEM = open(REFERENCE, encoding="utf-8").read()
+with open(REFERENCE, "rb") as reference:
+    _reference_bytes = reference.read()
+SYSTEM = _reference_bytes.decode("utf-8")
+REFERENCE_SHA256 = hashlib.sha256(_reference_bytes).hexdigest()
+# The reference version is the first 12 hexadecimal characters of its SHA-256.
+REFERENCE_VERSION = REFERENCE_SHA256[:12]
+TEMPERATURE = 0  # Explicitly fixed for every model request in a match.
 READS = frozenset({"commands", "state", "look", "events", "ascii_map", "select", "find_sites", "building_info", "report"})
 
 
@@ -144,6 +151,7 @@ class LLMBot(RushBot):
     def __init__(self, player, model):
         super().__init__(player)
         self.model = model
+        self.providers = set()
         self.note = ""
         self.last = []
         self.names = []
@@ -151,6 +159,10 @@ class LLMBot(RushBot):
         self.since = 10 ** 6
         self.tools = None
         self.tool_names = set()
+
+    def model_settings(self):
+        return {"model": self.model, "temperature": TEMPERATURE, "providers": sorted(self.providers),
+                "reference_sha256": REFERENCE_SHA256, "reference_version": REFERENCE_VERSION}
 
     def resolved(self, result):
         names = list(self.names)
@@ -167,7 +179,7 @@ class LLMBot(RushBot):
     def ask(self, messages):
         charge({})
         payload = {"model": self.model, "messages": messages, "tools": self.tools, "tool_choice": "auto",
-                   "max_tokens": 900, "usage": {"include": True}}
+                   "max_tokens": 900, "usage": {"include": True}, "temperature": TEMPERATURE}
         request = urllib.request.Request(URL, data=json.dumps(payload).encode(), headers={
             "Authorization": "Bearer " + os.environ["OPENROUTER_API_KEY"], "Content-Type": "application/json"})
         with urllib.request.urlopen(request, timeout=90) as response:
@@ -175,9 +187,13 @@ class LLMBot(RushBot):
         usage = body.get("usage") or {}
         if "cost" not in usage:
             raise RuntimeError("provider response has no usage.cost; refusing to spend unmetered")
+        provider = body.get("provider")
         charge({"match_id": getattr(self, "match_id", None), "model": self.model, "player": self.player,
-                "turn": self.turn, "cost": usage["cost"],
+                "turn": self.turn, "cost": usage["cost"], "temperature": TEMPERATURE, "provider": provider,
+                "reference_sha256": REFERENCE_SHA256, "reference_version": REFERENCE_VERSION,
                 "in": usage.get("prompt_tokens"), "out": usage.get("completion_tokens")})
+        if provider is not None:
+            self.providers.add(provider)
         self.requests += 1
         return body["choices"][0]["message"]
 
@@ -321,6 +337,55 @@ def demo():
             pass
         _spent = None
         assert abs(spent() - 0.6) < 1e-9
+    # Exercise the real request and ledger path without network access.
+    from unittest.mock import patch
+    import io
+    with tempfile.TemporaryDirectory() as d, patch.dict(os.environ, {
+            "MVM_LLM_USAGE": d + "/usage.jsonl", "MVM_LLM_BUDGET_USD": "1",
+            "OPENROUTER_API_KEY": "offline-test"}):
+        _spent = None
+        request_bot = LLMBot(1, "test/model")
+        request_bot.match_id = "offline"
+        request_bot.tools = []
+        body = {"provider": "test-provider", "usage": {"cost": 0.01},
+                "choices": [{"message": {"role": "assistant", "content": "ok"}}]}
+        def urlopen(request, timeout):
+            payload = json.loads(request.data)
+            assert payload["model"] == "test/model" and payload["temperature"] == 0
+            return io.BytesIO(json.dumps(body).encode())
+        with patch("urllib.request.urlopen", side_effect=urlopen):
+            request_bot.ask([])
+        with open(os.environ["MVM_LLM_USAGE"]) as ledger:
+            record = json.loads(ledger.readline())
+        assert record["model"] == "test/model" and record["temperature"] == 0
+        assert record["provider"] == "test-provider"
+        assert record["reference_sha256"] == hashlib.sha256(_reference_bytes).hexdigest()
+        assert record["reference_version"] == record["reference_sha256"][:12]
+        assert request_bot.model_settings() == {
+            "model": "test/model", "temperature": 0, "providers": ["test-provider"],
+            "reference_sha256": record["reference_sha256"], "reference_version": record["reference_version"]}
+        _spent = None
+    # A completed league row includes only LLM seats, not scripted seats.
+    import mvm_league
+    from types import SimpleNamespace
+    outcome = {"winner": 1, "reason": "offline"}
+    launcher = SimpleNamespace(start=lambda *args: ("offline", {}, "handle"),
+                               log=lambda handle: [], stop=lambda handle: None)
+    model_bot = LLMBot(1, "test/model")
+    model_bot.providers.update(("provider-b", "provider-a"))
+    scripted = RushBot(2)
+    row = {"match_id": "offline", "scenario": "offline", "seed": 1,
+           "p1": "llm:test/model", "p2": "rush"}
+    with patch.object(mvm_league, "_players", return_value={1: object(), 2: object()}), \
+         patch.object(mvm_league, "make_bot", side_effect=[model_bot, scripted]), \
+         patch.object(model_bot, "step"), patch.object(scripted, "step"), \
+         patch.object(model_bot, "resolved"), patch.object(scripted, "resolved"), \
+         patch.object(mvm_league, "_end", return_value={1: {"match_over": outcome}, 2: {"match_over": outcome}}), \
+         patch.object(mvm_league.mvm_replay, "verify"), \
+         patch.object(mvm_league.mvm_replay, "slices", return_value=[{"match_over": outcome, "ticks_run": 200}]):
+        result, _ = mvm_league.play_match(row, launcher, "offline", {})
+    assert result["model_settings"] == {"1": model_bot.model_settings()}
+    assert result["model_settings"]["1"]["providers"] == ["provider-a", "provider-b"]
     print("MVM-LLM-BOT PASS")
 
 

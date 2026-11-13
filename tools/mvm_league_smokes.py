@@ -6,13 +6,14 @@ import time
 import urllib.error
 import urllib.request
 
+from mvm_container import smoke_names, start_container
 from mvm_match_smoke import TOKENS
 
 
 def _run(label, body):
     import real_smoke as rs
     from crusader import Game
-    names = [os.environ.get("BENCH_SIDE"), os.environ.get("CRUSADER_CONTAINER")]
+    names = None
     checks, owned = [], []
 
     def test(name, ok, detail):
@@ -26,13 +27,11 @@ def _run(label, body):
             test("cleanup", result.returncode == 0, f"exit={result.returncode}")
 
     def start(scenario):
-        proc = subprocess.run(["docker", "run", "-d", "--name", names[0], "-p", "127.0.0.1::8000",
+        cid = start_container(names[0], [
             "-e", f"SCENARIO={scenario}", "-e", "SEED=1", "-e", "BENCH_LOG_KEY=smoke-key",
             "-e", f"BENCH_P1_TOKEN={TOKENS[0]}", "-e", f"BENCH_P2_TOKEN={TOKENS[1]}",
-            os.environ.get("BENCH_IMAGE", "crusader-base:1.41")], check=True, capture_output=True, text=True)
-        cid = proc.stdout.strip()
-        if not cid:
-            raise RuntimeError("docker returned no container ID")
+            os.environ.get("BENCH_IMAGE", "crusader-base:1.41")])
+
         owned.append(cid)
         os.environ["BENCH_CONTAINER_ID"] = cid
         port = subprocess.run(["docker", "port", cid, "8000"], check=True, capture_output=True, text=True).stdout.split()[0]
@@ -49,8 +48,7 @@ def _run(label, body):
         return [Game.connect(url, token=t) for t in TOKENS], rs.g.game_pid()
 
     try:
-        if any(not n or n in {"sc", "rg", "peek8", "g5walls"} for n in names) or names[0] == names[1]:
-            raise RuntimeError("set distinct dedicated BENCH_SIDE and CRUSADER_CONTAINER names")
+        names = smoke_names()
         body(start, cleanup, test, rs)
     except Exception as exc:
         test("execution", False, repr(exc))

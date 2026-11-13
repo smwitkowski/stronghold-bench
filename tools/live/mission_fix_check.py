@@ -3,7 +3,7 @@ defaults to your keep, month_end carries lord_hp, and state()["units"] holds no 
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import real_smoke as rs  # noqa: E402
 
 sdk = rs.fresh_bridge("trail-22")

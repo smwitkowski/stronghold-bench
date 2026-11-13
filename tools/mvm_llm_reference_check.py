@@ -41,6 +41,12 @@ for name, price in prices.items():
     assert re.search(rf"^\| `?{name}`? \| [^\n]*\b{re.escape(price)}\b", reference, re.M), f"missing price for {name}: {price}"
 assert re.search(r"\bCatapult \(150 gold, crew 2\)", reference), "missing catapult cost"
 
-assert re.search(r'SYSTEM\s*=\s*open\(REFERENCE,\s*encoding=[\"\']utf-8[\"\']\)\.read\(\)', bot), "system prompt is not the reference file"
-assert 'mvm-llm-reference.md' in bot, "reference path missing"
+# Check the actual loaded prompt and identity, not the source spelling of the loader.
+import hashlib
+import mvm_llm_bot
+reference_bytes = (ROOT / "docs/mvm-llm-reference.md").read_bytes()
+assert mvm_llm_bot.SYSTEM == reference, "system prompt is not the reference file"
+assert mvm_llm_bot.REFERENCE_SHA256 == hashlib.sha256(reference_bytes).hexdigest()
+assert mvm_llm_bot.REFERENCE_VERSION == mvm_llm_bot.REFERENCE_SHA256[:12]
+assert Path(mvm_llm_bot.REFERENCE).resolve() == (ROOT / "docs/mvm-llm-reference.md").resolve()
 print("MVM-LLM-REFERENCE PASS")

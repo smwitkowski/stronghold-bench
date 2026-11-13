@@ -94,9 +94,13 @@ Each of these was proven live for both seats (the six F2 smokes in `docs/re-find
 
 Static and live evidence are in the F2 audit in `docs/re-findings-mvm.md`.
 
+## Offline checks and isolated containers
+
+Run `sh scripts/offline-checks.sh` from the repository root for the pure offline suite; live Docker checks are excluded. MVM smoke tools share `tools/mvm_container.py` for isolated container naming and startup. It rejects protected names including `sc`, `peek8`, and `g5walls`. Set distinct `BENCH_SIDE` and `CRUSADER_CONTAINER` names for the live wall smoke, then run `python3 tools/real_smoke.py mvm-walls-view` with the test image in `BENCH_IMAGE`.
+
 ## View and alerts
 
-Each player has an independent virtual camera controlled by `look(x, y)`. Own economy and units remain visible. Enemy unit detail is limited to the camera footprint, with anonymous owner dots elsewhere; enemy buildings outside the view are anonymous map blocks. At sdk_level 5, `state()["enemy"]["walls"]` lists enemy wall and stair tiles inside the camera as `[x, y, owner, "wall"|"stairs"]` (towers and gatehouses are in `enemy.buildings`, also camera-only). `ascii_map` draws every wall, both seats' alike, as an ownerless `^`. Enemy economy, score, camera, think time and command count are not exposed. Untagged legacy events are suppressed.
+Each player has an independent virtual camera controlled by `look(x, y)`. Own economy and units remain visible. Enemy unit detail is limited to the camera footprint, with anonymous owner dots elsewhere; enemy buildings outside the view are anonymous map blocks. At sdk_level 5, `state()["enemy"]["walls"]` lists breakable enemy wall and stair tiles inside the camera as `[x, y, owner, "wall"|"stairs"]`. Keep-compound tiles and building footprints, including stockpiles, towers and gatehouses, are excluded; visible towers and gatehouses appear in `enemy.buildings`. `ascii_map` draws every wall, both seats' alike, as an ownerless `^`. Enemy economy, score, camera, think time and command count are not exposed. Untagged legacy events are suppressed.
 
 Alerts are sampled state transitions, not confirmed game announcement text. The territory proxy requires an existing enemy soldier to move into the player's keep-bisector half within 20 tiles of an own building; it is not the game's actual territory boundary. Other proxies are own soldier HP loss, own building damage or disappearance, lord damage, food stock transitioning to zero, and a newly appearing own siege engine. Soldier disappearance alone does not trigger an alert. The proxies can have noncombat causes. Alerts are private to the affected player, although early stopping is public. The f-series live check observed an attack causing a shared stop after 149 ticks with the damaged player's alert; other proxy coverage remains incomplete.
 

@@ -5,6 +5,7 @@ import os
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 
+from mvm_container import smoke_names, start_container
 import mvm_bots
 import mvm_replay
 
@@ -18,9 +19,9 @@ def cmd_mvm_pair(args):
     import real_smoke as rs
     from crusader import Game, CrusaderError
 
-    side = os.environ.get("BENCH_SIDE")
-    container = os.environ.get("CRUSADER_CONTAINER")
-    if not side or not container or side == container or side in {"sc", "rg", "peek8", "g5walls"} or container in {"sc", "rg", "peek8", "g5walls"}:
+    try:
+        side, container = smoke_names()
+    except ValueError:
         raise RuntimeError("set BENCH_SIDE and CRUSADER_CONTAINER to dedicated, non-default names")
     key = "mvm-pair-smoke-key"
     seed = getattr(args, "seed", None) or 1
@@ -30,17 +31,13 @@ def cmd_mvm_pair(args):
 
     def fresh():
         # Docker's name reservation is atomic: never remove an existing container.
-        started = subprocess.run(
-            ["docker", "run", "-d", "--name", side, "-p", "127.0.0.1::8000",
+        cid = start_container(side, [
              "-e", f"SCENARIO={scenario}", "-e", f"BENCH_LOG_KEY={key}",
              "-e", f"SEED={seed}", "-e", "BENCH_DRAW_EVERY", "-e", "BENCH_NO_CHARGE",
              *sum((["-e", f"BENCH_P{p}_TOKEN={os.environ[f'BENCH_P{p}_TOKEN']}"]
                     if os.environ.get(f"BENCH_P{p}_TOKEN") else [] for p in (1, 2)), []),
-             os.environ.get("BENCH_IMAGE", "crusader-base:1.41")],
-            check=True, capture_output=True, text=True)
-        cid = started.stdout.strip()
-        if not cid:
-            raise RuntimeError("docker run returned no container ID")
+             os.environ.get("BENCH_IMAGE", "crusader-base:1.41")])
+
         owned.append(cid)
         os.environ["BENCH_CONTAINER_ID"] = cid
         port = subprocess.run(["docker", "port", cid, "8000"], check=True,
