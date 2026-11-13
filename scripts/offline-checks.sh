@@ -28,6 +28,7 @@ run mvm_soak_dry_run python3 tools/mvm_soak.py --dry-run
 run siege_unittests python3 -m unittest discover -s tools -p 'test_mvm_siege*.py'
 run more_smokes_unittests python3 -m unittest discover -s tools -p 'test_mvm_more_smokes.py'
 run league_ring_unittests python3 -m unittest discover -s tools -p 'test_mvm_league_ring.py'
+run footprint_measurement_unittests python3 -m unittest discover -s tools -p 'test_footprint_measurement.py'
 # Brief 1's frozen existing-scenarios check.
 run frozen_scenarios sh -c 'git diff --quiet fb163e7 -- $(git ls-tree -r --name-only fb163e7 bridge/scenarios)'
 if [ "$passed" -eq "$total" ]; then

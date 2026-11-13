@@ -50,7 +50,7 @@ that scenario, including referee reads and `end_turn`, with each command's descr
 The list is generated from the registered command signatures and scenario rules; `player` is never a parameter.
 Use the returned names and schemas rather than maintaining a separate tool list. A listed order can still be refused
 when its arguments, peace rules, resources, placement, or the per-turn cap do not permit it. A queue acknowledgement
-is not an execution result; inspect the turn results after both seats end the turn.
+is not an execution result; inspect the turn results after both seats end the turn. A build can come back refused after time moves with "the game did not place it".
 
 The player-aware command set includes `build`, `demolish`, `repair`, `set_tax`, `set_rations`, `trade`, `recruit`, `move`, `attack`, `attack_building`, `set_stance`, `stop`, `disband`, `patrol`, `attack_ground`, and `attack_wall`, plus the castle commands below at sdk_level 5. Commands without a safe player-aware implementation are refused for both seats. `python3 tools/mvm_castle_check.py` prints which commands each level accepts.
 
@@ -96,7 +96,7 @@ Static and live evidence are in the F2 audit in `docs/re-findings-mvm.md`.
 
 ## Offline checks and isolated containers
 
-Run `sh scripts/offline-checks.sh` from the repository root for the pure offline suite; live Docker checks are excluded. MVM smoke tools share `tools/mvm_container.py` for isolated container naming and startup. It rejects protected names including `sc`, `peek8`, and `g5walls`. Set distinct `BENCH_SIDE` and `CRUSADER_CONTAINER` names for the live wall smoke, then run `python3 tools/real_smoke.py mvm-walls-view` with the test image in `BENCH_IMAGE`.
+Run `sh scripts/offline-checks.sh` from the repository root for the pure offline suite; live Docker checks are excluded. MVM smoke tools share `tools/mvm_container.py` for isolated container naming and startup. It rejects protected names including `sc`, `peek8`, and `g5walls`. Set distinct `BENCH_SIDE` and `CRUSADER_CONTAINER` names for the live wall smoke, then run `python3 tools/real_smoke.py mvm-walls-view` with the test image in `BENCH_IMAGE`. The `python3 tools/real_smoke.py mvm-queued-footprint` smoke checks that queued builds the game drops are reported in the same turn, including a counterfactual placement case.
 
 ## View and alerts
 

@@ -186,6 +186,9 @@ GATEHOUSE_P4 = {144: 81, 145: 80, 146: 81, 147: 80}
 # UI sends as PLACE_BUILDING p4 (0x4ED79D; recorded: 0 south, 4 north).
 DRAWBRIDGE_SIDE, DB_REFUSED, DB_SIDE = 0x004FA2D0, TMS + 0x554934, TMS + 0x554940
 BUILDINGS.update(G5_BUILDINGS)
+
+# Queued buildings reserve only their own footprint, including the full farm shape.
+QUEUED_BUILDING_RULES = {name: {"occupied": side} for name, (_, side) in BUILDINGS.items()}
 # Flags and heads on spikes are not buildings: their icon, then a click on the top of one of your walls or towers, queues
 # GCT 69 (player, x*8, y*8, the spot's height from TileMapState 0x4FFBA0, kind, p5) at 0x4467BC / 0x445751. Flag kinds
 # 10..13 (mappers 120..123), p5 = player; heads kind 15, p5 = the UI's variant counter (0x01FE7C24, cosmetic).
@@ -1371,7 +1374,7 @@ class Game:
             return self._mount(building, x, y, player=player)
         self._check(building in self.building_names, f"unknown building {building!r}; one of {self.building_names}")
         self._check(type(x) is int and type(y) is int, "x and y must be integers")
-        err = self._check_terrain().site_error(building, x, y, self._taken())
+        err = self._check_terrain().site_error(building, x, y, (self._taken(building) if getattr(self, "_mvm_paused", False) else self._taken()))
         self._check(err is None, f"cannot place {building} at ({x},{y}): {err}")
         reason = game_refuses(building, x, y, self.pid, menu=self.menu, player=player)
         self._check(reason != HIDDEN, f"cannot build {building}: this mission's build menu does not offer it")
@@ -1989,7 +1992,7 @@ class Game:
 
         if diagnostics is not None:
             diagnostics["game_refusals"] = {}
-        return self._check_terrain().find_sites(building, limit, near or self._home(player), self._taken(),
+        return self._check_terrain().find_sites(building, limit, near or self._home(player), (self._taken(building) if getattr(self, "_mvm_paused", False) else self._taken()),
                                             accept, region=region, diagnostics=diagnostics, probe_limit=probe_limit)
 
     def _home(self, player=1):
@@ -2000,14 +2003,15 @@ class Game:
                 return keep["x"], keep["y"]
         return 235, 230
 
-    def _taken(self):
-        """Tiles of the builds and walls queued in this pause, which the map does not show until time moves."""
+    def _taken(self, candidate=None):
+        """Tiles blocked for a candidate by builds and walls queued in this pause."""
         out = {}
         for b, x, y, _ in self._pending:
-            n = footprint(b)[1]
+            rule = QUEUED_BUILDING_RULES.get(b, {}) if getattr(self, "_mvm_paused", False) else {}
+            n = rule.get("occupied", footprint(b)[1])
             out.update({(x + dx, y + dy): f"a queued {b}" for dy in range(n) for dx in range(n)})
         for kind, line, _ in self._pending_walls:
-            out.update({p: f"a queued {kind}" for p in line})
+            out.update({(x, y): f"a queued {kind}" for x, y in line})
         return out
 
     def trade(self, good, qty, player=1):
@@ -2146,7 +2150,8 @@ class Game:
         dx, dy = (x2 > x1) - (x2 < x1), (y2 > y1) - (y2 < y1)
         line = [(x1 + k * dx, y1 + k * dy) for k in range(n)]
         t = self._check_terrain()
-        busy = {p for _, tiles, _ in self._pending_walls for p in tiles}
+        busy = (set(self._taken()) if getattr(self, "_mvm_paused", False) else
+                {p for _, tiles, _ in self._pending_walls for p in tiles})
         new = n
         for x, y in line:
             i = t.tile(x, y)
@@ -2384,7 +2389,7 @@ class Game:
                     f"cannot build {engine}: this mission's siege menu does not offer it")  # no icon, whoever is selected
         self._engineers(engineer_ids, player=player)
         self._check(type(x) is int and type(y) is int, "x and y must be integers")
-        err = self._check_terrain().site_error(engine, x, y, self._taken())
+        err = self._check_terrain().site_error(engine, x, y, (self._taken(engine) if getattr(self, "_mvm_paused", False) else self._taken()))
         self._check(err is None, f"cannot place a {engine} tent at ({x},{y}): {err}")
         reason = game_refuses(engine, x, y, self.pid, player=player)
         self._check(reason is None, f"cannot place a {engine} tent at ({x},{y}): the game refuses it ({place_reason(reason)})")
@@ -2513,17 +2518,20 @@ class Game:
     def advance_observed(self, ticks, observe):
         """Advance one tick at a time, calling observe after each paused tick.
 
-        A truthy observer result stops the advance. Pending command outcomes are
-        resolved once, after the observed interval, as in advance().
+        A truthy observer result stops the advance. Referee pending outcomes are
+        resolved after the first tick; other outcomes resolve after the interval.
         """
         self._check(type(ticks) is int and 1 <= ticks <= 3000, "ticks must be 1..3000")
         self._check(self.tick < self.budget, "tick budget exhausted")
+        start = self.tick
         end = self.tick + min(ticks, self.budget - self.tick)
         while self.tick < end:
             before = self.tick
             self._run(1)
             if self.tick != before + 1:
                 raise RealGameError(f"advance requested 1 tick but ran {self.tick - before}")
+            if getattr(self, "_mvm_paused", False) and before == start:
+                self._resolve_pending()
             if observe() or self.match_over:
                 break
         self._resolve_pending()
@@ -2802,23 +2810,66 @@ class Game:
 
     def _resolve_pending(self):
         self._reserved = {}
-        if getattr(self, "_mvm_paused", False):
+        mvm = getattr(self, "_mvm_paused", False)
+        if mvm:
             self._toggle_overlay.clear()
+            before_buildings = {(b["id"], b["uid"]) for b in self._buildings_snapshot}
         self._snapshot_stock()
         if not self._pending and not self._pending_demolish and not self._pending_walls:
             return
         t = Terrain(self.pid)
-        for kind, line, _ in self._pending_walls:
+        pending_orders = getattr(self, "_mvm_pending_orders", {})
+        for pending in self._pending_walls:
+            kind, line, player = pending
             built = sum(1 for x, y in line if t.logic[t.tile(x, y)] & L_WALL)
             if built < len(line):
-                self._emit("build_refused", building=kind, x=line[0][0], y=line[0][1], tiles=len(line), built=built)
+                self._emit("build_refused", building=kind, x=line[0][0], y=line[0][1], tiles=len(line), built=built,
+                           **({"player": player, "_order": pending_orders.get(id(pending))}
+                              if getattr(self, "_mvm_paused", False) else {}))
         self._pending_walls = []
-        for building, x, y, player in self._pending:
+        if mvm and self._pending:
+            new_buildings = {b["id"]: b for b in self._buildings_snapshot
+                             if (b["id"], b["uid"]) not in before_buildings}
+            candidates = {}
+            for pending in self._pending:
+                building, x, y, player = pending
+                if id(pending) not in pending_orders or building not in BUILDINGS:
+                    continue
+                size = footprint(building)[1]
+                ids = {t.building[j] for dy in range(size) for dx in range(size)
+                       if (j := t.tile(x + dx, y + dy)) is not None and t.building[j] > 0}
+                candidates[id(pending)] = [bid for bid in sorted(ids)
+                                           if (b := new_buildings.get(bid)) is not None
+                                           and b["owner"] == player and BT_OF.get(b["type"]) == BT_OF[building]]
+            matches = {}
+            matched_buildings = set()
+            # Give exact recorded origins priority across the entire batch. Farm footprints can be sparse,
+            # so a missing exact origin still falls back to an unmatched identity in the requested footprint.
+            for pending in self._pending:
+                _, x, y, _ = pending
+                match = next((bid for bid in candidates.get(id(pending), ()) if bid not in matched_buildings
+                              and (new_buildings[bid]["x"], new_buildings[bid]["y"]) == (x, y)), None)
+                if match is not None:
+                    matches[id(pending)] = match
+                    matched_buildings.add(match)
+            for pending in self._pending:
+                match = next((bid for bid in candidates.get(id(pending), ()) if bid not in matched_buildings), None)
+                if id(pending) not in matches and match is not None:
+                    matches[id(pending)] = match
+                    matched_buildings.add(match)
+        for pending in self._pending:
+            building, x, y, player = pending
             i = t.tile(x, y)
-            if i is None or t.building[i] <= 0:
+            if mvm and id(pending) in pending_orders and building in BUILDINGS:
+                placed = id(pending) in matches
+            else:
+                placed = i is not None and t.building[i] > 0
+            if not placed:
                 reason = game_refuses(building, x, y, self.pid, player=player)  # asked again now: usually a unit walked onto the spot
                 self._emit("build_refused", building=building, x=x, y=y,
-                           reason=place_reason(reason) if reason is not None else "the spot was not free when time moved")
+                           reason=place_reason(reason) if reason is not None else "the spot was not free when time moved",
+                           **({"player": player, "_order": pending_orders.get(id(pending))}
+                              if getattr(self, "_mvm_paused", False) else {}))
         self._pending = []
         left = {(b["id"], b["uid"]) for b in buildings(self.pid, t, self.bt_names)}
         for bid, uid, kind in self._pending_demolish:
