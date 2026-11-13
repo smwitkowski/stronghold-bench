@@ -74,14 +74,17 @@ def test_semantic_differences():
 
 def test_cli_output():
     row = {"unit_id": "pair", "match_id": "match", "scenario": "offline", "seed": 1,
-           "p2": "bot", "winner": 1}
+           "p2": "bot", "winner": 1, "image": "recorded",
+           "replay_env": {"BENCH_DRAW_EVERY": None, "BENCH_NO_CHARGE": None}}
     args = SimpleNamespace(pair="pair", run="run", match=None, film=None, telemetry=None,
-                           allow_refusal_wording=False)
+                           allow_refusal_wording=False, image="override")
     original = signed(records())
+    started_envs = []
     class Launcher:
         def __init__(self, name):
             pass
-        def start(self, *args):
+        def start(self, scenario, seed, key, env):
+            started_envs.append(env)
             return "url", {}, "handle"
         def log(self, handle):
             return replayed
@@ -100,7 +103,6 @@ def test_cli_output():
              patch.object(mvm_league, "get_key", return_value=KEY.decode()), \
              patch.object(mvm_league, "read_jsonl", side_effect=read), \
              patch.object(mvm_league, "DockerLauncher", Launcher), \
-             patch.object(mvm_league, "replay_environment", return_value={}), \
              patch.object(mvm_league, "_players", return_value={}), \
              patch.object(mvm_replay, "replay"), contextlib.redirect_stdout(output):
             mvm_league.cmd_replay(args)
@@ -109,6 +111,7 @@ def test_cli_output():
             expected = ("REPLAY-SAME-EXCEPT-WORDING match winner=1 refusals=1\n"
                         + "WORDING slice=0 player=1 cmd=move orig=blocked repl=" + "x" * 200 + "\n")
         assert output.getvalue() == expected, repr(output.getvalue())
+        assert started_envs[-1]["BENCH_IMAGE"] == "override"
 
 
 if __name__ == "__main__":

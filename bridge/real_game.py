@@ -1190,6 +1190,7 @@ class Game:
         self._pending = []  # builds queued but not yet seen on the map
         self._pending_demolish = []  # (id, uid) queued but not yet gone
         self._reserved = {}  # stock, idle peasants and horses promised to commands queued in this pause
+        self._mvm_paused = bool(scenario.get("mvm")) and not self.realtime
         self._snapshot_stock()
         self.lord_uid = i32(self.pid, LORD_UID)  # the run's lord; a respawned lord is a new unit, not this one
         self.lord_died = False
@@ -1272,6 +1273,11 @@ class Game:
                                      for player in (1, 2)}
             self._wall_carry = {player: i32(self.pid, HALF_STONE + STRIDE * (player - 1)) for player in (1, 2)}
             self._wall_sim = {}
+            if getattr(self, "_mvm_paused", False):
+                self._terrain_snapshot = Terrain(self.pid)
+
+    def _check_terrain(self):
+        return self._terrain_snapshot if getattr(self, "_mvm_paused", False) else Terrain(self.pid)
 
     def _check_stock(self, player=1):
         return self._stock(player) if self.realtime else self._stock_snapshot[player]
@@ -1317,7 +1323,7 @@ class Game:
             return self._mount(building, x, y, player=player)
         self._check(building in self.building_names, f"unknown building {building!r}; one of {self.building_names}")
         self._check(type(x) is int and type(y) is int, "x and y must be integers")
-        err = Terrain(self.pid).site_error(building, x, y, self._taken())
+        err = self._check_terrain().site_error(building, x, y, self._taken())
         self._check(err is None, f"cannot place {building} at ({x},{y}): {err}")
         reason = game_refuses(building, x, y, self.pid, menu=self.menu, player=player)
         self._check(reason != HIDDEN, f"cannot build {building}: this mission's build menu does not offer it")
@@ -1925,7 +1931,7 @@ class Game:
 
         if diagnostics is not None:
             diagnostics["game_refusals"] = {}
-        return Terrain(self.pid).find_sites(building, limit, near or self._home(player), self._taken(),
+        return self._check_terrain().find_sites(building, limit, near or self._home(player), self._taken(),
                                             accept, region=region, diagnostics=diagnostics, probe_limit=probe_limit)
 
     def _home(self, player=1):
@@ -2081,7 +2087,7 @@ class Game:
         self._check(n <= (12 if kind == "stairs" else 100), f"a {kind} line is at most {12 if kind == 'stairs' else 100} tiles")
         dx, dy = (x2 > x1) - (x2 < x1), (y2 > y1) - (y2 < y1)
         line = [(x1 + k * dx, y1 + k * dy) for k in range(n)]
-        t = Terrain(self.pid)
+        t = self._check_terrain()
         busy = {p for _, tiles, _ in self._pending_walls for p in tiles}
         new = n
         for x, y in line:
@@ -2320,7 +2326,7 @@ class Game:
                     f"cannot build {engine}: this mission's siege menu does not offer it")  # no icon, whoever is selected
         self._engineers(engineer_ids, player=player)
         self._check(type(x) is int and type(y) is int, "x and y must be integers")
-        err = Terrain(self.pid).site_error(engine, x, y, self._taken())
+        err = self._check_terrain().site_error(engine, x, y, self._taken())
         self._check(err is None, f"cannot place a {engine} tent at ({x},{y}): {err}")
         reason = game_refuses(engine, x, y, self.pid, player=player)
         self._check(reason is None, f"cannot place a {engine} tent at ({x},{y}): the game refuses it ({place_reason(reason)})")
