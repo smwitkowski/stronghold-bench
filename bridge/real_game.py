@@ -818,6 +818,23 @@ def _counter_row(pid, what, player, n):
         return struct.unpack(f"<{n}i", mem.read(4 * n))
 
 
+def trade_counters(pid):
+    """Read receipt and sold quantity tables as unsigned player-major integers."""
+    log = _ucp_log(pid)
+    tables = []
+    for name in ("bought counters", "sold counters", "sold quantities"):
+        matches = re.findall(rf"{name} at 0x([0-9A-Fa-f]+)", log)
+        if not matches:
+            raise RealGameError(f"missing {name} hook address")
+        with open(f"/proc/{pid}/mem", "rb") as mem:
+            mem.seek(int(matches[-1], 16))
+            data = mem.read(9 * 32 * 4)
+        if len(data) != 9 * 32 * 4:
+            raise RealGameError(f"short read of {name}")
+        tables.append(struct.unpack("<288I", data))
+    return tuple(tables)
+
+
 def delivered(pid, player=1):
     """Food workers delivered to the player's granaries since the game started (bench-bridge deposit hook;
     purchases, refunds and gifts are not counted)."""
@@ -1230,6 +1247,7 @@ class Game:
         self._reserved = {}  # stock, idle peasants and horses promised to commands queued in this pause
         self._deferred_effects = []
         self._toggle_overlay = {}
+        self._mvm_trade_pending = []
         self._mvm_paused = "mvm" in scenario and not self.realtime
         self.lord_uid = i32(self.pid, LORD_UID)  # the run's lord; a respawned lord is a new unit, not this one
         self.lord_died = False
@@ -1756,6 +1774,10 @@ class Game:
         dispatches elsewhere (its cases 0..3) are not mirrored and return None."""
         base = BUILDINGS_BASE - 0x14 + building_id * BUILDING_SIZE
         h = lambda off: struct.unpack("<h", read_bytes(self.pid, base + off, 2))[0]
+        # Widget 0x4476B0 also suppresses panel 70; this call does not select the building, so the
+        # current UI panel cannot identify the requested building's panel. Panel-70 mapping is unverified.
+        if h(0x1AE) == 0 and h(0x1B0) == 0:
+            return None
         bt = h(0xE6)
         if 0x24 <= bt <= 0x26 or 0x28 <= bt <= 0x2C or h(0x1AC) <= 0:
             return None
@@ -2024,6 +2046,13 @@ class Game:
         self._check(type(qty) is int and qty != 0 and qty % 5 == 0 and abs(qty) <= 500,
                     "qty must be a non-zero multiple of 5 (at most 500): > 0 buys, < 0 sells")
         self._check(i32(self.pid, MARKET_ID + STRIDE * (player - 1)) > 0, "you need a market to trade")
+        if getattr(self, "_mvm_paused", False) and qty > 0:
+            storage = ("granary" if good in FOODS else "stockpile" if good in STORE_GOODS
+                       else "armory" if good in WEAPON_GOODS else None)
+            if storage:
+                self._check(any(b["owner"] == player and b["type"] == storage
+                                for b in self._check_buildings(base=True)),
+                            f"build a {storage} first; a {storage} queued this turn counts from next turn")
         buy, sell = i32(self.pid, PRICES + 8 * res), i32(self.pid, PRICES + 8 * res + 4)
         stock = self._check_stock(player)
         if qty > 0:
@@ -2033,6 +2062,9 @@ class Game:
             self._reserved.setdefault(player, {})["gold"] = self._reserved.setdefault(player, {}).get("gold", 0) + lots * buy
             for _ in range(lots):
                 self._queue_command(BUY_OR_SELL, 0, res, pid=self.pid, player=player)
+            if getattr(self, "_mvm_paused", False):
+                self._mvm_trade_pending.append({"player": player, "good": good, "qty": qty,
+                                                "resource": res, "direction": 0, "lots": lots})
             if not self.realtime:
                 self._reserve_stock(player, **{good: -qty})
             return {"queued": "buy", "good": good, "qty": qty, "gold": -lots * buy, "note": "bought when game time next moves"}
@@ -2049,6 +2081,9 @@ class Game:
         reserved[good] = reserved.get(good, 0) - qty
         for _ in plan:
             self._queue_command(BUY_OR_SELL, 1, res, pid=self.pid, player=player)
+        if getattr(self, "_mvm_paused", False):
+            self._mvm_trade_pending.append({"player": player, "good": good, "qty": qty,
+                                            "resource": res, "direction": 1, "lots": len(plan)})
         if not self.realtime:
             self._reserve_stock(player, gold=-(sum(plan) * sell // 5))
         return {"queued": "sell", "good": good, "qty": qty, "gold": sum(plan) * sell // 5,
@@ -2350,6 +2385,24 @@ class Game:
         self._check(t is not None and t["owner"] not in (0, player) and t["type"] in self.unit_names and (t["hp"] > 0 or not self.mission),
                     f"unit {target_id} is not a live enemy soldier; see state()['units']")
         self._check(t["owner"] not in self.allies, f"unit {target_id} belongs to your ally (player {t['owner']})")
+        # UI hover 0x4355FD..0x43584F and click 0x43700E..0x437042 use the
+        # selected-type reference at 0x536A60 and thresholds at 0x4378E0/0x4378FC.
+        priority = (22, 38, 23, 70, 74, 72, 76, 77, 39, 40, 41, 61, 24, 25, 26, 27,
+                    28, 5, 29, 30, 37, 71, 73, 75, 55, 58, 59, 60)
+        thresholds = {22: 2916, 23: 2916, 70: 2916, 74: 2916, 77: 2916,
+                      39: 5625, 40: 7225, 61: 7225, 41: 4900, 72: 484, 76: 121}
+        rank = {kind: n for n, kind in enumerate(priority)}
+        candidates = [live[i] for i in unit_ids if live[i]["hp"] > 0 and live[i]["type"] in rank]
+        reference = min(candidates, key=lambda u: (rank[u["type"]], u["id"])) if candidates else None
+        if reference is not None and reference["type"] in thresholds:
+            d2 = (reference["x"] - t["x"]) ** 2 + (reference["y"] - t["y"]) ** 2
+            if d2 > thresholds[reference["type"]]:
+                self._queue_command(MOVE, self._select(unit_ids, player), t["x"], t["y"], 0, 1,
+                                    pid=self.pid, player=player)
+                self._note_order("move", {"x": t["x"], "y": t["y"]}, unit_ids)
+                return {"queued": "move", "units": len(unit_ids), "x": t["x"], "y": t["y"],
+                        "note": "target is outside the selected unit's attack range; they move toward it, "
+                                "then you must order an attack again when closer"}
         self._order(unit_ids, 4, target_id, t["uid"], player=player)
         self._note_order("attack", {"target_id": target_id}, unit_ids, target_hp=t["hp"])
         return {"queued": "attack", "units": len(unit_ids), "target_id": target_id,
@@ -2818,6 +2871,44 @@ class Game:
             self._toggle_overlay.clear()
             before_buildings = {(b["id"], b["uid"]) for b in self._buildings_snapshot}
         self._snapshot_stock()
+        if mvm and getattr(self, "_mvm_trade_pending", None):
+            after = trade_counters(self.pid)
+            before = self._mvm_trade_before
+            remaining = {}
+            totals = {}
+            for entry in self._mvm_trade_pending:
+                key = (entry["direction"], entry["player"] * 32 + entry["resource"])
+                totals[key] = totals.get(key, 0) + entry["lots"]
+            for (direction, index), total in totals.items():
+                delta = (after[direction][index] - before[direction][index]) & 0xffffffff
+                if delta > total:
+                    raise RealGameError("trade completion counter exceeds queued lots")
+            sale_counts = {}
+            for entry in self._mvm_trade_pending:
+                if entry["direction"] == 1:
+                    index = entry["player"] * 32 + entry["resource"]
+                    sale_counts[index] = sale_counts.get(index, 0) + 1
+            for entry in self._mvm_trade_pending:
+                key = (entry["direction"], entry["player"] * 32 + entry["resource"])
+                if key not in remaining:
+                    direction, index = key
+                    remaining[key] = (after[direction][index] - before[direction][index]) & 0xffffffff
+                completed = min(entry["lots"], remaining[key])
+                remaining[key] -= completed
+                sold = None
+                ambiguous = entry["direction"] == 1 and sale_counts[key[1]] > 1
+                if entry["direction"] == 1 and not ambiguous:
+                    sold = (after[2][key[1]] - before[2][key[1]]) & 0xffffffff
+                if sold is not None and completed == entry["lots"] and sold == -entry["qty"]:
+                    self._emit("trade_verified", player=entry["player"], _order=entry["order"], sold_qty=sold)
+                if completed < entry["lots"] or ambiguous or (sold is not None and sold != -entry["qty"]):
+                    reason = ("sold quantity cannot be attributed to individual orders" if ambiguous else
+                              f"the game sold {sold} of {-entry['qty']} requested" if sold is not None and sold != -entry["qty"] else
+                              f"the game did not complete this trade: {completed} of {entry['lots']} lots")
+                    self._emit("trade_refused", player=entry["player"], good=entry["good"], qty=entry["qty"],
+                               completed=completed, lots=entry["lots"], _order=entry["order"], reason=reason,
+                               **({"sold_qty": sold} if sold is not None else {}))
+            self._mvm_trade_pending = []
         if not self._pending and not self._pending_demolish and not self._pending_walls:
             return
         t = Terrain(self.pid)

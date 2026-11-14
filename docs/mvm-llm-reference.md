@@ -8,7 +8,7 @@ Each seat has a camera moved with `look(x, y)`. Own units and economy remain vis
 
 Construction, wall lines, moat plans and moat digging are restricted to the owner's half, divided by the perpendicular bisector of the two keep centres. During peace, `peace_ticks_left` reports remaining ticks. Attacks, attack_ground, attack_wall, attack_building, dig_tunnel, throw_cow, set_ladder and fill_moat are refused; moves and patrols must remain in the owner's half.
 
-The surviving lord wins when the opposing lord dies. At the tick cap, skirmish scores excluding market sales decide the winner; scores within 5% are a draw. The score is ((gold earned − market sales) / 10 + 100 × building points + kill points) × (1 + lord kills / 4) × 200 / (200 + months); it is zero if the starting lord dies.
+{{SCENARIO_CAP_RULE}} The bot replaces this marker with the scenario cap rule: a draw when `draw_at_cap` is true, or the skirmish score rule otherwise.
 
 The model is skipped on alert-shortened slices until at least 150 game ticks have passed since its last call, unless an alert reports damage to its lord. One model turn can span several slices; unit orders persist.
 
@@ -16,7 +16,7 @@ The model is skipped on alert-shortened slices until at least 150 game ticks hav
 
 The scenario sets 2,000 starting gold per side. Starting gold and goods are equal for both seats and shown in `state` (`gold`, `stock`) at turn 0.
 
-A market buy needs free stockpile room: a queued buy can otherwise do nothing. Rations control food consumption and popularity; taxes exchange popularity for gold, while negative taxes spend gold for popularity. Food variety contributes to popularity. Population needs housing and idle peasants supply workers and recruits. Granary food bans control which stored foods are eaten. A quarry needs an ox tether to deliver stone. A pitch rig needs marsh and stockpile room. Workshops make weapons for the armory.
+Buys need the appropriate store already built at the start of the turn: a granary for food, a stockpile for stockpile goods, or an armory for weapons. A store queued this turn counts next turn. A trade the game does not fully complete comes back refused. A market buy needs free stockpile room. Rations control food consumption and popularity; taxes exchange popularity for gold, while negative taxes spend gold for popularity. Food variety contributes to popularity. Population needs housing and idle peasants supply workers and recruits. Granary food bans control which stored foods are eaten. A quarry needs an ox tether to deliver stone. A pitch rig needs marsh and stockpile room. Workshops make weapons for the armory.
 
 Building costs charged by the game on execution (unlisted resources cost zero). Same-turn market trades are credited in queue order, like the game. Source: BuildingsState.buildingCosts from crusader-base:1.41, read 2026-11-12.
 

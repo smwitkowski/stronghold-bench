@@ -181,6 +181,8 @@ def redact_event(event, player):
         allowed |= {"month", "population", "popularity", "gold", "food_stock", "tax", "rations", "lord_alive"}
     elif event.get("type") in {"build_refused", "demolish_refused"}:
         allowed |= {"building", "building_id", "x", "y", "tiles", "built", "reason"}
+    elif event.get("type") == "trade_refused":
+        allowed |= {"good", "qty", "completed", "lots", "reason"}
     elif event.get("type") not in {"lord_died", "siege_arrived", "siege_defeated", "granary_empty"}:
         return None
     return {k: v for k, v in event.items() if k in allowed}
