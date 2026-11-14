@@ -517,6 +517,85 @@ the lord at ticks 10,578-10,609); the guard passes 24/24 and the soak 3/3 on r3.
 (the bug cannot change a game that did not hit it). R2 must use r3: on r2 a model whose seat-1 town emptied would have
 ended its match in an error.
 
+## R2: Haiku 5.5 vs GPT-6 Luna (runs `r2-anchors`, `r2-h2h`, crusader-bench-pml, 2026-11-14)
+
+**Result: the models are not separated at this sample size.** The head-to-head stopped under the amended stop rule
+after its first 5 pairs: all 10 games were draws at the tick cap, so no pair scored and the sign test has nothing to
+test. Against the scripted anchors neither model is separated from the other either; both rate at about castle2's
+level and well below rush and assault, which beat them.
+
+**Setup.** Scenario `mvm-ltn-v4` (Love Thy Neighbour, full 1v1 command set; a game with no lord killed by the 14,400-tick
+cap is a draw). Haiku 5.5 (`anthropic/claude-haiku-5.5`, served by Claude Platform on AWS) and GPT-6 Luna
+(`openai/gpt-6-luna`, served by OpenAI), both at temperature 0, game reference version `9e75f01f8241` (recorded in every
+row's `model_settings`). Image `crusader-base:r3`, git `394da23`, `--jobs 4`, traces on. Schedules
+`tools/schedules/r2-anchors.json`, `r2-h2h.json` (and `r2-h2h-first5.json`, its seeds 1-5, for the stop rule);
+analysis `tools/mvm_r2_analysis.py`, declared before play.
+
+**Amended before any head-to-head game** (the user, 2026-11-13, dated in the goal journal): play on r3, the 36 anchor
+games first, and stop the head-to-head if its first 5 pairs are all draws. It fired: `FIRST5 rows 10 draws 10`. Seeds
+6-20 were not played; the analysis below counts them as missing.
+
+**Head-to-head (the primary test).**
+
+| Seed | Haiku in seat 1 | Luna in seat 1 | Pair score (Luna wins minus Haiku wins) |
+|---:|---|---|---:|
+| 1 | draw, tick cap 14,400 | draw, tick cap 14,400 | 0 |
+| 2 | draw, tick cap 14,400 | draw, tick cap 14,400 | 0 |
+| 3 | draw, tick cap 14,400 | draw, tick cap 14,400 | 0 |
+| 4 | draw, tick cap 14,400 | draw, tick cap 14,400 | 0 |
+| 5 | draw, tick cap 14,400 | draw, tick cap 14,400 | 0 |
+
+Complete pairs 5; non-zero pairs 0. Exact two-sided sign test: not applicable (no non-zero pair). Mean pair score 0.0,
+95% pair bootstrap interval [0.0, 0.0] (10,000 resamples, seed 1). **The models are not separated at this sample size.**
+
+**Each model against the anchors** (seeds 1-3, side-swapped, 6 games per cell; W/D/L from the model's side):
+
+| Model | rush | castle2 | assault |
+|---|---|---|---|
+| Haiku 5.5 | 0/1/5 | 0/6/0 | 0/4/2 |
+| GPT-6 Luna | 1/1/4 | 0/6/0 | 0/1/5 |
+
+**Bradley-Terry over every R2 game** (46 games, draws as half a win, anchored on castle2 = 1000, 10,000 resamples):
+
+| Player | Rating | 95% interval | Games | W/D/L |
+|---|---:|---|---:|---|
+| rush | 1251 | 1038-1563 | 12 | 9/2/1 |
+| assault | 1210 | 1083-1376 | 12 | 7/5/0 |
+| castle2 | 1000 | (anchor) | 12 | 0/12/0 |
+| Haiku 5.5 | 998 | 956-1037 | 28 | 0/21/7 |
+| GPT-6 Luna | 988 | 938-1030 | 28 | 1/18/9 |
+
+Non-overlapping intervals: rush and assault each separate from castle2, Haiku and Luna; Haiku and Luna do not separate
+from each other or from castle2.
+
+**Outcomes.** 46 games: 29 draws (draw rate 63%), all 29 at the tick cap; 17 games ended with one lord dead, none with
+both. Lord kills (opponent lord dead): Haiku 0, Luna 1 (seat 2 against rush, seed 2, tick 10,703). Own lord lost: Haiku
+7, Luna 9. **Seat effect:** over all games seat 1 won 6 and seat 2 won 11 (29 draws; exact two-sided decisive-game
+p = 0.33); in the head-to-head 0 and 0 (10 draws). One anchor game (`r2-luna-vs-assault-s3-assault-p1`) first ended in
+an error row ("provider response has no usage.cost; refusing to spend unmetered", the bot's spend guard) and was
+replayed by the same play command, which retries error rows; the analysis excludes the error row.
+
+**What the games show** (from the tables; the why page is R3): neither model kills a lord against another model or
+against the castle within the cap. Both lose their lord to the scripted attackers in most games; Haiku held assault to
+the cap 4 times in 6 (castle2 never holds assault on the ladder), Luna once. Luna's single win is a rush bot's lord
+killed from seat 2.
+
+**Checks.** Signed logs: `LOGS VERIFIED 10` (r2-h2h) and `LOGS VERIFIED 36` (r2-anchors). Every finished game
+replays strictly with telemetry: `REPLAY-SAME` 46 of 46 (`logs/r2/replays.log` on crusader-bench-pml; the retried
+unit was replayed from a copy of the run without the superseded error row, since `replay` refuses a unit that contains
+one). Per-match reports: `logs/reports/r2/*.html` (46). Films: `logs/films/r2/r2-luna-vs-rush-s2-rush-p1.mp4` (Luna's
+only win, seat-2 camera), `r2-haiku-vs-assault-s2-haiku-p1.mp4` (Haiku holds assault to the cap) and
+`r2-h2h-s1-haiku-p1.mp4` (a head-to-head draw). **Spend:** $14.51 on the R2 ledger
+(`logs/mvm-league/r2-usage.jsonl`), within the $33 goal budget; about $0.21 per anchor game and $0.70 per
+head-to-head game. An earlier launch (2026-11-13) lost all 76 games to the OpenRouter key's monthly limit before any
+turn; its rows are kept aside as `r2-{h2h,anchors}-keylimit-20261113` and are not part of R2.
+
+Reproduce the analysis:
+
+```sh
+python3 tools/mvm_r2_analysis.py report --h2h logs/mvm-league/r2-h2h/results.jsonl --anchors logs/mvm-league/r2-anchors/results.jsonl
+```
+
 ## Testing the LLM seat with Codex (2026-11-13)
 
 When the OpenRouter key is at its monthly limit, the LLM seat can be tested through the user's ChatGPT subscription
