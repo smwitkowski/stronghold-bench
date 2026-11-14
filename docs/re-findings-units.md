@@ -50,11 +50,17 @@ Notes:
 
 ## Attack a unit (mvm-truth)
 
-On r3, the supervisor tested archers clicking an out-of-range enemy in `mvm-ranged-attack`. The UI queued `(17, tribe, 163, 207, 0, 1)` (move to the target tile), while `Game.attack` queued `(36, tribe, 4, 5, 3918, 0)` (attack unit). At 200 ticks the UI group had closed 16.50 tiles and the bridge group 0.00; a bridge melee group closed 12.95. The target did not move. The UI archers died around tick 950. This establishes the observed mismatch for that case, not a live-verified selection rule for other distances or mixed groups.
+The r3 UI comparison was invalid: the click did not have a confirmed unit hover, so its move order cannot establish a unit-click mismatch. See the R2b evidence below.
 
-**Supervisor-supplied analysis; live test pending.** The hover logic is at `0x4355FD..0x43584F`, the click logic at `0x43700E..0x437042`, the reference at `0x536A60`, and the jump table at `0x4378E0`/`0x4378FC`. The reference unit is selected by type priority `22, 38, 23, 70, 74, 72, 76, 77, 39, 40, 41, 61, 24, 25, 26, 27, 28, 5, 29, 30, 37, 71, 73, 75, 55, 58, 59, 60`; within a type, the smallest unit ID wins.
+**Supervisor-supplied executable analysis; live UI click unconfirmed.** The hover logic is at `0x4355FD..0x43584F`, the click logic at `0x43700E..0x437042`, the reference at `0x536A60`, and the jump table at `0x4378E0`/`0x4378FC`. The reference unit is selected by type priority `22, 38, 23, 70, 74, 72, 76, 77, 39, 40, 41, 61, 24, 25, 26, 27, 28, 5, 29, 30, 37, 71, 73, 75, 55, 58, 59, 60`; within a type, the smallest unit ID wins.
 
 The squared-distance (`d2`) thresholds are 2916 for types 22, 23, 70, 74 and 77; 5625 for type 39; 7225 for types 40 and 61; 4900 for type 41; 484 for type 72; and 121 for type 76. The default branch retains its existing behavior because further checks remain unresolved. The click queues command 36 / instruction 4 only when the cursor is 10; otherwise it queues MOVE to the target tile.
+
+## Ranged attack orders (R2b)
+
+The supervisor's executable analysis shows that an enemy-unit click queues `(36, tribe, 4, id, uid, 0)` only for hover cursor 10; the reference unit's squared tile distance must be within its type's threshold. For archers and crossbows the threshold is 2916 (54 tiles). Otherwise the click queues move (17). `Game.attack` mirrors this rule since `6a8131b`.
+
+In the supervisor's live old-bridge r3 test (`ranged-r3-3`), an attack order at about 43 tiles closed -0.50 tiles in 200 ticks; at about 84 tiles it closed 16.47. A move at about 43 tiles closed 15.32. Thus, inside the UI attack distance but beyond shooting range, those archers stood rather than closing. The live UI unit click was **not confirmed**: hover was blocked by the target's building tile, and the final fixture found no clear target.
 
 ## Buildings (G2): mapper and side from UI placements
 

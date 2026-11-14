@@ -31,6 +31,9 @@ def check():
         assert "state" in json.loads(content)["guidance"]
         small = {"payload": "x" * 100}
         assert json.loads(bot.tool_content(small, name)) == small
+        whole = {"payload": "x" * 20000}
+        assert json.loads(bot.tool_content(whole, name)) == whole and "truncated" not in json.loads(bot.tool_content(whole, name))
+        print(f"{name} whole")
         print(f"{name} bounded")
     assert json.loads(bot.tool_content({"payload": "x" * 20000}, "look"))["truncated"]
     class Game:

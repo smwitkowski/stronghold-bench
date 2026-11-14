@@ -2461,10 +2461,17 @@ def cmd_mvm_ranged_attack(a):
         live = {u["id"]: u for u in g.units(p)}
         require(all(i in live and live[i]["hp"] > 0 for ids in groups.values() for i in ids),
                 f"{case}: a setup archer died or disappeared")
+        def clear_target(terrain, unit):
+            tiles = [(unit["x"] + dx, unit["y"] + dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1)]
+            values = [(xy, terrain.tile(*xy)) for xy in tiles]
+            return [(xy, None if index is None else terrain.building[index]) for xy, index in values]
+
+        terrain = g.Terrain(p)
         candidates = [u for u in live.values() if u["owner"] not in (0, 1)
                       and u["owner"] not in game.allies and u["type"] in g.UNIT_NAMES and u["hp"] > 0
-                      and all(dist(live[i], u) > 54 for ids in groups.values() for i in ids)]
-        require(bool(candidates), f"{case}: no enemy more than 54 tiles from all archers")
+                      and all(dist(live[i], u) > 54 for ids in groups.values() for i in ids)
+                      and all(value == 0 for _, value in clear_target(terrain, u))]
+        require(bool(candidates), f"{case}: no enemy on a clear 3x3 tile area more than 54 tiles from all archers")
         target = min(candidates, key=lambda u: (u["type"] != g.UNIT_TYPE["lord"], dist(live[groups["ui"][0]], u)))
         target_id, target_uid = target["id"], target["uid"]
         if case == "near":
@@ -2530,8 +2537,11 @@ def cmd_mvm_ranged_attack(a):
             target_tile = (current[target_id]["x"], current[target_id]["y"])
             tile_index = terrain.tile(*target_tile)
             require(tile_index is not None, f"{case}: target tile {target_tile} is outside terrain")
+            clearance = clear_target(terrain, current[target_id])
             print(f"case={case} target_tile={target_tile} building={terrain.building[tile_index]} "
-                  f"height={terrain.height[tile_index]} panel={panel}", flush=True)
+                  f"height={terrain.height[tile_index]} panel={panel} scan_clearance={clearance}", flush=True)
+            require(all(value == 0 for _, value in clearance),
+                    f"{case}: target tile or neighbour occupied before scan: {clearance}")
             tick_before = g.i32(p, g.TICK)
             time.sleep(0.5)
             tick_after = g.i32(p, g.TICK)
@@ -2572,6 +2582,10 @@ def cmd_mvm_ranged_attack(a):
                                 for ids in groups.values() for i in ids), f"{case}: state changed during hover scan")
                 require(g.i32(p, 0x01FE7BE0) == 10 and g.i32(p, 0x01FE7C00) == target_id,
                         f"{case}: hover changed before click")
+                clearance = clear_target(g.Terrain(p), current[target_id])
+                print(f"case={case} click_clearance={clearance}", flush=True)
+                require(all(value == 0 for _, value in clearance),
+                        f"{case}: target tile or neighbour occupied before click: {clearance}")
                 n0, _ = g.ui_taps(p)
                 click_tick = g.i32(p, g.TICK)
                 _xdo("mousedown", 1, "sleep", 0.25, "mouseup", 1, "sleep", 0.5)
@@ -2638,6 +2652,8 @@ def cmd_mvm_ranged_attack(a):
                 closures[name] = sum(dist(baseline[i], baseline[target_id]) - dist(current[i], current[target_id])
                                      for i in survivors) / len(survivors)
                 print(f"case={case} group={name} tick={elapsed} closure={closures[name]:.2f} survivors={len(survivors)}/{len(ids)}", flush=True)
+            print(f"case={case} tick={elapsed} ui_closed={closures.get('ui')} "
+                  f"bridge_closed={closures.get('bridge')}", flush=True)
             if elapsed == 200 and abs(closures["ui"] - closures["bridge"]) > 2:
                 failures.append(f"{case}: 200-tick closure differs by more than 2 tiles")
     print(f"{label} FAIL {'; '.join(failures)}" if failures else f"{label} PASS")

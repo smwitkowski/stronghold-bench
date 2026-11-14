@@ -83,7 +83,11 @@ def schemas(catalog):
             parameters = {"type": "object", "properties": {
                 "note": {"type": "string", "description": "Memory for your next turn."}},
                 "required": ["note"], "additionalProperties": False}
-        tools.append({"type": "function", "function": {"name": name, "description": item["description"],
+        description = item["description"]
+        if name == "attack":
+            description += (" An attack order can leave archers and other ranged units standing when the target is "
+                            "beyond their shooting range; move them into range first.")
+        tools.append({"type": "function", "function": {"name": name, "description": description,
                                                         "parameters": parameters}})
     if "end_turn" not in names:
         raise RuntimeError("referee command catalog lacks end_turn")
@@ -353,6 +357,8 @@ def demo():
         return next(replies)
     bot.ask = ask
     bot.step(fake)
+    attack = next(tool["function"] for tool in bot.tools if tool["function"]["name"] == "attack")
+    assert "into range" in attack["description"]
     assert fake.calls == [("commands", {}), ("look", {"x": 1, "y": 1}),
                           ("attack", {"unit_ids": [], "target_id": 7})]
     assert seen[1][-3]["content"] is None and len(seen[1][-3]["tool_calls"]) == 2
