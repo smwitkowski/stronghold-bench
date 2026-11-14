@@ -2447,18 +2447,39 @@ def cmd_mvm_ranged_attack(a):
                         for ids in groups.values() for i in ids), f"{case}: distances changed before click")
             print(f"case={case} click_distances={ {name: [dist(current[i], current[target_id]) for i in ids] for name, ids in groups.items()} }", flush=True)
             # Hover values are updated by the running game's UI, not by a paused read.
+            selected_ids = set()
+            with open(f"/proc/{p}/mem", "rb") as mem:
+                for u in current.values():
+                    mem.seek(g.UNITS + u["id"] * g.UNIT_SIZE + 0x34)
+                    if struct.unpack("<h", mem.read(2))[0]:
+                        selected_ids.add(u["id"])
+            require(selected_ids == set(groups["ui"]),
+                    f"{case}: selection before scan {sorted(selected_ids)}, expected {groups['ui']}")
+            tick_before = g.i32(p, g.TICK)
+            time.sleep(0.5)
+            tick_after = g.i32(p, g.TICK)
+            print(f"case={case} scan_selection={sorted(selected_ids)} speed={g.i32(p, g.SPEED)} "
+                  f"paused={g.i32(p, g.PAUSED)} ticks={tick_before}->{tick_after}", flush=True)
+            require(g.i32(p, g.SPEED) == 40 and tick_after > tick_before,
+                    f"{case}: game not running at normal speed before hover scan")
             hover = None
             last = None
-            for dy in range(0, -53, -4):
-                for dx in (0, -4, 4, -8, 8):
+            for dy in range(0, -65, -4):
+                for dx in (0, -4, 4, -8, 8, -12, 12, -16, 16):
                     current = {u["id"]: u for u in g.units(p)}
                     require(target_id in current and current[target_id]["uid"] == target_uid
                             and current[target_id]["hp"] > 0, f"{case}: target lost during hover scan")
                     px, py = view.px(current[target_id]["x"], current[target_id]["y"])
                     _xdo("mousemove", px + dx, py + dy)
-                    time.sleep(0.1)
+                    time.sleep(0.2)  # Allow several rendered frames after moving the mouse.
                     cursor, unit = g.i32(p, 0x01FE7BE0), g.i32(p, 0x01FE7C00)
                     last = (dx, dy, cursor, unit)
+                    hovered = current.get(unit)
+                    identity = (f"owner={hovered['owner']} type={hovered['type']}"
+                                if hovered else "owner=None type=None")
+                    shot = _ui_shot(f"ranged-{case}-x{dx:+d}-y{dy:+d}") if case == "near" else None
+                    print(f"case={case} scan_offset=({dx},{dy}) cursor={cursor} "
+                          f"hover_unit={unit} {identity} shot={shot}", flush=True)
                     if cursor == 10 and unit == target_id:
                         hover = last
                         break
