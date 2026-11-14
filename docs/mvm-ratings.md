@@ -477,6 +477,31 @@ force a breach.
 `engines_fired` is likewise a lower bound, counting engines whose observed ammunition decreased. Results have not
 yet been supplied; no outcome is claimed here.
 
+## Why R2 drew (analysis of the 46 R2 games, 2026-11-14)
+
+Two read-only analyses of R2's signed logs, model traces and telemetry (scripts in `tools/r2why/`, data copy in
+`logs/r2data/`, not committed). The draws are mostly the harness misinforming the models, plus real model mistakes.
+
+Harness problems:
+1. **Ranged soldiers ordered to `attack` an out-of-range target do not walk toward it.** After an attack order they
+   moved 3+ tiles in 200 ticks in 1-3% of ~34,500 unit-orders; after a `move` order the same units covered a median 12
+   tiles. The order still returns `ok` and the reference does not say so. 63% of Luna's attack orders on a lord were
+   ranged units more than 28 tiles away. Whether the game or the bridge's attack command causes it is not established.
+2. **A food buy with no granary returns `ok`, but the game delivers and charges nothing.** Haiku made 2,303 food buys
+   across its 28 seats; food appeared only in the 7 seats with a granary. Each turn it saw no food and bought again.
+3. **The reference misstates the cap rule.** `docs/mvm-llm-reference.md` says skirmish scores decide at the cap (100
+   points per building); `mvm-ltn-v4` counts a draw. Luna built gardens "for building-score value" in the two
+   head-to-head games where it never attacked (73 and 40 gardens).
+4. **Hidden or cut information:** zero stocks are dropped from the state summary; the `state` tool result is cut at
+   6,000 characters (76% of Luna's calls) and `events` too; many Luna replies are empty or carry broken tool-call JSON
+   (inferred cause: the 900 max_tokens limit); `building_info` reports "No access to keep" on working mercenary posts
+   and barracks, which made Luna stop recruiting in one game.
+
+Model mistakes: Luna builds mostly ranged armies (734 ranged to 253 melee) and reads the stall as walls or pathing;
+every near-kill and its one win (copying the rush bot's 22 swordsmen and 29 slaves against `rush`) were melee; archers
+in range would need ~36,000 ticks to kill a lord. Haiku never plans an attack (its notes are about defence) and its
+army lacks weapons (202 recruit refusals for missing spears).
+
 ## Anchor ladder on `mvm-ltn-v4` (run `ladder`, crusader-bench-pml, 2026-11-13)
 
 The three scripted anchors against each other before R2 spends on models, to check they give a consistent order (not

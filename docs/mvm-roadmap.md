@@ -117,3 +117,38 @@ it). Declared analysis amended before any head-to-head game (dated in the goal's
 and stop the head-to-head if its first 5 pairs are all draws. Play on image `crusader-base:r3` (the referee fix the
 anchor ladder found). The anchor ladder (docs/mvm-ratings.md) confirms the anchors give a consistent order and shows a
 75% seat-1 effect on `mvm-ltn-v4`.
+
+## R2b brief: mvm-truth (harness fixes, then re-run R2)
+
+Written by the manager after R2 (`.ultragoal/goals/archive/mvm-result.md`, PASS: not separated) and the "Why R2 drew"
+analysis in `docs/mvm-ratings.md` (scripts `tools/r2why/`, data `logs/r2data/` locally; copy it to the droplet or
+recompute from the droplet's run folders `logs/mvm-league/r2-h2h`, `r2-anchors`, `logs/telemetry/r2`). User decision
+2026-11-14: "Do all of these, use prime workers".
+
+Fix, each with a live check and a counterfactual on `crusader-bench-pml`, guard and soak passing at the end:
+1. **Ranged attack orders.** Find out live whether the game itself leaves ranged units standing when ordered to attack
+   an out-of-range unit, by comparing the bridge's attack command with what the game's own UI sends for the same click
+   (the UI-tap recorder and `docs/re-findings-units.md`). If the bridge differs, fix it to send what the UI sends. If the
+   game behaves this way for a human too, keep the game's behaviour and state it plainly in the reference and the
+   `attack` tool's description (ranged units must be moved into range first). Measure with `tools/r2why/ranged_vs_melee.py`
+   on fresh scripted games.
+2. **Food buys without a granary** are refused at submission with a clear message (the game cannot store them), like
+   other refusals; and every accepted trade is checked after the turn runs (delivered and charged) and reported as
+   refused if the game did nothing, the same pattern as the build check from R2 step 0.
+3. **The reference states the scenario's real cap rule**, generated from the scenario (draw at the cap when
+   `draw_at_cap` is set, the score rule otherwise); its version and hash change and are recorded per match.
+4. **State and tool results:** show goods at 0 in the state summary (at least food, weapons, wood, stone, gold); raise
+   the 6,000-character cut on tool results (or page them) so `state` and `events` arrive whole; raise the reply limit
+   (max_tokens) so replies are not cut; fix `building_info`'s "No access to keep" on working mercenary posts and
+   barracks (find what the game's panel really says).
+5. **Checks:** offline checks; a one-game LLM smoke per model (under $1) showing no truncated replies, zero stocks
+   shown and the new reference version; guard 24/24; soak 3/3; tag the new image `crusader-base:r4`.
+
+Then **re-run R2 as declared** (same analysis, same amendments: anchors first, then the head-to-head with the
+5-all-draw-pairs stop rule) on r4, as a new run (`r2b-anchors`, `r2b-h2h`), budget at most $19 in all (the user's $50
+total cap; about $29.7 spent). Verify, replay strictly with telemetry, reports, the declared analysis, and rerun
+`tools/r2why/` on the new data to show which causes are gone. Write the result next to R2's in `docs/mvm-ratings.md`.
+
+Prime workers implement (`prime-agent:prime-worker`, one worker named `mvm-truth`); Claude reviews every diff and runs
+every live check and LLM run. Never the droplet `crusader-bench`; never containers `sc`, `peek8`, `g5walls`. Determinism
+fixes are pre-authorized when the guard passes; these acceptance and reference changes were approved by the user.
