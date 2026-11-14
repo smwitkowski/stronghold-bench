@@ -255,7 +255,8 @@ def set_rations(level: str) -> dict:
 
 @command()
 def trade(good: str, qty: int) -> dict:
-    """Buy (qty > 0) or sell (qty < 0) at your market, in multiples of 5. Needs a market building."""
+    """Buy (qty > 0) or sell (qty < 0) at your market, in multiples of 5. Needs a market building.
+    In referee matches, buying food requires an existing granary; one queued this turn counts next turn."""
     return game.trade(good, qty)
 
 

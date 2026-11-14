@@ -35,6 +35,29 @@ class SnapshotChecks(unittest.TestCase):
             self.assertIsNot(game._check_terrain(), game._check_terrain())
 
 
+class TradeGranaryChecks(unittest.TestCase):
+    def test_food_buy_requires_owned_starting_granary_in_mvm_only(self):
+        game = rg.Game.__new__(rg.Game)
+        game.pid, game.realtime, game._mvm_paused = 1, False, True
+        game.finished = game.rt_runout = False
+        game.game_over = None
+        game._check_budget = lambda: None
+        game._reserved = {}
+        game._stock_snapshot = {1: {"gold": 1000, "bread": 10}}
+        game._base_buildings_snapshot = [{"owner": 2, "type": "granary"}]
+        game._pending = [("granary", 1, 1, 1)]
+        game._deferred_effects = []
+        with patch.object(rg, "i32", return_value=1):
+            with self.assertRaisesRegex(rg.RealGameError, "queued this turn counts from next turn"):
+                game.trade("bread", 5, player=1)
+            self.assertEqual(game._deferred_effects, [])
+            game._base_buildings_snapshot.append({"owner": 1, "type": "granary"})
+            self.assertEqual(game.trade("bread", 5, player=1)["queued"], "buy")
+            game._mvm_paused = False
+            with patch.object(rg, "queue_command"):
+                self.assertEqual(game.trade("bread", 5, player=1)["queued"], "buy")
+
+
 class QueuedFootprintChecks(unittest.TestCase):
     def setUp(self):
         import array

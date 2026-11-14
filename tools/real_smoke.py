@@ -339,6 +339,126 @@ def cmd_mvm_buy_build(a):
         raise SystemExit(1)
 
 
+def cmd_mvm_trade_truth(a):
+    """Compare isolated referee trades with actual stock and treasury changes."""
+    import concurrent.futures
+    import urllib.error
+    import urllib.request
+    from mvm_container import smoke_names, start_container
+    from mvm_llm_tools_smoke import call
+    from mvm_match_smoke import TOKENS
+
+    label = "MVM-TRADE-TRUTH"
+    cid = None
+    accepted_undelivered = 0
+    delivered_food = 0
+    errors = []
+    try:
+        side, _ = smoke_names()
+        cid = start_container(side, ["-e", "SCENARIO=mvm-ltn-v4", "-e", "SEED=1",
+              "-e", "BENCH_LOG_KEY=smoke-key", "-e", "BENCH_TURN_TIMEOUT=3600",
+              "-e", "BENCH_P1_TOKEN=" + TOKENS[0], "-e", "BENCH_P2_TOKEN=" + TOKENS[1],
+              os.environ.get("BENCH_IMAGE", "crusader-base:1.41")])
+        port = subprocess.run(["docker", "port", cid, "8000"], check=True,
+                              capture_output=True, text=True).stdout.split()[0]
+        url = "http://" + port
+        deadline = time.monotonic() + 240
+        while True:
+            try:
+                with urllib.request.urlopen(url + "/health", timeout=2):
+                    break
+            except (OSError, urllib.error.URLError):
+                if time.monotonic() >= deadline:
+                    raise RuntimeError("bridge health timed out")
+                time.sleep(1)
+
+        def request(seat, command, **args):
+            status, body = call(url, command, TOKENS[seat], **args)
+            if status != 200:
+                raise RuntimeError(f"seat {seat + 1} {command}: {status} {body}")
+            return body["result"]
+
+        def state(seat):
+            return request(seat, "state")
+
+        def turn():
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                replies = list(pool.map(lambda token: call(url, "end_turn", token, max_ticks=25), TOKENS))
+            if any(status != 200 for status, _ in replies):
+                raise RuntimeError(f"end_turn: {replies}")
+            return [body["result"]["results"] for _, body in replies]
+
+        def build_missing(kind):
+            queued = []
+            for seat in range(2):
+                current = state(seat)
+                if any(b.get("type") == kind for b in current["buildings"]):
+                    queued.append(False)
+                    continue
+                sites = request(seat, "find_sites", building=kind, limit=1)
+                if not sites:
+                    raise RuntimeError(f"seat {seat + 1}: no {kind} site")
+                request(seat, "build", building=kind, x=sites[0]["x"], y=sites[0]["y"])
+                queued.append(True)
+            if any(queued):
+                results = turn()
+                for seat in range(2):
+                    if queued[seat] and (len(results[seat]) != 1 or not results[seat][0].get("ok")):
+                        raise RuntimeError(f"seat {seat + 1}: {kind} build failed: {results[seat]}")
+                    if not any(b.get("type") == kind for b in state(seat)["buildings"]):
+                        raise RuntimeError(f"seat {seat + 1}: {kind} not present after build")
+
+        def trade_round(good, qty, with_granary=False):
+            nonlocal accepted_undelivered, delivered_food
+            before = [state(seat)["stock"] for seat in range(2)]
+            quantities = qty if isinstance(qty, list) else [qty, qty]
+            for seat in range(2):
+                request(seat, "trade", good=good, qty=quantities[seat])
+            outcomes = turn()
+            for seat in range(2):
+                qty = quantities[seat]
+                after = state(seat)["stock"]
+                if len(outcomes[seat]) != 1:
+                    raise RuntimeError(f"seat {seat + 1}: expected one trade result: {outcomes[seat]}")
+                result = outcomes[seat][0]
+                actual = (after[good] - before[seat][good], after["gold"] - before[seat]["gold"])
+                if result.get("ok"):
+                    expected = (qty, result["result"]["gold"])
+                    delivered = actual == expected
+                    accepted_undelivered += not delivered
+                    if with_granary and good in ("bread", "meat", "cheese", "apples") and qty > 0 and delivered:
+                        delivered_food += 1
+                    print(f"{label} seat={seat + 1} {good} qty={qty} expected={expected} actual={actual}", flush=True)
+                else:
+                    print(f"{label} seat={seat + 1} {good} qty={qty} refused={result.get('error')} actual={actual}", flush=True)
+                    if good != "bread" or with_granary or qty < 0:
+                        errors.append(f"seat {seat + 1} unexpected trade refusal: {result}")
+
+        initial = [state(seat) for seat in range(2)]
+        if any(any(b.get("type") == "granary" for b in st["buildings"]) for st in initial):
+            raise RuntimeError("scenario must start with neither seat owning a granary")
+        build_missing("market")
+        trade_round("bread", 5)
+        trade_round("stone", 5)
+        stocks = [state(seat)["stock"]["stone"] for seat in range(2)]
+        sell_quantities = [-(5 if n < 50 else 10 if n < 100 else 20 if n < 200 else 50) for n in stocks]
+        trade_round("stone", sell_quantities)
+        build_missing("granary")
+        trade_round("bread", 5, with_granary=True)
+    except Exception as exc:
+        errors.append(repr(exc))
+    finally:
+        if cid:
+            cleanup = subprocess.run(["docker", "rm", "-f", cid], capture_output=True, text=True)
+            if cleanup.returncode:
+                errors.append(f"cleanup failed: {cleanup.stderr}")
+    ok = not errors and accepted_undelivered == 0 and delivered_food >= 1
+    print(f"accepted_undelivered={accepted_undelivered}", flush=True)
+    print(f"{label} {'PASS' if ok else 'FAIL'} delivered_food={delivered_food} errors={errors}", flush=True)
+    if not ok:
+        raise SystemExit(1)
+
+
 def footprint_outcome(order, result, placed, wall_tiles):
     """Classify a resolved order against the game's map, not its submission reply."""
     if order[0] == "build":
@@ -4722,7 +4842,7 @@ if __name__ == "__main__":
     fp = sub.add_parser("mvm-queued-footprint")
     for name in ("mvm-referee", "mvm-turns", "mvm-log", "mvm-llm-dry", "mvm-cap",
                  "mvm-visibility", "mvm-rules", "mvm-map", "mvm-result", "mvm-pair", "mvm-walls-view",
-                 "mvm-ai-seat", "mvm-events", "mvm-draw", "mvm-llm-tools", "mvm-buy-build", "mvm-ranged-attack", "mvm-castle2-ring", "mvm-siege-slice", "mvm-siege-assault", "mvm-siege-engines", "mvm-siege-crew", "mvm-econ-controls", "mvm-econ-reports", *CASTLE_CMDS):
+                 "mvm-ai-seat", "mvm-events", "mvm-draw", "mvm-llm-tools", "mvm-buy-build", "mvm-trade-truth", "mvm-ranged-attack", "mvm-castle2-ring", "mvm-siege-slice", "mvm-siege-assault", "mvm-siege-engines", "mvm-siege-crew", "mvm-econ-controls", "mvm-econ-reports", *CASTLE_CMDS):
         sub.add_parser(name)
     fo = sub.add_parser("fb-one")
     fo.add_argument("order", type=int)
@@ -4794,6 +4914,9 @@ if __name__ == "__main__":
         sys.exit(0)
     if a.cmd == "mvm-buy-build":
         cmd_mvm_buy_build(a)
+        sys.exit(0)
+    if a.cmd == "mvm-trade-truth":
+        cmd_mvm_trade_truth(a)
         sys.exit(0)
     if a.cmd == "mvm-llm-tools":
         import mvm_llm_tools_smoke
