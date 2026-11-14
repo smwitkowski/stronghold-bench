@@ -92,6 +92,8 @@ A brazier costs nothing and stands on an own wall or tower. A wall tile uses app
 
 ## Units and siege
 
+An attack order can leave archers and other ranged units standing when the target is beyond their shooting range; move them into range first.
+
 Recruiting consumes idle peasants and gold. Barracks recruits also require weapons in an armory; knights require a horse. European recruits cost gold and one of each listed weapon or armor item.
 
 | Unit | Recruitment | Role |
