@@ -1,0 +1,115 @@
+"""Offline model-view regression checks; optionally audit existing R2 traces read-only.
+
+Usage: python tools/mvm_view_check.py [R2_DIRECTORY]
+"""
+import json
+import sys
+from collections import Counter
+from pathlib import Path
+from unittest.mock import patch
+import io
+import tempfile
+import os
+
+import mvm_llm_bot as bot
+
+
+def check():
+    # Extract the actual reader schema without importing its platform-specific runtime.
+    import ast
+    source = ast.parse((Path(__file__).resolve().parent.parent / "bridge" / "real_game.py").read_text())
+    goods = next(ast.literal_eval(node.value) for node in source.body
+                 if isinstance(node, ast.Assign) and any(
+                     isinstance(target, ast.Name) and target.id == "GOODS" for target in node.targets))
+    state = {"stock": {good: 0 for good in goods}, "units": [], "buildings": []}
+    assert bot.summary(state, 1)["stock"] == state["stock"]
+    print("zero goods shown")
+    for name in ("state", "events"):
+        value = {"payload": '\\"é' * 8000}
+        content = bot.tool_content(value, name)
+        assert len(content) > 20000 and json.loads(content) == value
+        print(f"{name} whole")
+    assert json.loads(bot.tool_content({"payload": "x" * 20000}, "look"))["truncated"]
+    class Game:
+        def state(self):
+            return state
+        def _call(self, name, **kwargs):
+            if name == "commands":
+                return [{"name": n, "description": n, "parameters": {"type": "object", "properties": {}}}
+                        for n in ("state", "events", "end_turn")]
+            return {"payload": name * 12000}
+    model = bot.LLMBot(1, "offline")
+    model.system = "offline reference"
+    seen = []
+    def ask(messages):
+        seen.append(json.loads(json.dumps(messages)))
+        if len(seen) == 1:
+            return {"role": "assistant", "content": None, "tool_calls": [
+                {"id": name, "function": {"name": name, "arguments": "{}"}}
+                for name in ("state", "events")]}
+        return {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "end", "function": {"name": "end_turn", "arguments": "{}"}}]}
+    model.ask = ask
+    model.step(Game())
+    assert json.loads(seen[0][1]["content"])["state"]["stock"] == state["stock"]
+    for message in seen[1][-2:]:
+        name = message["tool_call_id"]
+        assert json.loads(message["content"]) == {"payload": name * 12000}
+    with tempfile.TemporaryDirectory() as d, patch.dict(os.environ, {
+        "MVM_LLM_USAGE": str(Path(d) / "usage"), "MVM_LLM_BUDGET_USD": "1",
+        "OPENROUTER_API_KEY": "offline-test"}):
+        bot._spent = None
+        model = bot.LLMBot(1, "offline")
+        model.tools = []
+        response = {"usage": {"cost": 0.01}, "choices": [
+            {"finish_reason": "tool_calls", "message": {"role": "assistant", "content": None}}]}
+        def open_request(request, timeout):
+            payload = json.loads(request.data)
+            assert payload["max_tokens"] == 4000
+            return io.BytesIO(json.dumps(response).encode())
+        with patch("urllib.request.urlopen", side_effect=open_request):
+            model.ask([])
+        record = json.loads(Path(os.environ["MVM_LLM_USAGE"]).read_text())
+        assert record["max_tokens"] == 4000 and record["finish_reason"] == "tool_calls"
+        assert model.finish_reasons == ["tool_calls"]
+        print("max_tokens=4000")
+        bot._spent = None
+
+
+def audit(root):
+    counts, truncated, maximum = Counter(), Counter(), Counter()
+    paths = sorted(Path(root).rglob("trace.jsonl"))
+    if not paths:
+        raise ValueError("no trace.jsonl files found")
+    for path in paths:
+        with path.open() as source:
+            for line in source:
+                row = json.loads(line)
+                calls = {}
+                for message in row["exchange"]:
+                    if message.get("role") == "assistant":
+                        calls.update({c["id"]: c["function"]["name"]
+                                      for c in message.get("tool_calls") or []})
+                    elif message.get("role") == "tool":
+                        name = calls[message["tool_call_id"]]
+                        content = message["content"]
+                        value = json.loads(content)
+                        counts[name] += 1
+                        maximum[name] = max(maximum[name], len(content))
+                        if isinstance(value, dict) and value.get("truncated") is True:
+                            truncated[name] += 1
+                        elif name in ("state", "events"):
+                            assert json.loads(bot.tool_content(value, name)) == value
+    assert sum(counts.values()) > 6000
+    print(f"Recorded tool messages: {sum(counts.values())}; files: {len(paths)}")
+    for name in ("state", "events"):
+        print(f"{name}: {counts[name]} messages, max visible {maximum[name]} chars, "
+              f"already truncated {truncated[name]}")
+    print("Recorded state/events were capped at 6000 chars; they cannot supply full >6000-character examples or establish original maxima.")
+
+
+if __name__ == "__main__":
+    check()
+    if len(sys.argv) > 1:
+        audit(sys.argv[1])
+    print("MVM-VIEW PASS")

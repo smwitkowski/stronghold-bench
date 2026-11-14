@@ -132,8 +132,13 @@ finished with signed logs (`LOGS VERIFIED 2`), no timeouts.
 
 The current LLM seat fetches `commands` from the referee at match start and exposes the returned scenario-specific
 schemas as tools. There is no hand-maintained fallback: a missing command list stops the match. Its system prompt is
-the neutral game reference in `docs/mvm-llm-reference.md`. The historical runs below used earlier tool sets and
-primers; their observations should not be treated as measurements of the current seat.
+the neutral game reference in `docs/mvm-llm-reference.md`, with the cap rule selected for the match scenario.
+The reference version and SHA-256 identify the exact text sent for that scenario. The seat gets the scenario name
+from the bridge health endpoint and reads the corresponding local scenario file; this assumes the bridge uses the same
+frozen scenario contents. State summaries retain zero-valued stock goods. `state` and `events` tool results are sent
+whole, which can increase context usage; other tool results retain a 6,000-character preview cap. Replies allow up to
+4,000 tokens to reduce cut tool calls. The historical runs below used earlier tool sets and primers; their observations
+should not be treated as measurements of the current seat.
 
 The supervisor runs live matches in an isolated environment. The short `f3-smoke` schedule uses
 `mvm-ltn-smoke-v3` (the `mvm-ltn-v3` rules with a 1,000-tick cap), Haiku 5.5 and Luna in both seat orders.

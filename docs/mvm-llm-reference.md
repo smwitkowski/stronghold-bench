@@ -8,7 +8,7 @@ Each seat has a camera moved with `look(x, y)`. Own units and economy remain vis
 
 Construction, wall lines, moat plans and moat digging are restricted to the owner's half, divided by the perpendicular bisector of the two keep centres. During peace, `peace_ticks_left` reports remaining ticks. Attacks, attack_ground, attack_wall, attack_building, dig_tunnel, throw_cow, set_ladder and fill_moat are refused; moves and patrols must remain in the owner's half.
 
-The surviving lord wins when the opposing lord dies. At the tick cap, skirmish scores excluding market sales decide the winner; scores within 5% are a draw. The score is ((gold earned − market sales) / 10 + 100 × building points + kill points) × (1 + lord kills / 4) × 200 / (200 + months); it is zero if the starting lord dies.
+{{SCENARIO_CAP_RULE}} The bot replaces this marker with the scenario cap rule: a draw when `draw_at_cap` is true, or the skirmish score rule otherwise.
 
 The model is skipped on alert-shortened slices until at least 150 game ticks have passed since its last call, unless an alert reports damage to its lord. One model turn can span several slices; unit orders persist.
 

@@ -190,6 +190,8 @@ def main():
     r.add_argument("--h2h", required=True)
     r.add_argument("--anchors", required=True)
     r.add_argument("--json")
+    rows_parser = sub.add_parser("rows", help="summarize finished rows in a results JSONL file")
+    rows_parser.add_argument("path", help="path to results.jsonl")
     args = parser.parse_args()
     if args.command == "schedules":
         schedules = generate_schedules()
@@ -205,6 +207,14 @@ def main():
                 path.write_text(json.dumps(rows, indent=2) + "\n")
         if args.check:
             print("SCHEDULES OK h2h=40 units=20 anchors=36")
+    elif args.command == "rows":
+        rows = _read(args.path)
+        finished = [row for row in rows if "error" not in row]
+        images = sorted({row["image"] for row in rows if row.get("image") is not None})
+        print(f"finished rows: {len(finished)}")
+        print(f"error rows: {len(rows) - len(finished)}")
+        print(f"images: {json.dumps(images)}")
+        print(f"draws: {sum('winner' in row and row['winner'] is None for row in finished)}")
     else:
         report = analyze(_read(args.h2h), _read(args.anchors))
         print(markdown(report), end="")

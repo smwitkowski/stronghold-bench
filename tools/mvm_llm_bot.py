@@ -29,10 +29,37 @@ _spent = None
 REFERENCE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "docs", "mvm-llm-reference.md")
 with open(REFERENCE, "rb") as reference:
     _reference_bytes = reference.read()
-SYSTEM = _reference_bytes.decode("utf-8")
-REFERENCE_SHA256 = hashlib.sha256(_reference_bytes).hexdigest()
-# The reference version is the first 12 hexadecimal characters of its SHA-256.
-REFERENCE_VERSION = REFERENCE_SHA256[:12]
+REFERENCE_TEMPLATE = _reference_bytes.decode("utf-8")
+
+
+def scenario_reference(scenario):
+    """Render the reference using the named local scenario's cap rule."""
+    import re
+    if not isinstance(scenario, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", scenario):
+        raise ValueError("invalid scenario identifier")
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bridge", "scenarios", scenario + ".json")
+    with open(path, encoding="utf-8") as source:
+        config = json.load(source)
+    mvm = config.get("mvm")
+    if not isinstance(mvm, dict) or not isinstance(mvm.get("draw_at_cap", False), bool):
+        raise ValueError("scenario does not define a valid MVM cap rule")
+    if mvm.get("draw_at_cap", False):
+        cap = "At the tick cap, the match is a draw."
+    else:
+        cap = ("At the tick cap, skirmish scores excluding market sales decide the winner; scores within 5% are a draw. "
+               "The score is ((gold earned − market sales) / 10 + 100 × building points + kill points) × "
+               "(1 + lord kills / 4) × 200 / (200 + months); it is zero if the starting lord dies.")
+    return REFERENCE_TEMPLATE.replace(
+        "{{SCENARIO_CAP_RULE}} The bot replaces this marker with the scenario cap rule: a draw when `draw_at_cap` is true, or the skirmish score rule otherwise.",
+        "The surviving lord wins when the opposing lord dies. " + cap)
+
+
+def bridge_scenario(game):
+    with urllib.request.urlopen(game.url + "/health", timeout=10) as response:
+        health = json.load(response)
+    if health.get("ok") is not True:
+        raise RuntimeError("bridge health check failed")
+    return health.get("scenario")
 TEMPERATURE = 0  # Explicitly fixed for every model request in a match.
 READS = frozenset({"commands", "state", "look", "events", "ascii_map", "select", "find_sites", "building_info", "report"})
 
@@ -62,10 +89,10 @@ def schemas(catalog):
     return tools
 
 
-def tool_content(result):
-    """Serialize a tool result, retaining a bounded preview if it is too large."""
+def tool_content(result, name=None):
+    """Serialize state and events in full; bound previews for other tool results."""
     content = json.dumps(result)
-    if len(content) <= TOOL_MESSAGE_CAP:
+    if name in {"state", "events"} or len(content) <= TOOL_MESSAGE_CAP:
         return content
     guidance = ("Result truncated; preview is incomplete. For ascii_map, narrow x0, y0, x1, y1 "
                 "to a smaller area. For events, increase since to a more recent event sequence number.")
@@ -120,7 +147,7 @@ def summary(state, me):
     """A compact view of redact_state's output: counts instead of long lists, ids kept for own soldiers."""
     out = {k: state[k] for k in ("tick", "month", "ticks_left", "gold", "popularity", "population", "housing", "tax",
                                  "rations", "idle_peasants", "lord_alive", "peace_ticks_left") if k in state}
-    out["stock"] = {g: n for g, n in state.get("stock", {}).items() if n}
+    out["stock"] = dict(state.get("stock", {}))
     mine = {}
     for u in state.get("units", []):
         if u.get("type") == "lord" and u.get("owner") not in (None, 0, me):
@@ -156,13 +183,22 @@ class LLMBot(RushBot):
         self.last = []
         self.names = []
         self.requests = 0
+        self.finish_reasons = []
         self.since = 10 ** 6
         self.tools = None
         self.tool_names = set()
+        self.system = None
+        self.reference_sha256 = None
+        self.reference_version = None
+
+    def set_scenario(self, scenario):
+        self.system = scenario_reference(scenario)
+        self.reference_sha256 = hashlib.sha256(self.system.encode("utf-8")).hexdigest()
+        self.reference_version = self.reference_sha256[:12]
 
     def model_settings(self):
         return {"model": self.model, "temperature": TEMPERATURE, "providers": sorted(self.providers),
-                "reference_sha256": REFERENCE_SHA256, "reference_version": REFERENCE_VERSION}
+                "reference_sha256": self.reference_sha256, "reference_version": self.reference_version}
 
     def resolved(self, result):
         names = list(self.names)
@@ -179,7 +215,7 @@ class LLMBot(RushBot):
     def ask(self, messages):
         charge({})
         payload = {"model": self.model, "messages": messages, "tools": self.tools, "tool_choice": "auto",
-                   "max_tokens": 900, "usage": {"include": True}, "temperature": TEMPERATURE}
+                   "max_tokens": 4000, "usage": {"include": True}, "temperature": TEMPERATURE}
         request = urllib.request.Request(URL, data=json.dumps(payload).encode(), headers={
             "Authorization": "Bearer " + os.environ["OPENROUTER_API_KEY"], "Content-Type": "application/json"})
         with urllib.request.urlopen(request, timeout=90) as response:
@@ -190,11 +226,13 @@ class LLMBot(RushBot):
         provider = body.get("provider")
         charge({"match_id": getattr(self, "match_id", None), "model": self.model, "player": self.player,
                 "turn": self.turn, "cost": usage["cost"], "temperature": TEMPERATURE, "provider": provider,
-                "reference_sha256": REFERENCE_SHA256, "reference_version": REFERENCE_VERSION,
-                "in": usage.get("prompt_tokens"), "out": usage.get("completion_tokens")})
+                "reference_sha256": self.reference_sha256, "reference_version": self.reference_version,
+                "in": usage.get("prompt_tokens"), "out": usage.get("completion_tokens"),
+                "max_tokens": payload["max_tokens"], "finish_reason": body["choices"][0].get("finish_reason")})
         if provider is not None:
             self.providers.add(provider)
         self.requests += 1
+        self.finish_reasons.append(body["choices"][0].get("finish_reason"))
         return body["choices"][0]["message"]
 
     def call(self, game, name, args):
@@ -216,15 +254,18 @@ class LLMBot(RushBot):
     def step(self, game):
         turn, messages = None, []
         try:
+            if self.system is None:
+                self.set_scenario(bridge_scenario(game))
             if self.tools is None:
                 self.tools = schemas(game._call("commands"))
                 self.tool_names = {tool["function"]["name"] for tool in self.tools}
             if self.since < 150 and not getattr(self, "urgent", False):
                 return
             self.since = 0
+            self.finish_reasons = []
             turn = {"you_are_player": self.player, "turn": self.turn, "note_from_last_turn": self.note,
                     "last_turn_results": self.last, "state": summary(game.state(), self.player)}
-            messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": json.dumps(turn)}]
+            messages = [{"role": "system", "content": self.system}, {"role": "user", "content": json.dumps(turn)}]
             finished = False
             for _ in range(MAX_REQUESTS):
                 try:
@@ -259,7 +300,7 @@ class LLMBot(RushBot):
                             result = self.call(game, name, args)
                     except (CrusaderError, ValueError, TypeError, KeyError) as exc:
                         result = {"error": str(exc)}
-                    messages.append({"role": "tool", "tool_call_id": item["id"], "content": tool_content(result)})
+                    messages.append({"role": "tool", "tool_call_id": item["id"], "content": tool_content(result, name)})
                 if finished:
                     break
         finally:
@@ -267,7 +308,7 @@ class LLMBot(RushBot):
                 with open(os.environ["MVM_LLM_TRACE"], "a") as out:
                     out.write(json.dumps({"match_id": getattr(self, "match_id", None), "model": self.model,
                                           "player": self.player, "turn": self.turn, "saw": turn,
-                                          "exchange": messages[2:], "note": self.note}) + "\n")
+                                          "exchange": messages[2:], "finish_reasons": self.finish_reasons, "note": self.note}) + "\n")
             self.turn += 1
 
 
@@ -294,6 +335,7 @@ def demo():
             return {"results": [{"ok": True}], "ticks_run": 200}
     bot = LLMBot(1, "test")
     fake = Fake()
+    bot.set_scenario("mvm-rush-v1")
     replies = iter([{"role": "assistant", "content": None, "tool_calls": [
         {"id": "a", "function": {"name": "look", "arguments": '{"x":1,"y":1}'}},
         {"id": "b", "function": {"name": "attack", "arguments": '{"unit_ids":[],"target_id":7}'}}]},
@@ -345,6 +387,7 @@ def demo():
             "OPENROUTER_API_KEY": "offline-test"}):
         _spent = None
         request_bot = LLMBot(1, "test/model")
+        request_bot.set_scenario("mvm-rush-v1")
         request_bot.match_id = "offline"
         request_bot.tools = []
         body = {"provider": "test-provider", "usage": {"cost": 0.01},
@@ -359,7 +402,7 @@ def demo():
             record = json.loads(ledger.readline())
         assert record["model"] == "test/model" and record["temperature"] == 0
         assert record["provider"] == "test-provider"
-        assert record["reference_sha256"] == hashlib.sha256(_reference_bytes).hexdigest()
+        assert record["reference_sha256"] == hashlib.sha256(request_bot.system.encode("utf-8")).hexdigest()
         assert record["reference_version"] == record["reference_sha256"][:12]
         assert request_bot.model_settings() == {
             "model": "test/model", "temperature": 0, "providers": ["test-provider"],
