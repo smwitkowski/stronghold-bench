@@ -434,9 +434,18 @@ def cmd_mvm_trade_truth(a):
                     if good != "bread" or with_granary or qty < 0:
                         errors.append(f"seat {seat + 1} unexpected trade refusal: {result}")
 
-        initial = [state(seat) for seat in range(2)]
-        if any(any(b.get("type") == "granary" for b in st["buildings"]) for st in initial):
-            raise RuntimeError("scenario must start with neither seat owning a granary")
+        # The v4 equal-start setup gives both seats a granary. Remove it through
+        # referee orders before testing the no-storage case (r3 and fixed images).
+        for seat in range(2):
+            granaries = [b for b in state(seat)["buildings"] if b.get("type") == "granary"]
+            if len(granaries) != 1:
+                raise RuntimeError(f"seat {seat + 1}: expected one initial granary, got {granaries}")
+            request(seat, "demolish", building_id=granaries[0]["id"])
+        demolished = turn()
+        if any(len(result) != 1 or not result[0].get("ok") for result in demolished):
+            raise RuntimeError(f"granary demolition refused: {demolished}")
+        if any(any(b.get("type") == "granary" for b in state(seat)["buildings"]) for seat in range(2)):
+            raise RuntimeError("granary remains after demolition")
         build_missing("market")
         trade_round("bread", 5)
         trade_round("stone", 5)
