@@ -58,7 +58,7 @@ The squared-distance (`d2`) thresholds are 2916 for types 22, 23, 70, 74 and 77;
 
 ## Ranged attack orders (R2b)
 
-The supervisor's executable analysis shows that an enemy-unit click queues `(36, tribe, 4, id, uid, 0)` only for hover cursor 10; the reference unit's squared tile distance must be within its type's threshold. For archers and crossbows the threshold is 2916 (54 tiles). Otherwise the click queues move (17). `Game.attack` mirrors this rule since `6a8131b`.
+The supervisor's executable analysis shows that an enemy-unit click queues `(36, tribe, 4, id, uid, 0)` only for hover cursor 10; the reference unit's squared tile distance must be within its type's threshold. For archers and crossbows the threshold is 2916 (54 tiles). Otherwise the click queues move (17). The bridge keeps the game's attack order (36/4) at every distance. Mirroring the UI's move beyond the threshold changed frozen skirmish results (guard 16/24 identical) and did not change the in-range standing seen in R2. Move ranged units into shooting range first, as the model reference and attack tool advise.
 
 In the supervisor's live old-bridge r3 test (`ranged-r3-3`), an attack order at about 43 tiles closed -0.50 tiles in 200 ticks; at about 84 tiles it closed 16.47. A move at about 43 tiles closed 15.32. Thus, inside the UI attack distance but beyond shooting range, those archers stood rather than closing. The live UI unit click was **not confirmed**: hover was blocked by the target's building tile, and the final fixture found no clear target.
 

@@ -61,40 +61,22 @@ class AttackSelectionChecks(unittest.TestCase):
     def unit(id, kind, owner, x=0, y=0, hp=100):
         return {"id": id, "type": kind, "owner": owner, "x": x, "y": y, "hp": hp, "uid": id + 1000}
 
-    def test_thresholds_at_boundary_and_over_for_both_seats(self):
-        # Integer coordinate pairs exactly on each squared threshold.
-        points = {22: (54, 0), 23: (54, 0), 70: (54, 0), 74: (54, 0),
-                  77: (54, 0), 39: (75, 0), 40: (85, 0), 61: (85, 0),
-                  41: (70, 0), 72: (22, 0), 76: (11, 0)}
+    def test_unit_attack_at_all_distances_for_both_seats(self):
         for seat in (1, 2):
-            for kind, (x, y) in points.items():
-                for dx, expected in ((0, "attack"), (1, "move")):
-                    with self.subTest(seat=seat, kind=kind, dx=dx):
+            for kind in (22, 23, 38, 39, 40, 41, 61, 70, 72, 74, 76, 77):
+                for x in (0, 54, 55, 85, 100):
+                    with self.subTest(seat=seat, kind=kind, x=x):
                         own = [self.unit(1, kind, seat)]
-                        target = self.unit(9, 22, 3-seat, x+dx, y)
+                        target = self.unit(9, 22, 3-seat, x)
                         game = self.make_game(own, target, seat)
                         result = game.attack([1], target_id=9, player=seat)
-                        self.assertEqual(result["queued"], expected)
+                        self.assertEqual(result["queued"], "attack")
                         command, kwargs = game.commands[0]
                         self.assertEqual(kwargs["player"], seat)
-                        if expected == "move":
-                            self.assertEqual(command, (rg.MOVE, ((1,), seat), x+dx, y, 0, 1))
-                            self.assertEqual(game.notes[0][0][:2], ("move", {"x": x+dx, "y": y}))
-                        else:
-                            self.assertEqual(command, (rg.ATTACK, ((1,), seat), 4, 9, 1009))
+                        self.assertEqual(command, (rg.ATTACK, ((1,), seat), 4, 9, 1009))
+                        self.assertEqual(game.notes[0][0][:2], ("attack", {"target_id": 9}))
 
-    def test_priority_lowest_id_dead_and_unlisted_threshold(self):
-        target = self.unit(99, 22, 2, 100, 0)
-        own = [self.unit(5, 22, 1, 100), self.unit(3, 22, 1, 0),
-               self.unit(2, 76, 1, 100), self.unit(1, 22, 1, 100, hp=0)]
-        game = self.make_game(own, target)
-        self.assertEqual(game.attack([5, 2, 1, 3], target_id=99)["queued"], "move")
-        # Type 38 outranks 23 but has no threshold; preserve attack.
-        own = [self.unit(1, 23, 1), self.unit(2, 38, 1)]
-        game = self.make_game(own, target)
-        self.assertEqual(game.attack([1, 2], target_id=99)["queued"], "attack")
-
-    def test_mission_move_replaces_previous_order(self):
+    def test_mission_attack_replaces_previous_order(self):
         own = [self.unit(1, 22, 1)]
         target = self.unit(9, 22, 2, 55)
         game = self.make_game(own, target)
@@ -103,10 +85,10 @@ class AttackSelectionChecks(unittest.TestCase):
         game._note_order = rg.Game._note_order.__get__(game)
         with patch.object(rg, "units", return_value=own + [target]), \
              patch.object(rg, "i32", return_value=3):
-            self.assertEqual(game.attack([1], target_id=9)["queued"], "move")
+            self.assertEqual(game.attack([1], target_id=9)["queued"], "attack")
         self.assertEqual(len(game._orders), 1)
-        self.assertEqual(game._orders[0]["cmd"], "move")
-        self.assertEqual(game._orders[0]["target"], {"x": 55, "y": 0})
+        self.assertEqual(game._orders[0]["cmd"], "attack")
+        self.assertEqual(game._orders[0]["target"], {"target_id": 9})
 
     def test_snapshot_and_building_path(self):
         own = [self.unit(1, 22, 1)]
@@ -115,7 +97,7 @@ class AttackSelectionChecks(unittest.TestCase):
         game._buildings_snapshot = [{"id": 7, "owner": 2, "uid": 700, "hp": 500}]
         with patch.object(rg, "units", side_effect=AssertionError("read live units")), \
              patch.object(rg, "buildings", side_effect=AssertionError("read live buildings")):
-            self.assertEqual(game.attack([1], target_id=9)["queued"], "move")
+            self.assertEqual(game.attack([1], target_id=9)["queued"], "attack")
             result = game.attack([1], building_id=7)
         self.assertEqual(result["queued"], "attack")
         self.assertEqual(game.commands[-1][0], (rg.ATTACK, ((1,), 1), 9, 7, 700))
