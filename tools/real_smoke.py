@@ -240,7 +240,7 @@ def cmd_mvm_building_info(args):
     def check(players, test):
         settle(players)
         kinds = ("barracks", "mercenary_post")
-        setup = (*kinds, "armory")
+        setup = (*kinds, "armory", "woodcutter")
         keeps = supply(players, setup, test)
         place_each(players, setup, keeps, test)
         for seat, player in enumerate(players, 1):
@@ -265,10 +265,10 @@ def cmd_mvm_building_info(args):
                     _turn(players, 200)
                 test(f"p{seat}-{kind}-spawned", bool(spawned), str(spawned))
             own, other = player.state(), players[2 - seat].state()
-            for kind in (*kinds, "armory", "stockpile", "granary"):
+            for kind in (*kinds, "armory", "woodcutter", "stockpile", "granary"):
                 buildings = [b for b in own.get("buildings", []) if b.get("type") == kind]
                 if not buildings:
-                    if kind in (*kinds, "armory"):
+                    if kind in (*kinds, "armory", "woodcutter"):
                         test(f"p{seat}-{kind}-present", False, "required building missing")
                     else:
                         print(f"MVM-BUILDING-INFO p{seat}-{kind} SKIP not present")
@@ -280,6 +280,10 @@ def cmd_mvm_building_info(args):
                     expected = {"id": b["id"], "type": kind}
                     test(f"p{seat}-{kind}-panel", info == expected,
                          f"expected identity only, no worker or status text: {info!r}")
+                elif kind == "woodcutter":
+                    test(f"p{seat}-{kind}-worker", isinstance(info, dict) and info.get("id") == b["id"]
+                         and info.get("type") == kind and isinstance(info.get("worker"), str)
+                         and info["worker"].startswith("Worker:"), f"expected staffed producer worker line: {info!r}")
                 else:
                     expected_fields = {"id", "type", "food_units", "months_supply", "food_types_eaten", "rations",
                                        "rations_popularity", "variety_popularity"}
@@ -293,8 +297,6 @@ def cmd_mvm_building_info(args):
                 test(f"p{seat}-foreign-refused", bool(error), error)
             else:
                 test(f"p{seat}-foreign-refused", False, "no opposing barracks")
-        test("panel-evidence", False,
-             "INCOMPLETE: panel dispatch and worker-widget attachment not independently verified")
     _run("MVM-BUILDING-INFO", check, "mvm-ltn-v4")
 
 

@@ -1756,8 +1756,7 @@ class Game:
             out.update(peasants=r(0x2180), tax=r(0x14) - 3)
         elif kind in HP_BAR_PANELS:  # 0x43E350: "cur/max", gatehouses and towers only
             out.update(hp=b["hp"], max_hp=b["max_hp"])
-        # Recruit panels do not have workers; 0x4476B0 is a worker widget, not a universal panel callback.
-        worker = None if kind in ("barracks", "mercenary_post") else self._worker_line(building_id)
+        worker = self._worker_line(building_id)
         if worker:
             out["worker"] = worker
         if kind in ("fletcher", "blacksmith", "poleturner"):  # 0x439440: two status lines by state shorts
@@ -1775,6 +1774,10 @@ class Game:
         dispatches elsewhere (its cases 0..3) are not mirrored and return None."""
         base = BUILDINGS_BASE - 0x14 + building_id * BUILDING_SIZE
         h = lambda off: struct.unpack("<h", read_bytes(self.pid, base + off, 2))[0]
+        # Widget 0x4476B0 also suppresses panel 70; this call does not select the building, so the
+        # current UI panel cannot identify the requested building's panel. Panel-70 mapping is unverified.
+        if h(0x1AE) == 0 and h(0x1B0) == 0:
+            return None
         bt = h(0xE6)
         if 0x24 <= bt <= 0x26 or 0x28 <= bt <= 0x2C or h(0x1AC) <= 0:
             return None

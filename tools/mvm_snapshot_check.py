@@ -9,20 +9,36 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from bridge import real_game as rg
 
 
-class BuildingInfoRecruitChecks(unittest.TestCase):
-    def test_recruit_panels_do_not_report_worker_status(self):
+class BuildingInfoWorkerChecks(unittest.TestCase):
+    def test_worker_gate_uses_record_not_building_kind(self):
+        import struct
         game = rg.Game.__new__(rg.Game)
+        game.pid = 123
         game.finished = game.rt_runout = False
         game.game_over = None
-        buildings = [{"id": 1, "type": "barracks", "owner": 1},
-                     {"id": 2, "type": "mercenary_post", "owner": 1},
-                     {"id": 3, "type": "woodcutter", "owner": 1}]
-        game._check_buildings = lambda: buildings
-        game._worker_line = lambda _id: "No access to keep"
-        for building in buildings[:2]:
-            result = game.building_info(building["id"])
-            self.assertNotIn("worker", result)
-        self.assertEqual(game.building_info(3)["worker"], "No access to keep")
+        game._check_buildings = lambda: [
+            {"id": 1, "type": "barracks", "owner": 1},
+            {"id": 2, "type": "woodcutter", "owner": 1},
+        ]
+        game._game_text = lambda group, index: f"{group}:{index}"
+        records = {i: bytearray(rg.BUILDING_SIZE) for i in (1, 2)}
+        for record in records.values():
+            struct.pack_into("<h", record, 0xE6, 5)
+            struct.pack_into("<h", record, 0x1AC, 1)
+        base = rg.BUILDINGS_BASE - 0x14
+        def read(pid, address, size):
+            building_id, offset = divmod(address - base, rg.BUILDING_SIZE)
+            return records[building_id][offset:offset + size]
+        with patch.object(rg, "read_bytes", side_effect=read):
+            for value in (0, 1):
+                for record in records.values():
+                    struct.pack_into("<h", record, 0x2D0, value)
+                for building_id in records:
+                    self.assertNotIn("worker", game.building_info(building_id))
+            struct.pack_into("<h", records[2], 0x1B0, 1)
+            self.assertEqual(game.building_info(2)["worker"], "18:3")
+            struct.pack_into("<h", records[1], 0x1B0, 1)
+            self.assertEqual(game.building_info(1)["worker"], "18:3")
 
 
 class AttackSelectionChecks(unittest.TestCase):

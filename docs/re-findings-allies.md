@@ -106,19 +106,19 @@ gatehouses (36) and towers (46) draw a health bar ("cur/max", 0x43E350, building
 prints the TOWN's food: units +0x209C, months supply +0x2190 (-1: none), food types eaten +0x20A8, rations +0x18
 (player record offsets). Hovel (0x43BD60): a fixed text with 8. Keep (0x43A9F0): peasants +0x2180, tax +0x14.
 Workshops (fletcher, blacksmith, poleturner; 0x439440): two status lines from building +0x2A2/+0x2A4 (states 17-22 ->
-text group 0x21 ids 5-10). The "Worker:" line under every production panel is a widget callback (0x4476B0, widget
-0x5FA968): branches on building +0x2D0, +0x2C7, +0x1B0/+0x1AE and the workers' types, else (its default case, byte
+text group 0x21 ids 5-10). Every building panel uses the shared widget list at 0x5FA5A8, including widget 0x5FA968
+(callback 0x4476B0). The callback draws no worker line for panel id 70, when building +0x1AE and +0x1B0 are both zero,
+when +0x1AC is nonpositive, or for types 0x24..0x26 and 0x28..0x2C. `building_info` does not use the current UI panel id,
+because it can inspect a different building; the target building's panel-70 mapping remains unverified. Otherwise the
+callback branches on building +0x2D0, +0x2C7, +0x1B0/+0x1AE and the workers' types, else (its default case, byte
 table 0x447A0C) "Worker:" (group 0x12 id 0xA) plus the activity: the game's classifier 0x537F60(unit, &good) -> text
 group 0x56 id = code (codes 6/9/10 add the good's name, group 2). `building_info` fetches every string through the
 game's own text function 0x46A050 (thiscall 0x2157578), so it prints the panel's words. Not mirrored: the widget's
 cases 0..3 (other building families) and the workshop product-icon branch; those return no status line.
 
-Recruitment panels: the brief states barracks and mercenary posts have no worker. `building_info` therefore does not
-call the worker widget for either kind. Their panel dispatch IDs and draw-function addresses have not yet been
-verified from the executable; nor has worker-widget attachment been established for all other workerless buildings.
-The earlier statement that the widget appears under every production panel must not be read as proof of attachment to
-any particular panel. `mvm-building-info` checks recruited units and returned fields, but its panel expectations still
-need executable and live-screen confirmation.
+Barracks and mercenary posts have no workers, so their worker widget draws no line when +0x1AE and +0x1B0 are zero.
+The same rule applies to other buildings rather than a list of building kinds. The `mvm-building-info` smoke checks
+recruitment and worker-line behavior; it has not yet been run live for this change.
 
 `real_smoke.py building-info` (econ save, sdk_level 6) BUILDING-INFO PASS; screens `/root/g6-binfo-<kind>.png`:
 
