@@ -9,6 +9,86 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from bridge import real_game as rg
 
 
+class AttackSelectionChecks(unittest.TestCase):
+    def make_game(self, own, target, player=1):
+        game = rg.Game.__new__(rg.Game)
+        game.pid, game._mvm_paused, game.mission = 123, True, False
+        game.finished = game.rt_runout = False
+        game.game_over = None
+        game.allies = []
+        game.unit_names = {u["type"]: str(u["type"]) for u in own + [target]}
+        game._units_snapshot = own + [target]
+        game._check_budget = lambda: None
+        game._select = lambda ids, seat: (tuple(ids), seat)
+        game.commands, game.notes = [], []
+        game._queue_command = lambda *args, **kw: game.commands.append((args, kw))
+        game._note_order = lambda *args, **kw: game.notes.append((args, kw))
+        return game
+
+    @staticmethod
+    def unit(id, kind, owner, x=0, y=0, hp=100):
+        return {"id": id, "type": kind, "owner": owner, "x": x, "y": y, "hp": hp, "uid": id + 1000}
+
+    def test_thresholds_at_boundary_and_over_for_both_seats(self):
+        # Integer coordinate pairs exactly on each squared threshold.
+        points = {22: (54, 0), 23: (54, 0), 70: (54, 0), 74: (54, 0),
+                  77: (54, 0), 39: (75, 0), 40: (85, 0), 61: (85, 0),
+                  41: (70, 0), 72: (22, 0), 76: (11, 0)}
+        for seat in (1, 2):
+            for kind, (x, y) in points.items():
+                for dx, expected in ((0, "attack"), (1, "move")):
+                    with self.subTest(seat=seat, kind=kind, dx=dx):
+                        own = [self.unit(1, kind, seat)]
+                        target = self.unit(9, 22, 3-seat, x+dx, y)
+                        game = self.make_game(own, target, seat)
+                        result = game.attack([1], target_id=9, player=seat)
+                        self.assertEqual(result["queued"], expected)
+                        command, kwargs = game.commands[0]
+                        self.assertEqual(kwargs["player"], seat)
+                        if expected == "move":
+                            self.assertEqual(command, (rg.MOVE, ((1,), seat), x+dx, y, 0, 1))
+                            self.assertEqual(game.notes[0][0][:2], ("move", {"x": x+dx, "y": y}))
+                        else:
+                            self.assertEqual(command, (rg.ATTACK, ((1,), seat), 4, 9, 1009))
+
+    def test_priority_lowest_id_dead_and_unlisted_threshold(self):
+        target = self.unit(99, 22, 2, 100, 0)
+        own = [self.unit(5, 22, 1, 100), self.unit(3, 22, 1, 0),
+               self.unit(2, 76, 1, 100), self.unit(1, 22, 1, 100, hp=0)]
+        game = self.make_game(own, target)
+        self.assertEqual(game.attack([5, 2, 1, 3], target_id=99)["queued"], "move")
+        # Type 38 outranks 23 but has no threshold; preserve attack.
+        own = [self.unit(1, 23, 1), self.unit(2, 38, 1)]
+        game = self.make_game(own, target)
+        self.assertEqual(game.attack([1, 2], target_id=99)["queued"], "attack")
+
+    def test_mission_move_replaces_previous_order(self):
+        own = [self.unit(1, 22, 1)]
+        target = self.unit(9, 22, 2, 55)
+        game = self.make_game(own, target)
+        game.mission, game.start_tick = True, 0
+        game._orders = [{"last": {1: (0, 0, 100)}}]
+        game._note_order = rg.Game._note_order.__get__(game)
+        with patch.object(rg, "units", return_value=own + [target]), \
+             patch.object(rg, "i32", return_value=3):
+            self.assertEqual(game.attack([1], target_id=9)["queued"], "move")
+        self.assertEqual(len(game._orders), 1)
+        self.assertEqual(game._orders[0]["cmd"], "move")
+        self.assertEqual(game._orders[0]["target"], {"x": 55, "y": 0})
+
+    def test_snapshot_and_building_path(self):
+        own = [self.unit(1, 22, 1)]
+        target = self.unit(9, 22, 2, 55)
+        game = self.make_game(own, target)
+        game._buildings_snapshot = [{"id": 7, "owner": 2, "uid": 700, "hp": 500}]
+        with patch.object(rg, "units", side_effect=AssertionError("read live units")), \
+             patch.object(rg, "buildings", side_effect=AssertionError("read live buildings")):
+            self.assertEqual(game.attack([1], target_id=9)["queued"], "move")
+            result = game.attack([1], building_id=7)
+        self.assertEqual(result["queued"], "attack")
+        self.assertEqual(game.commands[-1][0], (rg.ATTACK, ((1,), 1), 9, 7, 700))
+
+
 class SnapshotChecks(unittest.TestCase):
     def test_terrain_frozen_only_for_paused_mvm(self):
         game = rg.Game.__new__(rg.Game)

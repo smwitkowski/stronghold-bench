@@ -2315,7 +2315,7 @@ def _unit_uitap(action):
 
 
 def cmd_mvm_ranged_attack(a):
-    """Compare the real UI's enemy-unit click with Game.attack in one skirmish."""
+    """Compare UI and bridge ranged attack orders at far and near distances."""
     import math
 
     label = "MVM-RANGED-ATTACK"
@@ -2327,128 +2327,140 @@ def cmd_mvm_ranged_attack(a):
         if not condition:
             fail(f"{label} FAIL {reason}")
 
-    game = ui_game("skirmish-ai-real", sdk_level=2)
-    p = game.pid
-    g.advance(300, pid=p)
-    units = g.units(p)
-    archers = [u["id"] for u in units if u["owner"] == 1 and u["type"] == 22 and u["hp"] > 0]
-    melee = [u["id"] for u in units if u["owner"] == 1 and u["type"] == 24 and u["hp"] > 0]
-    n = min(4, len(archers) // 2, len(melee))
-    require(n >= 2, "need at least two soldiers in each group")
-    groups = {"ui": archers[:n], "bridge": archers[n:2*n], "melee": melee[:n]}
-    keep = next(b for b in g.buildings(p, g.Terrain(p)) if b["owner"] == 1 and b["type"] == "keep")
-    # Bring the archers off the roof and separate the groups for an unambiguous drag.
-    for ids, dx, dy in ((groups["ui"], 2, 12), (groups["bridge"], 12, 12), (groups["melee"], 12, 18)):
-        game.move(ids, keep["x"] + dx, keep["y"] + dy)
-    g.advance(500, pid=p)
-    live = {u["id"]: u for u in g.units(p)}
-    require(all(i in live for ids in groups.values() for i in ids), "a setup unit disappeared")
     def dist(u, v):
         return math.hypot(u["x"] - v["x"], u["y"] - v["y"])
-    candidates = [u for u in live.values() if u["owner"] not in (0, 1) and u["owner"] not in game.allies
-                  and u["type"] in g.UNIT_NAMES
-                  and u["hp"] > 0 and all(dist(live[i], u) > 30 for ids in groups.values() for i in ids)]
-    require(bool(candidates), "no live enemy unit is more than 30 tiles from every group member")
-    # The enemy lord normally stays on its keep; prefer it to roaming AI soldiers.
-    target = min(candidates, key=lambda u: (u["type"] != g.UNIT_TYPE["lord"], dist(live[groups["ui"][0]], u)))
-    target_id, target_uid = target["id"], target["uid"]
-    view = _View(p)
-    selected = [live[i] for i in groups["ui"]]
-    view.center(sum(u["x"] for u in selected) // n, sum(u["y"] for u in selected) // n)
-    ui_clock(game, True)
-    try:
-        _press(400, 600, 3)
-        _drag(view, selected)
-        # The UI bitset is rebuilt only when an order is issued; inspect isSelected instead.
-        selected_ids = set()
-        with open(f"/proc/{p}/mem", "rb") as mem:
-            for u in g.units(p):
-                mem.seek(g.UNITS + u["id"] * g.UNIT_SIZE + 0x34)
-                if struct.unpack("<h", mem.read(2))[0]:
-                    selected_ids.add(u["id"])
-        require(selected_ids == set(groups["ui"]), f"drag selected {sorted(selected_ids)}, expected {groups['ui']}")
-        current = {u["id"]: u for u in g.units(p)}
-        require(target_id in current and current[target_id]["uid"] == target_uid, "target disappeared before click")
-        target = current[target_id]
-        view.center(target["x"], target["y"])
-        current = {u["id"]: u for u in g.units(p)}
-        require(target_id in current and current[target_id]["uid"] == target_uid, "target disappeared before click")
-        target = current[target_id]
-        n0, _ = g.ui_taps(p)
-        click_tick = g.i32(p, g.TICK)
-        _press(*view.px(target["x"], target["y"]))
-        n1, taps = g.ui_taps(p, n0)
-        require(n1 - n0 <= 64, "UI tap ring overflowed")
-    finally:
-        ui_clock(game, False)
-    # Only written parameters matter; tribe ids and stale ring slots differ.
+
     def written(t):
         if t[0] == g.MOVE or (t[0] == g.ATTACK and t[2] == 4):
             return (t[0], *t[2:6])
         return tuple(t)
 
-    ui = [tuple(t) for _, t, ret in taps if ret < 0x00600000 and t[0] not in (15, 16)]
-    print(f"ui_tuples={[written(t) for t in ui]}", flush=True)
-    bridge, _ = sdk_tap(game, lambda: game.attack(groups["bridge"], target_id=target_id))
-    bridge = [tuple(t) for t in bridge if t[0] not in (15, 16)]
-    print(f"bridge_tuples={[written(t) for t in bridge]}", flush=True)
-    game.attack(groups["melee"], target_id=target_id)
-
-    baseline_tick = g.i32(p, g.TICK)
-    baseline = {u["id"]: u for u in g.units(p)}
-    require(target_id in baseline and baseline[target_id]["uid"] == target_uid and baseline[target_id]["hp"] > 0,
-            "target died or disappeared before baseline")
-    require(all(i in baseline and baseline[i]["hp"] > 0 for ids in groups.values() for i in ids),
-            "a measured unit died before baseline")
-    require(all(dist(baseline[i], baseline[target_id]) > 30 for ids in groups.values() for i in ids),
-            "a unit was within 30 tiles at baseline")
-    print("distance=mean Euclidean distance closed by survivors relative to the target's current position", flush=True)
-    print(f"ui_click_to_baseline_ticks={baseline_tick - click_tick}", flush=True)
-    gone = {name: set() for name in groups}
-    measurements = {name: [] for name in groups}
-    target_start = baseline[target_id]
-    for elapsed in range(25, 1001, 25):
-        g.advance(25, pid=p)
+    failures = []
+    for case in ("far", "near"):
+        game = ui_game("skirmish-ai-real", sdk_level=2)
+        p = game.pid
+        g.advance(300, pid=p)
+        units = g.units(p)
+        archers = [u["id"] for u in units if u["owner"] == 1 and u["type"] == 22 and u["hp"] > 0]
+        n = min(4, len(archers) // 2)
+        require(n >= 2, f"{case}: need at least two archers in each group")
+        groups = {"ui": archers[:n], "bridge": archers[n:2*n]}
+        keep = next(b for b in g.buildings(p, g.Terrain(p)) if b["owner"] == 1 and b["type"] == "keep")
+        for ids, dx in ((groups["ui"], 2), (groups["bridge"], 12)):
+            game.move(ids, keep["x"] + dx, keep["y"] + 12)
+        g.advance(500, pid=p)
+        live = {u["id"]: u for u in g.units(p)}
+        require(all(i in live and live[i]["hp"] > 0 for ids in groups.values() for i in ids),
+                f"{case}: a setup archer died or disappeared")
+        candidates = [u for u in live.values() if u["owner"] not in (0, 1)
+                      and u["owner"] not in game.allies and u["type"] in g.UNIT_NAMES and u["hp"] > 0
+                      and all(dist(live[i], u) > 54 for ids in groups.values() for i in ids)]
+        require(bool(candidates), f"{case}: no enemy more than 54 tiles from all archers")
+        target = min(candidates, key=lambda u: (u["type"] != g.UNIT_TYPE["lord"], dist(live[groups["ui"][0]], u)))
+        target_id, target_uid = target["id"], target["uid"]
+        if case == "near":
+            # Approach points about 40 tiles from the target.
+            cx = sum(live[i]["x"] for ids in groups.values() for i in ids) / (2 * n)
+            cy = sum(live[i]["y"] for ids in groups.values() for i in ids) / (2 * n)
+            d = math.hypot(cx - target["x"], cy - target["y"])
+            x = round(target["x"] + 40 * (cx - target["x"]) / d)
+            y = round(target["y"] + 40 * (cy - target["y"]) / d)
+            # Keep the groups apart so the UI drag can select only its archers.
+            ox, oy = round(-5 * (cy - target["y"]) / d), round(5 * (cx - target["x"]) / d)
+            game.move(groups["ui"], x + ox, y + oy)
+            game.move(groups["bridge"], x - ox, y - oy)
+            g.advance(500, pid=p)
+        live = {u["id"]: u for u in g.units(p)}
+        require(target_id in live and live[target_id]["uid"] == target_uid and live[target_id]["hp"] > 0,
+                f"{case}: target died or disappeared during setup")
+        require(all(i in live and live[i]["hp"] > 0 for ids in groups.values() for i in ids),
+                f"{case}: a setup archer died or disappeared")
+        initial = {name: [dist(live[i], live[target_id]) for i in ids] for name, ids in groups.items()}
+        print(f"case={case} target_id={target_id} reference_initial_distances={initial}", flush=True)
+        valid = (lambda d: d > 54) if case == "far" else (lambda d: 30 < d <= 50)
+        require(all(valid(d) for distances in initial.values() for d in distances),
+                f"{case}: initial distances outside required range")
+        view = _View(p)
+        selected = [live[i] for i in groups["ui"]]
+        view.center(sum(u["x"] for u in selected) // n, sum(u["y"] for u in selected) // n)
+        ui_clock(game, True)
+        try:
+            _press(400, 600, 3)
+            _drag(view, selected)
+            selected_ids = set()
+            with open(f"/proc/{p}/mem", "rb") as mem:
+                for u in g.units(p):
+                    mem.seek(g.UNITS + u["id"] * g.UNIT_SIZE + 0x34)
+                    if struct.unpack("<h", mem.read(2))[0]:
+                        selected_ids.add(u["id"])
+            require(selected_ids == set(groups["ui"]), f"{case}: drag selected {sorted(selected_ids)}, expected {groups['ui']}")
+            current = {u["id"]: u for u in g.units(p)}
+            require(target_id in current and current[target_id]["uid"] == target_uid and current[target_id]["hp"] > 0,
+                    f"{case}: target disappeared before click")
+            view.center(current[target_id]["x"], current[target_id]["y"])
+            current = {u["id"]: u for u in g.units(p)}
+            require(target_id in current and current[target_id]["uid"] == target_uid and current[target_id]["hp"] > 0,
+                    f"{case}: target disappeared before click")
+            require(all(i in current and current[i]["hp"] > 0 and valid(dist(current[i], current[target_id]))
+                        for ids in groups.values() for i in ids), f"{case}: distances changed before click")
+            print(f"case={case} click_distances={ {name: [dist(current[i], current[target_id]) for i in ids] for name, ids in groups.items()} }", flush=True)
+            n0, _ = g.ui_taps(p)
+            click_tick = g.i32(p, g.TICK)
+            _press(*view.px(current[target_id]["x"], current[target_id]["y"]))
+            n1, taps = g.ui_taps(p, n0)
+            require(n1 - n0 <= 64, f"{case}: UI tap ring overflowed")
+        finally:
+            ui_clock(game, False)
+        ui = [written(tuple(t)) for _, t, ret in taps if ret < 0x00600000 and t[0] not in (15, 16)]
         current = {u["id"]: u for u in g.units(p)}
-        for name, ids in groups.items():
-            dead = {i for i in ids if i not in current or current[i]["hp"] <= 0 or current[i]["uid"] != baseline[i]["uid"]}
-            for i in sorted(dead - gone[name]):
-                print(f"death group={name} id={i} observed_tick={elapsed}", flush=True)
-            gone[name] |= dead
-        if elapsed not in (200, 1000):
-            continue
-        target_alive = target_id in current and current[target_id]["uid"] == target_uid and current[target_id]["hp"] > 0
-        if elapsed == 200:
-            require(target_alive, "target died or disappeared by tick 200")
-        if not target_alive:
-            print(f"target unavailable at tick {elapsed}; later closure is informational and unavailable", flush=True)
-            continue
-        print(f"target_moved_{elapsed}={dist(target_start, current[target_id]):.2f}", flush=True)
-        for name, ids in groups.items():
-            survivors = [i for i in ids if i not in gone[name]]
-            if elapsed == 200:
-                require(len(survivors) >= 2, f"{name} has fewer than two survivors at tick 200")
-            if len(survivors) < 2:
-                print(f"{name}_closed_{elapsed}=unavailable survivors={len(survivors)}/{len(ids)}", flush=True)
+        require(target_id in current and current[target_id]["uid"] == target_uid and current[target_id]["hp"] > 0,
+                f"{case}: target unavailable before bridge attack")
+        require(all(i in current and current[i]["hp"] > 0 and valid(dist(current[i], current[target_id]))
+                    for i in groups["bridge"]), f"{case}: bridge distances changed before attack")
+        bridge_raw, _ = sdk_tap(game, lambda: game.attack(groups["bridge"], target_id=target_id))
+        bridge = [written(tuple(t)) for t in bridge_raw if t[0] not in (15, 16)]
+        print(f"case={case} ui_tuples={ui} bridge_tuples={bridge}", flush=True)
+        expected = g.MOVE if case == "far" else g.ATTACK
+        if len(ui) != 1 or ui != bridge or ui[0][0] != expected or (case == "near" and ui[0][1] != 4):
+            failures.append(f"{case}: tuples differ, missing, or not expected command {expected}")
+        baseline_tick = g.i32(p, g.TICK)
+        baseline = {u["id"]: u for u in g.units(p)}
+        require(target_id in baseline and baseline[target_id]["uid"] == target_uid and baseline[target_id]["hp"] > 0,
+                f"{case}: target unavailable at baseline")
+        require(all(i in baseline and baseline[i]["hp"] > 0 for ids in groups.values() for i in ids),
+                f"{case}: archer unavailable at baseline")
+        print(f"case={case} ui_click_to_baseline_ticks={baseline_tick - click_tick} baseline_distances="
+              f"{ {name: [dist(baseline[i], baseline[target_id]) for i in ids] for name, ids in groups.items()} }", flush=True)
+        gone = {name: set() for name in groups}
+        for elapsed in range(25, 1001, 25):
+            g.advance(25, pid=p)
+            current = {u["id"]: u for u in g.units(p)}
+            for name, ids in groups.items():
+                gone[name].update(i for i in ids if i not in current or current[i]["hp"] <= 0
+                                  or current[i]["uid"] != baseline[i]["uid"])
+            if elapsed not in (200, 1000):
                 continue
-            closed = sum(dist(baseline[i], target_start) - dist(current[i], current[target_id])
-                         for i in survivors) / len(survivors)
-            measurements[name].append(closed)
-            print(f"{name}_closed_{elapsed}={closed:.2f} survivors={len(survivors)}/{len(ids)}", flush=True)
-        if elapsed == 200:
-            closure_ok = abs(measurements["bridge"][0] - measurements["ui"][0]) <= 2
-            print(f"200-tick closure {'PASS' if closure_ok else 'FAIL'}", flush=True)
-    survivors = [current[i] for i in groups["ui"] if i not in gone["ui"]]
-    if survivors:
-        view.center(sum(u["x"] for u in survivors) // len(survivors), sum(u["y"] for u in survivors) // len(survivors))
-        print(f"ui_screenshot={_ui_shot('mvm-ranged-attack')}", flush=True)
-    reasons = ["in-range comparison not yet implemented"]
-    if not ui or [written(t) for t in ui] != [written(t) for t in bridge]:
-        reasons.append("UI and bridge tuples differ or UI click queued nothing")
-    if not closure_ok:
-        reasons.append("200-tick closure differs by more than 2 tiles")
-    print(f"{label} FAIL {'; '.join(reasons)}" if reasons else f"{label} PASS")
-    sys.exit(bool(reasons))
+            target_alive = target_id in current and current[target_id]["uid"] == target_uid and current[target_id]["hp"] > 0
+            if elapsed == 200:
+                require(target_alive, f"{case}: target unavailable at tick 200")
+            if not target_alive:
+                print(f"case={case} tick={elapsed} target unavailable; informational closure unavailable", flush=True)
+                continue
+            closures = {}
+            for name, ids in groups.items():
+                survivors = [i for i in ids if i not in gone[name]]
+                if elapsed == 200:
+                    require(len(survivors) >= 2, f"{case}: {name} has fewer than two survivors at tick 200")
+                if len(survivors) < 2:
+                    print(f"case={case} group={name} tick={elapsed} closure=unavailable survivors={len(survivors)}/{len(ids)}", flush=True)
+                    continue
+                closures[name] = sum(dist(baseline[i], baseline[target_id]) - dist(current[i], current[target_id])
+                                     for i in survivors) / len(survivors)
+                print(f"case={case} group={name} tick={elapsed} closure={closures[name]:.2f} survivors={len(survivors)}/{len(ids)}", flush=True)
+            if elapsed == 200 and abs(closures["ui"] - closures["bridge"]) > 2:
+                failures.append(f"{case}: 200-tick closure differs by more than 2 tiles")
+    print(f"{label} FAIL {'; '.join(failures)}" if failures else f"{label} PASS")
+    sys.exit(bool(failures))
 
 def cmd_uitap(a):
     """UI-tap equivalence (plan §4 rule 1): do the action once in the real UI with xdotool on a slowed match, read the
