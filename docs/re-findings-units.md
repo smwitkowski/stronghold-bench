@@ -48,6 +48,10 @@ Notes:
   Other map-click instructions in the same handler, not used yet: 0x22 (34), 15, 16 (man siege equipment, G3), 17, 24
   (set ladder), 7 and 6 (with 1000), 22, 20, 35.
 
+## Attack a unit (mvm-truth)
+
+TODO: record the UI and bridge tuples and distance closed after the supervisor runs the live smoke.
+
 ## Buildings (G2): mapper and side from UI placements
 
 | Building | Menu | Mapper, side | BuildingType |

@@ -2185,6 +2185,122 @@ def _unit_uitap(action):
     return ui, [x for x in st if x[0] not in (15, 16)], ""
 
 
+def cmd_mvm_ranged_attack(a):
+    """Compare the real UI's enemy-unit click with Game.attack in one skirmish."""
+    import math
+
+    label = "MVM-RANGED-ATTACK"
+    side, container = os.environ.get("BENCH_SIDE"), os.environ.get("CRUSADER_CONTAINER")
+    if not side or not container or side == container or {side, container} & {"sc", "rg", "peek8", "g5walls"}:
+        fail(f"{label} FAIL set distinct isolated BENCH_SIDE and CRUSADER_CONTAINER")
+
+    def require(condition, reason):
+        if not condition:
+            fail(f"{label} FAIL {reason}")
+
+    game = ui_game("skirmish-ai-real", sdk_level=2)
+    p = game.pid
+    g.advance(300, pid=p)
+    units = g.units(p)
+    archers = [u["id"] for u in units if u["owner"] == 1 and u["type"] == 22 and u["hp"] > 0]
+    melee = [u["id"] for u in units if u["owner"] == 1 and u["type"] == 24 and u["hp"] > 0]
+    n = min(4, len(archers) // 2, len(melee))
+    require(n > 0, "need two archer groups and a spearman control")
+    groups = {"ui": archers[:n], "bridge": archers[n:2*n], "melee": melee[:n]}
+    keep = next(b for b in g.buildings(p, g.Terrain(p)) if b["owner"] == 1 and b["type"] == "keep")
+    # Bring the archers off the roof and separate the groups for an unambiguous drag.
+    for ids, dx, dy in ((groups["ui"], 2, 12), (groups["bridge"], 12, 12), (groups["melee"], 12, 18)):
+        game.move(ids, keep["x"] + dx, keep["y"] + dy)
+    g.advance(500, pid=p)
+    live = {u["id"]: u for u in g.units(p)}
+    require(all(i in live for ids in groups.values() for i in ids), "a setup unit disappeared")
+    def dist(u, v):
+        return math.hypot(u["x"] - v["x"], u["y"] - v["y"])
+    candidates = [u for u in live.values() if u["owner"] not in (0, 1) and u["owner"] not in game.allies
+                  and u["type"] in g.UNIT_NAMES
+                  and u["hp"] > 0 and all(dist(live[i], u) > 30 for ids in groups.values() for i in ids)]
+    require(bool(candidates), "no live enemy unit is more than 30 tiles from every group member")
+    target = min(candidates, key=lambda u: dist(live[groups["ui"][0]], u))
+    target_id, target_uid = target["id"], target["uid"]
+    view = _View(p)
+    selected = [live[i] for i in groups["ui"]]
+    view.center(sum(u["x"] for u in selected) // n, sum(u["y"] for u in selected) // n)
+    ui_clock(game, True)
+    try:
+        _press(400, 600, 3)
+        _drag(view, selected)
+        # The UI bitset is rebuilt only when an order is issued; inspect isSelected instead.
+        selected_ids = set()
+        with open(f"/proc/{p}/mem", "rb") as mem:
+            for u in g.units(p):
+                mem.seek(g.UNITS + u["id"] * g.UNIT_SIZE + 0x34)
+                if struct.unpack("<h", mem.read(2))[0]:
+                    selected_ids.add(u["id"])
+        require(selected_ids == set(groups["ui"]), f"drag selected {sorted(selected_ids)}, expected {groups['ui']}")
+        current = {u["id"]: u for u in g.units(p)}
+        require(target_id in current and current[target_id]["uid"] == target_uid, "target disappeared before click")
+        target = current[target_id]
+        view.center(target["x"], target["y"])
+        current = {u["id"]: u for u in g.units(p)}
+        require(target_id in current and current[target_id]["uid"] == target_uid, "target disappeared before click")
+        target = current[target_id]
+        n0, _ = g.ui_taps(p)
+        click_tick = g.i32(p, g.TICK)
+        _press(*view.px(target["x"], target["y"]))
+        n1, taps = g.ui_taps(p, n0)
+        require(n1 - n0 <= 64, "UI tap ring overflowed")
+    finally:
+        ui_clock(game, False)
+    ui = [tuple(t) for _, t, ret in taps if ret < 0x00600000 and t[0] not in (15, 16)]
+    bridge, _ = sdk_tap(game, lambda: game.attack(groups["bridge"], target_id=target_id))
+    bridge = [tuple(t) for t in bridge if t[0] not in (15, 16)]
+    game.attack(groups["melee"], target_id=target_id)
+
+    def snapshot():
+        current = {u["id"]: u for u in g.units(p)}
+        require(target_id in current and current[target_id]["uid"] == target_uid and current[target_id]["hp"] > 0,
+                "target died or disappeared during measurement")
+        require(all(i in current and current[i]["hp"] > 0 for ids in groups.values() for i in ids),
+                "a measured unit died or disappeared")
+        return {name: sum(dist(current[i], current[target_id]) for i in ids) / len(ids) for name, ids in groups.items()}
+
+    baseline_tick = g.i32(p, g.TICK)
+    start = snapshot()
+    baseline = {u["id"]: u for u in g.units(p)}
+    require(all(dist(baseline[i], baseline[target_id]) > 30 for ids in groups.values() for i in ids),
+            "a unit was within 30 tiles at baseline")
+    g.advance(200, pid=p)
+    at200 = snapshot()
+    g.advance(800, pid=p)
+    at1000 = snapshot()
+    closed = {name: (start[name] - at200[name], start[name] - at1000[name]) for name in groups}
+    # Only parameters written by each command are meaningful; tribe ids and stale ring slots differ.
+    def written(t):
+        if t[0] == g.MOVE:
+            return (t[0], *t[2:6])
+        if t[0] == g.ATTACK and t[2] == 4:
+            return (t[0], *t[2:6])
+        return tuple(t)
+    print(f"ui_tuples={[written(t) for t in ui]}")
+    print(f"bridge_tuples={[written(t) for t in bridge]}")
+    for name in ("ui", "bridge", "melee"):
+        print(f"{name}_closed={closed[name][0]:.2f}/{closed[name][1]:.2f}")
+    print("distance=mean Euclidean distance to the target's current position; baseline after UI click and bridge orders")
+    print(f"ui_click_to_baseline_ticks={baseline_tick - click_tick}")
+    current = {u["id"]: u for u in g.units(p)}
+    view.center(sum(current[i]["x"] for i in groups["ui"]) // n, sum(current[i]["y"] for i in groups["ui"]) // n)
+    print(f"ui_screenshot={_ui_shot('mvm-ranged-attack')}")
+    reasons = []
+    if not ui or [written(t) for t in ui] != [written(t) for t in bridge]:
+        reasons.append("UI and bridge tuples differ or UI click queued nothing")
+    if abs(closed["bridge"][1] - closed["ui"][1]) > 2:
+        reasons.append("1000-tick closure differs by more than 2 tiles")
+    if closed["melee"][1] < 3:
+        reasons.append("melee control did not close at least 3 tiles")
+    print(f"{label} FAIL {'; '.join(reasons)}" if reasons else f"{label} PASS")
+    sys.exit(bool(reasons))
+
+
 def cmd_uitap(a):
     """UI-tap equivalence (plan §4 rule 1): do the action once in the real UI with xdotool on a slowed match, read the
     tuple the UI queued from bench-bridge's queueCommand ring, then do the same action through the SDK's Game and
@@ -4606,7 +4722,7 @@ if __name__ == "__main__":
     fp = sub.add_parser("mvm-queued-footprint")
     for name in ("mvm-referee", "mvm-turns", "mvm-log", "mvm-llm-dry", "mvm-cap",
                  "mvm-visibility", "mvm-rules", "mvm-map", "mvm-result", "mvm-pair", "mvm-walls-view",
-                 "mvm-ai-seat", "mvm-events", "mvm-draw", "mvm-llm-tools", "mvm-buy-build", "mvm-castle2-ring", "mvm-siege-slice", "mvm-siege-assault", "mvm-siege-engines", "mvm-siege-crew", "mvm-econ-controls", "mvm-econ-reports", *CASTLE_CMDS):
+                 "mvm-ai-seat", "mvm-events", "mvm-draw", "mvm-llm-tools", "mvm-buy-build", "mvm-ranged-attack", "mvm-castle2-ring", "mvm-siege-slice", "mvm-siege-assault", "mvm-siege-engines", "mvm-siege-crew", "mvm-econ-controls", "mvm-econ-reports", *CASTLE_CMDS):
         sub.add_parser(name)
     fo = sub.add_parser("fb-one")
     fo.add_argument("order", type=int)
@@ -4672,6 +4788,9 @@ if __name__ == "__main__":
         sys.exit(0)
     if a.cmd == "mvm-queued-footprint":
         cmd_mvm_queued_footprint(a)
+        sys.exit(0)
+    if a.cmd == "mvm-ranged-attack":
+        cmd_mvm_ranged_attack(a)
         sys.exit(0)
     if a.cmd == "mvm-buy-build":
         cmd_mvm_buy_build(a)
