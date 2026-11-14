@@ -222,7 +222,7 @@ class LLMBot(RushBot):
     def ask(self, messages):
         charge({})
         payload = {"model": self.model, "messages": messages, "tools": self.tools, "tool_choice": "auto",
-                   "max_tokens": 4000, "usage": {"include": True}, "temperature": TEMPERATURE}
+                   "max_tokens": 16000, "usage": {"include": True}, "temperature": TEMPERATURE}
         request = urllib.request.Request(URL, data=json.dumps(payload).encode(), headers={
             "Authorization": "Bearer " + os.environ["OPENROUTER_API_KEY"], "Content-Type": "application/json"})
         with urllib.request.urlopen(request, timeout=90) as response:
