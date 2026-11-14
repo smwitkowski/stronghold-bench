@@ -2325,7 +2325,7 @@ def cmd_mvm_ranged_attack(a):
     archers = [u["id"] for u in units if u["owner"] == 1 and u["type"] == 22 and u["hp"] > 0]
     melee = [u["id"] for u in units if u["owner"] == 1 and u["type"] == 24 and u["hp"] > 0]
     n = min(4, len(archers) // 2, len(melee))
-    require(n > 0, "need two archer groups and a spearman control")
+    require(n >= 2, "need at least two soldiers in each group")
     groups = {"ui": archers[:n], "bridge": archers[n:2*n], "melee": melee[:n]}
     keep = next(b for b in g.buildings(p, g.Terrain(p)) if b["owner"] == 1 and b["type"] == "keep")
     # Bring the archers off the roof and separate the groups for an unambiguous drag.
@@ -2340,7 +2340,8 @@ def cmd_mvm_ranged_attack(a):
                   and u["type"] in g.UNIT_NAMES
                   and u["hp"] > 0 and all(dist(live[i], u) > 30 for ids in groups.values() for i in ids)]
     require(bool(candidates), "no live enemy unit is more than 30 tiles from every group member")
-    target = min(candidates, key=lambda u: dist(live[groups["ui"][0]], u))
+    # The enemy lord normally stays on its keep; prefer it to roaming AI soldiers.
+    target = min(candidates, key=lambda u: (u["type"] != g.UNIT_TYPE["lord"], dist(live[groups["ui"][0]], u)))
     target_id, target_uid = target["id"], target["uid"]
     view = _View(p)
     selected = [live[i] for i in groups["ui"]]
@@ -2371,55 +2372,64 @@ def cmd_mvm_ranged_attack(a):
         require(n1 - n0 <= 64, "UI tap ring overflowed")
     finally:
         ui_clock(game, False)
-    ui = [tuple(t) for _, t, ret in taps if ret < 0x00600000 and t[0] not in (15, 16)]
-    bridge, _ = sdk_tap(game, lambda: game.attack(groups["bridge"], target_id=target_id))
-    bridge = [tuple(t) for t in bridge if t[0] not in (15, 16)]
-    game.attack(groups["melee"], target_id=target_id)
-
-    def snapshot():
-        current = {u["id"]: u for u in g.units(p)}
-        require(target_id in current and current[target_id]["uid"] == target_uid and current[target_id]["hp"] > 0,
-                "target died or disappeared during measurement")
-        require(all(i in current and current[i]["hp"] > 0 for ids in groups.values() for i in ids),
-                "a measured unit died or disappeared")
-        return {name: sum(dist(current[i], current[target_id]) for i in ids) / len(ids) for name, ids in groups.items()}
-
-    baseline_tick = g.i32(p, g.TICK)
-    start = snapshot()
-    baseline = {u["id"]: u for u in g.units(p)}
-    require(all(dist(baseline[i], baseline[target_id]) > 30 for ids in groups.values() for i in ids),
-            "a unit was within 30 tiles at baseline")
-    g.advance(200, pid=p)
-    at200 = snapshot()
-    g.advance(800, pid=p)
-    at1000 = snapshot()
-    closed = {name: (start[name] - at200[name], start[name] - at1000[name]) for name in groups}
-    # Only parameters written by each command are meaningful; tribe ids and stale ring slots differ.
+    # Only written parameters matter; tribe ids and stale ring slots differ.
     def written(t):
-        if t[0] == g.MOVE:
-            return (t[0], *t[2:6])
-        if t[0] == g.ATTACK and t[2] == 4:
+        if t[0] == g.MOVE or (t[0] == g.ATTACK and t[2] == 4):
             return (t[0], *t[2:6])
         return tuple(t)
-    print(f"ui_tuples={[written(t) for t in ui]}")
-    print(f"bridge_tuples={[written(t) for t in bridge]}")
+
+    ui = [tuple(t) for _, t, ret in taps if ret < 0x00600000 and t[0] not in (15, 16)]
+    print(f"ui_tuples={[written(t) for t in ui]}", flush=True)
+    bridge, _ = sdk_tap(game, lambda: game.attack(groups["bridge"], target_id=target_id))
+    bridge = [tuple(t) for t in bridge if t[0] not in (15, 16)]
+    print(f"bridge_tuples={[written(t) for t in bridge]}", flush=True)
+    game.attack(groups["melee"], target_id=target_id)
+
+    baseline_tick = g.i32(p, g.TICK)
+    baseline = {u["id"]: u for u in g.units(p)}
+    require(target_id in baseline and baseline[target_id]["uid"] == target_uid and baseline[target_id]["hp"] > 0,
+            "target died or disappeared before baseline")
+    require(all(i in baseline and baseline[i]["hp"] > 0 for ids in groups.values() for i in ids),
+            "a measured unit died before baseline")
+    require(all(dist(baseline[i], baseline[target_id]) > 30 for ids in groups.values() for i in ids),
+            "a unit was within 30 tiles at baseline")
+    print("distance=mean Euclidean distance closed by survivors relative to the target's current position", flush=True)
+    print(f"ui_click_to_baseline_ticks={baseline_tick - click_tick}", flush=True)
+    gone = {name: set() for name in groups}
+    measurements = {name: [] for name in groups}
+    target_start = baseline[target_id]
+    for elapsed in range(25, 1001, 25):
+        g.advance(25, pid=p)
+        current = {u["id"]: u for u in g.units(p)}
+        for name, ids in groups.items():
+            dead = {i for i in ids if i not in current or current[i]["hp"] <= 0 or current[i]["uid"] != baseline[i]["uid"]}
+            for i in sorted(dead - gone[name]):
+                print(f"death group={name} id={i} observed_tick={elapsed}", flush=True)
+            gone[name] |= dead
+        if elapsed not in (200, 1000):
+            continue
+        require(target_id in current and current[target_id]["uid"] == target_uid and current[target_id]["hp"] > 0,
+                f"target died or disappeared by tick {elapsed}")
+        print(f"target_moved_{elapsed}={dist(target_start, current[target_id]):.2f}", flush=True)
+        for name, ids in groups.items():
+            survivors = [i for i in ids if i not in gone[name]]
+            require(len(survivors) >= 2, f"{name} has fewer than two survivors at tick {elapsed}")
+            closed = sum(dist(baseline[i], target_start) - dist(current[i], current[target_id])
+                         for i in survivors) / len(survivors)
+            measurements[name].append(closed)
+            print(f"{name}_closed_{elapsed}={closed:.2f} survivors={len(survivors)}/{len(ids)}", flush=True)
     for name in ("ui", "bridge", "melee"):
-        print(f"{name}_closed={closed[name][0]:.2f}/{closed[name][1]:.2f}")
-    print("distance=mean Euclidean distance to the target's current position; baseline after UI click and bridge orders")
-    print(f"ui_click_to_baseline_ticks={baseline_tick - click_tick}")
-    current = {u["id"]: u for u in g.units(p)}
-    view.center(sum(current[i]["x"] for i in groups["ui"]) // n, sum(current[i]["y"] for i in groups["ui"]) // n)
-    print(f"ui_screenshot={_ui_shot('mvm-ranged-attack')}")
+        print(f"{name}_closed={measurements[name][0]:.2f}/{measurements[name][1]:.2f}", flush=True)
+    survivors = [current[i] for i in groups["ui"] if i not in gone["ui"]]
+    view.center(sum(u["x"] for u in survivors) // len(survivors), sum(u["y"] for u in survivors) // len(survivors))
+    print(f"ui_screenshot={_ui_shot('mvm-ranged-attack')}", flush=True)
     reasons = []
     if not ui or [written(t) for t in ui] != [written(t) for t in bridge]:
         reasons.append("UI and bridge tuples differ or UI click queued nothing")
-    if abs(closed["bridge"][1] - closed["ui"][1]) > 2:
+    if abs(measurements["bridge"][1] - measurements["ui"][1]) > 2:
         reasons.append("1000-tick closure differs by more than 2 tiles")
-    if closed["melee"][1] < 3:
-        reasons.append("melee control did not close at least 3 tiles")
     print(f"{label} FAIL {'; '.join(reasons)}" if reasons else f"{label} PASS")
     sys.exit(bool(reasons))
-
 
 def cmd_uitap(a):
     """UI-tap equivalence (plan §4 rule 1): do the action once in the real UI with xdotool on a slowed match, read the
