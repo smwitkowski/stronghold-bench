@@ -2417,26 +2417,36 @@ def cmd_mvm_ranged_attack(a):
             gone[name] |= dead
         if elapsed not in (200, 1000):
             continue
-        require(target_id in current and current[target_id]["uid"] == target_uid and current[target_id]["hp"] > 0,
-                f"target died or disappeared by tick {elapsed}")
+        target_alive = target_id in current and current[target_id]["uid"] == target_uid and current[target_id]["hp"] > 0
+        if elapsed == 200:
+            require(target_alive, "target died or disappeared by tick 200")
+        if not target_alive:
+            print(f"target unavailable at tick {elapsed}; later closure is informational and unavailable", flush=True)
+            continue
         print(f"target_moved_{elapsed}={dist(target_start, current[target_id]):.2f}", flush=True)
         for name, ids in groups.items():
             survivors = [i for i in ids if i not in gone[name]]
-            require(len(survivors) >= 2, f"{name} has fewer than two survivors at tick {elapsed}")
+            if elapsed == 200:
+                require(len(survivors) >= 2, f"{name} has fewer than two survivors at tick 200")
+            if len(survivors) < 2:
+                print(f"{name}_closed_{elapsed}=unavailable survivors={len(survivors)}/{len(ids)}", flush=True)
+                continue
             closed = sum(dist(baseline[i], target_start) - dist(current[i], current[target_id])
                          for i in survivors) / len(survivors)
             measurements[name].append(closed)
             print(f"{name}_closed_{elapsed}={closed:.2f} survivors={len(survivors)}/{len(ids)}", flush=True)
-    for name in ("ui", "bridge", "melee"):
-        print(f"{name}_closed={measurements[name][0]:.2f}/{measurements[name][1]:.2f}", flush=True)
+        if elapsed == 200:
+            closure_ok = abs(measurements["bridge"][0] - measurements["ui"][0]) <= 2
+            print(f"200-tick closure {'PASS' if closure_ok else 'FAIL'}", flush=True)
     survivors = [current[i] for i in groups["ui"] if i not in gone["ui"]]
-    view.center(sum(u["x"] for u in survivors) // len(survivors), sum(u["y"] for u in survivors) // len(survivors))
-    print(f"ui_screenshot={_ui_shot('mvm-ranged-attack')}", flush=True)
-    reasons = []
+    if survivors:
+        view.center(sum(u["x"] for u in survivors) // len(survivors), sum(u["y"] for u in survivors) // len(survivors))
+        print(f"ui_screenshot={_ui_shot('mvm-ranged-attack')}", flush=True)
+    reasons = ["in-range comparison not yet implemented"]
     if not ui or [written(t) for t in ui] != [written(t) for t in bridge]:
         reasons.append("UI and bridge tuples differ or UI click queued nothing")
-    if abs(measurements["bridge"][1] - measurements["ui"][1]) > 2:
-        reasons.append("1000-tick closure differs by more than 2 tiles")
+    if not closure_ok:
+        reasons.append("200-tick closure differs by more than 2 tiles")
     print(f"{label} FAIL {'; '.join(reasons)}" if reasons else f"{label} PASS")
     sys.exit(bool(reasons))
 

@@ -50,7 +50,7 @@ Notes:
 
 ## Attack a unit (mvm-truth)
 
-TODO: record the UI and bridge tuples and distance closed after the supervisor runs the live smoke.
+On r3, the supervisor tested archers clicking an out-of-range enemy in `mvm-ranged-attack`. The UI queued `(17, tribe, 163, 207, 0, 1)` (move to the target tile), while `Game.attack` queued `(36, tribe, 4, 5, 3918, 0)` (attack unit). At 200 ticks the UI group had closed 16.50 tiles and the bridge group 0.00; a bridge melee group closed 12.95. The target did not move. The UI archers died around tick 950. This establishes the observed mismatch for that case, not the game's selection rule for other distances or mixed groups. The exact click branch remains to be established.
 
 ## Buildings (G2): mapper and side from UI placements
 
