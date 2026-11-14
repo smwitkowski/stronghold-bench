@@ -2502,7 +2502,10 @@ def cmd_mvm_ranged_attack(a):
                     mem.seek(g.UNITS + u["id"] * g.UNIT_SIZE + 0x34)
                     if struct.unpack("<h", mem.read(2))[0]:
                         selected_ids.add(u["id"])
-            require(selected_ids == set(groups["ui"]), f"{case}: drag selected {sorted(selected_ids)}, expected {groups['ui']}")
+            panel = g.i32(p, PANEL)
+            print(f"case={case} drag_selection={sorted(selected_ids)} panel={panel}", flush=True)
+            require(selected_ids == set(groups["ui"]) and panel == 61,
+                    f"{case}: drag selection {sorted(selected_ids)}, panel {panel}; expected {groups['ui']} and unit panel 61")
             current = {u["id"]: u for u in g.units(p)}
             require(target_id in current and current[target_id]["uid"] == target_uid and current[target_id]["hp"] > 0,
                     f"{case}: target disappeared before click")
@@ -2520,8 +2523,15 @@ def cmd_mvm_ranged_attack(a):
                     mem.seek(g.UNITS + u["id"] * g.UNIT_SIZE + 0x34)
                     if struct.unpack("<h", mem.read(2))[0]:
                         selected_ids.add(u["id"])
-            require(selected_ids == set(groups["ui"]),
-                    f"{case}: selection before scan {sorted(selected_ids)}, expected {groups['ui']}")
+            panel = g.i32(p, PANEL)
+            require(selected_ids == set(groups["ui"]) and panel == 61,
+                    f"{case}: selection before scan {sorted(selected_ids)}, panel {panel}; expected {groups['ui']} and unit panel 61")
+            terrain = g.Terrain(p)
+            target_tile = (current[target_id]["x"], current[target_id]["y"])
+            tile_index = terrain.tile(*target_tile)
+            require(tile_index is not None, f"{case}: target tile {target_tile} is outside terrain")
+            print(f"case={case} target_tile={target_tile} building={terrain.building[tile_index]} "
+                  f"height={terrain.height[tile_index]} panel={panel}", flush=True)
             tick_before = g.i32(p, g.TICK)
             time.sleep(0.5)
             tick_after = g.i32(p, g.TICK)
@@ -2531,8 +2541,8 @@ def cmd_mvm_ranged_attack(a):
                     f"{case}: game not running at normal speed before hover scan")
             hover = None
             last = None
-            for dy in range(0, -65, -4):
-                for dx in (0, -4, 4, -8, 8, -12, 12, -16, 16):
+            for dy in range(0, -129, -4):
+                for dx in (0, -4, 4, -8, 8, -12, 12, -16, 16, -20, 20, -24, 24, -28, 28, -32, 32):
                     current = {u["id"]: u for u in g.units(p)}
                     require(target_id in current and current[target_id]["uid"] == target_uid
                             and current[target_id]["hp"] > 0, f"{case}: target lost during hover scan")
