@@ -1,0 +1,18 @@
+[
+  {
+    "match_id": "r2b-smoke-haiku-vs-rush-s1",
+    "unit_id": "r2b-smoke-haiku-rush-s1",
+    "seed": 1,
+    "scenario": "mvm-ltn-v4",
+    "p1": "llm:anthropic/claude-haiku-5.5",
+    "p2": "rush"
+  },
+  {
+    "match_id": "r2b-smoke-luna-vs-rush-s1",
+    "unit_id": "r2b-smoke-luna-rush-s1",
+    "seed": 1,
+    "scenario": "mvm-ltn-v4",
+    "p1": "llm:openai/gpt-6-luna",
+    "p2": "rush"
+  }
+]
