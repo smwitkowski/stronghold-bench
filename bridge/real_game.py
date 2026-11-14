@@ -2385,24 +2385,6 @@ class Game:
         self._check(t is not None and t["owner"] not in (0, player) and t["type"] in self.unit_names and (t["hp"] > 0 or not self.mission),
                     f"unit {target_id} is not a live enemy soldier; see state()['units']")
         self._check(t["owner"] not in self.allies, f"unit {target_id} belongs to your ally (player {t['owner']})")
-        # UI hover 0x4355FD..0x43584F and click 0x43700E..0x437042 use the
-        # selected-type reference at 0x536A60 and thresholds at 0x4378E0/0x4378FC.
-        priority = (22, 38, 23, 70, 74, 72, 76, 77, 39, 40, 41, 61, 24, 25, 26, 27,
-                    28, 5, 29, 30, 37, 71, 73, 75, 55, 58, 59, 60)
-        thresholds = {22: 2916, 23: 2916, 70: 2916, 74: 2916, 77: 2916,
-                      39: 5625, 40: 7225, 61: 7225, 41: 4900, 72: 484, 76: 121}
-        rank = {kind: n for n, kind in enumerate(priority)}
-        candidates = [live[i] for i in unit_ids if live[i]["hp"] > 0 and live[i]["type"] in rank]
-        reference = min(candidates, key=lambda u: (rank[u["type"]], u["id"])) if candidates else None
-        if reference is not None and reference["type"] in thresholds:
-            d2 = (reference["x"] - t["x"]) ** 2 + (reference["y"] - t["y"]) ** 2
-            if d2 > thresholds[reference["type"]]:
-                self._queue_command(MOVE, self._select(unit_ids, player), t["x"], t["y"], 0, 1,
-                                    pid=self.pid, player=player)
-                self._note_order("move", {"x": t["x"], "y": t["y"]}, unit_ids)
-                return {"queued": "move", "units": len(unit_ids), "x": t["x"], "y": t["y"],
-                        "note": "target is outside the selected unit's attack range; they move toward it, "
-                                "then you must order an attack again when closer"}
         self._order(unit_ids, 4, target_id, t["uid"], player=player)
         self._note_order("attack", {"target_id": target_id}, unit_ids, target_hp=t["hp"])
         return {"queued": "attack", "units": len(unit_ids), "target_id": target_id,
