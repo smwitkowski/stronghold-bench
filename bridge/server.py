@@ -746,6 +746,10 @@ class MatchReferee:
         results = {1: [], 2: []}
         command_records = []
         game._mvm_pending_orders = {}
+        game._mvm_trade_pending = []
+        if any(cmd == "trade" for p in (1, 2) for cmd, _, _ in self.queues[p]):
+            import real_game as real
+            game._mvm_trade_before = real.trade_counters(game.pid)
         requested = min(*self.hints.values(), max(0, game.budget - game.tick))
         cap = match_order_cap(requested)
         try:
@@ -767,7 +771,10 @@ class MatchReferee:
                         method = game.attack if cmd == "attack_building" else getattr(game, cmd)
                         pending_count = len(getattr(game, "_pending", ()))
                         wall_count = len(getattr(game, "_pending_walls", ()))
+                        trade_count = len(game._mvm_trade_pending)
                         value = method(**args, player=p)
+                        for entry in game._mvm_trade_pending[trade_count:]:
+                            entry["order"] = queue_order
                         result = {"ok": True, "result": value}
                         if cmd in ("build", "build_wall"):
                             for entry in (list(getattr(game, "_pending", ())[pending_count:]) +
@@ -817,10 +824,15 @@ class MatchReferee:
             for event in pending_events:
                 order = event.pop("_order", None)
                 player = event.get("player")
-                if event.get("type") != "build_refused" or order is None or player not in results:
+                if event.get("type") not in ("build_refused", "trade_refused") or order is None or player not in results:
                     continue
                 result = results[player][order]
                 result["ok"] = False
+                if event["type"] == "trade_refused":
+                    result["error"] = event["reason"]
+                    result["completed"] = event["completed"]
+                    result["lots"] = event["lots"]
+                    continue
                 result["error"] = "the game did not place it"
                 if event.get("reason") and event["reason"] != "the spot was not free when time moved":
                     result["error"] += ": " + event["reason"]

@@ -47,6 +47,7 @@ class TradeGranaryChecks(unittest.TestCase):
         game._base_buildings_snapshot = [{"owner": 2, "type": "granary"}]
         game._pending = [("granary", 1, 1, 1)]
         game._deferred_effects = []
+        game._mvm_trade_pending = []
         with patch.object(rg, "i32", return_value=1):
             with self.assertRaisesRegex(rg.RealGameError, "queued this turn counts from next turn"):
                 game.trade("bread", 5, player=1)
@@ -211,6 +212,7 @@ class ChangingWorldChecks(unittest.TestCase):
         game.budget, game.level, game.menu = 100, 2, False
         game._check_budget = lambda: None
         game._reserved, game._pending, game._pending_walls = {}, [], []
+        game._mvm_trade_pending = []
         game._deferred_effects = []
         game.building_names, game.decorations = ["woodcutter"], []
         game.bt_names = {}
@@ -294,6 +296,9 @@ class RefereeDroppedBuildChecks(QueuedFootprintChecks):
         game._buildings_snapshot = list(preexisting)
         game._snapshot_stock = lambda: setattr(game, "_buildings_snapshot", list(occupants) if game.tick == 1 else list(preexisting))
         game._check_budget = lambda: None
+        game._stock_snapshot = {1: {"gold": 1000, "wood": 100}, 2: {"gold": 1000, "wood": 100}}
+        game.realtime = False
+        game._deferred_effects = []
         game._check_terrain = lambda: terrain
         game._available_stock = lambda player: dict(wood=1000, stone=1000, gold=1000)
         game._reserve_stock = lambda *a, **kw: None
@@ -355,7 +360,8 @@ class RefereeDroppedBuildChecks(QueuedFootprintChecks):
              patch.object(rg, "Terrain", return_value=terrain), \
              patch.object(rg, "buildings", side_effect=lambda *a, **kw: occupants if game.tick == 1 else []), \
              patch.object(rg, "units", return_value=[]), \
-             patch.object(rg, "i32", return_value=0), \
+             patch.object(rg, "i32", return_value=1), \
+             patch.object(rg, "trade_counters", return_value=([0] * 288, [0] * 288)), \
              patch.object(rg, "game_refuses", return_value=None), \
              patch("builtins.open", side_effect=lambda *a, **kw: __import__("io").BytesIO(
                  b"\0" * (rg.COSTS + (max(rg.BT_OF.values()) + 1) * 20))):
@@ -385,6 +391,31 @@ class RefereeDroppedBuildChecks(QueuedFootprintChecks):
         command_positions = [i for i, (kind, _) in enumerate(entries) if kind == "command"]
         event_positions = [i for i, (kind, _) in enumerate(entries) if kind == "event"]
         self.assertLess(max(command_positions), min(event_positions))
+
+    def test_undelivered_trade_is_private_and_updates_result(self):
+        for player in (1, 2):
+            with self.subTest(player=player):
+                self.setUp()
+                orders = [(player, "build", {"building": "hovel", "x": 20, "y": 20}),
+                          (player, "trade", {"good": "wood", "qty": 10}),
+                          (3 - player, "build", {"building": "hovel", "x": 40, "y": 20})]
+                first = self.run_turn(orders, {(20, 20), (40, 20)})
+                self.setUp()
+                self.assertEqual(first, self.run_turn(orders, {(20, 20), (40, 20)}))
+                results, entries = first
+                own = results[(0, player)]["results"]
+                self.assertTrue(own[0]["ok"])
+                result = own[1]
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["error"], "the game did not complete this trade: 0 of 2 lots")
+                self.assertEqual((result["completed"], result["lots"]), (0, 2))
+                self.assertTrue(results[(0, 3 - player)]["results"][0]["ok"])
+                events = [e for e in results[(0, player)]["events"] if e["type"] == "trade_refused"]
+                self.assertEqual(len(events), 1)
+                self.assertEqual((events[0]["good"], events[0]["qty"], events[0]["completed"]), ("wood", 10, 0))
+                self.assertFalse(any(e["type"] == "trade_refused" for e in results[(0, 3 - player)]["events"]))
+                commands = [data for kind, data in entries if kind == "command"]
+                self.assertEqual([entry["result"] for entry in commands].count(result), 1)
 
     def test_origin_occupant_must_match_placed_building(self):
         for player in (1, 2):
@@ -496,4 +527,5 @@ if __name__ == "__main__":
         sys.exit(1)
     print("Snapshot-backed checks: stock and trade; buy-then-build; shared queued tiles; "
           "per-seat stock, peasants and horses; building and unit ownership; refusal text")
+    print("no-granary food buy refused")
     print("MVM-SNAPSHOT PASS")

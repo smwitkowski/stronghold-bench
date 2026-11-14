@@ -37,6 +37,41 @@ end
 
 return {
   enable = function(self, config)
+    -- Completed market transactions, indexed by player then resource. These are process-lifetime
+    -- counters; consumers calculate deltas and may read them while the game is paused.
+    local bought = core.allocate(9 * 32 * 4)
+    local sold = core.allocate(9 * 32 * 4)
+    for i = 0, 9 * 32 - 1 do
+      core.writeInteger(bought + 4 * i, 0)
+      core.writeInteger(sold + 4 * i, 0)
+    end
+    local function market_hook(hook, resume, player_cmp, resource_cmp, index, counters, original)
+      local market_stub = core.allocateCode(64)
+      local market_code = bytes(
+        0x50,                                   -- push eax (scratch)
+        player_cmp, 0x73, 19,                   -- jae original if player >= 9 (unsigned)
+        resource_cmp, 0x73, 14,                 -- jae original if resource >= 32 (unsigned)
+        index,                                  -- eax = player * 32 + resource
+        0xFF, 0x04, 0x85, le32(counters),       -- inc dword [counters + eax * 4]
+        0x58,                                   -- pop eax
+        original)                               -- replay original instruction and its flags
+      market_code = bytes(market_code, 0xE9, le32(resume - (market_stub + #market_code + 5)))
+      core.writeCode(market_stub, market_code)
+      local patch = bytes(0xE9, le32(market_stub - (hook + 5)))
+      for i = 6, #original do patch[#patch + 1] = 0x90 end
+      core.writeCode(hook, patch)
+    end
+    market_hook(0x00465EA4, 0x00465EAA,
+      bytes(0x83, 0xFB, 0x09), bytes(0x83, 0xFD, 0x20),
+      bytes(0x89, 0xD8, 0xC1, 0xE0, 0x05, 0x01, 0xE8), bought,
+      bytes(0x29, 0xBE, 0x04, 0xC3, 0x15, 0x01)) -- sub [esi+0x0115C304], edi
+    market_hook(0x00465EF0, 0x00465EF7,
+      bytes(0x83, 0xFE, 0x09), bytes(0x83, 0xFF, 0x20),
+      bytes(0x89, 0xF0, 0xC1, 0xE0, 0x05, 0x01, 0xF8), sold,
+      bytes(0x01, 0x04, 0xB5, 0x60, 0x70, 0xA2, 0x01)) -- add [esi*4+0x01A27060], eax
+    log(INFO, string.format("[bench-bridge]: bought counters at 0x%X", bought))
+    log(INFO, string.format("[bench-bridge]: sold counters at 0x%X", sold))
+
     local target = core.allocate(4)
     core.writeInteger(target, 0)  -- 0: the match pauses on its first tick until the bridge advances it
     -- Pending RNG seed: when the bridge writes a non-zero seed here (before loading a save), the next

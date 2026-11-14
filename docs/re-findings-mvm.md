@@ -451,7 +451,7 @@ The game's resource-gain dispatch uses the granary for bread, cheese, meat and a
 
 Paused MVM refuses a food buy if the seat did not own a granary at the start of the turn. A granary queued in that turn counts from the next turn. Non-MVM behavior is unchanged. Missing stockpile or armory refusal is not established by these sources. A full stockpile can prevent purchases (see the market-buy finding above).
 
-**Unresolved:** There is no general post-turn per-trade completion check yet. Orders execute together on the first tick, and stock and gold can also change from unrelated activity. Aggregate snapshots do not identify each trade's outcome. Do not treat a queue acknowledgement as proof of delivery.
+GCT 38 executes each queued trade lot through `Actions::ProcessBuyOrSell` at 0x00465E60. The supervisor identified successful buy payment at 0x00465EA4, after the resource-gain call succeeds, and successful sell payment at 0x00465EF0. The bridge hooks those instructions to count completed lots by player, resource and direction. After the first tick, it attributes each counter delta to accepted orders in order, earliest first, and reports missing or partial lots as `trade_refused`. These sites and their semantics are supplied by the supervisor; live verification remains pending. Aggregate stock and gold snapshots alone cannot identify individual trade outcomes, and a queue acknowledgement is not proof of delivery.
 
 ## Paused-turn snapshot audit
 
