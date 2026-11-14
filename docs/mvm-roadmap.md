@@ -104,3 +104,10 @@ memory. R3 (the why page) is the next goal, not this one.
 
 Prime workers implement (one worker named `mvm-result`); Claude reviews every diff and runs every live check and LLM
 run. Never use the droplet `crusader-bench`; never touch containers `sc`, `peek8`, `g5walls`.
+
+### R2 status (2026-11-13)
+Step 0 done and merged. Paused before play: the shared OpenRouter key hit its $50 monthly limit (the user will raise
+it). Declared analysis amended before any head-to-head game (dated in the goal's journal): the anchor games first,
+and stop the head-to-head if its first 5 pairs are all draws. Play on image `crusader-base:r3` (the referee fix the
+anchor ladder found). The anchor ladder (docs/mvm-ratings.md) confirms the anchors give a consistent order and shows a
+75% seat-1 effect on `mvm-ltn-v4`.

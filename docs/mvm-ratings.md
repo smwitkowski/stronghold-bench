@@ -477,6 +477,46 @@ force a breach.
 `engines_fired` is likewise a lower bound, counting engines whose observed ammunition decreased. Results have not
 yet been supplied; no outcome is claimed here.
 
+## Anchor ladder on `mvm-ltn-v4` (run `ladder`, crusader-bench-pml, 2026-11-13)
+
+The three scripted anchors against each other before R2 spends on models, to check they give a consistent order (not
+a rock-paper-scissors loop that would make an anchored rating meaningless). Schedule
+`tools/schedules/anchor-ladder-v4.json`: `rush`, `castle2` and `assault` round-robin in side-swapped pairs, seeds 1-20
+(120 games), plus each bot against itself on each seed (60 mirror games). Scenario `mvm-ltn-v4` (a game with no lord
+killed by the tick cap is a draw). No LLM spend.
+
+| pairing | result (120 games) |
+|---|---|
+| assault vs castle2 | assault kills the lord in 40 of 40 (ticks 9,761-11,331) |
+| rush vs castle2 | 40 of 40 draws at the tick cap: the castle holds, and no score decides |
+| assault vs rush | 20-20, every game a lord kill; seat 1 won 30 of the 40 |
+
+| mirror (60 games) | result |
+|---|---|
+| rush vs rush | seat 1 won 15, seat 2 won 5 |
+| assault vs assault | seat 1 won 15, seat 2 won 5 (the same games as rush: against an open base the assault bot plays exactly like the rush bot) |
+| castle2 vs castle2 | 20 draws |
+
+Bradley-Terry (`mvm_league.py rate`, the 120 non-mirror games, draws as half, anchored on castle2 = 1000, 2,000
+resamples): **assault 1260 (95% 1193-1330), rush 1130 (1083-1201), castle2 1000**; assault and rush each separate from
+castle2, not from each other. **No loop:** assault breaks the castle, the castle holds the rush, and assault and rush
+are even. The anchors are a consistent yardstick for R2.
+
+**The seat effect is large on this scenario and favours seat 1:** in mirrors of the two attacking bots seat 1 won 30 of
+40 (75%), the opposite of `mvm-ltn-v1`'s scripted mirrors (seat 2 won 6 of 8). It decides every rush-vs-assault game.
+Side-swapped pairs, with the pair as the unit (as R2 declares), are required.
+
+All 180 signed logs verify (`LOGS VERIFIED 180`) and every game replays strictly (`REPLAY-SAME` 180 of 180, 120 units).
+
+**A referee bug the ladder found and fixed (image `crusader-base:r3`).** 4 games (castle2 in seat 1 against assault)
+stopped with "game halted before a referee-decided outcome". Cause, from diagnostics added to that error: a
+single-player bench rule ends the run as "town abandoned" when player 1's population has been 0 for 3 months; it was
+live in referee matches, for seat 1 only, and halted matches the game itself was still playing. The rule is now off in
+referee matches; halt errors carry the game's and the lords' state. On r3 those 4 games end normally (assault kills
+the lord at ticks 10,578-10,609); the guard passes 24/24 and the soak 3/3 on r3. The 176 other games were played on r2
+(the bug cannot change a game that did not hit it). R2 must use r3: on r2 a model whose seat-1 town emptied would have
+ended its match in an error.
+
 ## Testing the LLM seat with Codex (2026-11-13)
 
 When the OpenRouter key is at its monthly limit, the LLM seat can be tested through the user's ChatGPT subscription
