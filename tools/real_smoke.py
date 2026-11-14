@@ -233,6 +233,71 @@ def side_log():
     return [json.loads(line) for line in out.splitlines()]
 
 
+def cmd_mvm_building_info(args):
+    from mvm_castle_smoke import settle, supply, place_each
+    from mvm_more_smokes import _run, _turn, _refused
+
+    def check(players, test):
+        settle(players)
+        kinds = ("barracks", "mercenary_post")
+        setup = (*kinds, "armory")
+        keeps = supply(players, setup, test)
+        place_each(players, setup, keeps, test)
+        for seat, player in enumerate(players, 1):
+            player.trade("bows", 5)
+        trade_results = _turn(players, 200)
+        for seat, result in enumerate(trade_results, 1):
+            entries = result.get("results", [])
+            test(f"p{seat}-buy-bows", len(entries) == 1 and entries[0].get("ok") is True, str(entries))
+        for seat, player in enumerate(players, 1):
+            for kind in ("archer", "slave"):
+                before = {u["id"] for u in player.state().get("units", []) if u.get("type") == kind}
+                player.recruit(kind, 1)
+                result = _turn(players, 200)[seat - 1]
+                entries = result.get("results", [])
+                test(f"p{seat}-{kind}-accepted", len(entries) == 1 and entries[0].get("ok") is True, str(entries))
+                spawned = []
+                for _ in range(4):
+                    spawned = [u for u in player.state().get("units", [])
+                               if u.get("type") == kind and u.get("id") not in before and u.get("owner") == seat]
+                    if spawned:
+                        break
+                    _turn(players, 200)
+                test(f"p{seat}-{kind}-spawned", bool(spawned), str(spawned))
+            own, other = player.state(), players[2 - seat].state()
+            for kind in (*kinds, "armory", "stockpile", "granary"):
+                buildings = [b for b in own.get("buildings", []) if b.get("type") == kind]
+                if not buildings:
+                    if kind in (*kinds, "armory"):
+                        test(f"p{seat}-{kind}-present", False, "required building missing")
+                    else:
+                        print(f"MVM-BUILDING-INFO p{seat}-{kind} SKIP not present")
+                    continue
+                b = buildings[0]
+                info = player.building_info(b["id"])
+                print(f"MVM-BUILDING-INFO p{seat}-{kind} panel={info!r}")
+                if kind in (*kinds, "armory", "stockpile"):
+                    expected = {"id": b["id"], "type": kind}
+                    test(f"p{seat}-{kind}-panel", info == expected,
+                         f"expected identity only, no worker or status text: {info!r}")
+                else:
+                    expected_fields = {"id", "type", "food_units", "months_supply", "food_types_eaten", "rations",
+                                       "rations_popularity", "variety_popularity"}
+                    test(f"p{seat}-{kind}-fields", isinstance(info, dict) and set(info) == expected_fields
+                         and info.get("id") == b["id"] and info.get("type") == kind
+                         and "no access to keep" not in str(info).lower(),
+                         f"panel={info!r}; granary values not independently verified")
+            foreign = next((b for b in other.get("buildings", []) if b.get("type") == "barracks"), None)
+            if foreign:
+                error = _refused(lambda: player.building_info(foreign["id"]))
+                test(f"p{seat}-foreign-refused", bool(error), error)
+            else:
+                test(f"p{seat}-foreign-refused", False, "no opposing barracks")
+        test("panel-evidence", False,
+             "INCOMPLETE: panel dispatch and worker-widget attachment not independently verified")
+    _run("MVM-BUILDING-INFO", check, "mvm-ltn-v4")
+
+
 def cmd_mvm_buy_build(a):
     """Exercise the referee's trade/build ordering without modifying game state directly."""
     import concurrent.futures
@@ -4987,7 +5052,7 @@ if __name__ == "__main__":
     fp = sub.add_parser("mvm-queued-footprint")
     for name in ("mvm-referee", "mvm-turns", "mvm-log", "mvm-llm-dry", "mvm-cap",
                  "mvm-visibility", "mvm-rules", "mvm-map", "mvm-result", "mvm-pair", "mvm-walls-view",
-                 "mvm-ai-seat", "mvm-events", "mvm-draw", "mvm-llm-tools", "mvm-buy-build", "mvm-trade-truth", "mvm-ranged-attack", "mvm-castle2-ring", "mvm-siege-slice", "mvm-siege-assault", "mvm-siege-engines", "mvm-siege-crew", "mvm-econ-controls", "mvm-econ-reports", *CASTLE_CMDS):
+                 "mvm-ai-seat", "mvm-events", "mvm-draw", "mvm-llm-tools", "mvm-buy-build", "mvm-trade-truth", "mvm-ranged-attack", "mvm-castle2-ring", "mvm-siege-slice", "mvm-siege-assault", "mvm-siege-engines", "mvm-siege-crew", "mvm-econ-controls", "mvm-econ-reports", "mvm-building-info", *CASTLE_CMDS):
         sub.add_parser(name)
     fo = sub.add_parser("fb-one")
     fo.add_argument("order", type=int)
@@ -5066,6 +5131,9 @@ if __name__ == "__main__":
     if a.cmd == "mvm-llm-tools":
         import mvm_llm_tools_smoke
         mvm_llm_tools_smoke.run()
+        sys.exit(0)
+    if a.cmd == "mvm-building-info":
+        cmd_mvm_building_info(a)
         sys.exit(0)
     if a.cmd in ("mvm-castle2-ring", "mvm-siege-slice", "mvm-siege-assault", "mvm-siege-engines", "mvm-siege-crew", "mvm-econ-controls", "mvm-econ-reports"):
         import mvm_siege_smoke

@@ -113,6 +113,13 @@ group 0x56 id = code (codes 6/9/10 add the good's name, group 2). `building_info
 game's own text function 0x46A050 (thiscall 0x2157578), so it prints the panel's words. Not mirrored: the widget's
 cases 0..3 (other building families) and the workshop product-icon branch; those return no status line.
 
+Recruitment panels: the brief states barracks and mercenary posts have no worker. `building_info` therefore does not
+call the worker widget for either kind. Their panel dispatch IDs and draw-function addresses have not yet been
+verified from the executable; nor has worker-widget attachment been established for all other workerless buildings.
+The earlier statement that the widget appears under every production panel must not be read as proof of attachment to
+any particular panel. `mvm-building-info` checks recruited units and returned fields, but its panel expectations still
+need executable and live-screen confirmation.
+
 `real_smoke.py building-info` (econ save, sdk_level 6) BUILDING-INFO PASS; screens `/root/g6-binfo-<kind>.png`:
 
 | building | SDK | screen | equal |

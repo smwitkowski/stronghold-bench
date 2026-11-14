@@ -1756,7 +1756,8 @@ class Game:
             out.update(peasants=r(0x2180), tax=r(0x14) - 3)
         elif kind in HP_BAR_PANELS:  # 0x43E350: "cur/max", gatehouses and towers only
             out.update(hp=b["hp"], max_hp=b["max_hp"])
-        worker = self._worker_line(building_id)
+        # Recruit panels do not have workers; 0x4476B0 is a worker widget, not a universal panel callback.
+        worker = None if kind in ("barracks", "mercenary_post") else self._worker_line(building_id)
         if worker:
             out["worker"] = worker
         if kind in ("fletcher", "blacksmith", "poleturner"):  # 0x439440: two status lines by state shorts

@@ -9,6 +9,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from bridge import real_game as rg
 
 
+class BuildingInfoRecruitChecks(unittest.TestCase):
+    def test_recruit_panels_do_not_report_worker_status(self):
+        game = rg.Game.__new__(rg.Game)
+        game.finished = game.rt_runout = False
+        game.game_over = None
+        buildings = [{"id": 1, "type": "barracks", "owner": 1},
+                     {"id": 2, "type": "mercenary_post", "owner": 1},
+                     {"id": 3, "type": "woodcutter", "owner": 1}]
+        game._check_buildings = lambda: buildings
+        game._worker_line = lambda _id: "No access to keep"
+        for building in buildings[:2]:
+            result = game.building_info(building["id"])
+            self.assertNotIn("worker", result)
+        self.assertEqual(game.building_info(3)["worker"], "No access to keep")
+
+
 class AttackSelectionChecks(unittest.TestCase):
     def make_game(self, own, target, player=1):
         game = rg.Game.__new__(rg.Game)
