@@ -27,8 +27,11 @@ def check():
     for name in ("state", "events"):
         value = {"payload": '\\"é' * 8000}
         content = bot.tool_content(value, name)
-        assert len(content) > 20000 and json.loads(content) == value
-        print(f"{name} whole")
+        assert len(content) <= bot.STATE_EVENTS_CAP and json.loads(content)["truncated"] is True
+        assert "state" in json.loads(content)["guidance"]
+        small = {"payload": "x" * 100}
+        assert json.loads(bot.tool_content(small, name)) == small
+        print(f"{name} bounded")
     assert json.loads(bot.tool_content({"payload": "x" * 20000}, "look"))["truncated"]
     class Game:
         def state(self):
@@ -50,11 +53,18 @@ def check():
         return {"role": "assistant", "content": None, "tool_calls": [
             {"id": "end", "function": {"name": "end_turn", "arguments": "{}"}}]}
     model.ask = ask
-    model.step(Game())
+    with tempfile.TemporaryDirectory() as d, patch.dict(os.environ, {"MVM_LLM_TRACE": str(Path(d) / "trace")}):
+        model.step(Game())
+        trace = json.loads(Path(os.environ["MVM_LLM_TRACE"]).read_text())
+        sizes = {entry["name"]: entry for entry in trace["tool_sizes"]}
+        for name in ("state", "events"):
+            assert sizes[name]["original_chars"] == len(json.dumps({"payload": name * 12000}))
+            assert sizes[name]["sent_chars"] <= bot.STATE_EVENTS_CAP
     assert json.loads(seen[0][1]["content"])["state"]["stock"] == state["stock"]
     for message in seen[1][-2:]:
         name = message["tool_call_id"]
-        assert json.loads(message["content"]) == {"payload": name * 12000}
+        assert len(message["content"]) <= bot.STATE_EVENTS_CAP
+        assert json.loads(message["content"])["truncated"] is True
     with tempfile.TemporaryDirectory() as d, patch.dict(os.environ, {
         "MVM_LLM_USAGE": str(Path(d) / "usage"), "MVM_LLM_BUDGET_USD": "1",
         "OPENROUTER_API_KEY": "offline-test"}):

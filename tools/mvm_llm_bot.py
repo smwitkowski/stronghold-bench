@@ -23,6 +23,7 @@ URL = os.environ.get("MVM_MODEL_API_URL", "https://openrouter.ai/api/v1/chat/com
 MAX_REQUESTS = 8      # more requests for the full command surface
 ORDER_CAP = 12        # the referee's cap per 200-tick slice
 TOOL_MESSAGE_CAP = 6000  # maximum characters in each serialized tool result
+STATE_EVENTS_CAP = 40000  # maximum serialized state or events result characters
 _lock = threading.Lock()
 _spent = None
 
@@ -90,17 +91,19 @@ def schemas(catalog):
 
 
 def tool_content(result, name=None):
-    """Serialize state and events in full; bound previews for other tool results."""
+    """Serialize results as JSON, with bounded previews for oversized results."""
     content = json.dumps(result)
-    if name in {"state", "events"} or len(content) <= TOOL_MESSAGE_CAP:
+    cap = STATE_EVENTS_CAP if name in {"state", "events"} else TOOL_MESSAGE_CAP
+    if len(content) <= cap:
         return content
-    guidance = ("Result truncated; preview is incomplete. For ascii_map, narrow x0, y0, x1, y1 "
-                "to a smaller area. For events, increase since to a more recent event sequence number.")
+    guidance = ("Result truncated; preview is incomplete. For state, use select or look to narrow your view. "
+                "For ascii_map, narrow x0, y0, x1, y1 to a smaller area. "
+                "For events, increase since to a more recent event sequence number.")
     low, high = 0, len(content)
     while low < high:
         mid = (low + high + 1) // 2
         preview = json.dumps({"truncated": True, "guidance": guidance, "preview": content[:mid]})
-        if len(preview) <= TOOL_MESSAGE_CAP:
+        if len(preview) <= cap:
             low = mid
         else:
             high = mid - 1
@@ -252,7 +255,7 @@ class LLMBot(RushBot):
         return result
 
     def step(self, game):
-        turn, messages = None, []
+        turn, messages, tool_sizes = None, [], []
         try:
             if self.system is None:
                 self.set_scenario(bridge_scenario(game))
@@ -300,7 +303,10 @@ class LLMBot(RushBot):
                             result = self.call(game, name, args)
                     except (CrusaderError, ValueError, TypeError, KeyError) as exc:
                         result = {"error": str(exc)}
-                    messages.append({"role": "tool", "tool_call_id": item["id"], "content": tool_content(result, name)})
+                    content = tool_content(result, name)
+                    tool_sizes.append({"tool_call_id": item["id"], "name": name,
+                                       "original_chars": len(json.dumps(result)), "sent_chars": len(content)})
+                    messages.append({"role": "tool", "tool_call_id": item["id"], "content": content})
                 if finished:
                     break
         finally:
@@ -308,7 +314,7 @@ class LLMBot(RushBot):
                 with open(os.environ["MVM_LLM_TRACE"], "a") as out:
                     out.write(json.dumps({"match_id": getattr(self, "match_id", None), "model": self.model,
                                           "player": self.player, "turn": self.turn, "saw": turn,
-                                          "exchange": messages[2:], "finish_reasons": self.finish_reasons, "note": self.note}) + "\n")
+                                          "exchange": messages[2:], "tool_sizes": tool_sizes, "finish_reasons": self.finish_reasons, "note": self.note}) + "\n")
             self.turn += 1
 
 
