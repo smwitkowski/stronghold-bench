@@ -7,7 +7,7 @@ is yet defensible (every pairing is one seed, 2-4 games). Three milestones, in o
 | # | Milestone | Done when |
 |---|---|---|
 | R1 | Close and freeze | one paused-turn snapshot (no more live reads), a determinism soak test passing 3 of 3, the enemy-walls view fixed, a draw-at-cap scenario for R2, per-match model settings recorded, one tagged image on `crusader-bench-pml`, small cleanup |
-| R2 | One real result | Haiku 5.5 vs GPT-6 Luna, ~20 side-swapped pairs on `mvm-ltn-v4` (draw at the tick cap), plus ~5 pairs of each model against the scripted anchors, analysis declared in advance (the pair is the unit); the ratings separate them or the doc says they do not at that size |
+| R2 | One real result (done 2026-11-14: not separated; see R2 status) | Haiku 5.5 vs GPT-6 Luna, ~20 side-swapped pairs on `mvm-ltn-v4` (draw at the tick cap), plus ~5 pairs of each model against the scripted anchors, analysis declared in advance (the pair is the unit); the ratings separate them or the doc says they do not at that size |
 | R3 | Why page | one page over R2's matches gives three quantified reasons for the result, each linking to match reports |
 
 Deferred: Prime fan-out (only if R2 takes over a day of droplet time), the real-graphics free camera, filming every
@@ -104,6 +104,12 @@ memory. R3 (the why page) is the next goal, not this one.
 
 Prime workers implement (one worker named `mvm-result`); Claude reviews every diff and runs every live check and LLM
 run. Never use the droplet `crusader-bench`; never touch containers `sc`, `peek8`, `g5walls`.
+
+### R2 status (2026-11-14): done
+Haiku 5.5 vs GPT-6 Luna on `mvm-ltn-v4`, image `crusader-base:r3`: **not separated at this sample size.** The
+head-to-head stopped under the amended stop rule (first 5 pairs, 10 games, all draws at the tick cap); against the
+anchors both models rate at castle2's level (Haiku 998, Luna 988, castle2 1000), below rush (1251) and assault (1210).
+46 games, $14.51. Details in docs/mvm-ratings.md "R2". Next: R3 (why page).
 
 ### R2 status (2026-11-13)
 Step 0 done and merged. Paused before play: the shared OpenRouter key hit its $50 monthly limit (the user will raise

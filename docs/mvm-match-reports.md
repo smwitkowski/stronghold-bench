@@ -70,6 +70,13 @@ within 30 grid units of that keep. Disbanded soldiers would count as lost (no LL
 - Not established: why Sonnet loses the field fight in b at equal numbers. That needs the viewer around ticks
   2400-3200, or a film of that stretch, and the models' traces (not recorded for this run).
 
+## R2 reports (runs r2-h2h and r2-anchors, 2026-11-14)
+
+One report per R2 game (46) in `logs/reports/r2/<match_id>.html` on crusader-bench-pml, built with
+`tools/mvm_report.py match` from the replay telemetry in `logs/telemetry/r2/`, the signed log and the run's trace.
+Three games have films in `logs/films/r2/` (named in docs/mvm-ratings.md, "R2"). The result itself is in
+docs/mvm-ratings.md; the cross-match why page is R3.
+
 ## Not built yet
 - A summary page across many matches (the `facts` JSON per match is its input).
 - The game's own graphics with a free camera. Options: film any stretch from any camera position on demand (replays
