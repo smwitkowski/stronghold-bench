@@ -350,7 +350,7 @@ class ChangingWorldChecks(unittest.TestCase):
 class RefereeDroppedBuildChecks(QueuedFootprintChecks):
     """Run a referee slice with real pending resolution and a fake game map."""
 
-    def run_turn(self, orders, placed, wall_tiles=(), occupants=None, preexisting=()):
+    def run_turn(self, orders, placed, wall_tiles=(), occupants=None, preexisting=(), trade_tables=None):
         import ast
         import hashlib
         import threading
@@ -439,12 +439,14 @@ class RefereeDroppedBuildChecks(QueuedFootprintChecks):
             from bridge import parity
             with patch.dict(sys.modules, {"parity": parity}):
                 from bridge import mvm_view
+        if trade_tables is None:
+            trade_tables = [([0] * 288, [0] * 288, [0] * 288)] * 2
         with patch.dict(sys.modules, {"real_game": rg, "mvm_view": mvm_view}), \
              patch.object(rg, "Terrain", return_value=terrain), \
              patch.object(rg, "buildings", side_effect=lambda *a, **kw: occupants if game.tick == 1 else []), \
              patch.object(rg, "units", return_value=[]), \
              patch.object(rg, "i32", return_value=1), \
-             patch.object(rg, "trade_counters", return_value=([0] * 288, [0] * 288)), \
+             patch.object(rg, "trade_counters", side_effect=trade_tables), \
              patch.object(rg, "game_refuses", return_value=None), \
              patch("builtins.open", side_effect=lambda *a, **kw: __import__("io").BytesIO(
                  b"\0" * (rg.COSTS + (max(rg.BT_OF.values()) + 1) * 20))):
@@ -499,6 +501,35 @@ class RefereeDroppedBuildChecks(QueuedFootprintChecks):
                 self.assertFalse(any(e["type"] == "trade_refused" for e in results[(0, 3 - player)]["events"]))
                 commands = [data for kind, data in entries if kind == "command"]
                 self.assertEqual([entry["result"] for entry in commands].count(result), 1)
+
+    def test_sale_quantity_updates_referee_results(self):
+        index = 32 + rg.GOODS["wood"]
+        def tables(receipts, sold):
+            before = [[0] * 288 for _ in range(3)]
+            after = [[0] * 288 for _ in range(3)]
+            before[1][index] = before[2][index] = 0xffffffff
+            after[1][index] = (0xffffffff + receipts) & 0xffffffff
+            after[2][index] = (0xffffffff + sold) & 0xffffffff
+            return [before, after]
+        for sold in (20, 10):
+            with self.subTest(sold=sold):
+                self.setUp()
+                results, entries = self.run_turn([(1, "trade", {"good": "wood", "qty": -20})], set(),
+                                                 trade_tables=tables(1, sold))
+                result = results[(0, 1)]["results"][0]
+                self.assertEqual(result["ok"], sold == 20)
+                if sold == 20:
+                    self.assertEqual(result["result"]["sold"], 20)
+                else:
+                    self.assertEqual(result["sold_qty"], 10)
+                self.assertEqual(next(data["result"] for kind, data in entries if kind == "command"), result)
+        self.setUp()
+        orders = [(1, "trade", {"good": "wood", "qty": -20}), (1, "trade", {"good": "wood", "qty": -10})]
+        results, _ = self.run_turn(orders, set(), trade_tables=tables(2, 30))
+        for result in results[(0, 1)]["results"]:
+            self.assertFalse(result["ok"])
+            self.assertIn("cannot be attributed", result["error"])
+            self.assertNotIn("sold_qty", result)
 
     def test_origin_occupant_must_match_placed_building(self):
         for player in (1, 2):

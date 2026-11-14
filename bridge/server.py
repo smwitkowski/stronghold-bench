@@ -824,14 +824,19 @@ class MatchReferee:
             for event in pending_events:
                 order = event.pop("_order", None)
                 player = event.get("player")
-                if event.get("type") not in ("build_refused", "trade_refused") or order is None or player not in results:
+                if event.get("type") not in ("build_refused", "trade_refused", "trade_verified") or order is None or player not in results:
                     continue
                 result = results[player][order]
+                if event["type"] == "trade_verified":
+                    result["result"]["sold"] = event["sold_qty"]
+                    continue
                 result["ok"] = False
                 if event["type"] == "trade_refused":
                     result["error"] = event["reason"]
                     result["completed"] = event["completed"]
                     result["lots"] = event["lots"]
+                    if "sold_qty" in event:
+                        result["sold_qty"] = event["sold_qty"]
                     continue
                 result["error"] = "the game did not place it"
                 if event.get("reason") and event["reason"] != "the spot was not free when time moved":
@@ -839,6 +844,8 @@ class MatchReferee:
                 for key in ("built", "tiles"):
                     if key in event:
                         result[key] = event[key]
+            pending_events = [event for event in pending_events if event.get("type") != "trade_verified"]
+            game.events[:] = [event for event in game.events if event.get("type") != "trade_verified"]
             for record in command_records:
                 log.write("command", **record)
             flush()

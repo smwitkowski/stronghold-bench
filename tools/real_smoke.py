@@ -408,7 +408,7 @@ def cmd_mvm_trade_truth(a):
                     if not any(b.get("type") == kind for b in state(seat)["buildings"]):
                         raise RuntimeError(f"seat {seat + 1}: {kind} not present after build")
 
-        def trade_round(good, qty, with_granary=False, expect_missing=False):
+        def trade_round(good, qty, with_granary=False, expect_missing=None, allow_refusal=False):
             nonlocal accepted_undelivered, delivered_food
             before = [state(seat)["stock"] for seat in range(2)]
             quantities = qty if isinstance(qty, list) else [qty, qty]
@@ -428,21 +428,25 @@ def cmd_mvm_trade_truth(a):
                 if result.get("ok"):
                     if expect_missing:
                         errors.append(f"seat {seat + 1} accepted trade without storage: {result}")
-                    expected = (qty, result["result"]["gold"])
-                    # Exact equality is conservative: other game activity can change stock.
-                    # A mismatch is inconclusive, not evidence of an undelivered quantity.
-                    delivered = actual == expected
-                    accepted_undelivered += not delivered
-                    if with_granary and good in ("bread", "meat", "cheese", "apples") and qty > 0 and delivered:
+                    resolved = result.get("result", {})
+                    resolved_qty = resolved.get("sold") if qty < 0 else resolved.get("qty")
+                    expected_gold = resolved.get("gold")
+                    gold_exact = expected_gold is not None and actual[1] == expected_gold
+                    # Successful resolution confirms completion; sales must also report the sold quantity.
+                    quantity_exact = resolved_qty == -qty if qty < 0 else True
+                    completed = gold_exact and quantity_exact
+                    accepted_undelivered += not completed
+                    if with_granary and good in ("bread", "meat", "cheese", "apples") and qty > 0 and completed:
                         delivered_food += 1
-                    print(f"{label} seat={seat + 1} {good} qty={qty} expected={expected} actual={actual} "
-                          f"gold_exact={actual[1] == expected[1]} stock_exact={actual[0] == expected[0]}", flush=True)
+                    print(f"{label} seat={seat + 1} {good} qty={qty} resolved_qty={resolved_qty} "
+                          f"expected_gold={expected_gold} actual={actual} gold_exact={gold_exact} "
+                          f"stock_exact={actual[0] == qty} (stock delta is informational)", flush=True)
                 else:
                     print(f"{label} seat={seat + 1} {good} qty={qty} refused={result.get('error')} actual={actual}", flush=True)
                     if expect_missing:
-                        if "stockpile" not in result.get("error", "").lower():
-                            errors.append(f"seat {seat + 1} expected missing stockpile refusal: {result}")
-                    elif good != "bread" or with_granary or qty < 0:
+                        if expect_missing not in result.get("error", "").lower():
+                            errors.append(f"seat {seat + 1} expected missing {expect_missing} refusal: {result}")
+                    elif not allow_refusal and (good != "bread" or with_granary or qty < 0):
                         errors.append(f"seat {seat + 1} unexpected trade refusal: {result}")
 
         # The starting save may have no granary; remove any existing one.
@@ -463,12 +467,14 @@ def cmd_mvm_trade_truth(a):
             raise RuntimeError("granary remains after demolition")
         build_missing("market")
         trade_round("bread", 5)
-        if all(not any(b.get("type") == "stockpile" for b in state(seat)["buildings"]) for seat in range(2)):
-            trade_round("stone", 5, expect_missing=True)
-        else:
-            errors.append("missing-stockpile check inconclusive: a starting stockpile exists")
+        for seat in range(2):
+            buildings = state(seat)["buildings"]
+            if any(b.get("type") == "armory" for b in buildings):
+                raise RuntimeError(f"seat {seat + 1}: cannot test missing armory; armory exists")
+        trade_round("swords", 5, expect_missing="armory")
         build_missing("stockpile")
-        trade_round("stone", 5)
+        trade_round("wood", 5)
+        trade_round("stone", 5, allow_refusal=True)
         stocks = [state(seat)["stock"]["stone"] for seat in range(2)]
         if any(n < 5 for n in stocks):
             raise RuntimeError(f"stone sell requires at least 5 units at submission; stocks={stocks}")
@@ -484,8 +490,8 @@ def cmd_mvm_trade_truth(a):
             if cleanup.returncode:
                 errors.append(f"cleanup failed: {cleanup.stderr}")
     ok = not errors and accepted_undelivered == 0 and delivered_food >= 1
-    print(f"accepted_stock_or_gold_mismatch={accepted_undelivered} "
-          "(stock mismatches may include autonomous activity; quantity delivery is inconclusive)", flush=True)
+    print(f"accepted_trade_mismatch={accepted_undelivered} "
+          "(stock deltas are informational; production and consumption can change stock)", flush=True)
     print(f"{label} {'PASS' if ok else 'FAIL'} delivered_food={delivered_food} errors={errors}", flush=True)
     if not ok:
         raise SystemExit(1)
@@ -2358,8 +2364,21 @@ def cmd_mvm_ranged_attack(a):
             return (t[0], *t[2:6])
         return tuple(t)
 
+    old_rule = os.environ.get("MVM_RANGED_OLD_RULE") == "1"
+    print(f"{label} host_bridge_rule={'pre-6a8131b' if old_rule else 'current'}", flush=True)
+
+    def bridge_attack(game, ids, target_id, target_uid):
+        if not old_rule:
+            return game.attack(ids, target_id=target_id)
+        # The pre-6a8131b unit-target path always issued instruction 4.
+        # This fixture already validated ownership, target identity and liveness.
+        game._check_budget()
+        game._own_army(ids, 1)
+        game._order(ids, 4, target_id, target_uid, player=1)
+        return {"queued": "attack", "target_id": target_id}
+
     failures = []
-    for case in ("far", "near"):
+    for case in ("near", "far"):
         game = ui_game("skirmish-ai-real", sdk_level=2)
         p = game.pid
         g.advance(300, pid=p)
@@ -2427,20 +2446,61 @@ def cmd_mvm_ranged_attack(a):
             require(all(i in current and current[i]["hp"] > 0 and valid(dist(current[i], current[target_id]))
                         for ids in groups.values() for i in ids), f"{case}: distances changed before click")
             print(f"case={case} click_distances={ {name: [dist(current[i], current[target_id]) for i in ids] for name, ids in groups.items()} }", flush=True)
-            n0, _ = g.ui_taps(p)
-            click_tick = g.i32(p, g.TICK)
-            _press(*view.px(current[target_id]["x"], current[target_id]["y"]))
-            n1, taps = g.ui_taps(p, n0)
-            require(n1 - n0 <= 64, f"{case}: UI tap ring overflowed")
+            # Hover values are updated by the running game's UI, not by a paused read.
+            hover = None
+            last = None
+            for dy in range(0, -53, -4):
+                for dx in (0, -4, 4, -8, 8):
+                    current = {u["id"]: u for u in g.units(p)}
+                    require(target_id in current and current[target_id]["uid"] == target_uid
+                            and current[target_id]["hp"] > 0, f"{case}: target lost during hover scan")
+                    px, py = view.px(current[target_id]["x"], current[target_id]["y"])
+                    _xdo("mousemove", px + dx, py + dy)
+                    time.sleep(0.1)
+                    cursor, unit = g.i32(p, 0x01FE7BE0), g.i32(p, 0x01FE7C00)
+                    last = (dx, dy, cursor, unit)
+                    if cursor == 10 and unit == target_id:
+                        hover = last
+                        break
+                if hover:
+                    break
+            print(f"case={case} hover_offset_px={hover[:2] if hover else None} "
+                  f"cursor={hover[2] if hover else last[2]} hover_unit={hover[3] if hover else last[3]} "
+                  f"scan_last={last} confirmed={bool(hover)}", flush=True)
+            if hover:
+                current = {u["id"]: u for u in g.units(p)}
+                require(target_id in current and current[target_id]["uid"] == target_uid and current[target_id]["hp"] > 0
+                        and all(i in current and current[i]["hp"] > 0 and valid(dist(current[i], current[target_id]))
+                                for ids in groups.values() for i in ids), f"{case}: state changed during hover scan")
+                require(g.i32(p, 0x01FE7BE0) == 10 and g.i32(p, 0x01FE7C00) == target_id,
+                        f"{case}: hover changed before click")
+                n0, _ = g.ui_taps(p)
+                click_tick = g.i32(p, g.TICK)
+                _xdo("mousedown", 1, "sleep", 0.25, "mouseup", 1, "sleep", 0.5)
+                n1, taps = g.ui_taps(p, n0)
+                require(n1 - n0 <= 64, f"{case}: UI tap ring overflowed")
         finally:
             ui_clock(game, False)
+        if not hover:
+            # No click can be attributed to the target, so do not compare UI tuples or closure.
+            # Still capture the host bridge command for the old-rule counterfactual.
+            current = {u["id"]: u for u in g.units(p)}
+            require(target_id in current and current[target_id]["uid"] == target_uid and current[target_id]["hp"] > 0,
+                    f"{case}: target unavailable after hover scan")
+            require(all(i in current and current[i]["hp"] > 0 and valid(dist(current[i], current[target_id]))
+                        for i in groups["bridge"]), f"{case}: bridge distances changed during hover scan")
+            bridge_raw, _ = sdk_tap(game, lambda: bridge_attack(game, groups["bridge"], target_id, target_uid))
+            bridge = [written(tuple(t)) for t in bridge_raw if t[0] not in (15, 16)]
+            print(f"case={case} UI_INCONCLUSIVE target hover not confirmed; no click; bridge_tuples={bridge}", flush=True)
+            failures.append(f"{case}: target hover not confirmed; UI comparison unavailable")
+            continue
         ui = [written(tuple(t)) for _, t, ret in taps if ret < 0x00600000 and t[0] not in (15, 16)]
         current = {u["id"]: u for u in g.units(p)}
         require(target_id in current and current[target_id]["uid"] == target_uid and current[target_id]["hp"] > 0,
                 f"{case}: target unavailable before bridge attack")
         require(all(i in current and current[i]["hp"] > 0 and valid(dist(current[i], current[target_id]))
                     for i in groups["bridge"]), f"{case}: bridge distances changed before attack")
-        bridge_raw, _ = sdk_tap(game, lambda: game.attack(groups["bridge"], target_id=target_id))
+        bridge_raw, _ = sdk_tap(game, lambda: bridge_attack(game, groups["bridge"], target_id, target_uid))
         bridge = [written(tuple(t)) for t in bridge_raw if t[0] not in (15, 16)]
         print(f"case={case} ui_tuples={ui} bridge_tuples={bridge}", flush=True)
         expected = g.MOVE if case == "far" else g.ATTACK

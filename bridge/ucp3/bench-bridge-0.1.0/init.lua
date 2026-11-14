@@ -41,9 +41,11 @@ return {
     -- counters; consumers calculate deltas and may read them while the game is paused.
     local bought = core.allocate(9 * 32 * 4)
     local sold = core.allocate(9 * 32 * 4)
+    local sold_qty = core.allocate(9 * 32 * 4)
     for i = 0, 9 * 32 - 1 do
       core.writeInteger(bought + 4 * i, 0)
       core.writeInteger(sold + 4 * i, 0)
+      core.writeInteger(sold_qty + 4 * i, 0)
     end
     -- Sales receipts and completed sells share one hook site.
     local sales = core.allocate(9 * 4)
@@ -59,10 +61,14 @@ return {
       end
       market_code = bytes(market_code,
         0x50,                                   -- push eax (scratch)
-        player_cmp, 0x73, 19,                   -- jae original if player >= 9 (unsigned)
-        resource_cmp, 0x73, 14,                 -- jae original if resource >= 32 (unsigned)
+        player_cmp, 0x73, receipt and 26 or 19, -- jae original if player >= 9 (unsigned)
+        resource_cmp, 0x73, receipt and 21 or 14, -- jae original if resource >= 32 (unsigned)
         index,                                  -- eax = player * 32 + resource
-        0xFF, 0x04, 0x85, le32(counters),       -- inc dword [counters + eax * 4]
+        0xFF, 0x04, 0x85, le32(counters))       -- inc dword [counters + eax * 4]
+      if receipt then
+        market_code = bytes(market_code, 0x01, 0x1C, 0x85, le32(sold_qty)) -- add [sold_qty + eax * 4], ebx
+      end
+      market_code = bytes(market_code,
         0x58,                                   -- pop eax
         original)                               -- replay original instruction and its flags
       market_code = bytes(market_code, 0xE9, le32(resume - (market_stub + #market_code + 5)))
@@ -81,6 +87,7 @@ return {
       bytes(0x01, 0x04, 0xB5, 0x60, 0x70, 0xA2, 0x01), sales) -- add [esi*4+0x01A27060], eax
     log(INFO, string.format("[bench-bridge]: bought counters at 0x%X", bought))
     log(INFO, string.format("[bench-bridge]: sold counters at 0x%X", sold))
+    log(INFO, string.format("[bench-bridge]: sold quantities at 0x%X", sold_qty))
 
     local target = core.allocate(4)
     core.writeInteger(target, 0)  -- 0: the match pauses on its first tick until the bridge advances it

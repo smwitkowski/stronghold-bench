@@ -819,10 +819,10 @@ def _counter_row(pid, what, player, n):
 
 
 def trade_counters(pid):
-    """Read both hook counter tables as unsigned player-major fixed-width integers."""
+    """Read receipt and sold quantity tables as unsigned player-major integers."""
     log = _ucp_log(pid)
     tables = []
-    for name in ("bought counters", "sold counters"):
+    for name in ("bought counters", "sold counters", "sold quantities"):
         matches = re.findall(rf"{name} at 0x([0-9A-Fa-f]+)", log)
         if not matches:
             raise RealGameError(f"missing {name} hook address")
@@ -2879,6 +2879,11 @@ class Game:
                 delta = (after[direction][index] - before[direction][index]) & 0xffffffff
                 if delta > total:
                     raise RealGameError("trade completion counter exceeds queued lots")
+            sale_counts = {}
+            for entry in self._mvm_trade_pending:
+                if entry["direction"] == 1:
+                    index = entry["player"] * 32 + entry["resource"]
+                    sale_counts[index] = sale_counts.get(index, 0) + 1
             for entry in self._mvm_trade_pending:
                 key = (entry["direction"], entry["player"] * 32 + entry["resource"])
                 if key not in remaining:
@@ -2886,10 +2891,19 @@ class Game:
                     remaining[key] = (after[direction][index] - before[direction][index]) & 0xffffffff
                 completed = min(entry["lots"], remaining[key])
                 remaining[key] -= completed
-                if completed < entry["lots"]:
+                sold = None
+                ambiguous = entry["direction"] == 1 and sale_counts[key[1]] > 1
+                if entry["direction"] == 1 and not ambiguous:
+                    sold = (after[2][key[1]] - before[2][key[1]]) & 0xffffffff
+                if sold is not None and completed == entry["lots"] and sold == -entry["qty"]:
+                    self._emit("trade_verified", player=entry["player"], _order=entry["order"], sold_qty=sold)
+                if completed < entry["lots"] or ambiguous or (sold is not None and sold != -entry["qty"]):
+                    reason = ("sold quantity cannot be attributed to individual orders" if ambiguous else
+                              f"the game sold {sold} of {-entry['qty']} requested" if sold is not None and sold != -entry["qty"] else
+                              f"the game did not complete this trade: {completed} of {entry['lots']} lots")
                     self._emit("trade_refused", player=entry["player"], good=entry["good"], qty=entry["qty"],
-                               completed=completed, lots=entry["lots"], _order=entry["order"],
-                               reason=f"the game did not complete this trade: {completed} of {entry['lots']} lots")
+                               completed=completed, lots=entry["lots"], _order=entry["order"], reason=reason,
+                               **({"sold_qty": sold} if sold is not None else {}))
             self._mvm_trade_pending = []
         if not self._pending and not self._pending_demolish and not self._pending_walls:
             return
