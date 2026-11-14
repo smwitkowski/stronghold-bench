@@ -78,14 +78,14 @@ def check():
             {"finish_reason": "tool_calls", "message": {"role": "assistant", "content": None}}]}
         def open_request(request, timeout):
             payload = json.loads(request.data)
-            assert payload["max_tokens"] == 4000
+            assert payload["max_tokens"] == 16000
             return io.BytesIO(json.dumps(response).encode())
         with patch("urllib.request.urlopen", side_effect=open_request):
             model.ask([])
         record = json.loads(Path(os.environ["MVM_LLM_USAGE"]).read_text())
-        assert record["max_tokens"] == 4000 and record["finish_reason"] == "tool_calls"
+        assert record["max_tokens"] == 16000 and record["finish_reason"] == "tool_calls"
         assert model.finish_reasons == ["tool_calls"]
-        print("max_tokens=4000")
+        print("max_tokens=16000")
         bot._spent = None
 
 
