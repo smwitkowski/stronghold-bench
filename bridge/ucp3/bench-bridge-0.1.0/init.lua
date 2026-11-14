@@ -45,9 +45,19 @@ return {
       core.writeInteger(bought + 4 * i, 0)
       core.writeInteger(sold + 4 * i, 0)
     end
-    local function market_hook(hook, resume, player_cmp, resource_cmp, index, counters, original)
+    -- Sales receipts and completed sells share one hook site.
+    local sales = core.allocate(9 * 4)
+    for i = 0, 8 do core.writeInteger(sales + 4 * i, 0) end
+    local function market_hook(hook, resume, player_cmp, resource_cmp, index, counters, original, receipt)
       local market_stub = core.allocateCode(64)
-      local market_code = bytes(
+      local market_code = {}
+      if receipt then
+        market_code = bytes(
+          0x83, 0xFE, 0x09,                      -- cmp esi, 9
+          0x73, 7,                               -- jae skip receipt
+          0x01, 0x04, 0xB5, le32(receipt))       -- add [esi*4+receipt], eax
+      end
+      market_code = bytes(market_code,
         0x50,                                   -- push eax (scratch)
         player_cmp, 0x73, 19,                   -- jae original if player >= 9 (unsigned)
         resource_cmp, 0x73, 14,                 -- jae original if resource >= 32 (unsigned)
@@ -68,7 +78,7 @@ return {
     market_hook(0x00465EF0, 0x00465EF7,
       bytes(0x83, 0xFE, 0x09), bytes(0x83, 0xFF, 0x20),
       bytes(0x89, 0xF0, 0xC1, 0xE0, 0x05, 0x01, 0xF8), sold,
-      bytes(0x01, 0x04, 0xB5, 0x60, 0x70, 0xA2, 0x01)) -- add [esi*4+0x01A27060], eax
+      bytes(0x01, 0x04, 0xB5, 0x60, 0x70, 0xA2, 0x01), sales) -- add [esi*4+0x01A27060], eax
     log(INFO, string.format("[bench-bridge]: bought counters at 0x%X", bought))
     log(INFO, string.format("[bench-bridge]: sold counters at 0x%X", sold))
 
@@ -564,21 +574,7 @@ return {
     core.writeCode(EAT, bytes(0xE9, le32(estub - (EAT + 5)), 0x90))
     log(INFO, string.format("[bench-bridge]: food eaten at 0x%X", eaten))
 
-    -- Market sales: int[9 players]. Actions::ProcessBuyOrSell adds a sale's gold to the player's "gold earned" statistic
-    -- at 0x00465EF0 (add [esi*4+0x01A27060], eax: esi = player, eax = gold), which the game's skirmish score reads. We add
-    -- eax to sales[esi], then replay the instruction, so the bench can take market sales back out of that score.
-    local sales = core.allocate(9 * 4)
-    for i = 0, 8 do core.writeInteger(sales + 4 * i, 0) end
-    local SOLD = 0x00465EF0
-    local sstub = core.allocateCode(32)
-    local scode = bytes(
-      0x83, 0xFE, 0x09,                         -- cmp esi, 9
-      0x73, 7,                                  -- jae +7
-      0x01, 0x04, 0xB5, le32(sales),            -- add [esi*4+sales], eax
-      0x01, 0x04, 0xB5, le32(0x01A27060))       -- add [esi*4+0x01A27060], eax (the instruction we replaced)
-    scode = bytes(scode, 0xE9, le32((SOLD + 7) - (sstub + #scode + 5)))
-    core.writeCode(sstub, scode)
-    core.writeCode(SOLD, bytes(0xE9, le32(sstub - (SOLD + 5)), 0x90, 0x90))
+    -- The shared sell hook above records receipts before replaying the gold-earned instruction.
     log(INFO, string.format("[bench-bridge]: market sales at 0x%X", sales))
   end,
   disable = function(self, config) end,

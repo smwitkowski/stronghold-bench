@@ -2042,10 +2042,13 @@ class Game:
         self._check(type(qty) is int and qty != 0 and qty % 5 == 0 and abs(qty) <= 500,
                     "qty must be a non-zero multiple of 5 (at most 500): > 0 buys, < 0 sells")
         self._check(i32(self.pid, MARKET_ID + STRIDE * (player - 1)) > 0, "you need a market to trade")
-        if getattr(self, "_mvm_paused", False) and qty > 0 and good in FOODS:
-            self._check(any(b["owner"] == player and b["type"] == "granary"
-                            for b in self._check_buildings(base=True)),
-                        "build a granary first; a granary queued this turn counts from next turn")
+        if getattr(self, "_mvm_paused", False) and qty > 0:
+            storage = ("granary" if good in FOODS else "stockpile" if good in STORE_GOODS
+                       else "armory" if good in WEAPON_GOODS else None)
+            if storage:
+                self._check(any(b["owner"] == player and b["type"] == storage
+                                for b in self._check_buildings(base=True)),
+                            f"build a {storage} first; a {storage} queued this turn counts from next turn")
         buy, sell = i32(self.pid, PRICES + 8 * res), i32(self.pid, PRICES + 8 * res + 4)
         stock = self._check_stock(player)
         if qty > 0:

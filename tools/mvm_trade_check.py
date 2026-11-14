@@ -1,11 +1,33 @@
 #!/usr/bin/env python3
 """Offline checks for per-order MVM trade completion accounting."""
+import re
 import sys
 from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from bridge import real_game as rg
+
+
+def check_unique_hook_sites(source):
+    # Resolve named direct jump patches and the sites passed to market_hook.
+    constants = dict(re.findall(r"local\s+(\w+)\s*=\s*(0x[0-9A-Fa-f]+)", source))
+    sites = re.findall(r"core\.writeCode\(\s*(\w+)\s*,\s*bytes\(0xE9", source)
+    sites += re.findall(r"(?<!function )market_hook\(\s*(0x[0-9A-Fa-f]+|\w+)\s*,", source)
+    addresses = [int(constants.get(site, site), 16) for site in sites]
+    assert len(addresses) == len(set(addresses)), "duplicate hook site"
+    return addresses
+
+
+module = Path(__file__).resolve().parents[1] / "bridge/ucp3/bench-bridge-0.1.0/init.lua"
+source = module.read_text()
+assert 0x00465EF0 in check_unique_hook_sites(source)
+try:
+    check_unique_hook_sites(source + "\nlocal DUPLICATE = 0x00465EF0\ncore.writeCode(DUPLICATE, bytes(0xE9))\n")
+except AssertionError:
+    pass
+else:
+    raise AssertionError("duplicate hook guard failed")
 
 
 def run(before_value=0, buy_done=2, sell_done=0):

@@ -408,7 +408,7 @@ def cmd_mvm_trade_truth(a):
                     if not any(b.get("type") == kind for b in state(seat)["buildings"]):
                         raise RuntimeError(f"seat {seat + 1}: {kind} not present after build")
 
-        def trade_round(good, qty, with_granary=False):
+        def trade_round(good, qty, with_granary=False, expect_missing=False):
             nonlocal accepted_undelivered, delivered_food
             before = [state(seat)["stock"] for seat in range(2)]
             quantities = qty if isinstance(qty, list) else [qty, qty]
@@ -422,34 +422,56 @@ def cmd_mvm_trade_truth(a):
                     raise RuntimeError(f"seat {seat + 1}: expected one trade result: {outcomes[seat]}")
                 result = outcomes[seat][0]
                 actual = (after[good] - before[seat][good], after["gold"] - before[seat]["gold"])
+                changed = {key: (before[seat].get(key), after.get(key))
+                           for key in before[seat].keys() | after.keys() if before[seat].get(key) != after.get(key)}
+                print(f"{label} seat={seat + 1} stocks before={before[seat]} after={after} changed={changed}", flush=True)
                 if result.get("ok"):
+                    if expect_missing:
+                        errors.append(f"seat {seat + 1} accepted trade without storage: {result}")
                     expected = (qty, result["result"]["gold"])
+                    # Exact equality is conservative: other game activity can change stock.
+                    # A mismatch is inconclusive, not evidence of an undelivered quantity.
                     delivered = actual == expected
                     accepted_undelivered += not delivered
                     if with_granary and good in ("bread", "meat", "cheese", "apples") and qty > 0 and delivered:
                         delivered_food += 1
-                    print(f"{label} seat={seat + 1} {good} qty={qty} expected={expected} actual={actual}", flush=True)
+                    print(f"{label} seat={seat + 1} {good} qty={qty} expected={expected} actual={actual} "
+                          f"gold_exact={actual[1] == expected[1]} stock_exact={actual[0] == expected[0]}", flush=True)
                 else:
                     print(f"{label} seat={seat + 1} {good} qty={qty} refused={result.get('error')} actual={actual}", flush=True)
-                    if good != "bread" or with_granary or qty < 0:
+                    if expect_missing:
+                        if "stockpile" not in result.get("error", "").lower():
+                            errors.append(f"seat {seat + 1} expected missing stockpile refusal: {result}")
+                    elif good != "bread" or with_granary or qty < 0:
                         errors.append(f"seat {seat + 1} unexpected trade refusal: {result}")
 
-        # The v4 equal-start setup gives both seats a granary. Remove it through
-        # referee orders before testing the no-storage case (r3 and fixed images).
+        # The starting save may have no granary; remove any existing one.
+        queued = []
         for seat in range(2):
             granaries = [b for b in state(seat)["buildings"] if b.get("type") == "granary"]
-            if len(granaries) != 1:
-                raise RuntimeError(f"seat {seat + 1}: expected one initial granary, got {granaries}")
-            request(seat, "demolish", building_id=granaries[0]["id"])
-        demolished = turn()
-        if any(len(result) != 1 or not result[0].get("ok") for result in demolished):
-            raise RuntimeError(f"granary demolition refused: {demolished}")
+            if len(granaries) > 1:
+                raise RuntimeError(f"seat {seat + 1}: expected at most one initial granary, got {granaries}")
+            queued.append(bool(granaries))
+            if granaries:
+                request(seat, "demolish", building_id=granaries[0]["id"])
+        if any(queued):
+            demolished = turn()
+            for seat in range(2):
+                if len(demolished[seat]) != int(queued[seat]) or (queued[seat] and not demolished[seat][0].get("ok")):
+                    raise RuntimeError(f"seat {seat + 1}: granary demolition failed: {demolished[seat]}")
         if any(any(b.get("type") == "granary" for b in state(seat)["buildings"]) for seat in range(2)):
             raise RuntimeError("granary remains after demolition")
         build_missing("market")
         trade_round("bread", 5)
+        if all(not any(b.get("type") == "stockpile" for b in state(seat)["buildings"]) for seat in range(2)):
+            trade_round("stone", 5, expect_missing=True)
+        else:
+            errors.append("missing-stockpile check inconclusive: a starting stockpile exists")
+        build_missing("stockpile")
         trade_round("stone", 5)
         stocks = [state(seat)["stock"]["stone"] for seat in range(2)]
+        if any(n < 5 for n in stocks):
+            raise RuntimeError(f"stone sell requires at least 5 units at submission; stocks={stocks}")
         sell_quantities = [-(5 if n < 50 else 10 if n < 100 else 20 if n < 200 else 50) for n in stocks]
         trade_round("stone", sell_quantities)
         build_missing("granary")
@@ -462,7 +484,8 @@ def cmd_mvm_trade_truth(a):
             if cleanup.returncode:
                 errors.append(f"cleanup failed: {cleanup.stderr}")
     ok = not errors and accepted_undelivered == 0 and delivered_food >= 1
-    print(f"accepted_undelivered={accepted_undelivered}", flush=True)
+    print(f"accepted_stock_or_gold_mismatch={accepted_undelivered} "
+          "(stock mismatches may include autonomous activity; quantity delivery is inconclusive)", flush=True)
     print(f"{label} {'PASS' if ok else 'FAIL'} delivered_food={delivered_food} errors={errors}", flush=True)
     if not ok:
         raise SystemExit(1)

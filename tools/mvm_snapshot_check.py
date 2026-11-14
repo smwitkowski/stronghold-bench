@@ -258,7 +258,9 @@ class ChangingWorldChecks(unittest.TestCase):
         soldiers = [dict(id=11, uid=111, owner=1, type="knight", hp=100),
                     dict(id=22, uid=222, owner=2, type="knight", hp=100)]
         structures = [dict(id=31, uid=131, owner=1, type="woodcutter", hp=100),
-                      dict(id=32, uid=132, owner=2, type="woodcutter", hp=100)]
+                      dict(id=32, uid=132, owner=2, type="woodcutter", hp=100),
+                      dict(id=33, uid=133, owner=1, type="stockpile", hp=100),
+                      dict(id=34, uid=134, owner=2, type="stockpile", hp=100)]
 
         class FakeTerrain:
             def __init__(self, pid):
@@ -374,6 +376,7 @@ class RefereeDroppedBuildChecks(QueuedFootprintChecks):
         game.level, game.menu, game.decorations = 2, False, []
         game.building_names = list(rg.BUILDINGS)
         game._buildings_snapshot = list(preexisting)
+        game._base_buildings_snapshot = [dict(owner=player, type="stockpile") for player in (1, 2)]
         game._snapshot_stock = lambda: setattr(game, "_buildings_snapshot", list(occupants) if game.tick == 1 else list(preexisting))
         game._check_budget = lambda: None
         game._stock_snapshot = {1: {"gold": 1000, "wood": 100}, 2: {"gold": 1000, "wood": 100}}
