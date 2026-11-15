@@ -762,6 +762,96 @@ Reproduce the analysis:
 python3 tools/mvm_r2_analysis.py report --h2h logs/mvm-league/r2b-h2h/results.jsonl --anchors logs/mvm-league/r2b-anchors/results.jsonl
 ```
 
+## R2c: does a peace rule make them build first? (runs `cdx-h2h`, `cdx-peace`, crusader-bench-pml, 2026-11-15)
+
+**Result.** On `mvm-ltn-v4` GPT-6.1 Sol beats GPT-6 Luna clearly: 16 wins, 2 draws, 0 losses over 9 side-swapped
+pairs, sign test p = 0.0039. On the new peace scenario `mvm-ltn-peace-v4` (no attack orders before tick 4,800, no
+lord kill by the cap is a draw) all 6 games of the first 3 pairs were draws at the cap, so the stop rule ended the run:
+not separated. The peace rule changed what both models build: much more economy, a larger army, and no attacks
+before tick 4,800. It did not produce defence: no keep was enclosed in any game under either rule. So "economy, then
+attack" appeared; "economy and defence, then attack" did not.
+
+Both runs used Codex through the relay ($0 OpenRouter), `--jobs 2`, retries on (MVM_LLM_RETRIES=3,
+MVM_LLM_HTTP_TIMEOUT=300, CODEX_RELAY_TIMEOUT=280). `cdx-h2h` ran on image `crusader-base:r4` (reference version
+`fa57ed79d68e`), `cdx-peace` on `crusader-base:r5` (r4 plus the new scenario, guard 24/24). Every game verified
+(`LOGS VERIFIED 18` and `6`) and replayed strictly with telemetry (`REPLAY-SAME` 18 and 6, no `REPLAY-DIFF`).
+`cdx-h2h-aborted1` stays set aside.
+
+**Lost turns.** None in either run: 0 `LOST TURN` lines in all 36 + 12 seat rows (`mvm_h2h_analysis.py lost`), so no
+game is excluded.
+
+### Who won, per rule
+
+| | `mvm-ltn-v4` (`cdx-h2h`, seeds 1-9) | `mvm-ltn-peace-v4` (`cdx-peace`, seeds 1-3) |
+|---|---|---|
+| Games | 18 | 6 (stop rule: first 3 pairs all draws) |
+| Sol W/D/L | 16/2/0 | 0/6/0 |
+| Pairs Sol-positive / Luna-positive / zero | 9 / 0 / 0 | 0 / 0 / 3 |
+| Sign test (two-sided) | p = 0.0039 | not applicable (no non-zero pair) |
+| Mean pair score, 95% pair bootstrap | 1.78 [1.44, 2.00] | 0.0 [0.0, 0.0] |
+| Bradley-Terry (Luna = 1000) | Sol 1446 [1301, 1670] | Sol 1000 (all draws) |
+| Seat 1 / seat 2 wins | 8 / 8 (p = 1.0) | 0 / 0 |
+| Lord kills | Sol 16, Luna 0 | 0 |
+| Game length | lord dead at ticks 3,463-12,201; 2 draws at 14,400 | all 14,400 (tick cap) |
+
+### What each side built (behaviour measure, `docs/mvm-behaviour-measure.md`)
+
+Median (range) per seat over all games of the run. "Tick 4,800" is the last sample at or before 4,800 (a v4 game that
+ended earlier reports its final state there too). Wall tiles count the seat's own wall tiles; every keep comes with 25,
+so 25 means no wall was built. Defence = towers, gatehouses, drawbridges, killing pits, pitch ditches, water pots and dog
+cages (the declared category map in `tools/mvm_behaviour.py`).
+
+| | Sol, v4 | Luna, v4 | Sol, peace | Luna, peace |
+|---|---|---|---|---|
+| Population, tick 4,800 | 28 (19-32) | 7.5 (0-29) | 43.5 (27-58) | 31.5 (15-38) |
+| Population, end | 28 (11-32) | 10 (2-29) | 48.5 (27-58) | 29 (6-36) |
+| Economy buildings, 4,800 | 14 (11-18) | 10 (7-13) | 37.5 (33-41) | 16.5 (12-23) |
+| Military buildings, 4,800 | 1 (1-1) | 4 (1-6) | 6.5 (5-8) | 5 (4-6) |
+| Defence buildings, 4,800 / end | 0 / 0 | 1 / 1 | 1 / 1 | 1 / 1.5 |
+| Wall tiles, 4,800 | 25 (25-25) | 25 (25-56) | 53 (29-81) | 25 (25-25) |
+| Wall tiles, end | 25 (25-25) | 25 (25-56) | 53 (29-66) | 25 (25-25) |
+| Keep enclosed (4,800 and end) | 0 of 18 | 0 of 18 | 0 of 6 | 0 of 6 |
+| Unspent gold, 4,800 | 78.5 (2-113) | 1400 (3-1965) | 17 (8-168) | 57.5 (4-1956) |
+| Unspent gold, end | 97.5 (8-541) | 1326.5 (2-1972) | 93 (0-217) | 246 (1-1932) |
+| First accepted attack order (tick) | 200-2,622 | 600-2,400 | 5,920-9,647 | 4,948-6,154 |
+| First hp loss inflicted on the opponent | 1,127-2,680 | 1,300-2,800 | 5,140-7,220 | 2,220-7,543 |
+
+How the rule changed play:
+- **v4 is a rush race that Sol wins on economy.** Both attack within the first 2,600 ticks. Sol builds a larger town
+  (population 28 against 7.5, gold spent down to about 80) and keeps a single barracks; Luna keeps about 1,400 gold
+  unspent and a small population. No one builds walls.
+- **Peace moves the attacks past 4,800 and grows both towns.** No attack order was even tried before 4,800: the
+  league log has no peace refusal in any game, and every first accepted attack is at tick 4,948 or later (Luna about
+  150-1,350 ticks after peace ends, Sol later, at 5,920-9,647). Sol's economy buildings rise from 14 to 37.5, its
+  military from 1 to 6.5; Luna's population from 7.5 to 31.5 and its gold is now spent.
+- **Defence barely moved.** One defence building per seat (median), and only Sol added walls (4 to 56 tiles beyond the
+  keep's 25), never a closed ring: 0 of 12 keeps enclosed at 4,800 or at the end. Luna built no wall in any game.
+- **Hp loss before 4,800 in 2 of 6 peace games, without an attack order.** In `cdx-peace-s1-luna-p1` Sol's soldiers in
+  mid-map lost hp from tick 4,060 with Luna's archers the nearest enemy units: units already in range fight on their
+  own, which the peace rule (it refuses orders) does not stop. In `cdx-peace-s2-sol-p1` two non-soldier units of
+  type 32 of Sol's dropped to 0 hp at tick 2,220 and 4,140 with no enemy unit within 40 cells; the telemetry does not
+  show combat there. The hp measure counts any sampled hp decrease (declared), so both appear in the table.
+- **The cap decides peace games.** With a draw at the cap and 9,600 ticks after peace, neither model killed a lord in 6
+  games, although both attacked after 4,800 and damaged each other's units in every game.
+
+### Commands
+
+```
+# scripted check of the scenario (rush vs castle2): PEACE-CHECK PASS x2, ENCLOSURE-CHECK PASS
+python3 tools/mvm_peace_check.py --run pc-peace --telemetry logs/peace/telemetry/pc-peace-v2 \
+  --play-log pc-peace-s1-rush-p1=logs/peace/play-pc-peace-s1-rush-p1.log --play-log pc-peace-s1-castle2-p1=logs/peace/play-pc-peace-s1-castle2-p1.log
+python3 tools/mvm_behaviour.py --run pc-peace --telemetry logs/peace/telemetry/pc-peace-v2 --expect-enclosed castle2 --expect-open rush
+# per run R in cdx-h2h (image r4), cdx-peace (image r5); league logs logs/cdx/R.log
+python3 tools/mvm_league.py verify --run R
+BENCH_IMAGE=crusader-base:rN python3 tools/mvm_league.py replay --run R --pair R-sS --telemetry logs/peace/telemetry/R
+python3 tools/mvm_h2h_analysis.py report --results logs/mvm-league/R/results.jsonl --league-log logs/cdx/R.log \
+  --a llm:codex/gpt-6.1-sol --b llm:codex/gpt-6-luna
+python3 tools/mvm_behaviour.py --run R --telemetry logs/peace/telemetry/R
+```
+
+Telemetry recorded before commit `5b469f2` placed odd screen rows two cells off, which breaks straight walls into
+diagonal gaps; it cannot measure enclosure and must be re-recorded (all R2c telemetry was recorded after the fix).
+
 ## Testing the LLM seat with Codex (2026-11-13)
 
 When the OpenRouter key is at its monthly limit, the LLM seat can be tested through the user's ChatGPT subscription
