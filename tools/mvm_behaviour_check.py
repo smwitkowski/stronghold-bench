@@ -49,13 +49,33 @@ def sign(entries, key):
 
 def main():
     rows, buildings = make()
-    assert b.enclosed(rows, buildings, 1)
+    assert b.enclosed(rows, buildings, 1)[0]
     rows, buildings = make(gap=(2, 3))
-    assert not b.enclosed(rows, buildings, 1)
+    assert not b.enclosed(rows, buildings, 1)[0]
     rows, buildings = make(gap=(2, 3), gate=True)
-    assert b.enclosed(rows, buildings, 1)
+    assert b.enclosed(rows, buildings, 1)[0]
     rows, buildings = make(diagonal=True)
-    assert b.enclosed(rows, buildings, 1)
+    assert b.enclosed(rows, buildings, 1)[0]
+    # Add a blocked ring around all land, as on the real map.
+    def blocked_border(rows):
+        grid = [list(row) for row in rows]
+        for x in range(-1, 8):
+            for y in range(-1, 8):
+                if x in (-1, 7) or y in (-1, 7):
+                    u, v = cell(x, y)
+                    grid[v][u:u + 2] = "##"
+        return ["".join(row) for row in grid]
+    closed, buildings = make()
+    assert b.enclosed(blocked_border(closed), buildings, 1)[0]
+    opened, buildings = make(gap=(2, 3))
+    is_closed, sources = b.enclosed(blocked_border(opened), buildings, 1)
+    assert not is_closed and sources > 0
+    sealed = [row.replace(".", "#") for row in blocked_border(opened)]
+    try:
+        b.enclosed(sealed, buildings, 1)
+        raise AssertionError("empty source set accepted")
+    except ValueError as exc:
+        assert "no walkable enclosure flood sources" in str(exc)
     assert set(b.neighbors(cell(3, 3))) == {cell(2, 3), cell(4, 3), cell(3, 2), cell(3, 4)}
     assert b.first_damage({"frames": [[0, [[1, "lord", 2, 0, 0, 100]]], [20, [[1, "lord", 2, 0, 0, 99]]]],
                            "buildings": [[0, buildings]], "building_hp": [[0, [[2, 100, 100]]]]}, 2) == 20
@@ -85,6 +105,7 @@ def main():
         lines = result.stdout.splitlines(); first = json.loads(lines[0])
         assert first["first_accepted_attack_tick"] == 5000 and first["first_opponent_observed_hp_loss_tick"] == 20
         assert first["at_4800"]["gold"] == 30 and lines[-1] == "ENCLOSURE-CHECK PASS"
+        assert first["at_4800"]["sources"] > 0 and first["end"]["sources"] > 0
         print(result.stdout, end="")
     print("MVM-BEHAVIOUR-CHECK PASS")
 
