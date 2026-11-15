@@ -20,7 +20,9 @@ The file holds everything the match report and its map viewer draw (tools/mvm_re
              other placement restrictions, including farmland, are not proof of blocked movement. This is a
              conservative terrain proxy, not a verified implementation of the game's pathfinding.
 u, v are screen-grid cells: the game draws tile (x, y) at pixel (16 u, 8 v), so the viewer's picture has the game's
-own layout. Ticks are match ticks (0 at the first order). Reads happen outside the game and change nothing; a sample
+own layout. Older telemetry remains readable, but files recorded before the stagger correction have shifted odd rows
+and cannot reliably measure enclosure; re-record them for that analysis. Ticks are match ticks (0 at the first order).
+Reads happen outside the game and change nothing; a sample
 taken while a tick runs can mix two neighbouring ticks, which a viewer does not notice.
 """
 import gzip
@@ -33,11 +35,17 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 STEP = 20
+GRID_WIDTH, GRID_HEIGHT = 404, 400
+
+
+def screen_u(row, column):
+    """Left screen cell of a camera tile; odd rows extend half a tile on each side."""
+    return 2 * column + 2 - row % 2
 
 
 def terrain_rows(g, terrain, cell, owners):
     """Encode current terrain in screen coordinates; building footprints remain a separate layer."""
-    rows = [[" "] * 402 for _ in range(400)]
+    rows = [[" "] * GRID_WIDTH for _ in range(GRID_HEIGHT)]
     for y in range(g.MAP_SIDE):
         for i in range(terrain.row_lo[y], terrain.row_hi[y]):
             uv = cell.get((i - terrain.row_start[y], y))
@@ -71,23 +79,23 @@ class Recorder:
         self.names = {**g.BT_NAMES, **g.G2_BT, **g.G4_BT, **g.G5_BT}
         t = g.Terrain(self.pid)
         self.cell = {}
-        rows = [[" "] * 402 for _ in range(400)]
+        rows = [[" "] * GRID_WIDTH for _ in range(GRID_HEIGHT)]
         for y in range(g.MAP_SIDE):
             for i in range(t.row_lo[y], t.row_hi[y]):
                 x = i - t.row_start[y]
                 if cam.row_start[y] + x not in cam.where:
                     continue
                 r, c = cam.where[cam.row_start[y] + x]
-                u = 2 * c + r % 2
+                u = screen_u(r, c)
                 self.cell[(x, y)] = (u, r)
                 lg = t.logic[i]
                 ch = ("~" if not lg & g.L_LAND else "t" if lg & g.L_TREES else "f" if lg & g.L_FARMLAND else
                       "i" if lg & g.L_IRON else "#" if lg & (g.L_BLOCKED | g.L_WALL) else ".")
                 for du in (0, 1):  # a tile is two cells wide
-                    if u + du < 402:
+                    if u + du < GRID_WIDTH:
                         rows[r][u + du] = ch
         self.tick0 = g.i32(self.pid, g.TICK)
-        self.data = {"meta": dict(meta, step=STEP), "grid": {"w": 402, "h": 400, "rows": ["".join(r) for r in rows]},
+        self.data = {"meta": dict(meta, step=STEP), "grid": {"w": GRID_WIDTH, "h": GRID_HEIGHT, "rows": ["".join(r) for r in rows]},
                      "frames": [], "buildings": [], "building_hp": [], "economy": [], "terrain_layers": []}
         self.last_b = None
         self.last_terrain = None

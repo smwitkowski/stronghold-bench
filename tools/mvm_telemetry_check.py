@@ -22,7 +22,7 @@ class TelemetryTest(unittest.TestCase):
         rows = telemetry.terrain_rows(self.g, self.t, self.cells, self.owners)
         self.assertEqual(rows[0][:14], '..##22CCLLMM..')
         self.assertEqual(len(rows), 400)
-        self.assertTrue(all(len(row) == 402 for row in rows))
+        self.assertTrue(all(len(row) == telemetry.GRID_WIDTH for row in rows))
 
     def test_placement_restrictions_are_not_movement_blockers(self):
         # Farmland and ordinary building flags block placement but not this movement proxy.
@@ -32,6 +32,37 @@ class TelemetryTest(unittest.TestCase):
         rows = telemetry.terrain_rows(self.g, self.t, self.cells, self.owners)
         self.assertEqual(rows[0][:4], '....')
         self.assertEqual(rows[0][12:14], '##')
+
+    def test_camera_stagger_seals_wall(self):
+        # The camera walks 200 tiles on even rows, 201 on odd rows. A
+        # straight wall shifts columns every other row in this coordinate system.
+        extent = []
+        for row in range(4):
+            nodes = [telemetry.screen_u(row, c) for c in range(200 + row % 2)]
+            extent.append((nodes[0], nodes[-1] + 1))
+            self.assertTrue(all(u % 2 == row % 2 for u in nodes))
+        self.assertEqual(extent, [(2, 401), (1, 402), (2, 401), (1, 402)])
+        wall = [(telemetry.screen_u(row, 12 - row // 2), row) for row in range(4)]
+        self.assertEqual([u for u, _ in wall], [26, 25, 24, 23])
+        from mvm_behaviour import neighbors, enclosed
+        self.assertTrue(all(b in neighbors(a) for a, b in zip(wall, wall[1:])))
+        # Exercise the camera mapping through a closed diamond, not only an
+        # independently constructed idealized screen grid.
+        rows = [[" "] * 32 for _ in range(16)]
+        for r in range(1, 14):
+            for c in range(12):
+                u = telemetry.screen_u(r, c)
+                rows[r][u:u + 2] = ".."
+        ring = [(telemetry.screen_u(r, c), r) for r, c in
+                [(5, 4), (6, 4), (7, 4), (8, 4), (9, 4), (8, 5), (7, 6), (6, 5)]]
+        for u, v in ring:
+            rows[v][u:u + 2] = "11"
+        u = telemetry.screen_u(7, 5)
+        keep = [1, "keep", 1, u, 7, [[7, u, u + 1]]]
+        self.assertTrue(enclosed(["".join(row) for row in rows], [keep], 1)[0])
+        u, v = ring[3]
+        rows[v][u:u + 2] = ".."
+        self.assertFalse(enclosed(["".join(row) for row in rows], [keep], 1)[0])
 
     def test_slice_changes_and_hp(self):
         g, t = self.g, self.t
