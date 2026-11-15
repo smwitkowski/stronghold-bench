@@ -5,7 +5,7 @@ import json, gzip, collections
 R = DATA
 def tile(u, v): return ((199 - u) + (599 - v)) / 2, ((599 - v) - (199 - u)) / 2
 def td(a, b): return max(abs(a[0]-b[0]), abs(a[1]-b[1]))
-res = [json.loads(l) for f in ('r2-h2h', 'r2-anchors') for l in open(f'{R}/{f}/results.jsonl')]
+res = [json.loads(l) for f in (f for f in ('r2-h2h', 'r2-anchors', 'r2b-h2h', 'r2b-anchors') if os.path.isdir(os.path.join(R, f))) for l in open(f'{R}/{f}/results.jsonl')]
 res = [r for r in res if 'reason' in r and 'luna' in r['p1'] + r['p2']]
 for grp in ('h2h', 'castle2', 'rush', 'assault'):
     c = collections.Counter(); near = collections.Counter()

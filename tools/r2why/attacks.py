@@ -12,7 +12,7 @@ def tdist(a, b):
     ax, ay = tile(*a); bx, by = tile(*b)
     return max(abs(ax - bx), abs(ay - by))
 
-res = [json.loads(l) for f in ('r2-h2h', 'r2-anchors') for l in open(f'{R}/{f}/results.jsonl')]
+res = [json.loads(l) for f in (f for f in ('r2-h2h', 'r2-anchors', 'r2b-h2h', 'r2b-anchors') if os.path.isdir(os.path.join(R, f))) for l in open(f'{R}/{f}/results.jsonl')]
 res = [r for r in res if 'reason' in r and 'luna' in (r['p1'] + r['p2'])]
 out = {}
 for r in res:
