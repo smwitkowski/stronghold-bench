@@ -24,7 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 SCHEMA = {"type": "object", "additionalProperties": False, "required": ["calls"], "properties": {"calls": {
     "type": "array", "items": {"type": "object", "additionalProperties": False, "required": ["name", "arguments"],
                                "properties": {"name": {"type": "string"}, "arguments": {"type": "string"}}}}}}
-TIMEOUT = 85  # the LLM seat waits 90 s for a response
+TIMEOUT = float(os.environ.get("CODEX_RELAY_TIMEOUT", "85"))  # keep below the seat's MVM_LLM_HTTP_TIMEOUT (default 90)
 
 
 def prompt(payload):

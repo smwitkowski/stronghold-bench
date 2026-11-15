@@ -782,6 +782,15 @@ runs: Codex wraps every call in its own agent prompt (about 25,000 tokens a call
 about 8-20 s, and heavy use counts against the subscription's limits. Only the Mac has the Codex login; no credential
 goes to the droplet.
 
+Failed model requests (2026-11-15). A failed request used to end the seat's turn at once with no orders, so a slow
+relay quietly cost a seat turns: in the first Codex head-to-head (run `cdx-h2h`, stopped and set aside) 67 of 857
+relay calls hit the relay's 85 s Codex timeout (HTTP 504) and a network outage on the Mac added more, 113 lost
+turns in all. The seat now retries 5xx, 429 and network errors `MVM_LLM_RETRIES` times (default 3, waiting 10, 20,
+30 s; the game stays paused, so waiting costs nothing in play) and logs `LOST TURN` with the match id only when all
+attempts fail. Timeouts are settable: `MVM_LLM_HTTP_TIMEOUT` on the seat (default 90 s) and `CODEX_RELAY_TIMEOUT`
+on the relay (default 85 s; keep it below the seat's). Codex runs use 300 and 280. Count `LOST TURN` lines per
+match before trusting a result.
+
 Results (run `codex2`, `mvm-ltn-v4`, seed 1, Codex `gpt-6.1-sol` against the scripted closed castle `castle2`):
 
 | match | Codex seat | result | tick |

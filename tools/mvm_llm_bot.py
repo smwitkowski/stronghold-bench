@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import threading
+import time
 import urllib.error
 import urllib.request
 
@@ -21,6 +22,9 @@ from mvm_bots import RushBot
 
 URL = os.environ.get("MVM_MODEL_API_URL", "https://openrouter.ai/api/v1/chat/completions")
 MAX_REQUESTS = 8      # more requests for the full command surface
+HTTP_TIMEOUT = float(os.environ.get("MVM_LLM_HTTP_TIMEOUT", "90"))  # seconds per model request
+RETRIES = int(os.environ.get("MVM_LLM_RETRIES", "3"))  # transient failures retried before the turn is given up
+RETRY_WAIT = 10       # seconds, times the attempt number; the game stays paused while the seat waits
 ORDER_CAP = 12        # the referee's cap per 200-tick slice
 TOOL_MESSAGE_CAP = 6000  # maximum characters in each serialized tool result
 STATE_EVENTS_CAP = 40000  # maximum serialized state or events result characters
@@ -225,7 +229,7 @@ class LLMBot(RushBot):
                    "max_tokens": 16000, "usage": {"include": True}, "temperature": TEMPERATURE}
         request = urllib.request.Request(URL, data=json.dumps(payload).encode(), headers={
             "Authorization": "Bearer " + os.environ["OPENROUTER_API_KEY"], "Content-Type": "application/json"})
-        with urllib.request.urlopen(request, timeout=90) as response:
+        with urllib.request.urlopen(request, timeout=HTTP_TIMEOUT) as response:
             body = json.load(response)
         usage = body.get("usage") or {}
         if "cost" not in usage:
@@ -241,6 +245,22 @@ class LLMBot(RushBot):
         self.requests += 1
         self.finish_reasons.append(body["choices"][0].get("finish_reason"))
         return body["choices"][0]["message"]
+
+    def ask_retrying(self, messages):
+        """Retry 5xx, 429 and network errors: a failed request would otherwise cost the seat its whole turn."""
+        for attempt in range(1, RETRIES + 1):
+            try:
+                return self.ask(messages)
+            except urllib.error.HTTPError as exc:
+                if exc.code < 500 and exc.code != 429:
+                    raise
+                why = f"HTTP {exc.code}"
+            except OSError as exc:
+                why = type(exc).__name__
+            print(f"{getattr(self, 'match_id', None)} player {self.player} turn {self.turn} model request failed: "
+                  f"{why}; retry {attempt}/{RETRIES}", flush=True)
+            time.sleep(RETRY_WAIT * attempt)
+        return self.ask(messages)
 
     def call(self, game, name, args):
         if name not in self.tool_names or name == "end_turn":
@@ -276,16 +296,16 @@ class LLMBot(RushBot):
             finished = False
             for _ in range(MAX_REQUESTS):
                 try:
-                    message = self.ask(messages)
+                    message = self.ask_retrying(messages)
                 except BudgetExceeded:
                     raise
                 except urllib.error.HTTPError as exc:
                     if exc.code < 500 and exc.code != 429:
                         raise RuntimeError(f"model request rejected: HTTP {exc.code} {exc.read()[:300]!r}")
-                    print(f"player {self.player} model request failed: HTTP {exc.code}")
+                    print(f"{getattr(self, 'match_id', None)} player {self.player} turn {self.turn} LOST TURN: HTTP {exc.code}")
                     break
                 except OSError as exc:
-                    print(f"player {self.player} model request failed: {type(exc).__name__}")
+                    print(f"{getattr(self, 'match_id', None)} player {self.player} turn {self.turn} LOST TURN: {type(exc).__name__}")
                     break
                 messages.append(message)
                 calls = message.get("tool_calls") or []
@@ -410,6 +430,25 @@ def demo():
             return io.BytesIO(json.dumps(body).encode())
         with patch("urllib.request.urlopen", side_effect=urlopen):
             request_bot.ask([])
+        global RETRY_WAIT
+        RETRY_WAIT, attempts = 0, []
+        def flaky(request, timeout):
+            attempts.append(timeout)
+            if len(attempts) == 1:
+                raise urllib.error.URLError("down")
+            if len(attempts) == 2:
+                raise urllib.error.HTTPError(URL, 504, "timeout", {}, None)
+            return io.BytesIO(json.dumps(body).encode())
+        with patch("urllib.request.urlopen", side_effect=flaky):
+            assert request_bot.ask_retrying([])["content"] == "ok" and attempts == [HTTP_TIMEOUT] * 3
+        with patch("urllib.request.urlopen", side_effect=urllib.error.HTTPError(URL, 400, "bad", {}, None)):
+            try:
+                request_bot.ask_retrying([])
+                raise AssertionError("4xx retried")
+            except urllib.error.HTTPError:
+                pass
+        with open(os.environ["MVM_LLM_USAGE"]) as ledger:
+            assert len(ledger.readlines()) == 2  # failed attempts charge nothing
         with open(os.environ["MVM_LLM_USAGE"]) as ledger:
             record = json.loads(ledger.readline())
         assert record["model"] == "test/model" and record["temperature"] == 0
