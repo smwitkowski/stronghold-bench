@@ -44,7 +44,7 @@ assert re.search(r"\bCatapult \(150 gold, crew 2\)", reference), "missing catapu
 # Check rendered text and identities for both cap rules.
 import hashlib
 import mvm_llm_bot
-for name in ("mvm-rush-v1", "mvm-ltn-v4"):
+for name in ("mvm-rush-v1", "mvm-ltn-v4", "mvm-ltn-peace-v4"):
     bot = mvm_llm_bot.LLMBot(1, "offline")
     bot.set_scenario(name)
     config = __import__("json").loads((ROOT / "bridge/scenarios" / (name + ".json")).read_text())
