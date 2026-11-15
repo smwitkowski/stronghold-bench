@@ -1,0 +1,82 @@
+[
+  {
+    "match_id": "r2b-h2h-s1-haiku-p1",
+    "unit_id": "r2b-h2h-s1",
+    "seed": 1,
+    "scenario": "mvm-ltn-v4",
+    "p1": "llm:anthropic/claude-haiku-5.5",
+    "p2": "llm:openai/gpt-6-luna"
+  },
+  {
+    "match_id": "r2b-h2h-s1-luna-p1",
+    "unit_id": "r2b-h2h-s1",
+    "seed": 1,
+    "scenario": "mvm-ltn-v4",
+    "p1": "llm:openai/gpt-6-luna",
+    "p2": "llm:anthropic/claude-haiku-5.5"
+  },
+  {
+    "match_id": "r2b-h2h-s2-haiku-p1",
+    "unit_id": "r2b-h2h-s2",
+    "seed": 2,
+    "scenario": "mvm-ltn-v4",
+    "p1": "llm:anthropic/claude-haiku-5.5",
+    "p2": "llm:openai/gpt-6-luna"
+  },
+  {
+    "match_id": "r2b-h2h-s2-luna-p1",
+    "unit_id": "r2b-h2h-s2",
+    "seed": 2,
+    "scenario": "mvm-ltn-v4",
+    "p1": "llm:openai/gpt-6-luna",
+    "p2": "llm:anthropic/claude-haiku-5.5"
+  },
+  {
+    "match_id": "r2b-h2h-s3-haiku-p1",
+    "unit_id": "r2b-h2h-s3",
+    "seed": 3,
+    "scenario": "mvm-ltn-v4",
+    "p1": "llm:anthropic/claude-haiku-5.5",
+    "p2": "llm:openai/gpt-6-luna"
+  },
+  {
+    "match_id": "r2b-h2h-s3-luna-p1",
+    "unit_id": "r2b-h2h-s3",
+    "seed": 3,
+    "scenario": "mvm-ltn-v4",
+    "p1": "llm:openai/gpt-6-luna",
+    "p2": "llm:anthropic/claude-haiku-5.5"
+  },
+  {
+    "match_id": "r2b-h2h-s4-haiku-p1",
+    "unit_id": "r2b-h2h-s4",
+    "seed": 4,
+    "scenario": "mvm-ltn-v4",
+    "p1": "llm:anthropic/claude-haiku-5.5",
+    "p2": "llm:openai/gpt-6-luna"
+  },
+  {
+    "match_id": "r2b-h2h-s4-luna-p1",
+    "unit_id": "r2b-h2h-s4",
+    "seed": 4,
+    "scenario": "mvm-ltn-v4",
+    "p1": "llm:openai/gpt-6-luna",
+    "p2": "llm:anthropic/claude-haiku-5.5"
+  },
+  {
+    "match_id": "r2b-h2h-s5-haiku-p1",
+    "unit_id": "r2b-h2h-s5",
+    "seed": 5,
+    "scenario": "mvm-ltn-v4",
+    "p1": "llm:anthropic/claude-haiku-5.5",
+    "p2": "llm:openai/gpt-6-luna"
+  },
+  {
+    "match_id": "r2b-h2h-s5-luna-p1",
+    "unit_id": "r2b-h2h-s5",
+    "seed": 5,
+    "scenario": "mvm-ltn-v4",
+    "p1": "llm:openai/gpt-6-luna",
+    "p2": "llm:anthropic/claude-haiku-5.5"
+  }
+]

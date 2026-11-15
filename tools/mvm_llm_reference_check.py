@@ -41,12 +41,15 @@ for name, price in prices.items():
     assert re.search(rf"^\| `?{name}`? \| [^\n]*\b{re.escape(price)}\b", reference, re.M), f"missing price for {name}: {price}"
 assert re.search(r"\bCatapult \(150 gold, crew 2\)", reference), "missing catapult cost"
 
-# Check the actual loaded prompt and identity, not the source spelling of the loader.
+# Check rendered text and identities for both cap rules.
 import hashlib
 import mvm_llm_bot
-reference_bytes = (ROOT / "docs/mvm-llm-reference.md").read_bytes()
-assert mvm_llm_bot.SYSTEM == reference, "system prompt is not the reference file"
-assert mvm_llm_bot.REFERENCE_SHA256 == hashlib.sha256(reference_bytes).hexdigest()
-assert mvm_llm_bot.REFERENCE_VERSION == mvm_llm_bot.REFERENCE_SHA256[:12]
-assert Path(mvm_llm_bot.REFERENCE).resolve() == (ROOT / "docs/mvm-llm-reference.md").resolve()
+for name in ("mvm-rush-v1", "mvm-ltn-v4"):
+    bot = mvm_llm_bot.LLMBot(1, "offline")
+    bot.set_scenario(name)
+    config = __import__("json").loads((ROOT / "bridge/scenarios" / (name + ".json")).read_text())
+    assert ("At the tick cap, the match is a draw." in bot.system) == config["mvm"].get("draw_at_cap", False)
+    assert bot.reference_sha256 == hashlib.sha256(bot.system.encode()).hexdigest()
+    assert bot.model_settings()["reference_sha256"] == bot.reference_sha256
+    assert bot.model_settings()["reference_version"] == bot.reference_sha256[:12]
 print("MVM-LLM-REFERENCE PASS")

@@ -5,6 +5,9 @@ from crusader import CrusaderError
 
 
 class RushBot:
+    UNIT = "arabian_swordsman"
+    COST = 80
+
     def __init__(self, player=1):
         self.turn = 0
         self.player = player
@@ -55,16 +58,16 @@ class RushBot:
                     site = sites[0]
                     self.order(game, "build", "mercenary_post", site["x"], site["y"])
             else:
-                count = min(10, state.get("idle_peasants", 0), state.get("gold", 0) // 80)
+                count = min(10, state.get("idle_peasants", 0), state.get("gold", 0) // self.COST)
                 if count:
-                    self.order(game, "recruit", "arabian_swordsman", count)
+                    self.order(game, "recruit", self.UNIT, count)
             self.attack(game, state)
         finally:
             self.turn += 1
 
     def attack(self, game, state):
         units = [u["id"] for u in state.get("units", [])
-                 if u.get("owner") == self.player and u.get("type") == "arabian_swordsman"]
+                 if u.get("owner") == self.player and u.get("type") == self.UNIT]
         if not units:
             return
         visible = [u for u in state.get("units", []) if u.get("owner") not in (None, 0, self.player)]
@@ -81,6 +84,12 @@ class RushBot:
         elif dots:
             x, y, _ = dots[self.turn % len(dots)]
             self.order(game, "move", units, x, y)
+
+
+class RangedRushBot(RushBot):
+    """Rush with Arabian archers instead of swordsmen."""
+    UNIT = "arabian_archer"
+    COST = 75
 
 
 class NopBot(RushBot):
@@ -125,7 +134,7 @@ class EconomyBot(RushBot):
             self.turn += 1
 
 
-POLICIES = {"nop": NopBot, "turtle": TurtleBot, "economy": EconomyBot, "rush": RushBot}
+POLICIES = {"nop": NopBot, "turtle": TurtleBot, "economy": EconomyBot, "rush": RushBot, "ranged_rush": RangedRushBot}
 
 
 class CastleBot(RushBot):

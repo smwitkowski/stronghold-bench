@@ -48,6 +48,20 @@ Notes:
   Other map-click instructions in the same handler, not used yet: 0x22 (34), 15, 16 (man siege equipment, G3), 17, 24
   (set ladder), 7 and 6 (with 1000), 22, 20, 35.
 
+## Attack a unit (mvm-truth)
+
+The r3 UI comparison was invalid: the click did not have a confirmed unit hover, so its move order cannot establish a unit-click mismatch. See the R2b evidence below.
+
+**Supervisor-supplied executable analysis; live UI click unconfirmed.** The hover logic is at `0x4355FD..0x43584F`, the click logic at `0x43700E..0x437042`, the reference at `0x536A60`, and the jump table at `0x4378E0`/`0x4378FC`. The reference unit is selected by type priority `22, 38, 23, 70, 74, 72, 76, 77, 39, 40, 41, 61, 24, 25, 26, 27, 28, 5, 29, 30, 37, 71, 73, 75, 55, 58, 59, 60`; within a type, the smallest unit ID wins.
+
+The squared-distance (`d2`) thresholds are 2916 for types 22, 23, 70, 74 and 77; 5625 for type 39; 7225 for types 40 and 61; 4900 for type 41; 484 for type 72; and 121 for type 76. The default branch retains its existing behavior because further checks remain unresolved. The click queues command 36 / instruction 4 only when the cursor is 10; otherwise it queues MOVE to the target tile.
+
+## Ranged attack orders (R2b)
+
+The supervisor's executable analysis shows that an enemy-unit click queues `(36, tribe, 4, id, uid, 0)` only for hover cursor 10; the reference unit's squared tile distance must be within its type's threshold. For archers and crossbows the threshold is 2916 (54 tiles). Otherwise the click queues move (17). In paused MVM games the bridge mirrors that distance rule; non-MVM frozen tasks retain 36/4 at every distance because applying the rule there changed skirmish results (guard 16/24 identical). Move ranged units into shooting range first, as the model reference and attack tool advise; the rule does not solve standing inside 54 tiles but outside shooting range.
+
+In `ranged-r3-2`, the supervisor's live far-case old-bridge 36/4 attack closed 0.00 tiles in 200 ticks, while the UI click's move closed 16.50; the melee control closed 12.95. In `ranged-r4t2`, at about 43 tiles, 36/4 closed -0.50 tiles while move closed 15.32 in 200 ticks. The previously reported far-case 16.47 closure was a bridge move under the new rule, not a 36/4 attack. The live UI unit click was **not confirmed**: hover was blocked by the target's building tile, and the final fixture found no clear target.
+
 ## Buildings (G2): mapper and side from UI placements
 
 | Building | Menu | Mapper, side | BuildingType |

@@ -16,19 +16,19 @@ SCENARIO = "mvm-ltn-v4"
 RESAMPLES = 10000
 
 
-def generate_schedules():
+def generate_schedules(prefix="r2"):
     h2h, anchors = [], []
     def add(target, unit, seed, first, second, suffix):
         target.append(dict(match_id=unit + "-" + suffix, unit_id=unit, seed=seed,
                            scenario=SCENARIO, p1=first, p2=second))
     for seed in range(1, 21):
-        unit = f"r2-h2h-s{seed}"
+        unit = f"{prefix}-h2h-s{seed}"
         add(h2h, unit, seed, HAIKU, LUNA, "haiku-p1")
         add(h2h, unit, seed, LUNA, HAIKU, "luna-p1")
     for seed in range(1, 4):
         for model, policy in MODELS.items():
             for anchor in ANCHORS:
-                unit = f"r2-{model}-vs-{anchor}-s{seed}"
+                unit = f"{prefix}-{model}-vs-{anchor}-s{seed}"
                 add(anchors, unit, seed, policy, anchor, f"{model}-p1")
                 add(anchors, unit, seed, anchor, policy, f"{anchor}-p1")
     return h2h, anchors
@@ -73,12 +73,18 @@ def _seat(rows):
 
 
 def analyze(h2h_rows, anchor_rows):
-    hs, ans = generate_schedules()
+    prefixes = {row["match_id"].split("-", 1)[0] for row in (*h2h_rows, *anchor_rows)
+                if isinstance(row, dict) and isinstance(row.get("match_id"), str)
+                and row["match_id"].startswith(("r2-", "r2b-"))}
+    if len(prefixes) > 1:
+        raise ValueError("mixed run prefixes")
+    prefix = next(iter(prefixes), "r2")
+    hs, ans = generate_schedules(prefix)
     h, he = _validated(h2h_rows, hs)
     a, ae = _validated(anchor_rows, ans)
     pairs, scores = [], []
     for seed in range(1, 21):
-        unit = f"r2-h2h-s{seed}"
+        unit = f"{prefix}-h2h-s{seed}"
         first, second = h.get(unit + "-haiku-p1"), h.get(unit + "-luna-p1")
         score = None
         if first is not None and second is not None:
@@ -190,6 +196,8 @@ def main():
     r.add_argument("--h2h", required=True)
     r.add_argument("--anchors", required=True)
     r.add_argument("--json")
+    rows_parser = sub.add_parser("rows", help="summarize finished rows in a results JSONL file")
+    rows_parser.add_argument("path", help="path to results.jsonl")
     args = parser.parse_args()
     if args.command == "schedules":
         schedules = generate_schedules()
@@ -205,6 +213,14 @@ def main():
                 path.write_text(json.dumps(rows, indent=2) + "\n")
         if args.check:
             print("SCHEDULES OK h2h=40 units=20 anchors=36")
+    elif args.command == "rows":
+        rows = _read(args.path)
+        finished = [row for row in rows if "error" not in row]
+        images = sorted({row["image"] for row in rows if row.get("image") is not None})
+        print(f"finished rows: {len(finished)}")
+        print(f"error rows: {len(rows) - len(finished)}")
+        print(f"images: {json.dumps(images)}")
+        print(f"draws: {sum('winner' in row and row['winner'] is None for row in finished)}")
     else:
         report = analyze(_read(args.h2h), _read(args.anchors))
         print(markdown(report), end="")

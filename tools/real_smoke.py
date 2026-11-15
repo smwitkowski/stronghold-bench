@@ -233,6 +233,73 @@ def side_log():
     return [json.loads(line) for line in out.splitlines()]
 
 
+def cmd_mvm_building_info(args):
+    from mvm_castle_smoke import settle, supply, place_each
+    from mvm_more_smokes import _run, _turn, _refused
+
+    def check(players, test):
+        settle(players)
+        kinds = ("barracks", "mercenary_post")
+        setup = (*kinds, "armory", "woodcutter")
+        keeps = supply(players, setup, test)
+        place_each(players, setup, keeps, test)
+        for seat, player in enumerate(players, 1):
+            player.trade("bows", 5)
+        trade_results = _turn(players, 200)
+        for seat, result in enumerate(trade_results, 1):
+            entries = result.get("results", [])
+            test(f"p{seat}-buy-bows", len(entries) == 1 and entries[0].get("ok") is True, str(entries))
+        for seat, player in enumerate(players, 1):
+            for kind in ("archer", "slave"):
+                before = {u["id"] for u in player.state().get("units", []) if u.get("type") == kind}
+                player.recruit(kind, 1)
+                result = _turn(players, 200)[seat - 1]
+                entries = result.get("results", [])
+                test(f"p{seat}-{kind}-accepted", len(entries) == 1 and entries[0].get("ok") is True, str(entries))
+                spawned = []
+                for _ in range(4):
+                    spawned = [u for u in player.state().get("units", [])
+                               if u.get("type") == kind and u.get("id") not in before and u.get("owner") == seat]
+                    if spawned:
+                        break
+                    _turn(players, 200)
+                test(f"p{seat}-{kind}-spawned", bool(spawned), str(spawned))
+            own, other = player.state(), players[2 - seat].state()
+            for kind in (*kinds, "armory", "woodcutter", "stockpile", "granary"):
+                buildings = [b for b in own.get("buildings", []) if b.get("type") == kind]
+                if not buildings:
+                    if kind in (*kinds, "armory", "woodcutter"):
+                        test(f"p{seat}-{kind}-present", False, "required building missing")
+                    else:
+                        print(f"MVM-BUILDING-INFO p{seat}-{kind} SKIP not present")
+                    continue
+                b = buildings[0]
+                info = player.building_info(b["id"])
+                print(f"MVM-BUILDING-INFO p{seat}-{kind} panel={info!r}")
+                if kind in (*kinds, "armory", "stockpile"):
+                    expected = {"id": b["id"], "type": kind}
+                    test(f"p{seat}-{kind}-panel", info == expected,
+                         f"expected identity only, no worker or status text: {info!r}")
+                elif kind == "woodcutter":
+                    test(f"p{seat}-{kind}-worker", isinstance(info, dict) and info.get("id") == b["id"]
+                         and info.get("type") == kind and isinstance(info.get("worker"), str)
+                         and info["worker"].startswith("Worker:"), f"expected staffed producer worker line: {info!r}")
+                else:
+                    expected_fields = {"id", "type", "food_units", "months_supply", "food_types_eaten", "rations",
+                                       "rations_popularity", "variety_popularity"}
+                    test(f"p{seat}-{kind}-fields", isinstance(info, dict) and set(info) == expected_fields
+                         and info.get("id") == b["id"] and info.get("type") == kind
+                         and "no access to keep" not in str(info).lower(),
+                         f"panel={info!r}; granary values not independently verified")
+            foreign = next((b for b in other.get("buildings", []) if b.get("type") == "barracks"), None)
+            if foreign:
+                error = _refused(lambda: player.building_info(foreign["id"]))
+                test(f"p{seat}-foreign-refused", bool(error), error)
+            else:
+                test(f"p{seat}-foreign-refused", False, "no opposing barracks")
+    _run("MVM-BUILDING-INFO", check, "mvm-ltn-v4")
+
+
 def cmd_mvm_buy_build(a):
     """Exercise the referee's trade/build ordering without modifying game state directly."""
     import concurrent.futures
@@ -335,6 +402,164 @@ def cmd_mvm_buy_build(a):
             check("cleanup", cleanup.returncode == 0, f"exit={cleanup.returncode}")
     ok = bool(checks) and all(checks)
     print(f"{label} {'PASS' if ok else 'FAIL'} {sum(checks)}/{len(checks)} assertions")
+    if not ok:
+        raise SystemExit(1)
+
+
+def cmd_mvm_trade_truth(a):
+    """Compare isolated referee trades with actual stock and treasury changes."""
+    import concurrent.futures
+    import urllib.error
+    import urllib.request
+    from mvm_container import smoke_names, start_container
+    from mvm_llm_tools_smoke import call
+    from mvm_match_smoke import TOKENS
+
+    label = "MVM-TRADE-TRUTH"
+    cid = None
+    accepted_undelivered = 0
+    delivered_food = 0
+    errors = []
+    try:
+        side, _ = smoke_names()
+        cid = start_container(side, ["-e", "SCENARIO=mvm-ltn-v4", "-e", "SEED=1",
+              "-e", "BENCH_LOG_KEY=smoke-key", "-e", "BENCH_TURN_TIMEOUT=3600",
+              "-e", "BENCH_P1_TOKEN=" + TOKENS[0], "-e", "BENCH_P2_TOKEN=" + TOKENS[1],
+              os.environ.get("BENCH_IMAGE", "crusader-base:1.41")])
+        port = subprocess.run(["docker", "port", cid, "8000"], check=True,
+                              capture_output=True, text=True).stdout.split()[0]
+        url = "http://" + port
+        deadline = time.monotonic() + 240
+        while True:
+            try:
+                with urllib.request.urlopen(url + "/health", timeout=2):
+                    break
+            except (OSError, urllib.error.URLError):
+                if time.monotonic() >= deadline:
+                    raise RuntimeError("bridge health timed out")
+                time.sleep(1)
+
+        def request(seat, command, **args):
+            status, body = call(url, command, TOKENS[seat], **args)
+            if status != 200:
+                raise RuntimeError(f"seat {seat + 1} {command}: {status} {body}")
+            return body["result"]
+
+        def state(seat):
+            return request(seat, "state")
+
+        def turn():
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                replies = list(pool.map(lambda token: call(url, "end_turn", token, max_ticks=25), TOKENS))
+            if any(status != 200 for status, _ in replies):
+                raise RuntimeError(f"end_turn: {replies}")
+            return [body["result"]["results"] for _, body in replies]
+
+        def build_missing(kind):
+            queued = []
+            for seat in range(2):
+                current = state(seat)
+                if any(b.get("type") == kind for b in current["buildings"]):
+                    queued.append(False)
+                    continue
+                sites = request(seat, "find_sites", building=kind, limit=1)
+                if not sites:
+                    raise RuntimeError(f"seat {seat + 1}: no {kind} site")
+                request(seat, "build", building=kind, x=sites[0]["x"], y=sites[0]["y"])
+                queued.append(True)
+            if any(queued):
+                results = turn()
+                for seat in range(2):
+                    if queued[seat] and (len(results[seat]) != 1 or not results[seat][0].get("ok")):
+                        raise RuntimeError(f"seat {seat + 1}: {kind} build failed: {results[seat]}")
+                    if not any(b.get("type") == kind for b in state(seat)["buildings"]):
+                        raise RuntimeError(f"seat {seat + 1}: {kind} not present after build")
+
+        def trade_round(good, qty, with_granary=False, expect_missing=None, allow_refusal=False):
+            nonlocal accepted_undelivered, delivered_food
+            before = [state(seat)["stock"] for seat in range(2)]
+            quantities = qty if isinstance(qty, list) else [qty, qty]
+            for seat in range(2):
+                request(seat, "trade", good=good, qty=quantities[seat])
+            outcomes = turn()
+            for seat in range(2):
+                qty = quantities[seat]
+                after = state(seat)["stock"]
+                if len(outcomes[seat]) != 1:
+                    raise RuntimeError(f"seat {seat + 1}: expected one trade result: {outcomes[seat]}")
+                result = outcomes[seat][0]
+                actual = (after[good] - before[seat][good], after["gold"] - before[seat]["gold"])
+                changed = {key: (before[seat].get(key), after.get(key))
+                           for key in before[seat].keys() | after.keys() if before[seat].get(key) != after.get(key)}
+                print(f"{label} seat={seat + 1} stocks before={before[seat]} after={after} changed={changed}", flush=True)
+                if result.get("ok"):
+                    if expect_missing:
+                        errors.append(f"seat {seat + 1} accepted trade without storage: {result}")
+                    resolved = result.get("result", {})
+                    resolved_qty = resolved.get("sold") if qty < 0 else resolved.get("qty")
+                    expected_gold = resolved.get("gold")
+                    gold_exact = expected_gold is not None and actual[1] == expected_gold
+                    # Successful resolution confirms completion; sales must also report the sold quantity.
+                    quantity_exact = resolved_qty == -qty if qty < 0 else True
+                    completed = gold_exact and quantity_exact
+                    accepted_undelivered += not completed
+                    if with_granary and good in ("bread", "meat", "cheese", "apples") and qty > 0 and completed:
+                        delivered_food += 1
+                    print(f"{label} seat={seat + 1} {good} qty={qty} resolved_qty={resolved_qty} "
+                          f"expected_gold={expected_gold} actual={actual} gold_exact={gold_exact} "
+                          f"stock_exact={actual[0] == qty} (stock delta is informational)", flush=True)
+                else:
+                    print(f"{label} seat={seat + 1} {good} qty={qty} refused={result.get('error')} actual={actual}", flush=True)
+                    if expect_missing:
+                        if expect_missing not in result.get("error", "").lower():
+                            errors.append(f"seat {seat + 1} expected missing {expect_missing} refusal: {result}")
+                    elif not allow_refusal and (good != "bread" or with_granary or qty < 0):
+                        errors.append(f"seat {seat + 1} unexpected trade refusal: {result}")
+
+        # The starting save may have no granary; remove any existing one.
+        queued = []
+        for seat in range(2):
+            granaries = [b for b in state(seat)["buildings"] if b.get("type") == "granary"]
+            if len(granaries) > 1:
+                raise RuntimeError(f"seat {seat + 1}: expected at most one initial granary, got {granaries}")
+            queued.append(bool(granaries))
+            if granaries:
+                request(seat, "demolish", building_id=granaries[0]["id"])
+        if any(queued):
+            demolished = turn()
+            for seat in range(2):
+                if len(demolished[seat]) != int(queued[seat]) or (queued[seat] and not demolished[seat][0].get("ok")):
+                    raise RuntimeError(f"seat {seat + 1}: granary demolition failed: {demolished[seat]}")
+        if any(any(b.get("type") == "granary" for b in state(seat)["buildings"]) for seat in range(2)):
+            raise RuntimeError("granary remains after demolition")
+        build_missing("market")
+        trade_round("bread", 5)
+        for seat in range(2):
+            buildings = state(seat)["buildings"]
+            if any(b.get("type") == "armory" for b in buildings):
+                raise RuntimeError(f"seat {seat + 1}: cannot test missing armory; armory exists")
+        trade_round("swords", 5, expect_missing="armory")
+        build_missing("stockpile")
+        trade_round("wood", 5)
+        trade_round("stone", 5, allow_refusal=True)
+        stocks = [state(seat)["stock"]["stone"] for seat in range(2)]
+        if any(n < 5 for n in stocks):
+            raise RuntimeError(f"stone sell requires at least 5 units at submission; stocks={stocks}")
+        sell_quantities = [-(5 if n < 50 else 10 if n < 100 else 20 if n < 200 else 50) for n in stocks]
+        trade_round("stone", sell_quantities)
+        build_missing("granary")
+        trade_round("bread", 5, with_granary=True)
+    except Exception as exc:
+        errors.append(repr(exc))
+    finally:
+        if cid:
+            cleanup = subprocess.run(["docker", "rm", "-f", cid], capture_output=True, text=True)
+            if cleanup.returncode:
+                errors.append(f"cleanup failed: {cleanup.stderr}")
+    ok = not errors and accepted_undelivered == 0 and delivered_food >= 1
+    print(f"accepted_trade_mismatch={accepted_undelivered} "
+          "(stock deltas are informational; production and consumption can change stock)", flush=True)
+    print(f"{label} {'PASS' if ok else 'FAIL'} delivered_food={delivered_food} errors={errors}", flush=True)
     if not ok:
         raise SystemExit(1)
 
@@ -2184,6 +2409,255 @@ def _unit_uitap(action):
     st, _ = sdk_tap(game, call)
     return ui, [x for x in st if x[0] not in (15, 16)], ""
 
+
+def cmd_mvm_ranged_attack(a):
+    """Compare UI and bridge ranged attack orders at far and near distances."""
+    import math
+
+    label = "MVM-RANGED-ATTACK"
+    side, container = os.environ.get("BENCH_SIDE"), os.environ.get("CRUSADER_CONTAINER")
+    if not side or not container or side == container or {side, container} & {"sc", "rg", "peek8", "g5walls"}:
+        fail(f"{label} FAIL set distinct isolated BENCH_SIDE and CRUSADER_CONTAINER")
+
+    def require(condition, reason):
+        if not condition:
+            fail(f"{label} FAIL {reason}")
+
+    def dist(u, v):
+        return math.hypot(u["x"] - v["x"], u["y"] - v["y"])
+
+    def written(t):
+        if t[0] == g.MOVE or (t[0] == g.ATTACK and t[2] == 4):
+            return (t[0], *t[2:6])
+        return tuple(t)
+
+    old_rule = os.environ.get("MVM_RANGED_OLD_RULE") == "1"
+    print(f"{label} host_bridge_rule={'pre-6a8131b' if old_rule else 'current'}", flush=True)
+
+    def bridge_attack(game, ids, target_id, target_uid):
+        if not old_rule:
+            return game.attack(ids, target_id=target_id)
+        # The pre-6a8131b unit-target path always issued instruction 4.
+        # This fixture already validated ownership, target identity and liveness.
+        game._check_budget()
+        game._own_army(ids, 1)
+        game._order(ids, 4, target_id, target_uid, player=1)
+        return {"queued": "attack", "target_id": target_id}
+
+    failures = []
+    for case in ("near", "far"):
+        game = ui_game("skirmish-ai-real", sdk_level=2)
+        p = game.pid
+        g.advance(300, pid=p)
+        units = g.units(p)
+        archers = [u["id"] for u in units if u["owner"] == 1 and u["type"] == 22 and u["hp"] > 0]
+        n = min(4, len(archers) // 2)
+        require(n >= 2, f"{case}: need at least two archers in each group")
+        groups = {"ui": archers[:n], "bridge": archers[n:2*n]}
+        keep = next(b for b in g.buildings(p, g.Terrain(p)) if b["owner"] == 1 and b["type"] == "keep")
+        for ids, dx in ((groups["ui"], 2), (groups["bridge"], 12)):
+            game.move(ids, keep["x"] + dx, keep["y"] + 12)
+        g.advance(500, pid=p)
+        live = {u["id"]: u for u in g.units(p)}
+        require(all(i in live and live[i]["hp"] > 0 for ids in groups.values() for i in ids),
+                f"{case}: a setup archer died or disappeared")
+        def clear_target(terrain, unit):
+            tiles = [(unit["x"] + dx, unit["y"] + dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1)]
+            values = [(xy, terrain.tile(*xy)) for xy in tiles]
+            return [(xy, None if index is None else terrain.building[index]) for xy, index in values]
+
+        terrain = g.Terrain(p)
+        candidates = [u for u in live.values() if u["owner"] not in (0, 1)
+                      and u["owner"] not in game.allies and u["type"] in g.UNIT_NAMES and u["hp"] > 0
+                      and all(dist(live[i], u) > 54 for ids in groups.values() for i in ids)
+                      and all(value == 0 for _, value in clear_target(terrain, u))]
+        require(bool(candidates), f"{case}: no enemy on a clear 3x3 tile area more than 54 tiles from all archers")
+        target = min(candidates, key=lambda u: (u["type"] != g.UNIT_TYPE["lord"], dist(live[groups["ui"][0]], u)))
+        target_id, target_uid = target["id"], target["uid"]
+        if case == "near":
+            # Approach points about 40 tiles from the target.
+            cx = sum(live[i]["x"] for ids in groups.values() for i in ids) / (2 * n)
+            cy = sum(live[i]["y"] for ids in groups.values() for i in ids) / (2 * n)
+            d = math.hypot(cx - target["x"], cy - target["y"])
+            x = round(target["x"] + 40 * (cx - target["x"]) / d)
+            y = round(target["y"] + 40 * (cy - target["y"]) / d)
+            # Keep the groups apart so the UI drag can select only its archers.
+            ox, oy = round(-5 * (cy - target["y"]) / d), round(5 * (cx - target["x"]) / d)
+            game.move(groups["ui"], x + ox, y + oy)
+            game.move(groups["bridge"], x - ox, y - oy)
+            g.advance(500, pid=p)
+        live = {u["id"]: u for u in g.units(p)}
+        require(target_id in live and live[target_id]["uid"] == target_uid and live[target_id]["hp"] > 0,
+                f"{case}: target died or disappeared during setup")
+        require(all(i in live and live[i]["hp"] > 0 for ids in groups.values() for i in ids),
+                f"{case}: a setup archer died or disappeared")
+        initial = {name: [dist(live[i], live[target_id]) for i in ids] for name, ids in groups.items()}
+        print(f"case={case} target_id={target_id} reference_initial_distances={initial}", flush=True)
+        valid = (lambda d: d > 54) if case == "far" else (lambda d: 30 < d <= 50)
+        require(all(valid(d) for distances in initial.values() for d in distances),
+                f"{case}: initial distances outside required range")
+        view = _View(p)
+        selected = [live[i] for i in groups["ui"]]
+        view.center(sum(u["x"] for u in selected) // n, sum(u["y"] for u in selected) // n)
+        ui_clock(game, True)
+        try:
+            _press(400, 600, 3)
+            _drag(view, selected)
+            selected_ids = set()
+            with open(f"/proc/{p}/mem", "rb") as mem:
+                for u in g.units(p):
+                    mem.seek(g.UNITS + u["id"] * g.UNIT_SIZE + 0x34)
+                    if struct.unpack("<h", mem.read(2))[0]:
+                        selected_ids.add(u["id"])
+            panel = g.i32(p, PANEL)
+            print(f"case={case} drag_selection={sorted(selected_ids)} panel={panel}", flush=True)
+            require(selected_ids == set(groups["ui"]) and panel == 61,
+                    f"{case}: drag selection {sorted(selected_ids)}, panel {panel}; expected {groups['ui']} and unit panel 61")
+            current = {u["id"]: u for u in g.units(p)}
+            require(target_id in current and current[target_id]["uid"] == target_uid and current[target_id]["hp"] > 0,
+                    f"{case}: target disappeared before click")
+            view.center(current[target_id]["x"], current[target_id]["y"])
+            current = {u["id"]: u for u in g.units(p)}
+            require(target_id in current and current[target_id]["uid"] == target_uid and current[target_id]["hp"] > 0,
+                    f"{case}: target disappeared before click")
+            require(all(i in current and current[i]["hp"] > 0 and valid(dist(current[i], current[target_id]))
+                        for ids in groups.values() for i in ids), f"{case}: distances changed before click")
+            print(f"case={case} click_distances={ {name: [dist(current[i], current[target_id]) for i in ids] for name, ids in groups.items()} }", flush=True)
+            # Hover values are updated by the running game's UI, not by a paused read.
+            selected_ids = set()
+            with open(f"/proc/{p}/mem", "rb") as mem:
+                for u in current.values():
+                    mem.seek(g.UNITS + u["id"] * g.UNIT_SIZE + 0x34)
+                    if struct.unpack("<h", mem.read(2))[0]:
+                        selected_ids.add(u["id"])
+            panel = g.i32(p, PANEL)
+            require(selected_ids == set(groups["ui"]) and panel == 61,
+                    f"{case}: selection before scan {sorted(selected_ids)}, panel {panel}; expected {groups['ui']} and unit panel 61")
+            terrain = g.Terrain(p)
+            target_tile = (current[target_id]["x"], current[target_id]["y"])
+            tile_index = terrain.tile(*target_tile)
+            require(tile_index is not None, f"{case}: target tile {target_tile} is outside terrain")
+            clearance = clear_target(terrain, current[target_id])
+            print(f"case={case} target_tile={target_tile} building={terrain.building[tile_index]} "
+                  f"height={terrain.height[tile_index]} panel={panel} scan_clearance={clearance}", flush=True)
+            require(all(value == 0 for _, value in clearance),
+                    f"{case}: target tile or neighbour occupied before scan: {clearance}")
+            tick_before = g.i32(p, g.TICK)
+            time.sleep(0.5)
+            tick_after = g.i32(p, g.TICK)
+            print(f"case={case} scan_selection={sorted(selected_ids)} speed={g.i32(p, g.SPEED)} "
+                  f"paused={g.i32(p, g.PAUSED)} ticks={tick_before}->{tick_after}", flush=True)
+            require(g.i32(p, g.SPEED) == 40 and tick_after > tick_before,
+                    f"{case}: game not running at normal speed before hover scan")
+            hover = None
+            last = None
+            for dy in range(0, -129, -4):
+                for dx in (0, -4, 4, -8, 8, -12, 12, -16, 16, -20, 20, -24, 24, -28, 28, -32, 32):
+                    current = {u["id"]: u for u in g.units(p)}
+                    require(target_id in current and current[target_id]["uid"] == target_uid
+                            and current[target_id]["hp"] > 0, f"{case}: target lost during hover scan")
+                    px, py = view.px(current[target_id]["x"], current[target_id]["y"])
+                    _xdo("mousemove", px + dx, py + dy)
+                    time.sleep(0.2)  # Allow several rendered frames after moving the mouse.
+                    cursor, unit = g.i32(p, 0x01FE7BE0), g.i32(p, 0x01FE7C00)
+                    last = (dx, dy, cursor, unit)
+                    hovered = current.get(unit)
+                    identity = (f"owner={hovered['owner']} type={hovered['type']}"
+                                if hovered else "owner=None type=None")
+                    shot = _ui_shot(f"ranged-{case}-x{dx:+d}-y{dy:+d}") if case == "near" else None
+                    print(f"case={case} scan_offset=({dx},{dy}) cursor={cursor} "
+                          f"hover_unit={unit} {identity} shot={shot}", flush=True)
+                    if cursor == 10 and unit == target_id:
+                        hover = last
+                        break
+                if hover:
+                    break
+            print(f"case={case} hover_offset_px={hover[:2] if hover else None} "
+                  f"cursor={hover[2] if hover else last[2]} hover_unit={hover[3] if hover else last[3]} "
+                  f"scan_last={last} confirmed={bool(hover)}", flush=True)
+            if hover:
+                current = {u["id"]: u for u in g.units(p)}
+                require(target_id in current and current[target_id]["uid"] == target_uid and current[target_id]["hp"] > 0
+                        and all(i in current and current[i]["hp"] > 0 and valid(dist(current[i], current[target_id]))
+                                for ids in groups.values() for i in ids), f"{case}: state changed during hover scan")
+                require(g.i32(p, 0x01FE7BE0) == 10 and g.i32(p, 0x01FE7C00) == target_id,
+                        f"{case}: hover changed before click")
+                clearance = clear_target(g.Terrain(p), current[target_id])
+                print(f"case={case} click_clearance={clearance}", flush=True)
+                require(all(value == 0 for _, value in clearance),
+                        f"{case}: target tile or neighbour occupied before click: {clearance}")
+                n0, _ = g.ui_taps(p)
+                click_tick = g.i32(p, g.TICK)
+                _xdo("mousedown", 1, "sleep", 0.25, "mouseup", 1, "sleep", 0.5)
+                n1, taps = g.ui_taps(p, n0)
+                require(n1 - n0 <= 64, f"{case}: UI tap ring overflowed")
+        finally:
+            ui_clock(game, False)
+        if not hover:
+            # No click can be attributed to the target, so do not compare UI tuples or closure.
+            # Still capture the host bridge command for the old-rule counterfactual.
+            current = {u["id"]: u for u in g.units(p)}
+            require(target_id in current and current[target_id]["uid"] == target_uid and current[target_id]["hp"] > 0,
+                    f"{case}: target unavailable after hover scan")
+            require(all(i in current and current[i]["hp"] > 0 and valid(dist(current[i], current[target_id]))
+                        for i in groups["bridge"]), f"{case}: bridge distances changed during hover scan")
+            bridge_raw, _ = sdk_tap(game, lambda: bridge_attack(game, groups["bridge"], target_id, target_uid))
+            bridge = [written(tuple(t)) for t in bridge_raw if t[0] not in (15, 16)]
+            print(f"case={case} UI_INCONCLUSIVE target hover not confirmed; no click; bridge_tuples={bridge}", flush=True)
+            failures.append(f"{case}: target hover not confirmed; UI comparison unavailable")
+            continue
+        ui = [written(tuple(t)) for _, t, ret in taps if ret < 0x00600000 and t[0] not in (15, 16)]
+        current = {u["id"]: u for u in g.units(p)}
+        require(target_id in current and current[target_id]["uid"] == target_uid and current[target_id]["hp"] > 0,
+                f"{case}: target unavailable before bridge attack")
+        require(all(i in current and current[i]["hp"] > 0 and valid(dist(current[i], current[target_id]))
+                    for i in groups["bridge"]), f"{case}: bridge distances changed before attack")
+        bridge_raw, _ = sdk_tap(game, lambda: bridge_attack(game, groups["bridge"], target_id, target_uid))
+        bridge = [written(tuple(t)) for t in bridge_raw if t[0] not in (15, 16)]
+        print(f"case={case} ui_tuples={ui} bridge_tuples={bridge}", flush=True)
+        expected = g.MOVE if case == "far" else g.ATTACK
+        if len(ui) != 1 or ui != bridge or ui[0][0] != expected or (case == "near" and ui[0][1] != 4):
+            failures.append(f"{case}: tuples differ, missing, or not expected command {expected}")
+        baseline_tick = g.i32(p, g.TICK)
+        baseline = {u["id"]: u for u in g.units(p)}
+        require(target_id in baseline and baseline[target_id]["uid"] == target_uid and baseline[target_id]["hp"] > 0,
+                f"{case}: target unavailable at baseline")
+        require(all(i in baseline and baseline[i]["hp"] > 0 for ids in groups.values() for i in ids),
+                f"{case}: archer unavailable at baseline")
+        print(f"case={case} ui_click_to_baseline_ticks={baseline_tick - click_tick} baseline_distances="
+              f"{ {name: [dist(baseline[i], baseline[target_id]) for i in ids] for name, ids in groups.items()} }", flush=True)
+        gone = {name: set() for name in groups}
+        for elapsed in range(25, 1001, 25):
+            g.advance(25, pid=p)
+            current = {u["id"]: u for u in g.units(p)}
+            for name, ids in groups.items():
+                gone[name].update(i for i in ids if i not in current or current[i]["hp"] <= 0
+                                  or current[i]["uid"] != baseline[i]["uid"])
+            if elapsed not in (200, 1000):
+                continue
+            target_alive = target_id in current and current[target_id]["uid"] == target_uid and current[target_id]["hp"] > 0
+            if elapsed == 200:
+                require(target_alive, f"{case}: target unavailable at tick 200")
+            if not target_alive:
+                print(f"case={case} tick={elapsed} target unavailable; informational closure unavailable", flush=True)
+                continue
+            closures = {}
+            for name, ids in groups.items():
+                survivors = [i for i in ids if i not in gone[name]]
+                if elapsed == 200:
+                    require(len(survivors) >= 2, f"{case}: {name} has fewer than two survivors at tick 200")
+                if len(survivors) < 2:
+                    print(f"case={case} group={name} tick={elapsed} closure=unavailable survivors={len(survivors)}/{len(ids)}", flush=True)
+                    continue
+                closures[name] = sum(dist(baseline[i], baseline[target_id]) - dist(current[i], current[target_id])
+                                     for i in survivors) / len(survivors)
+                print(f"case={case} group={name} tick={elapsed} closure={closures[name]:.2f} survivors={len(survivors)}/{len(ids)}", flush=True)
+            print(f"case={case} tick={elapsed} ui_closed={closures.get('ui')} "
+                  f"bridge_closed={closures.get('bridge')}", flush=True)
+            if elapsed == 200 and abs(closures["ui"] - closures["bridge"]) > 2:
+                failures.append(f"{case}: 200-tick closure differs by more than 2 tiles")
+    print(f"{label} FAIL {'; '.join(failures)}" if failures else f"{label} PASS")
+    sys.exit(bool(failures))
 
 def cmd_uitap(a):
     """UI-tap equivalence (plan §4 rule 1): do the action once in the real UI with xdotool on a slowed match, read the
@@ -4606,7 +5080,7 @@ if __name__ == "__main__":
     fp = sub.add_parser("mvm-queued-footprint")
     for name in ("mvm-referee", "mvm-turns", "mvm-log", "mvm-llm-dry", "mvm-cap",
                  "mvm-visibility", "mvm-rules", "mvm-map", "mvm-result", "mvm-pair", "mvm-walls-view",
-                 "mvm-ai-seat", "mvm-events", "mvm-draw", "mvm-llm-tools", "mvm-buy-build", "mvm-castle2-ring", "mvm-siege-slice", "mvm-siege-assault", "mvm-siege-engines", "mvm-siege-crew", "mvm-econ-controls", "mvm-econ-reports", *CASTLE_CMDS):
+                 "mvm-ai-seat", "mvm-events", "mvm-draw", "mvm-llm-tools", "mvm-buy-build", "mvm-trade-truth", "mvm-ranged-attack", "mvm-castle2-ring", "mvm-siege-slice", "mvm-siege-assault", "mvm-siege-engines", "mvm-siege-crew", "mvm-econ-controls", "mvm-econ-reports", "mvm-building-info", *CASTLE_CMDS):
         sub.add_parser(name)
     fo = sub.add_parser("fb-one")
     fo.add_argument("order", type=int)
@@ -4673,12 +5147,21 @@ if __name__ == "__main__":
     if a.cmd == "mvm-queued-footprint":
         cmd_mvm_queued_footprint(a)
         sys.exit(0)
+    if a.cmd == "mvm-ranged-attack":
+        cmd_mvm_ranged_attack(a)
+        sys.exit(0)
     if a.cmd == "mvm-buy-build":
         cmd_mvm_buy_build(a)
+        sys.exit(0)
+    if a.cmd == "mvm-trade-truth":
+        cmd_mvm_trade_truth(a)
         sys.exit(0)
     if a.cmd == "mvm-llm-tools":
         import mvm_llm_tools_smoke
         mvm_llm_tools_smoke.run()
+        sys.exit(0)
+    if a.cmd == "mvm-building-info":
+        cmd_mvm_building_info(a)
         sys.exit(0)
     if a.cmd in ("mvm-castle2-ring", "mvm-siege-slice", "mvm-siege-assault", "mvm-siege-engines", "mvm-siege-crew", "mvm-econ-controls", "mvm-econ-reports"):
         import mvm_siege_smoke

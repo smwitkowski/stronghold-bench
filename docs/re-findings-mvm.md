@@ -445,6 +445,14 @@ Although callers can read region IDs without writing `/proc/<pid>/mem`, the game
 
 In the first live smoke, both seats tested open before construction and closed afterwards, but deleting one top-left corner tile left both tests closed. The log did not verify the wall layer, so it does not establish why. The revised smoke removes a three-wide strip across one side, verifies the surrounding wall layer before and after, and waits 600 ticks after the last deletion. Own wall tiles carry no `L_LAND` bit, so the corridor check accepts them without it. Live: MVM-CASTLE2-RING PASS 21/21, both seats' rings read closed once built and open after the breach. The `path` diagnostic uses the calling seat instead of the enemy for the bot’s archer-to-tower path query.
 
+## Market storage and referee food buys
+
+The game's resource-gain dispatch uses the granary for bread, cheese, meat and apples; the stockpile for wood, hops, stone, iron, pitch, wheat, ale and flour; and the armory for bows, crossbows, spears, pikes, maces, swords and both kinds of armor. The goods lists are in `bridge/real_game.py` (`FOODS`, `STORE_GOODS`, `WEAPON_GOODS`); the dispatch and granary call are documented in `docs/re-findings-g3-g5.md` §3, including addresses 0x41C310, 0x40BFD0 and 0x41BC10. Hops is not granary food. Gold cannot be traded.
+
+Paused MVM refuses a food buy if the seat did not own a granary at the start of the turn. A granary queued in that turn counts from the next turn. Non-MVM behavior is unchanged. Missing stockpile or armory refusal is not established by these sources. A full stockpile can prevent purchases (see the market-buy finding above).
+
+GCT 38 executes each queued trade lot through `Actions::ProcessBuyOrSell` at 0x00465E60. The supervisor identified successful buy payment at 0x00465EA4, after the resource-gain call succeeds, and successful sell payment at 0x00465EF0. The bridge hooks those instructions to count completed lots by player, resource and direction. After the first tick, it attributes each counter delta to accepted orders in order, earliest first, and reports missing or partial lots as `trade_refused`. These sites and their semantics are supplied by the supervisor; live verification remains pending. Aggregate stock and gold snapshots alone cannot identify individual trade outcomes, and a queue acknowledgement is not proof of delivery.
+
 ## Paused-turn snapshot audit
 
 For non-realtime MVM, the referee captures both seats' stock, idle peasants, horses, and wall carry, as well as terrain, units and buildings, at the start of each pause. Accepted game commands and UI effects are deferred until immediately before ticks advance. Resource reservations and trade credits are per seat; queued building and wall tiles are shared. Unit selection is resolved during the ordered flush. Single-player and realtime commands keep their existing immediate behavior.

@@ -6,7 +6,7 @@ R = DATA
 def tile(u, v): return ((199 - u) + (599 - v)) / 2, ((599 - v) - (199 - u)) / 2
 def td(a, b): return max(abs(a[0]-b[0]), abs(a[1]-b[1]))
 mid = sys.argv[1]
-res = [json.loads(l) for f in ('r2-h2h','r2-anchors') for l in open(f'{R}/{f}/results.jsonl')]
+res = [json.loads(l) for f in (f for f in ('r2-h2h', 'r2-anchors', 'r2b-h2h', 'r2b-anchors') if os.path.isdir(os.path.join(R, f))) for l in open(f'{R}/{f}/results.jsonl')]
 r = next(x for x in res if x['match_id']==mid and 'reason' in x)
 me = 1 if 'luna' in r['p1'] else 2; en = 3-me
 tel = json.load(gzip.open(f'{R}/telemetry/{mid}.telemetry.json.gz'))
