@@ -107,6 +107,20 @@ def main():
                anchor_game("luna", "castle2", 1, False, 1),
                anchor_game("luna", "rush", 1, True, None, "tick cap")]
     result_mixed = analysis.analyze(mixed, anchors)
+    def r2b(row):
+        return dict(row, match_id="r2b-" + row["match_id"][3:],
+                    unit_id="r2b-" + row["unit_id"][3:])
+    result_r2b = analysis.analyze([r2b(row) for row in mixed], [r2b(row) for row in anchors])
+    assert json.loads(json.dumps(result_r2b).replace("r2b-", "r2-")) == result_mixed
+    assert analysis.markdown(result_r2b) == analysis.markdown(result_mixed)
+    for h2h, anchor_rows in (([r2b(mixed[0]), mixed[1]], []),
+                             ([r2b(mixed[0])], [anchors[0]])):
+        try:
+            analysis.analyze(h2h, anchor_rows)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("mixed run prefixes accepted")
     p = result_mixed["primary"]
     assert (p["pairs"], p["nonzero_pairs"], p["luna_positive"], p["haiku_positive"]) == (2, 1, 0, 1)
     assert p["mean"] == -0.5 and p["p_value"] == 1
@@ -160,6 +174,12 @@ def main():
         assert first.stdout == second.stdout and parsed == json.loads(output.read_text())
         assert "not separated at this sample size" in first.stdout
         assert parsed["primary"] == result_draw["primary"]
+        h.write_text("".join(json.dumps(r2b(row)) + "\n" for row in draws))
+        r2b_report = subprocess.run(command, cwd=ROOT, text=True, capture_output=True, check=True)
+        assert r2b_report.stdout == first.stdout
+        rows_command = [sys.executable, str(ROOT / "tools/mvm_r2_analysis.py"), "rows", str(h)]
+        rows_result = subprocess.run(rows_command, cwd=ROOT, text=True, capture_output=True, check=True)
+        assert "finished rows: 40" in rows_result.stdout and "draws: 40" in rows_result.stdout
     print("MVM-R2-ANALYSIS PASS")
 
 
