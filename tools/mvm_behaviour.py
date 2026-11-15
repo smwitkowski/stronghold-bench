@@ -48,18 +48,27 @@ def enclosed(rows, buildings, seat):
             blocked.update(footprint(b))
     walkable = set(cells) - blocked
     targets = {n for c in keep for n in neighbors(c) if n not in keep and n in walkable}
-    edge = {c for c in walkable if any(n not in cells for n in neighbors(c))}
-    queue = deque(edge)
-    seen = set(edge)
+    border = {c for c, ch in cells.items() if ch == "#" and any(n not in cells for n in neighbors(c))}
+    queue = deque(border)
+    while queue:
+        for n in neighbors(queue.popleft()):
+            if cells.get(n) == "#" and n not in border:
+                border.add(n)
+                queue.append(n)
+    sources = {c for c in walkable if any(n not in cells or n in border for n in neighbors(c))}
+    if not sources:
+        raise ValueError("no walkable enclosure flood sources on the map edge")
+    queue = deque(sources)
+    seen = set(sources)
     while queue:
         c = queue.popleft()
         if c in targets:
-            return False
+            return False, len(sources)
         for n in neighbors(c):
             if n in walkable and n not in seen:
                 seen.add(n)
                 queue.append(n)
-    return True
+    return True, len(sources)
 
 
 def first_damage(tel, target):
@@ -96,9 +105,10 @@ def snapshot(tel, seat, tick):
     walls = sum(ch in wall_chars for v, row in enumerate(rows) for u, ch in enumerate(row) if u % 2 == v % 2)
     sample_ticks = {name: max(t for t, _ in tel[name] if t <= tick)
                     for name in ("buildings", "terrain_layers", "economy")}
+    is_enclosed, sources = enclosed(rows, b, seat)
     return {"sample_ticks": sample_ticks, "population": economy["population"], "gold": economy["gold"],
             "buildings": {k: counts[k] for k in ("economy", "military", "defence")},
-            "wall_tiles": walls, "enclosed": enclosed(rows, b, seat)}
+            "wall_tiles": walls, "enclosed": is_enclosed, "sources": sources}
 
 
 def main():
