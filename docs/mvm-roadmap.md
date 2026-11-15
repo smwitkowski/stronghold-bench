@@ -161,3 +161,43 @@ total cap; about $29.7 spent). Verify, replay strictly with telemetry, reports, 
 Prime workers implement (`prime-agent:prime-worker`, one worker named `mvm-truth`); Claude reviews every diff and runs
 every live check and LLM run. Never the droplet `crusader-bench`; never containers `sc`, `peek8`, `g5walls`. Determinism
 fixes are pre-authorized when the guard passes; these acceptance and reference changes were approved by the user.
+
+## R2c brief: mvm-peace (same two models under two rules)
+
+Adopted 2026-11-15 on Fable 5.2's advice after the Codex head-to-head on `mvm-ltn-v4` (gpt-6.1-sol 6 lord kills, 2 draws,
+Luna 0 after 8 games). In those games both models build one small opening economy, attack from about tick 400-2,000,
+then spend nearly every turn re-issuing move/attack orders; nobody encloses a keep (5 wall pieces and 2 towers in 8
+games). The v4 rules pay for that rush (draw at cap, 2,088 starting gold, cheap mercenaries, unwalled keep). So: keep v4
+unchanged as the rush scenario, and test whether the same models build first when a rule makes it worthwhile. The
+reference stays neutral: no strategy advice in the reference, the turn view or the harness.
+
+All games run through the Codex relay (`docs/mvm-ratings.md`, "Testing the LLM seat with Codex"; $0 OpenRouter) with
+retries on (`MVM_LLM_RETRIES=3`, `MVM_LLM_HTTP_TIMEOUT=300`, `CODEX_RELAY_TIMEOUT=280`), on crusader-bench-pml, image
+crusader-base:r4. The relay runs on the Mac (only it has the Codex login) behind a reconnecting reverse tunnel; if it is
+down, restart it as documented, never on the droplet.
+
+1. Finish the v4 Codex head-to-head as declared (run `cdx-h2h`, schedules `codex-h2h-first5` then `codex-h2h`, seeds
+   1-9, launched by `logs/cdx/league.sh` on the droplet; it is running, do not restart finished games). Then: `LOGS
+   VERIFIED` for every game, strict replay (`REPLAY-SAME`) with telemetry for every game, `LOST TURN` count per match
+   (a game with lost turns > 5% of a seat's turns is reported and excluded), pair scores, a sign test over pairs, and
+   the anchor-free rating of the two. The first run (`cdx-h2h-aborted1`, 113 lost turns) stays set aside.
+2. New frozen scenario `mvm-ltn-peace-v4`: `mvm-ltn-peace-v3` plus `draw_at_cap` (peace 4,800 ticks, cap 14,400, equal
+   start, siege economy). v3 decides by score at the cap, which Luna farmed with gardens; v4 counts no lord kill by the
+   cap as a draw. Register it wherever frozen scenarios are checked, check the generated reference states both the peace
+   rule and the draw rule, and run one scripted game (e.g. rush vs castle2) that shows no attack lands during peace and
+   the cap result is a draw.
+3. Declare before the first peace game (committed): a behaviour measure per seat at tick 4,800 (end of peace) and at the
+   end: population, building count by category (economy, military, defence), wall tiles, and whether the keep is
+   enclosed (define enclosure precisely, e.g. no walkable path from outside the keep compound to the keep tiles, and
+   check it against a scripted castle2 game, which must read as enclosed, and a rush game, which must not). Apply the
+   same measure to the v4 games.
+4. Peace head-to-head, gpt-6.1-sol vs gpt-6-luna on `mvm-ltn-peace-v4`, seeds 1-5, both seat orders (10 games), run
+   `cdx-peace`, after `cdx-h2h` has finished (never more than 5 games on the droplet; Codex at `--jobs 2`). Stop rule:
+   stop after 3 pairs if all 6 games are draws; stop any time a game loses more than 5% of a seat's turns, and fix the
+   cause before going on. Then verify, replay, rate, and measure as in 1 and 3.
+5. Write the comparison into `docs/mvm-ratings.md` next to R2b: per rule, who won, what each side built by tick 4,800
+   and by the end, when each first attacked, wall tiles and enclosure, unspent gold, lost turns. State plainly whether
+   "economy and defence, then attack" appeared. This is the data for R3's why page (R3 itself is not part of this goal).
+
+Not in this goal: reference or prompt changes, harness changes to the turn view (Fable's "neutral economy lines" idea
+is a later harness version), more models, OpenRouter spend, R3's page.
