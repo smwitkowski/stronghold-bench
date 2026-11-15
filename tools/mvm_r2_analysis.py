@@ -16,19 +16,19 @@ SCENARIO = "mvm-ltn-v4"
 RESAMPLES = 10000
 
 
-def generate_schedules():
+def generate_schedules(prefix="r2"):
     h2h, anchors = [], []
     def add(target, unit, seed, first, second, suffix):
         target.append(dict(match_id=unit + "-" + suffix, unit_id=unit, seed=seed,
                            scenario=SCENARIO, p1=first, p2=second))
     for seed in range(1, 21):
-        unit = f"r2-h2h-s{seed}"
+        unit = f"{prefix}-h2h-s{seed}"
         add(h2h, unit, seed, HAIKU, LUNA, "haiku-p1")
         add(h2h, unit, seed, LUNA, HAIKU, "luna-p1")
     for seed in range(1, 4):
         for model, policy in MODELS.items():
             for anchor in ANCHORS:
-                unit = f"r2-{model}-vs-{anchor}-s{seed}"
+                unit = f"{prefix}-{model}-vs-{anchor}-s{seed}"
                 add(anchors, unit, seed, policy, anchor, f"{model}-p1")
                 add(anchors, unit, seed, anchor, policy, f"{anchor}-p1")
     return h2h, anchors
@@ -73,12 +73,18 @@ def _seat(rows):
 
 
 def analyze(h2h_rows, anchor_rows):
-    hs, ans = generate_schedules()
+    prefixes = {row["match_id"].split("-", 1)[0] for row in (*h2h_rows, *anchor_rows)
+                if isinstance(row, dict) and isinstance(row.get("match_id"), str)
+                and row["match_id"].startswith(("r2-", "r2b-"))}
+    if len(prefixes) > 1:
+        raise ValueError("mixed run prefixes")
+    prefix = next(iter(prefixes), "r2")
+    hs, ans = generate_schedules(prefix)
     h, he = _validated(h2h_rows, hs)
     a, ae = _validated(anchor_rows, ans)
     pairs, scores = [], []
     for seed in range(1, 21):
-        unit = f"r2-h2h-s{seed}"
+        unit = f"{prefix}-h2h-s{seed}"
         first, second = h.get(unit + "-haiku-p1"), h.get(unit + "-luna-p1")
         score = None
         if first is not None and second is not None:
