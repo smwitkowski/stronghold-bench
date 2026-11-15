@@ -5,13 +5,13 @@ import json, glob, collections, sys
 D = DATA + '/'
 def short(p): return 'haiku' if 'haiku' in p else 'luna' if 'luna' in p else p
 res = {}
-for f in glob.glob(D + 'r2-*/results.jsonl'):
+for f in glob.glob(D + 'r2*/results.jsonl'):
     for l in open(f):
         x = json.loads(l); res[x['match_id']] = x
 out = {}
 for mid, x in sorted(res.items()):
     seats = {1: short(x['p1']), 2: short(x['p2'])}
-    log = glob.glob(D + f'r2-*/logs/{mid}.jsonl')[0]
+    log = glob.glob(D + f'r2*/logs/{mid}.jsonl')[0]
     S = {p: dict(cmd=collections.Counter(), err=collections.Counter(), trades=[], recruit=collections.Counter(),
                  rec_err=collections.Counter(), build=collections.Counter(), build_err=collections.Counter(),
                  attack_targets=collections.Counter(), errs=collections.Counter(), inputs=0) for p in (1, 2)}

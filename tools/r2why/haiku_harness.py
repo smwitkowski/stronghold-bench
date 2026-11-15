@@ -4,7 +4,7 @@ DATA = os.environ.get('R2DATA', os.path.join(os.path.dirname(os.path.abspath(__f
 import json, glob, collections, re
 D = DATA + '/'
 S = collections.defaultdict(collections.Counter); errs = collections.defaultdict(collections.Counter); turns_per_match = collections.defaultdict(int)
-for f in glob.glob(D + 'r2-*/trace.jsonl'):
+for f in glob.glob(D + 'r2*/trace.jsonl'):
     for l in open(f):
         d = json.loads(l); m = 'haiku' if 'haiku' in d['model'] else 'luna'; s = S[m]
         turns_per_match[(d['match_id'], m)] += 1

@@ -7,7 +7,7 @@ TH = {'food': r'\bfood|bread|meat|cheese|apple', 'granary': r'granary', 'score':
       'wall': r'\bwall', 'tower': r'tower|turret', 'gatehouse': r'gatehouse|\bgate\b', 'attack_plan': r'attack (the )?enemy|assault|rush|raid|offensiv|push (to|toward)|march', 'defend': r'defen|protect|keep lord|lord safe|safe',
       'stone': r'\bstone', 'spears_missing': r'spears? (0|needed|need)|no spears|need spears|without spears', 'gold_unchanged': r'gold.{0,20}(unused|unchanged|not (dropping|decreas))'}
 cnt = collections.defaultdict(collections.Counter); turns = collections.Counter(); ex = {}
-for f in glob.glob(D + 'r2-*/trace.jsonl'):
+for f in glob.glob(D + 'r2*/trace.jsonl'):
     grp = 'h2h' if 'h2h' in f else 'anch'
     for l in open(f):
         d = json.loads(l); m = 'haiku' if 'haiku' in d['model'] else 'luna'

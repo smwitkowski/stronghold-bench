@@ -4,7 +4,8 @@ DATA = os.environ.get('R2DATA', os.path.join(os.path.dirname(os.path.abspath(__f
 import json, sys
 R = DATA
 mid = sys.argv[1]; lo = int(sys.argv[2]) if len(sys.argv) > 2 else 0; hi = int(sys.argv[3]) if len(sys.argv) > 3 else 10**9
-f = 'r2-h2h' if 'h2h' in mid else 'r2-anchors'
+prefix = 'r2b' if mid.startswith('r2b-') else 'r2'
+f = prefix + ('-h2h' if 'h2h' in mid else '-anchors')
 for l in open(f'{R}/{f}/trace.jsonl'):
     r = json.loads(l)
     if r['match_id'] != mid or 'luna' not in r['model']: continue
