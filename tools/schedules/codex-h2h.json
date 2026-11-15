@@ -1,0 +1,146 @@
+[
+  {
+    "match_id": "cdx-h2h-s1-sol-p1",
+    "unit_id": "cdx-h2h-s1",
+    "seed": 1,
+    "scenario": "mvm-ltn-v4",
+    "p1": "llm:codex/gpt-6.1-sol",
+    "p2": "llm:codex/gpt-6-luna"
+  },
+  {
+    "match_id": "cdx-h2h-s1-luna-p1",
+    "unit_id": "cdx-h2h-s1",
+    "seed": 1,
+    "scenario": "mvm-ltn-v4",
+    "p1": "llm:codex/gpt-6-luna",
+    "p2": "llm:codex/gpt-6.1-sol"
+  },
+  {
+    "match_id": "cdx-h2h-s2-sol-p1",
+    "unit_id": "cdx-h2h-s2",
+    "seed": 2,
+    "scenario": "mvm-ltn-v4",
+    "p1": "llm:codex/gpt-6.1-sol",
+    "p2": "llm:codex/gpt-6-luna"
+  },
+  {
+    "match_id": "cdx-h2h-s2-luna-p1",
+    "unit_id": "cdx-h2h-s2",
+    "seed": 2,
+    "scenario": "mvm-ltn-v4",
+    "p1": "llm:codex/gpt-6-luna",
+    "p2": "llm:codex/gpt-6.1-sol"
+  },
+  {
+    "match_id": "cdx-h2h-s3-sol-p1",
+    "unit_id": "cdx-h2h-s3",
+    "seed": 3,
+    "scenario": "mvm-ltn-v4",
+    "p1": "llm:codex/gpt-6.1-sol",
+    "p2": "llm:codex/gpt-6-luna"
+  },
+  {
+    "match_id": "cdx-h2h-s3-luna-p1",
+    "unit_id": "cdx-h2h-s3",
+    "seed": 3,
+    "scenario": "mvm-ltn-v4",
+    "p1": "llm:codex/gpt-6-luna",
+    "p2": "llm:codex/gpt-6.1-sol"
+  },
+  {
+    "match_id": "cdx-h2h-s4-sol-p1",
+    "unit_id": "cdx-h2h-s4",
+    "seed": 4,
+    "scenario": "mvm-ltn-v4",
+    "p1": "llm:codex/gpt-6.1-sol",
+    "p2": "llm:codex/gpt-6-luna"
+  },
+  {
+    "match_id": "cdx-h2h-s4-luna-p1",
+    "unit_id": "cdx-h2h-s4",
+    "seed": 4,
+    "scenario": "mvm-ltn-v4",
+    "p1": "llm:codex/gpt-6-luna",
+    "p2": "llm:codex/gpt-6.1-sol"
+  },
+  {
+    "match_id": "cdx-h2h-s5-sol-p1",
+    "unit_id": "cdx-h2h-s5",
+    "seed": 5,
+    "scenario": "mvm-ltn-v4",
+    "p1": "llm:codex/gpt-6.1-sol",
+    "p2": "llm:codex/gpt-6-luna"
+  },
+  {
+    "match_id": "cdx-h2h-s5-luna-p1",
+    "unit_id": "cdx-h2h-s5",
+    "seed": 5,
+    "scenario": "mvm-ltn-v4",
+    "p1": "llm:codex/gpt-6-luna",
+    "p2": "llm:codex/gpt-6.1-sol"
+  },
+  {
+    "match_id": "cdx-h2h-s6-sol-p1",
+    "unit_id": "cdx-h2h-s6",
+    "seed": 6,
+    "scenario": "mvm-ltn-v4",
+    "p1": "llm:codex/gpt-6.1-sol",
+    "p2": "llm:codex/gpt-6-luna"
+  },
+  {
+    "match_id": "cdx-h2h-s6-luna-p1",
+    "unit_id": "cdx-h2h-s6",
+    "seed": 6,
+    "scenario": "mvm-ltn-v4",
+    "p1": "llm:codex/gpt-6-luna",
+    "p2": "llm:codex/gpt-6.1-sol"
+  },
+  {
+    "match_id": "cdx-h2h-s7-sol-p1",
+    "unit_id": "cdx-h2h-s7",
+    "seed": 7,
+    "scenario": "mvm-ltn-v4",
+    "p1": "llm:codex/gpt-6.1-sol",
+    "p2": "llm:codex/gpt-6-luna"
+  },
+  {
+    "match_id": "cdx-h2h-s7-luna-p1",
+    "unit_id": "cdx-h2h-s7",
+    "seed": 7,
+    "scenario": "mvm-ltn-v4",
+    "p1": "llm:codex/gpt-6-luna",
+    "p2": "llm:codex/gpt-6.1-sol"
+  },
+  {
+    "match_id": "cdx-h2h-s8-sol-p1",
+    "unit_id": "cdx-h2h-s8",
+    "seed": 8,
+    "scenario": "mvm-ltn-v4",
+    "p1": "llm:codex/gpt-6.1-sol",
+    "p2": "llm:codex/gpt-6-luna"
+  },
+  {
+    "match_id": "cdx-h2h-s8-luna-p1",
+    "unit_id": "cdx-h2h-s8",
+    "seed": 8,
+    "scenario": "mvm-ltn-v4",
+    "p1": "llm:codex/gpt-6-luna",
+    "p2": "llm:codex/gpt-6.1-sol"
+  },
+  {
+    "match_id": "cdx-h2h-s9-sol-p1",
+    "unit_id": "cdx-h2h-s9",
+    "seed": 9,
+    "scenario": "mvm-ltn-v4",
+    "p1": "llm:codex/gpt-6.1-sol",
+    "p2": "llm:codex/gpt-6-luna"
+  },
+  {
+    "match_id": "cdx-h2h-s9-luna-p1",
+    "unit_id": "cdx-h2h-s9",
+    "seed": 9,
+    "scenario": "mvm-ltn-v4",
+    "p1": "llm:codex/gpt-6-luna",
+    "p2": "llm:codex/gpt-6.1-sol"
+  }
+]
