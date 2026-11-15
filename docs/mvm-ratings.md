@@ -627,6 +627,141 @@ Reproduce the analysis:
 python3 tools/mvm_r2_analysis.py report --h2h logs/mvm-league/r2-h2h/results.jsonl --anchors logs/mvm-league/r2-anchors/results.jsonl
 ```
 
+## R2b: R2 re-run after the harness fixes (runs `r2b-anchors`, `r2b-h2h`, crusader-bench-pml, 2026-11-14)
+
+**Result: still not separated.** With the "Why R2 drew" harness problems fixed, the head-to-head is no longer all
+draws (the first 5 pairs held one decisive game, so the stop rule did not fire), but the $19 budget stopped play after
+9 complete pairs, and with one non-zero pair the sign test has nothing to say. Against the anchors both models now
+win games they could not win in R2 (Haiku beat assault twice, Luna killed castle2's lord twice) and both rate a little
+above castle2, still below rush.
+
+**What changed in the harness (image `crusader-base:r4`, git `2e42ff2`).**
+1. **Ranged attack orders.** Finding (exe and live, `docs/re-findings-units.md` "Ranged attack orders (R2b)"): the
+   game's own UI sends the unit attack (36/4) only when the reference unit is within its type's distance (archers and
+   crossbowmen 54 tiles); farther away a click sends a move (17). The bridge sent 36/4 at every distance, which leaves
+   far ranged units standing (live `ranged-r3-2`: 36/4 closed 0.00 tiles in 200 ticks, the UI's move 16.50). The rule
+   was first applied everywhere, which changed frozen skirmish results (guard 16/24), so it was reverted and re-applied
+   for mvm games only; frozen tasks keep 36/4 at every distance (guard 24/24). Inside 54 tiles the game itself leaves
+   ranged units standing out of shooting range; the reference and the `attack` tool now say to move them into range
+   first. The live UI unit click was not confirmed (no clear target tile in 6 rounds).
+2. **Trades.** A food buy with no granary is refused at submission; every accepted buy or sell is checked after the
+   turn runs and reported refused if the game did not deliver and charge it (live `mvm-trade-truth`:
+   `accepted_trade_mismatch=0`).
+3. **The reference states the scenario's real cap rule** (generated from the scenario: a draw at the cap on
+   `mvm-ltn-v4`), version `fa57ed79d68e`, recorded per match.
+4. **State and tool results.** Zero stocks are shown; `state` and `events` arrive whole up to 40,000 characters
+   (other tools keep the 6,000 cut, with guidance when cut); replies may use 16,000 tokens (a 4,000 limit cut one
+   Luna smoke reply); `building_info` no longer reports "No access to keep" on working barracks and mercenary posts.
+5. Guard 24/24 and soak 3/3 on r4.
+
+**Ranged orders on fresh scripted games** (run `r2b-ranged`: the `ranged_rush` policy vs `rush`, 6 games, rush wins
+6/6 by lord kill; `R2DATA=logs/r2b-ranged python3 tools/r2why/ranged_vs_melee.py`). Ranged attack orders still close
+nothing: of 492 archer-group orders, 36 had every reference archer beyond 54 tiles and became moves; the rest sent
+36/4 from within 54 tiles but outside shooting range, which the game leaves standing.
+
+| attack order, scripted bot | median closing (tiles, 200 ticks) | moved >= 3 tiles | n |
+|---|---:|---:|---:|
+| melee, 0-10 tiles | 1.0 | 0.68 | 2457 |
+| melee, 10-20 | 6.0 | 0.95 | 1745 |
+| melee, 20-30 | 6.0 | 0.98 | 1393 |
+| melee, 30-50 | 6.0 | 1.0 | 1681 |
+| melee, 50+ | 6.0 | 1.0 | 4858 |
+| ranged, 30-50 | 0.0 | 0.0 | 4542 |
+| ranged, 50+ | 0.0 | 0.08 | 8253 |
+
+**Setup.** As R2 (scenario `mvm-ltn-v4`, the same models at temperature 0, `--jobs 4`, traces on), on image
+`crusader-base:r4`, schedules `tools/schedules/r2b-anchors.json`, `r2b-h2h.json`, `r2b-h2h-first5.json` (R2's with
+`r2b-` ids), the same declared analysis and amendments (anchors first; stop the head-to-head if its first 5 pairs are
+all draws). `FIRST5 rows 10 draws 9`: the stop rule did not fire and the full head-to-head started.
+
+**The budget stopped play.** The goal's LLM budget ($19) ran out during seeds 10-13 of the head-to-head: those games
+and seeds 14-20 ended as error rows (21 "LLM budget used up", 1 "provider response has no usage.cost", the bot's spend
+guard; seed 10), 22 in all. Seeds 1-9 are complete; seeds 10-20 count as missing, as declared.
+
+**Head-to-head (the primary test).**
+
+| Seed | Haiku in seat 1 | Luna in seat 1 | Pair score (Luna wins minus Haiku wins) |
+|---:|---|---|---:|
+| 1 | draw, tick cap 14,400 | draw, tick cap 14,400 | 0 |
+| 2 | draw, tick cap 14,400 | draw, tick cap 14,400 | 0 |
+| 3 | draw, tick cap 14,400 | Luna kills Haiku's lord, tick 3,136 | 1 |
+| 4 | draw, tick cap 14,400 | draw, tick cap 14,400 | 0 |
+| 5 | draw, tick cap 14,400 | draw, tick cap 14,400 | 0 |
+| 6 | draw, tick cap 14,400 | draw, tick cap 14,400 | 0 |
+| 7 | draw, tick cap 14,400 | draw, tick cap 14,400 | 0 |
+| 8 | draw, tick cap 14,400 | draw, tick cap 14,400 | 0 |
+| 9 | draw, tick cap 14,400 | draw, tick cap 14,400 | 0 |
+| 10-20 | missing (budget) | missing (budget) | not applicable |
+
+Complete pairs 9; non-zero pairs 1 (Luna-positive 1, Haiku-positive 0). Exact two-sided sign test p = 1.0. Mean pair
+score 0.11, 95% pair bootstrap interval [0.0, 0.33] (10,000 resamples, seed 1). **The models are not separated at
+this sample size.**
+
+**Each model against the anchors** (seeds 1-3, side-swapped, 6 games per cell; W/D/L from the model's side):
+
+| Model | rush | castle2 | assault |
+|---|---|---|---|
+| Haiku 5.5 | 0/4/2 | 0/6/0 | 2/1/3 |
+| GPT-6 Luna | 0/1/5 | 2/4/0 | 0/4/2 |
+
+**Bradley-Terry over every R2b game** (54 games, draws as half a win, anchored on castle2 = 1000, 10,000 resamples):
+
+| Player | Rating | 95% interval | Games | W/D/L |
+|---|---:|---|---:|---|
+| rush | 1263 | 1095-1522 | 12 | 7/5/0 |
+| assault | 1136 | 917-1394 | 12 | 5/5/2 |
+| Haiku 5.5 | 1050 | 986-1139 | 36 | 2/28/6 |
+| GPT-6 Luna | 1050 | 967-1126 | 36 | 3/26/7 |
+| castle2 | 1000 | (anchor) | 12 | 0/10/2 |
+
+Non-overlapping intervals: rush and castle2 only. Unlike R2, assault no longer separates from castle2 (Haiku beat it
+twice), and rush no longer separates from the models.
+
+**Outcomes.** 54 games: 37 draws (draw rate 69%), all 37 at the tick cap; 17 games ended with one lord dead, none with
+both. Lord kills (opponent lord dead): Haiku 2 (both against assault, seed 2, ticks 9,637 and 10,355), Luna 3 (castle2
+seeds 1 and 3, ticks 8,243 and 11,443, both from seat 2; Haiku in the head-to-head, seed 3). Own lord lost: Haiku 6,
+Luna 7. **Seat effect:** over all games seat 1 won 8 and seat 2 won 9 (37 draws; exact two-sided decisive-game
+p = 1.0); in the head-to-head 1 and 0 (17 draws). One anchor game (`r2b-luna-vs-castle2-s2`) first ended in an error
+row (the same "no usage.cost" spend guard as R2) and was replayed by the same play command; the analysis excludes the
+error row (23 error rows excluded in all).
+
+**Which R2 causes are gone** (the `tools/r2why/` scripts on R2's data, `logs/r2data`, 46 games, and on R2b's,
+`logs/r2bdata`, 54 games; counts are totals over each run):
+
+| Measure (script) | R2 | R2b |
+|---|---|---|
+| Luna ranged attack orders, 30-50 tiles: moved >= 3 tiles (`ranged_vs_melee`) | 0.03 (n 7,419) | 0.33 (n 3,621) |
+| Luna ranged attack orders, 50+ tiles: moved >= 3 tiles | 0.03 (n 13,700) | 0.31 (n 6,657) |
+| Haiku ranged attack orders, 50+ tiles: moved >= 3 tiles | 0.0 (n 1) | 0.2 (n 8,262) |
+| Haiku food buys; seats with a granary / with any food (`haiku_foodbuys`) | 2,303 in 28 seats; 7 / 7 | 26 in 36 seats; 36 / 36 |
+| Luna food buys; seats with a granary / with any food | 120 in 28 seats; 22 / 22 | 50 in 36 seats; 35 / 35 |
+| Luna replies with no tool call (`haiku_harness`) | 736 in 2,182 turns | 2 in 3,002 turns |
+| Luna tool results cut | 1,960 | 993 |
+| Haiku tool results cut | 926 | 496 |
+| Luna tool errors from broken call JSON (top errors) | 65 + 28 + 11 + 9 | 1 |
+| Luna turns that hit 8 requests / ended without `end_turn` | 172 / 113 | 148 / 100 |
+
+Ranged units ordered to attack from far now move about a third of the time (the mvm move rule), where in R2 they
+almost never did; median closing is still 0-2 tiles, because most attack orders still come from inside 54 tiles. The
+food-buy loop is gone: Haiku builds a granary in every seat and buys food 26 times instead of 2,303. The
+empty and broken replies are gone (the 16,000-token limit). Cut tool results halve; the remaining cuts are tools other
+than `state` and `events`. Luna still runs out of requests in about 5% of turns.
+
+**Checks.** Signed logs: `LOGS VERIFIED 36` (r2b-anchors) and `LOGS VERIFIED 18` (r2b-h2h). Every finished game
+replays strictly with telemetry: `REPLAY-SAME` 54 of 54, 0 different (`logs/r2b/replays.log` on crusader-bench-pml;
+replayed from copies of the runs without error rows, `logs/r2b/clean/`, since `replay` refuses a unit that contains
+one). Per-match reports: `logs/reports/r2b/*.html` (54). Data copy for the scripts: `logs/r2bdata/`. **Spend:**
+$19.0052 on the R2b ledger (`logs/mvm-league/r2b-usage.jsonl`): smokes $1.14, anchors $6.86 (about $0.19 per game),
+head-to-head $11.01 (about $0.55 per game). **$0.0052 over the goal's $19:** the spend guard checks before each call,
+and the four parallel games' last calls each passed it before the ledger crossed $19. Within the user's $50 total
+($29.7 spent before R2b).
+
+Reproduce the analysis:
+
+```sh
+python3 tools/mvm_r2_analysis.py report --h2h logs/mvm-league/r2b-h2h/results.jsonl --anchors logs/mvm-league/r2b-anchors/results.jsonl
+```
+
 ## Testing the LLM seat with Codex (2026-11-13)
 
 When the OpenRouter key is at its monthly limit, the LLM seat can be tested through the user's ChatGPT subscription
