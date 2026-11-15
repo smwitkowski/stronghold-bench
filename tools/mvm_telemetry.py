@@ -11,6 +11,14 @@ The file holds everything the match report and its map viewer draw (tools/mvm_re
   buildings  at each slice end, when changed: [tick, [[id, type, owner, centre u, centre v, [[v, u0, u1], ...]], ...]]
              (the rows of cells the building stands on)
   economy    at each slice end: [tick, {seat: {gold, popularity, population, housing, tax, stock}}]
+  building_hp at each slice end: [tick, [[id, hp, max_hp], ...]] for named buildings with footprints.
+             Intermediate damage and repairs, wall HP and buildings with no footprint are not captured.
+  terrain_layers  at each slice end when changed: [tick, rows], same dimensions and two-cell tiles as grid.
+             ' ' off map, '.' land, '#' blocked ground, 'M' dug moat, '1'..'8' wall owner,
+             'A'..'H' stairs owner, 'I'..'P' crenellated wall owner. Building footprints are separate.
+             Low and ordinary walls are not distinguished. Ground is blocked only for water and logic bit 0x80;
+             other placement restrictions, including farmland, are not proof of blocked movement. This is a
+             conservative terrain proxy, not a verified implementation of the game's pathfinding.
 u, v are screen-grid cells: the game draws tile (x, y) at pixel (16 u, 8 v), so the viewer's picture has the game's
 own layout. Ticks are match ticks (0 at the first order). Reads happen outside the game and change nothing; a sample
 taken while a tick runs can mix two neighbouring ticks, which a viewer does not notice.
@@ -25,6 +33,30 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 STEP = 20
+
+
+def terrain_rows(g, terrain, cell, owners):
+    """Encode current terrain in screen coordinates; building footprints remain a separate layer."""
+    rows = [[" "] * 402 for _ in range(400)]
+    for y in range(g.MAP_SIDE):
+        for i in range(terrain.row_lo[y], terrain.row_hi[y]):
+            uv = cell.get((i - terrain.row_start[y], y))
+            if uv is None:
+                continue
+            u, v = uv
+            lg = terrain.logic[i]
+            if lg & g.L_WALL:
+                owner = owners[i] & 7
+                base = ord("A") if lg & g.L_STAIRS else ord("I") if lg & g.L_CRENEL else ord("1")
+                ch = chr(base + owner)
+            elif lg & g.L_MOAT:
+                ch = "M"
+            elif not lg & g.L_LAND or lg & 0x80:
+                ch = "#"
+            else:
+                ch = "."
+            rows[v][u:u + 2] = [ch, ch]
+    return ["".join(row) for row in rows]
 
 
 class Recorder:
@@ -56,8 +88,9 @@ class Recorder:
                         rows[r][u + du] = ch
         self.tick0 = g.i32(self.pid, g.TICK)
         self.data = {"meta": dict(meta, step=STEP), "grid": {"w": 402, "h": 400, "rows": ["".join(r) for r in rows]},
-                     "frames": [], "buildings": [], "economy": []}
+                     "frames": [], "buildings": [], "building_hp": [], "economy": [], "terrain_layers": []}
         self.last_b = None
+        self.last_terrain = None
         self.slice_end()
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start()
@@ -87,6 +120,15 @@ class Recorder:
         g = self.g
         tick = g.i32(self.pid, g.TICK) - self.tick0
         t = g.Terrain(self.pid)
+        with open(f"/proc/{self.pid}/mem", "rb") as mem:
+            mem.seek(g.TMS + g.WALL_OWNER)
+            owners = mem.read(g.N_TILES)
+        if len(owners) != g.N_TILES:
+            raise OSError("short wall-owner layer")
+        rows = terrain_rows(g, t, self.cell, owners)
+        if rows != self.last_terrain:
+            self.data["terrain_layers"].append([tick, rows])
+            self.last_terrain = rows
         cells = {}
         for y in range(g.MAP_SIDE):  # every tile a building stands on, so the viewer draws exact footprints
             for i in range(t.row_lo[y], t.row_hi[y]):
@@ -95,7 +137,7 @@ class Recorder:
                     cell = self.cell.get((i - t.row_start[y], y))
                     if cell:
                         cells.setdefault(bid, []).append(cell)
-        b = []
+        b, hp = [], []
         for x in g.buildings(self.pid, t, self.names):
             own = sorted(cells.get(x["id"], []), key=lambda c: (c[1], c[0]))
             if not own:
@@ -109,6 +151,8 @@ class Recorder:
             cu = round(sum(u for u, _ in own) / len(own) + 0.5, 1)
             cv = round(sum(v for _, v in own) / len(own), 1)
             b.append([x["id"], x["type"], x["owner"], cu, cv, runs])
+            hp.append([x["id"], x["hp"], x["max_hp"]])
+        self.data["building_hp"].append([tick, hp])
         if b != self.last_b:
             self.data["buildings"].append([tick, b])
             self.last_b = b
