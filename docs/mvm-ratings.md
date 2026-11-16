@@ -777,6 +777,9 @@ MVM_LLM_HTTP_TIMEOUT=300, CODEX_RELAY_TIMEOUT=280). `cdx-h2h` ran on image `crus
 (`LOGS VERIFIED 18` and `6`) and replayed strictly with telemetry (`REPLAY-SAME` 18 and 6, no `REPLAY-DIFF`).
 `cdx-h2h-aborted1` stays set aside.
 
+**Why.** The why page (R3, [mvm-why.md](mvm-why.md)) explains both results with declared, recomputed reasons and
+links each to the match reports; see the roadmap's R3 status for the short answer.
+
 **Lost turns.** None in either run: 0 `LOST TURN` lines in all 36 + 12 seat rows (`mvm_h2h_analysis.py lost`), so no
 game is excluded.
 

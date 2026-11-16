@@ -1,0 +1,557 @@
+"""End-to-end offline why-page fixture, using only synthetic signed inputs."""
+import gzip
+import hashlib
+import hmac
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+TOOL = ROOT / "tools" / "mvm_why.py"
+SOL, LUNA = "codex/gpt-6.1-sol", "codex/gpt-6-luna"
+KEY = b"offline-fixture-key"
+
+
+def jsonl(path, rows):
+    path.write_text("".join(json.dumps(row, sort_keys=True) + "\n" for row in rows))
+
+
+def signed(entries):
+    prev = ""
+    for seq, entry in enumerate(entries):
+        entry.update(seq=seq, prev=prev)
+        prev = hmac.new(KEY, json.dumps(entry, sort_keys=True).encode(), hashlib.sha256).hexdigest()
+        entry["mac"] = prev
+    return entries
+
+
+def fixture(root):
+    league, telemetry, cdx = root / "league", root / "telemetry", root / "cdx"
+    cdx.mkdir()
+    for run in ("cdx-h2h", "cdx-peace"):
+        directory, tel_dir = league / run, telemetry / run
+        (directory / "logs").mkdir(parents=True)
+        tel_dir.mkdir(parents=True)
+        (directory / "log.key").write_bytes(KEY)
+        (cdx / (run + ".log")).write_text("")
+        rows, trace = [], []
+        for sol in (1, 2):
+            match = f"{run}-s1-{'sol' if sol == 1 else 'luna'}-p1"
+            names = {sol: SOL, 3-sol: LUNA}
+            peace = run == "cdx-peace"
+            end = 6000 if peace else 5000 + sol * 100
+            winner = None if peace else sol
+            row = dict(match_id=match, seed=1, p1=names[1], p2=names[2], winner=winner,
+                       reason="tick limit" if peace else "lord dead", ticks=end,
+                       scenario="mvm-ltn-peace-v4" if peace else "mvm-ltn-v4",
+                       orders={}, model_settings={}, image="fixture")
+            rows.append(row)
+            entries = [dict(kind="mvm_start", input_history_complete=True)]
+            for seat in (1, 2):
+                entries.append(dict(kind="input", cmd="end_turn", player=seat, slice=0, args={"max_ticks":end}))
+                cost = (400 if seat == sol else 200) if peace else (800 if seat == sol else 600)
+                trade = (300 if seat == sol else 400) if peace else (100 if seat == sol else 200)
+                commands = [("recruit", {"unit": "archer" if peace else ("assassin" if seat == sol else "slave"), "count": 10}, {"ok": True, "result": {"count": 10, "gold": -cost}}),
+                            ("trade", {"resource": "wood", "amount": 20}, {"ok": True, "result": {"gold": -trade}}),
+                            ("attack", {"unit_ids": [seat * 100 + 1]}, {"ok": True}),
+                            ("move", {"unit_ids": [seat]}, {"ok": True})]
+                if peace:
+                    commands += [("build_wall", {"kind": kind, "x1": 1, "y1": 1, "x2": 9, "y2": 1}, {"ok": ok})
+                                 for kind, ok in (("wall", True), ("stairs", True), ("wall", False))]
+                    for _, _, response in commands[-3:]:
+                        if response["ok"]:
+                            response["result"] = {"queued": "wall", "tiles": 9, "stone": -4.5}
+                for i, (cmd, args, result) in enumerate(commands):
+                    entries.append(dict(kind="command", player=seat, slice=0, tick=100 + i * 200 + seat * 20,
+                                        cmd=cmd, args=args, result=result))
+            entries.append(dict(kind="slice", slice=0, ticks_run=end, fingerprint="fixture", match_over=True))
+            jsonl(directory / "logs" / (match + ".jsonl"), signed(entries))
+            for seat in (1, 2):
+                for turn, tick in enumerate((0, 400, 1200, 3000, end), 1):
+                    trace.append(dict(match_id=match, model=names[seat], player=seat, turn=turn,
+                                      saw={"state": {"tick": tick, "my_buildings": {"keep": [[seat, 2, 2]]}}}, exchange=[],
+                                      note=f"Player {seat} turn {turn} considers the field and gives orders."))
+            buildings = [[1,"keep",1,6,6,[[6,6,7]]], [2,"keep",2,14,14,[[14,14,15]]],
+                         [3,"hovel",1,4,4,[[4,4,5]]], [4,"hovel",2,16,16,[[16,16,17]]]]
+            grid = ["." * 24 for _ in range(24)]
+            frames = []
+            for tick in (0, 1200, 3000, 4800, end):
+                units = [[1,"lord",1,6,6,100], [2,"lord",2,14,14,100]]
+                if tick >= 3000 and not peace:
+                    units[2-sol][5] = 60 if tick < end else 0
+                if tick >= 1200:
+                    for seat in (1, 2):
+                        units += [[seat*100+i, "archer", seat, 12 if seat == 1 else 8, 12 if seat == 1 else 8, 100] for i in range(1, 7)]
+                frames.append([tick, units])
+            economy = [[t, {str(p): {"population": 20 + p, "gold": (100 if p == sol else 1200)} for p in (1,2)}] for t in (0, 4800, end)]
+            tel = dict(meta=dict(match_id=match, p1=SOL if sol == 1 else LUNA, p2=LUNA if sol == 1 else SOL,
+                                 winner=winner, reason=row["reason"], ticks=end), grid=grid,
+                       frames=frames, buildings=[[0,buildings]], terrain_layers=[[0,grid]], economy=economy,
+                       building_hp=[[0,[[1,100,100],[2,100,100]]]])
+            with gzip.open(tel_dir / (match + ".telemetry.json.gz"), "wt") as f:
+                json.dump(tel, f)
+        jsonl(directory / "results.jsonl", rows)
+        jsonl(directory / "trace.jsonl", trace)
+    return league, telemetry, cdx
+
+
+def check_stockpile_wall_cells():
+    import mvm_why
+
+    # Terrain and building centers use screen coordinates, with doubled x.
+    rows = [list("." * 32) for _ in range(6)]
+    for u, char in ((8, "1"), (16, "A"), (18, "I"), (24, "1"), (26, "2")):
+        rows[2][u] = char
+    rows = ["".join(row) for row in rows]
+    own = [1, "stockpile", 1, 8, 2, []]
+    enemy = [2, "stockpile", 2, 24, 2, []]
+    later = [3, "stockpile", 1, 18, 2, []]
+    tel = {"terrain_layers": [[0, rows]], "buildings": [[0, [own, enemy]], [100, [own, enemy, later]]]}
+    # Own center and radius-four boundary are excluded. A radius-five wall and
+    # a wall at an enemy stockpile remain; enemy wall-class cells do not count.
+    assert mvm_why.wall_tiles_not_stockpile(tel, 1, 99) == 2
+    assert mvm_why.wall_tiles_not_stockpile(tel, 1, 100) == 0
+    assert mvm_why.wall_tiles_not_stockpile(tel, 2, 99) == 0
+    assert mvm_why.wall_tiles_not_stockpile({"terrain_layers": [[0, rows]], "buildings": [[0, []]]}, 1, 0) == 4
+
+
+def check_ordered_ring():
+    import mvm_why
+
+    def wall(x, y, x2, y2, ok=True, kind="wall"):
+        return {"kind": "command", "player": 1, "cmd": "build_wall",
+                "args": {"kind": kind, "x1": x, "y1": y, "x2": x2, "y2": y2},
+                "result": {"ok": ok}}
+    ring = [wall(1, 1, 9, 1), wall(9, 1, 9, 9),
+            wall(9, 9, 1, 9), wall(1, 9, 1, 1)]
+    game = {"row": {"match_id": "fixture-match"}, "players": {"sol": 1, "luna": 2}, "entries": [],
+            "states": [{"player": 1, "saw": {"state": {"my_buildings": {"keep": [[1, 2, 2]]}}}}]}
+    # Telemetry is intentionally open: a closed ordered ring would reveal a
+    # disagreement with an enclosure measure that reports no enclosure.
+    assert mvm_why.ordered_ring(game, "sol") is False
+    game["entries"] = ring
+    assert mvm_why.ordered_ring(game, "sol") is True
+    # A ring around the full native keep footprint anchored at (2, 2).
+    small = [wall(1, 1, 9, 1), wall(9, 1, 9, 9),
+             wall(9, 9, 1, 9), wall(1, 9, 1, 1)]
+    game["entries"] = small
+    assert mvm_why.ordered_ring(game, "sol") is True
+    game["entries"] = ring[:-1] + [wall(1, 9, 1, 1, kind="stairs")]
+    assert mvm_why.ordered_ring(game, "sol") is False
+    game["entries"] = ring[:-1]
+    assert mvm_why.ordered_ring(game, "sol") is False
+    game["entries"] = ring[:-1] + [wall(1, 9, 1, 1, ok=False)]
+    assert mvm_why.ordered_ring(game, "sol") is False
+    gate = {"kind": "command", "player": 1, "cmd": "build",
+            "args": {"building": "gatehouse", "x": 1, "y": 4}, "result": {"ok": True}}
+    # A closed wall ring remains proven even if a gate was also ordered.
+    game["entries"] = ring + [gate]
+    assert mvm_why.ordered_ring(game, "sol") is True
+    # A gap with an accepted gate is unknown until gate footprints are reconstructed.
+    game["entries"] = ring[:-1] + [gate]
+    assert mvm_why.ordered_ring(game, "sol") is None
+    game["entries"] = ring[:-1] + [{**gate, "result": {"ok": False}}]
+    assert mvm_why.ordered_ring(game, "sol") is False
+    game["entries"] = ring
+    game["states"] = []
+    try:
+        mvm_why.ordered_ring(game, "sol")
+    except ValueError as exc:
+        assert all(part in str(exc) for part in ("fixture-match", "seat 1", "saw.state.my_buildings.keep")), str(exc)
+    else:
+        raise AssertionError("missing keep was accepted")
+
+
+def main():
+    check_ordered_ring()
+    check_stockpile_wall_cells()
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        league, telemetry, cdx = fixture(root)
+        flags = ["--league-root", str(league), "--telemetry-root", str(telemetry), "--cdx-root", str(cdx)]
+        out = root / "out"
+        out.mkdir()
+        page = out / "mvm-why.html"
+        def run(*args):
+            result = subprocess.run([sys.executable, str(TOOL), *args, *flags], text=True, capture_output=True)
+            print(result.stdout, end="")
+            if result.returncode:
+                print(result.stderr, file=sys.stderr)
+                raise AssertionError(f"command {args} exited {result.returncode}")
+            return result.stdout
+        run("reports", "--out-dir", str(out / "reports"))
+        run("build", "--out", str(page))
+        first = page.read_bytes()
+        import re
+        def payload():
+            match = re.search(r'<script id="why-data" type="application/json">(.*?)</script>', page.read_text(), re.S)
+            assert match, "missing page data"
+            return json.loads(match.group(1))
+        values = payload()
+        # render() must fail on a missing numeric key, rather than inventing a value.
+        import copy
+        import argparse
+        import mvm_why
+        source = mvm_why.collect(argparse.Namespace(league_root=league, telemetry_root=telemetry, cdx_root=cdx))
+        # Three or more samples suppress the displayed n, but later rendering
+        # still needs the count to decide whether to display it.
+        larger = copy.deepcopy(source)
+        for run_name in ("v4", "peace"):
+            larger["games"][run_name].append(copy.deepcopy(larger["games"][run_name][0]))
+        larger["numbers"] = mvm_why.aggregate(larger)
+        supplemental, larger["status"] = mvm_why.extra_measures(larger)
+        larger["numbers"].update(supplemental)
+        larger["all_numbers"] = dict(larger["numbers"])
+        parser = mvm_why._WhyParser()
+        parser.feed(mvm_why.render(larger))
+        displayed = {node.attrs["data-n"] for node in mvm_why._why_walk(parser.root) if "data-n" in node.attrs}
+        larger["numbers"] = {key: value for key, value in larger["numbers"].items() if key in displayed}
+        assert larger["all_numbers"]["v4.sol.recruit_gold.n"] == 3
+        assert "v4.sol.recruit_gold.n" not in larger["numbers"]
+        mvm_why.render(larger)
+        broken = copy.deepcopy(source)
+        del broken["numbers"]["v4.sol.recruit_gold.median"]
+        try:
+            mvm_why.render(broken)
+        except KeyError as exc:
+            assert exc.args == ("v4.sol.recruit_gold.median",)
+        else:
+            raise AssertionError("render accepted an unknown numeric key")
+        assert values["peace.sol.build_orders.wall"] == 2
+        assert values["peace.luna.build_orders.wall"] == 2
+        for match in ("cdx-peace-s1-sol-p1", "cdx-peace-s1-luna-p1"):
+            for model in ("sol", "luna"):
+                prefix = f"peace.seat.{match}.{model}."
+                assert values[prefix + "wall_orders"] == 1
+                assert values[prefix + "wall_order_tiles"] == 9
+                assert source["peace_rings"][match, model] is False
+        assert values["v4.wins.no_horse_archer.count"] == 2
+        assert values["v4.wins.horse_archer.count"] == 0
+        for rule in ("v4", "peace"):
+            for model in ("sol", "luna"):
+                assert values[f"{rule}.{model}.recruits.per_game"] == 10
+        assert "Why did the peace rule give draws and no enclosed keep?" in page.read_text()
+        text = page.read_text()
+        assert values["limit.near_empty_files"] == 0
+        assert "including all moves in games with no hit" not in text.lower()
+        assert "assassins and horse archers" in text.lower()
+        assert "trade gold is net" in text.lower()
+        assert "lord health" in text.lower() and "last seen" in text.lower()
+        assert "smaller of the two" in text.lower()
+        assert "no control" in text.lower()
+        assert "against:" in text.lower()
+        assert 'seat <span data-n="measure.first_seat">1</span>' in text.lower() and "lockstep" in text.lower()
+        # Every displayed moment link identifies what event it represents.
+        from html.parser import HTMLParser
+        class MomentReader(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.in_article = self.in_link = False
+                self.links = []
+            def handle_starttag(self, tag, attrs):
+                attrs = dict(attrs)
+                if tag == "article" and "data-reason" in attrs:
+                    self.in_article = True
+                elif tag == "a" and self.in_article:
+                    self.in_link = True
+                    self.links.append("")
+            def handle_data(self, value):
+                if self.in_link:
+                    self.links[-1] += value
+            def handle_endtag(self, tag):
+                if tag == "a": self.in_link = False
+                if tag == "article": self.in_article = False
+        moments = MomentReader()
+        moments.feed(text)
+        assert moments.links and all(any(label in link.lower() for label in ("peak", "hit", "arrival", "attack", "end", "loss", "cutoff")) for link in moments.links), moments.links
+        first_gold = values["v4.sol.gold_early.median"]
+        # These values come from the fixture orders above, not from the generator.
+        for rule, model, recruit, trade in (("v4", "sol", 800, -100), ("v4", "luna", 600, -200),
+                                            ("peace", "sol", 400, -300), ("peace", "luna", 200, -400)):
+            assert values[f"{rule}.{model}.recruit_gold.median"] == recruit
+            assert values[f"{rule}.{model}.trade_gold.median"] == trade
+            assert values[f"{rule}.{model}.bought_games"] == 2
+        assert "WHY-CHECK PASS" in run("check", "--page", str(page))
+
+        # Spot-check rendered timeline fields against raw telemetry, not aggregate().
+        from html.parser import HTMLParser
+        class TimelineReader(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.rule = self.match = self.field = self.key = None
+                self.depth = 0
+                self.values = {}
+                self.matches = {}
+            def handle_starttag(self, tag, attrs):
+                attrs = dict(attrs)
+                if tag == "section" and "data-timeline" in attrs:
+                    self.rule, self.match, self.depth = attrs["data-timeline"], attrs["data-match"], 1
+                    self.matches[self.rule] = self.match
+                elif self.depth:
+                    self.depth += 1
+                if self.depth and "data-field" in attrs:
+                    self.field = attrs["data-field"]
+                if self.depth and tag == "span" and "data-n" in attrs:
+                    self.key = attrs["data-n"]
+            def handle_data(self, value):
+                if self.key and self.field:
+                    self.values[self.rule, self.field, self.key] = value
+            def handle_endtag(self, tag):
+                if tag == "span":
+                    self.key = None
+                if tag == "div":
+                    self.field = None
+                if self.depth:
+                    self.depth -= 1
+                    if not self.depth:
+                        self.rule = self.match = None
+        reader = TimelineReader()
+        reader.feed(page.read_text())
+        for rule, run_name in (("v4", "cdx-h2h"), ("peace", "cdx-peace")):
+            match = reader.matches[rule]
+            with gzip.open(telemetry / run_name / (match + ".telemetry.json.gz"), "rt") as f:
+                raw = json.load(f)
+            row = next(json.loads(line) for line in (league / run_name / "results.jsonl").read_text().splitlines()
+                       if json.loads(line)["match_id"] == match)
+            early = max((item for item in raw["economy"] if item[0] <= 4800), key=lambda item: item[0])[1]
+            units = raw["frames"][-1][1]
+            for model, name in (("sol", SOL), ("luna", LUNA)):
+                seat = 1 if row["p1"] == name else 2
+                for field in ("population", "gold"):
+                    key = f"{rule}.timeline.{model}.{field}"
+                    assert int(reader.values[rule, "economy", key]) == early[str(seat)][field]
+                key = f"{rule}.timeline.{model}.army"
+                expected_army = sum(u[2] == seat and u[1] == "archer" and u[5] > 0 for u in units)
+                assert int(reader.values[rule, "army", key]) == expected_army
+
+        # Removing a required measure from its own reason must fail even though
+        # the same key remains elsewhere on the page.
+        original = page.read_text()
+        article = re.search(r'<article data-reason="1">.*?</article>', original, re.S)
+        assert article
+        missing = re.sub(r'<span data-n="v4.sol.recruit_gold.median">.*?</span>', '', article.group(), count=1)
+        assert missing != article.group() and 'data-n="v4.sol.recruit_gold.median"' in original[article.end():]
+        page.write_text(original[:article.start()] + missing + original[article.end():])
+        rejected = subprocess.run([sys.executable, str(TOOL), "check", "--page", str(page), *flags], text=True, capture_output=True)
+        assert rejected.returncode == 1 and "reason-measures-v4-1" in rejected.stdout, rejected.stdout
+        verdict = re.sub(r'(<p data-verdict>).*?(</p>)', r'\1Verdict: Not fully assessed.\2', article.group(), count=1)
+        assert verdict != article.group()
+        page.write_text(original[:article.start()] + verdict + original[article.end():])
+        rejected = subprocess.run([sys.executable, str(TOOL), "check", "--page", str(page), *flags], text=True, capture_output=True)
+        assert rejected.returncode == 1 and "reason-verdict-v4-1" in rejected.stdout, rejected.stdout
+        # Each newly required measure must be present in its own reason,
+        # even when its value remains in the embedded JSON or another reason.
+        for rule, ident, key in (
+            ("v4", "2", "v4.sol.home_loss_percent"),
+            ("v4", "2", "v4.luna.field_loss_percent"),
+            ("v4", "2", "v4.luna.arrival.n"),
+            ("v4", "4", "v4.wins.horse_archer.count"),
+            ("v4", "4", "v4.recruit_mix_overlap_percent"),
+            ("peace", "1", "v4.sol.recruits.per_game"),
+            ("peace", "1", "peace.luna.recruits.per_game"),
+            ("peace", "3", "peace.ticks_after_arrival.min"),
+            ("peace", "3", "peace.ticks_after_arrival.max"),
+            ("peace", "4", "peace.seat.cdx-peace-s1-sol-p1.sol.wall_order_tiles"),
+            ("peace", "4", "peace.seat.cdx-peace-s1-sol-p1.sol.wall_tiles_not_stockpile"),
+            ("peace", "4", "peace.seat.cdx-peace-s1-sol-p1.sol.wall_tiles_not_stockpile_above_initial"),
+        ):
+            section = re.search(rf'<section data-question="{rule}">.*?(?=</section>)', original, re.S)
+            reason = re.search(rf'<article data-reason="{ident}">.*?</article>', section.group(), re.S)
+            altered = re.sub(rf'<span data-n="{re.escape(key)}">.*?</span>', '', reason.group())
+            assert altered != reason.group(), key
+            start = section.start() + reason.start()
+            page.write_text(original[:start] + altered + original[start + len(reason.group()):])
+            rejected = subprocess.run([sys.executable, str(TOOL), "check", "--page", str(page), *flags], text=True, capture_output=True)
+            assert rejected.returncode == 1 and f"reason-measures-{rule}-{ident}" in rejected.stdout, (key, rejected.stdout)
+        # Changing a displayed per-seat filtered count must also be rejected.
+        key = "peace.seat.cdx-peace-s1-sol-p1.sol.wall_tiles_not_stockpile"
+        altered = re.sub(rf'(<span data-n="{re.escape(key)}">)[^<]+(</span>)', r'\g<1>999\g<2>', original, count=1)
+        assert altered != original
+        page.write_text(altered)
+        rejected = subprocess.run([sys.executable, str(TOOL), "check", "--page", str(page), *flags], text=True, capture_output=True)
+        assert rejected.returncode == 1 and key in rejected.stdout, rejected.stdout
+        page.write_text(original)
+        run("build", "--out", str(page))
+        assert page.read_bytes() == first, "rebuild changed page bytes"
+        assert "TAMPER-CAUGHT 2/2" in run("check", "--page", str(page), "--tamper-number", "--tamper-digit")
+
+        # With no recorded hit, lord moves count as before-hit, never after-hit.
+        no_hit_root = root / "no-hit"
+        no_hit_root.mkdir()
+        nh_league, nh_telemetry, nh_cdx = fixture(no_hit_root)
+        for path in (nh_league / "cdx-h2h" / "logs").glob("*.jsonl"):
+            entries = [json.loads(line) for line in path.read_text().splitlines()]
+            for entry in entries:
+                if entry.get("cmd") == "move":
+                    entry["args"]["unit_ids"] = [entry["player"]]
+                for field in ("seq", "prev", "mac"):
+                    entry.pop(field, None)
+            jsonl(path, signed(entries))
+        for path in (nh_telemetry / "cdx-h2h").glob("*.gz"):
+            with gzip.open(path, "rt") as f:
+                tel = json.load(f)
+            for _, units in tel["frames"]:
+                for unit in units:
+                    if unit[1] == "lord": unit[5] = 100
+            with gzip.open(path, "wt") as f:
+                json.dump(tel, f)
+        no_hit = mvm_why.collect(argparse.Namespace(league_root=nh_league, telemetry_root=nh_telemetry, cdx_root=nh_cdx))
+        for game in no_hit["games"]["v4"]:
+            for model in ("sol", "luna"):
+                assert game["facts"]["seats"][game["players"][model]]["lord_first_hit"] is None
+                assert game["measures"][model]["lord_moves_before_hit"] == 1
+                assert game["measures"][model]["lord_moves_after_hit"] == 0
+        no_hit_page = mvm_why.render(no_hit)
+        assert "including all moves in games with no hit" in no_hit_page.lower()
+
+        # Mutate source telemetry and ensure rebuilding changes a recomputed value.
+        match = "cdx-h2h-s1-sol-p1"
+        path = telemetry / "cdx-h2h" / (match + ".telemetry.json.gz")
+        with gzip.open(path, "rt") as f:
+            tel = json.load(f)
+        for tick, economy in tel["economy"]:
+            if tick >= 4800:
+                economy["1"]["gold"] += 400
+        with gzip.open(path, "wt") as f:
+            json.dump(tel, f)
+        run("build", "--out", str(page))
+        assert page.read_bytes() != first, "telemetry mutation did not change rebuilt page"
+        assert payload()["v4.sol.gold_early.median"] == first_gold + 200
+        assert "WHY-CHECK PASS" in run("check", "--page", str(page))
+
+        # Per-seat published counts use both the end sample and the actual
+        # initial filtered count, not a fixed keep baseline.
+        stock_source = copy.deepcopy(source)
+        game = stock_source["games"]["peace"][0]
+        seat = game["players"]["sol"]
+        rows = [list("." * 32) for _ in range(6)]
+        rows[2][8] = str(seat)   # stockpile center, excluded
+        rows[2][18] = str(seat)  # outside radius
+        initial = ["".join(row) for row in rows]
+        rows[2][24] = str(seat)  # another outside wall at end
+        final_rows = ["".join(row) for row in rows]
+        game["tel"]["terrain_layers"] = [[0, initial], [100, final_rows]]
+        game["tel"]["buildings"] = [[0, [[1, "stockpile", seat, 8, 2, []]]]]
+        stock_numbers, _ = mvm_why.extra_measures(stock_source)
+        prefix = f"peace.seat.{game['row']['match_id']}.sol."
+        assert stock_numbers[prefix + "wall_tiles_not_stockpile"] == 2
+        assert stock_numbers[prefix + "wall_tiles_not_stockpile_above_initial"] == 1
+
+        # Rank and ties are checked against explicitly constructed independent populations.
+        ranked_source = copy.deepcopy(source)
+        originals = ranked_source["games"]["v4"]
+        expanded = []
+        for i, (pop, draw) in enumerate(((50, True), (40, False), (40, True), (10, False))):
+            game = copy.deepcopy(originals[i % 2])
+            game["row"]["match_id"] = f"cutoff-match-{i}"
+            game["row"]["winner"] = None if draw else game["players"]["sol"]
+            game["snapshots"]["luna"]["early"]["population"] = pop
+            expanded.append(game)
+        ranked_source["games"]["v4"] = expanded
+        ranked_numbers = mvm_why.aggregate(ranked_source)
+        assert ranked_numbers["v4.draw_population_cutoff_rank"] == 2
+        assert ranked_numbers["v4.draw_population_cutoff"] == 40
+        assert ranked_numbers["v4.draws_among_largest_luna_populations"] == 2
+        assert ranked_source["draw_population_cutoff_matches"] == ["cutoff-match-1", "cutoff-match-2"]
+        # A draw below the top two must make the declared context fail.
+        ranked_source["games"]["v4"][2]["snapshots"]["luna"]["early"]["population"] = 20
+        ranked_source["numbers"] = mvm_why.aggregate(ranked_source)
+        ranked_source["numbers"].update(mvm_why.extra_measures(ranked_source)[0])
+        ranked_page = mvm_why.render(ranked_source)
+        assert "Declared context line did not hold:" in ranked_page
+
+        # Exercise both scope statements using independent near-empty frame counts.
+        near = copy.deepcopy(source)
+        near["games"]["v4"][0]["tel"]["frames"][0][1][:] = [[1, "lord", 1, 6, 6, 100]]
+        near["numbers"] = mvm_why.aggregate(near)
+        near["numbers"].update(mvm_why.extra_measures(near)[0])
+        assert near["numbers"]["limit.near_empty_files"] == 1
+        assert near["numbers"]["limit.near_empty_frames"] == 1
+        near_page = mvm_why.render(near)
+        assert "near-empty frame each" in near_page
+        near["games"]["v4"][0]["tel"]["frames"][1][1][:] = [[1, "lord", 1, 6, 6, 100]]
+        near["numbers"] = mvm_why.aggregate(near)
+        near["numbers"].update(mvm_why.extra_measures(near)[0])
+        assert near["numbers"]["limit.near_empty_files"] == 1
+        assert near["numbers"]["limit.near_empty_frames"] == 2
+        near_page = mvm_why.render(near)
+        assert "near-empty frames in total" in near_page
+        assert "near-empty frame each" not in near_page
+
+        # Count simultaneous attacks separately from Luna's strictly earlier attacks.
+        attack_source = copy.deepcopy(source)
+        for game, pair in zip(attack_source["games"]["v4"], ((100, 100), (200, 100))):
+            for model, tick in zip(("sol", "luna"), pair):
+                game["facts"]["seats"][game["players"][model]]["first_attack_order"] = tick
+        attack_numbers = mvm_why.aggregate(attack_source)
+        assert attack_numbers["v4.attacks_same_tick"] == 1
+        assert attack_numbers["v4.luna_attacks_first"] == 1
+
+        # One missing early sample must not remain in the percentage denominator.
+        partial = copy.deepcopy(source)
+        partial["games"]["v4"][0]["snapshots"]["luna"]["early"] = None
+        partial_numbers = mvm_why.aggregate(partial)
+        assert partial_numbers["v4.luna.early_samples"] == 1
+        assert partial_numbers["v4.games"] == 2
+
+        # Different arrival times and game end ticks exercise the full range,
+        # not merely the first arrival's remaining time.
+        arrival_source = copy.deepcopy(source)
+        peace_games = arrival_source["games"]["peace"]
+        for game, arrivals in zip(peace_games, ((1000, 2500), (4000, None))):
+            for model, arrival in zip(("sol", "luna"), arrivals):
+                game["facts"]["seats"][game["players"][model]]["arrived_at_enemy_keep"] = arrival
+        arrival_numbers, _ = mvm_why.extra_measures(arrival_source)
+        assert arrival_numbers["peace.ticks_after_arrival.min"] == 2000
+        assert arrival_numbers["peace.ticks_after_arrival.max"] == 5000
+
+        # Exercise verdict comparisons independently of generated HTML.
+        import argparse
+        import copy
+        import mvm_why
+        source = mvm_why.collect(argparse.Namespace(league_root=league, telemetry_root=telemetry, cdx_root=cdx))
+        varied = copy.deepcopy(source)
+        for game in varied["games"]["v4"]:
+            for model in ("sol", "luna"):
+                game["measures"][model]["recruit_gold"] = 0
+            sol_fact = game["facts"]["seats"][game["players"]["sol"]]
+            luna_fact = game["facts"]["seats"][game["players"]["luna"]]
+            sol_fact["army_peak"], luna_fact["army_peak"] = 10, 5
+            sol_fact["arrived_at_enemy_keep"], luna_fact["arrived_at_enemy_keep"] = 100, None
+            sol_fact["soldiers_lost"], luna_fact["soldiers_lost"] = 1, 221
+            sol_fact["lost_at"]["home"], luna_fact["lost_at"]["home"] = 1, 2
+        measures, verdicts = mvm_why.extra_measures(varied)
+        assert measures["v4.sol.home_loss_percent"] == 100.0
+        assert measures["v4.luna.home_loss_percent"] == 0.9
+        assert verdicts["v4", "1"].startswith("Not falsified"), verdicts
+        assert verdicts["v4", "2"].startswith("Falsified"), verdicts
+        for game in varied["games"]["v4"]:
+            sol_fact = game["facts"]["seats"][game["players"]["sol"]]
+            luna_fact = game["facts"]["seats"][game["players"]["luna"]]
+            sol_fact["soldiers_lost"], luna_fact["soldiers_lost"] = 221, 2
+            sol_fact["lost_at"]["home"], luna_fact["lost_at"]["home"] = 1, 1
+        _, verdicts = mvm_why.extra_measures(varied)
+        assert verdicts["v4", "2"].startswith("Not falsified"), verdicts
+
+        # No eligible typical game must not crash source collection.
+        results = league / "cdx-h2h" / "results.jsonl"
+        rows = [json.loads(line) for line in results.read_text().splitlines()]
+        for row in rows:
+            row["winner"] = None
+        jsonl(results, rows)
+        for path in (league / "cdx-peace" / "logs").glob("*.jsonl"):
+            entries = [json.loads(line) for line in path.read_text().splitlines()]
+            entries = [dict(e) for e in entries if not (e.get("kind") == "command" and e.get("cmd") == "attack")]
+            for entry in entries:
+                for field in ("seq", "prev", "mac"):
+                    entry.pop(field, None)
+            jsonl(path, signed(entries))
+        data = mvm_why.collect(argparse.Namespace(league_root=league, telemetry_root=telemetry, cdx_root=cdx))
+        assert data["picks"]["v4"] is None and data["picks"]["peace"] is None
+    print("MVM-WHY-CHECK PASS")
+
+
+if __name__ == "__main__":
+    main()

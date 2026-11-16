@@ -284,7 +284,12 @@ $('orders').innerHTML = [1, 2].map(p => { const notes = D.notes.filter(n => n.pl
   ${notes.length ? `<h3 style="font-size:14px;margin:14px 0 4px">What the model wrote to itself</h3>` + notes.map(n => `<p class="note"><span class="mono">turn ${n.turn}</span> ${esc(n.note)}</p>`).join('') : ''}</details>`; }).join('') +
   (D.notes.length ? '' : '<p class="note">This match was played before model traces were recorded, so the models\' own notes and reasoning are not available for it.</p>');
 
+function seekHash(){
+  const match = /^#t=(-?\d+)$/.exec(location.hash);
+  if (match) seek(Number(match[1]));
+}
 paintTerrain(); new ResizeObserver(resize).observe(stage); resize(); cursors();
+seekHash(); window.addEventListener('hashchange', seekHash);
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { paintTerrain(); draw(); });
 new MutationObserver(() => { paintTerrain(); draw(); }).observe(document.documentElement, {attributes: true, attributeFilter: ['data-theme']});
 </script>

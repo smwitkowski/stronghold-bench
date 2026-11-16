@@ -19,7 +19,7 @@ run() {
 }
 for check in tools/*_check.py; do
     case "$check" in
-        tools/mvm_peace_check.py|tools/allow_check.py|tools/ally_check.py|tools/lord_death_check.py|tools/parity_check.py|tools/place_check.py|tools/rt_check.py) continue ;;
+        tools/mvm_why_browser_check.py|tools/mvm_peace_check.py|tools/allow_check.py|tools/ally_check.py|tools/lord_death_check.py|tools/parity_check.py|tools/place_check.py|tools/rt_check.py) continue ;;
     esac
     run "$check" python3 "$check"
 done
