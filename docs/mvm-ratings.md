@@ -767,8 +767,8 @@ python3 tools/mvm_r2_analysis.py report --h2h logs/mvm-league/r2b-h2h/results.js
 **Result.** On `mvm-ltn-v4` GPT-6.1 Sol beats GPT-6 Luna clearly: 16 wins, 2 draws, 0 losses over 9 side-swapped
 pairs, sign test p = 0.0039. On the new peace scenario `mvm-ltn-peace-v4` (no attack orders before tick 4,800, no
 lord kill by the cap is a draw) all 6 games of the first 3 pairs were draws at the cap, so the stop rule ended the run:
-not separated. The peace rule changed what both models build: much more economy, a larger army, and no attacks
-before tick 4,800. It did not produce defence: no keep was enclosed in any game under either rule. So "economy, then
+not separated. The peace rule changed what both models build: much more economy, a larger army, and no accepted attack
+order before tick 4,800 (one was tried and refused). It did not produce defence: no keep was enclosed in any game under either rule. So "economy, then
 attack" appeared; "economy and defence, then attack" did not.
 
 Both runs used Codex through the relay ($0 OpenRouter), `--jobs 2`, retries on (MVM_LLM_RETRIES=3,
@@ -817,11 +817,13 @@ cages (the declared category map in `tools/mvm_behaviour.py`).
 | First hp loss inflicted on the opponent | 1,127-2,680 | 1,300-2,800 | 5,140-7,220 | 2,220-7,543 |
 
 How the rule changed play:
-- **v4 is a rush race that Sol wins on economy.** Both attack within the first 2,600 ticks. Sol builds a larger town
+- **v4 is a rush race that Sol wins on economy.** Both attack by tick 2,622. Sol builds a larger town
   (population 28 against 7.5, gold spent down to about 80) and keeps a single barracks; Luna keeps about 1,400 gold
-  unspent and a small population. No one builds walls.
-- **Peace moves the attacks past 4,800 and grows both towns.** No attack order was even tried before 4,800: the
-  league log has no peace refusal in any game, and every first accepted attack is at tick 4,948 or later (Luna about
+  unspent and a small population. Sol builds no walls; Luna adds walls in 3 of 18 games (42-56 tiles with the
+  keep's 25), never a closed ring.
+- **Peace moves the attacks past 4,800 and grows both towns.** Only one attack order was tried before 4,800 (Luna,
+  `cdx-peace-s1-luna-p1` turn 25, refused with 617 ticks of peace left; counted from the trace, because LLM seats
+  do not print refusals to the league log), and every first accepted attack is at tick 4,948 or later (Luna about
   150-1,350 ticks after peace ends, Sol later, at 5,920-9,647). Sol's economy buildings rise from 14 to 37.5, its
   military from 1 to 6.5; Luna's population from 7.5 to 31.5 and its gold is now spent.
 - **Defence barely moved.** One defence building per seat (median), and only Sol added walls (4 to 56 tiles beyond the

@@ -170,7 +170,8 @@ lost turns. New frozen scenario `mvm-ltn-peace-v4` (image `crusader-base:r5`, gu
 no attack landed during peace, draw at the cap). Behaviour measure declared and committed before the first peace game
 (`docs/mvm-behaviour-measure.md`), validated on castle2 (enclosed) and rush (open) after fixing a row-stagger bug in
 replay telemetry. `cdx-peace`: the first 3 pairs were all draws, so the stop rule ended it; not separated. Peace grew
-both economies and moved every attack order past tick 4,800, but no keep was enclosed in any game under either rule:
+both economies and moved every accepted attack order past tick 4,800 (one
+was tried and refused), but no keep was enclosed in any game under either rule:
 "economy, then attack" appeared, "economy and defence, then attack" did not. Units in range still fight during peace
 (the rule refuses orders only). Details in docs/mvm-ratings.md "R2c". Next: R3 (why page).
 
