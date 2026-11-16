@@ -95,3 +95,24 @@ bare models; the peace rule refuses orders only, so units already in range still
 not measured: damage sources (who hit whom), pathfinding beyond the enclosure proxy, the 30-unit radius proxy for
 "home" and "enemy keep", the models' reasoning beyond their turn notes; two telemetry files hold one near-empty frame
 each. The finding is what each model chose to do on one map under one harness, not what either model can do.
+
+## Rebuild
+
+Copy the two run directories from the run host into `logs/mvm-league/`, their telemetry directories into
+`logs/peace/telemetry/`, and the league logs into `logs/cdx/`. Run from the repository root:
+
+```sh
+python3 tools/mvm_why.py reports --out-dir logs/why/reports
+python3 tools/mvm_why.py build --out logs/why/mvm-why.html
+python3 tools/mvm_why.py check --page logs/why/mvm-why.html
+```
+
+For browser checks, install Playwright's Chromium browser and run, for example:
+
+```sh
+uv run --no-project --with playwright python tools/mvm_why_browser_check.py page logs/why/mvm-why.html
+uv run --no-project --with playwright python tools/mvm_why_browser_check.py report logs/why/reports/MATCH_ID.html --tick 4800
+```
+
+Replace `MATCH_ID` and the tick with a match and moment to inspect. Screenshots go to `logs/why-local/shots/`.
+Reports and the generated page live under `logs/` and are not committed.

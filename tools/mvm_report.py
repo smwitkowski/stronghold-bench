@@ -38,9 +38,13 @@ def facts(tel, log):
         return (2 * (u - ku)) ** 2 + (v - kv) ** 2 <= radius ** 2
 
     ticks = [f[0] for f in frames]
+    last_lord_frame = {p: max((i for i, (_, units) in enumerate(frames)
+                               if any(unit[1] == "lord" and unit[2] == p for unit in units)), default=-1)
+                       for p in (1, 2)}
     soldiers, lord, seen, last = {1: [], 2: []}, {1: [], 2: []}, {}, {}
     for i, (t, units) in enumerate(frames):
-        n, hp = {1: 0, 2: 0}, {1: 0, 2: 0}
+        n, hp = {1: 0, 2: 0}, {p: (lord[p][-1] if lord[p] and i < last_lord_frame[p] else 0)
+                                    for p in (1, 2)}
         for uid, typ, owner, u, v, h in units:
             if owner in (1, 2):
                 if kind(typ) == "soldier":
