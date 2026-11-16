@@ -69,10 +69,10 @@ def fixture(root, extra_seeds=0):
             entries.append(dict(kind="slice", slice=0, ticks_run=end, fingerprint="fixture", match_over=True))
             jsonl(directory / "logs" / (match + ".jsonl"), signed(entries))
             for seat in (1, 2):
-                for turn, tick in enumerate((0, 400, 1200, 3000, end), 1):
+                for turn, tick in enumerate((0, 400, 1200, 3000, end)):
                     call_id = f"call-{seat}-{turn}"
-                    # The attack at tick 100 + seat * 20 is issued during turn 1.
-                    tool = "attack" if turn == 1 else "get_state"
+                    # Slice zero corresponds to trace turn zero.
+                    tool = "attack" if turn == 0 else "get_state"
                     args = {"unit_ids": [seat * 100 + 1]} if tool == "attack" else {}
                     trace.append(dict(match_id=match, model=names[seat], player=seat, turn=turn,
                                       saw={"you_are_player": seat, "turn": turn,
@@ -86,7 +86,7 @@ def fixture(root, extra_seeds=0):
                                                                 {"id": call_id + "-read", "type": "function",
                                                                  "function": {"name": "inspect", "arguments": "{}"}}]},
                                                 {"role": "tool", "tool_call_id": call_id,
-                                                 "content": json.dumps({"ok": True})},
+                                                 "content": json.dumps({"queued": True})},
                                                 {"role": "tool", "tool_call_id": call_id + "-read",
                                                  "content": json.dumps({"visible": []})}],
                                       tool_sizes={}, finish_reasons=[],
@@ -207,7 +207,31 @@ def check_ordered_ring():
         raise AssertionError("missing keep was accepted")
 
 
+def check_attack_turn_selection():
+    import mvm_why
+
+    args = {"unit_ids": [101]}
+    call = {"id": "reused", "function": {"name": "attack", "arguments": json.dumps(args)}}
+    assistant = {"role": "assistant", "tool_calls": [call]}
+    def result(value):
+        return {"role": "tool", "tool_call_id": "reused", "content": json.dumps(value)}
+    def trace(player, turn, exchange):
+        return {"player": player, "turn": turn, "saw": {"state": {"tick": 0}}, "exchange": exchange}
+    entry = {"kind": "command", "player": 1, "slice": 2, "tick": 100,
+             "cmd": "attack", "args": args, "result": {"ok": True}}
+    wrong_seat = trace(2, 2, [assistant, result({"queued": True})])
+    wrong_turn = trace(1, 1, [assistant, result({"queued": True})])
+    correct = trace(1, 2, [assistant, result({"error": "no"}), assistant, result({"queued": True})])
+    game = {"row": {"match_id": "m"}, "players": {"sol": 1}, "entries": [entry],
+            "states": [wrong_seat, wrong_turn, correct]}
+    data = {"games": {"v4": [game]}, "picks": {"v4": "m"}}
+    assert mvm_why.selected_attack_turn(data) == (game, correct)
+    correct["exchange"][-1] = result({"ok": True})
+    assert mvm_why.selected_attack_turn(data) == (game, None)
+
+
 def main():
+    check_attack_turn_selection()
     check_ordered_ring()
     check_stockpile_wall_cells()
     with tempfile.TemporaryDirectory() as temp:
@@ -277,6 +301,13 @@ def main():
                 assert values[f"{rule}.{model}.recruits.per_game"] == 10
         assert "Why did the peace rule give draws and no enclosed keep?" in page.read_text()
         text = page.read_text()
+        for key in ('v4.luna_matching_recruit_gold', 'v4.luna_matching_army',
+                    'peace.sol.melee_recruits', 'peace.luna.melee_recruits',
+                    'peace.rings.ordered', 'peace.rings.assessed', 'peace.rings.total'):
+            assert f'data-n="{key}"' in text
+        for rule in ('v4', 'peace'):
+            assert f'data-n="{rule}.timeline.sol.peak"' in text
+            assert f'data-n="{rule}.timeline.luna.peak"' in text
         assert values["limit.near_empty_files"] == 0
         assert "including all moves in games with no hit" not in text.lower()
         assert "assassins and horse archers" in text.lower()
@@ -623,7 +654,7 @@ def main():
             uncertain_html = mvm_why.render(uncertain)
             section = re.search(r'<section data-question="peace">.*?</section>', uncertain_html, re.S).group()
             reason = re.search(r'<article data-reason="4">.*?</article>', section, re.S).group()
-            assert re.search(r'<p data-verdict>Not assessed\..*geometry', reason, re.I)
+            assert re.search(r'<p data-verdict>Not assessed:.*geometry', reason, re.I | re.S)
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
                 accepted = mvm_why.check_page(page, uncertain, uncertain_html)
@@ -675,5 +706,49 @@ def main():
     print("MVM-WHY-CHECK PASS")
 
 
+def check_chart_lint():
+    import mvm_why
+    def lint(body):
+        parser = mvm_why._WhyParser()
+        parser.feed('<svg viewBox="0 0 100 100">' + body + '</svg>')
+        return mvm_why.chart_lint(next(n for n in mvm_why._why_walk(parser.root) if n.tag == 'svg'))
+    assert not lint('<text x="10" y="20">1.234</text>')
+    assert 'label exceeds three decimal places' in lint('<text x="10" y="20">1.2345</text>')
+    for body in ('<rect x="90" y="10" width="11" height="3"/>',
+                 '<circle cx="99" cy="20" r="2"/>', '<path d="M10 10H101"/>',
+                 '<polyline points="0,0 101,10"/>', '<polygon points="0,0 10,101"/>',
+                 '<polyline points="1,2 3"/>',
+                 '<text x="101" y="20">bar label</text>',
+                 '<text x="99" y="20">bar label</text>',
+                 '<text x="98" y="20" text-anchor="middle">100</text>'):
+        assert lint(body), body
+    assert not lint('<path d="M10 10h80v20l-10 0Z"/><text x="100" y="90" text-anchor="end">100</text>')
+    loss_spec = {"id": "loss", "kind": "reason-2.2", "reason": "2", "title": "Losses",
+                 "columns": ["Model", "Home", "Field", "Enemy keep"],
+                 "rows": [["sol", 0, 2, 0], ["luna", 0, 0, 0]], "health": []}
+    loss_chart = mvm_why.render_reason2_chart(loss_spec)
+    parser = mvm_why._WhyParser(); parser.feed(loss_chart)
+    rects = [n for n in mvm_why._why_walk(parser.root) if n.tag == 'rect']
+    assert len(rects) == 1 and float(rects[0].attrs['width']) > 0
+    time_spec = {"id": "sample", "kind": "time", "model": "sol", "metric": "gold", "run": "v4",
+                 "series": [{"match": "one", "points": [[0, 1], [14400, 1]]}],
+                 "summary": [[0, 4, 1, 1, 1], [200, 3, 1, 1, 1], [4800, 2, 1, 1, 1], [14400, 0, None, None, None]]}
+    chart = mvm_why.render_chart(time_spec)
+    parser = mvm_why._WhyParser(); parser.feed(chart)
+    nodes = list(mvm_why._why_walk(parser.root))
+    bars = [n for n in nodes if n.tag == 'rect' and any(c.tag == 'title' for c in n.children if not isinstance(c, str))]
+    assert len(bars) == len(time_spec['summary'])
+    assert [round(float(n.attrs['x']) + 1, 2) for n in bars] == [55, 63.89, 268.33, 695]
+    map_spec = {"id": "map-test", "kind": "map", "width": 4, "height": 2, "terrain": [".AA.", ".BB."],
+                "keeps": [], "marks": [], "run": "v4", "seat": 1}
+    chart = mvm_why.render_chart(map_spec)
+    parser = mvm_why._WhyParser(); parser.feed(chart)
+    rects = [n for n in mvm_why._why_walk(parser.root) if n.tag == 'rect']
+    assert len(rects) == 3 and rects[1].attrs['fill'] != rects[2].attrs['fill']
+    assert all('stroke-dasharray' not in n.attrs for n in rects)
+
+
+
 if __name__ == "__main__":
+    check_chart_lint()
     main()

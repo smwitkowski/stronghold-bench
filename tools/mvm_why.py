@@ -218,7 +218,8 @@ def aggregate(data):
                 f = typical["facts"]["seats"][seat]
                 snap = typical["snapshots"][model]["early"]
                 for key, value in {"population": snap["population"] if snap else None, "gold": snap["gold"] if snap else None, "army": f["soldiers_end"],
-                                   "attack": f["first_attack_order"], "hit": f["lord_first_hit"], "hp": f["lord_health_end"]}.items():
+                                   "attack": f["first_attack_order"], "hit": f["lord_first_hit"], "hp": f["lord_health_end"],
+                                   "arrival": f["arrived_at_enemy_keep"], "peak": f["army_peak"], "peak_tick": f["army_peak_tick"]}.items():
                     numbers[f"{run}.timeline.{model}.{key}"] = value if value is not None else "not observed"
         for model in ("sol", "luna"):
             def stat(g):
@@ -394,6 +395,8 @@ def extra_measures(data):
     if v4:
         gold_matches = sum(g["measures"]["luna"]["recruit_gold"] > 0 and g["measures"]["luna"]["recruit_gold"] >= g["measures"]["sol"]["recruit_gold"] for g in v4)
         army_matches = sum(fact(g, "luna")["army_peak"] >= fact(g, "sol")["army_peak"] for g in v4)
+        numbers['v4.luna_matching_recruit_gold'] = gold_matches
+        numbers['v4.luna_matching_army'] = army_matches
         if max(gold_matches, army_matches) > len(v4) / 2:
             status[("v4", "1")] = "Falsified: Luna matched Sol in most games"
         else:
@@ -442,6 +445,7 @@ def extra_measures(data):
         for model in ("sol", "luna"):
             recruits = mix(peace, model)
             total = sum(recruits.values())
+            numbers[f'peace.{model}.melee_recruits'] = sum(recruits[u] for u in melee)
             deaths = sum(fact(g, model)["soldiers_lost"] for g in peace)
             enemy = sum(fact(g, model)["lost_at"]["enemy keep"] for g in peace)
             complete_peace_armies &= bool(total and deaths)
@@ -463,6 +467,9 @@ def extra_measures(data):
                 status[("peace", "3")] = "Not falsified by arrival time remaining"
         rings = [(g, model, ordered_ring(g, model)) for g in peace for model in ('sol', 'luna')]
         data['peace_rings'] = {(g['row']['match_id'], model): ring for g, model, ring in rings}
+        numbers['peace.rings.assessed'] = sum(ring is not None for _, _, ring in rings)
+        numbers['peace.rings.ordered'] = sum(ring is True for _, _, ring in rings)
+        numbers['peace.rings.total'] = len(rings)
         for g, model, ring in rings:
             prefix = f"peace.seat.{g['row']['match_id']}.{model}"
             numbers[prefix + '.wall_orders'] = g['measures'][model]['build_orders']['wall']
@@ -609,6 +616,85 @@ def moment_labels(data, run, reason, match, tick):
     return ', '.join(labels)
 
 
+def chart_lint(svg):
+    """Return issues detectable from SVG coordinates and displayed numeric labels."""
+    issues = []
+    try:
+        x0, y0, width, height = map(float, svg.attrs['viewbox'].replace(',', ' ').split())
+        if width <= 0 or height <= 0:
+            raise ValueError('empty viewBox')
+    except (KeyError, ValueError):
+        return ['invalid viewBox']
+    def outside(x, y):
+        return not (x0 <= x <= x0 + width and y0 <= y <= y0 + height)
+    def number(node, key, default=0):
+        return float(node.attrs.get(key, default))
+    for node in _why_walk(svg):
+        try:
+            if node.tag == 'text':
+                x, y = number(node, 'x'), number(node, 'y')
+                anchor = node.attrs.get('text-anchor', 'start')
+                # SVG text uses a 16px inherited font; estimate its horizontal box.
+                text_width = len(node.text().strip()) * 8
+                left = x - (text_width if anchor == 'end' else text_width / 2 if anchor == 'middle' else 0)
+                if outside(x, y) or left < x0 or left + text_width > x0 + width:
+                    issues.append('text outside viewBox')
+                if re.search(r'(?<![\w.])[-+]?\d+\.\d{4,}(?!\d)', node.text()):
+                    issues.append('label exceeds three decimal places')
+            elif node.tag == 'path':
+                tokens = re.findall(r'[MmLlHhVvZz]|[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?', node.attrs.get('d', ''))
+                x = y = start_x = start_y = 0.0
+                command = None
+                i = 0
+                while i < len(tokens):
+                    if tokens[i].isalpha():
+                        command = tokens[i]
+                        i += 1
+                        if command in 'Zz':
+                            x, y = start_x, start_y
+                            continue
+                    if command is None:
+                        raise ValueError('missing path command')
+                    relative = command.islower()
+                    if command in 'Hh':
+                        value = float(tokens[i]); i += 1
+                        x = x + value if relative else value
+                    elif command in 'Vv':
+                        value = float(tokens[i]); i += 1
+                        y = y + value if relative else value
+                    elif command in 'MmLl':
+                        a, b = float(tokens[i]), float(tokens[i+1]); i += 2
+                        x, y = (x+a, y+b) if relative else (a, b)
+                        if command in 'Mm':
+                            start_x, start_y = x, y
+                            command = 'l' if relative else 'L'
+                    else:
+                        raise ValueError('unsupported path command')
+                    if outside(x, y):
+                        issues.append('path outside viewBox')
+            elif node.tag in ('polyline', 'polygon'):
+                points = node.attrs.get('points', '').replace(',', ' ').split()
+                if len(points) < 2 or len(points) % 2:
+                    raise ValueError('invalid points')
+                for i in range(0, len(points), 2):
+                    if outside(float(points[i]), float(points[i + 1])):
+                        issues.append(node.tag + ' outside viewBox')
+            elif node.tag == 'rect':
+                x, y = number(node, 'x'), number(node, 'y')
+                w, h = number(node, 'width'), number(node, 'height')
+                if w < 0 or h < 0 or outside(x, y) or outside(x+w, y+h):
+                    issues.append('rect outside viewBox')
+            elif node.tag in ('circle', 'ellipse'):
+                x, y = number(node, 'cx'), number(node, 'cy')
+                rx = number(node, 'r') if node.tag == 'circle' else number(node, 'rx')
+                ry = rx if node.tag == 'circle' else number(node, 'ry')
+                if rx < 0 or ry < 0 or outside(x-rx, y-ry) or outside(x+rx, y+ry):
+                    issues.append('shape outside viewBox')
+        except (ValueError, IndexError):
+            issues.append('invalid geometry')
+    return issues
+
+
 def check_page(page_path, data, html=None):
     """Compare rendered page content and links to freshly collected source facts."""
     page_path = Path(page_path)
@@ -643,6 +729,10 @@ def check_page(page_path, data, html=None):
         descendants = list(_why_walk(figure))
         ids = [n.attrs.get('id') for n in descendants if n.tag == 'svg']
         if len(ids) != 1 or ids[0] not in specs or not any(n.tag == 'details' and any(c.tag == 'table' for c in _why_walk(n)) for n in descendants):
+            chart_lint_bad += 1
+            continue
+        svg = next(n for n in descendants if n.tag == 'svg')
+        if chart_lint(svg):
             chart_lint_bad += 1
             continue
         reference = _WhyParser()
@@ -964,7 +1054,7 @@ def check_page(page_path, data, html=None):
         for reason in reasons[question]:
             verdict_nodes = [n for n in _why_walk(reason) if 'data-verdict' in n.attrs]
             expected_verdict, expected_test = reason_verdict(data, question, reason.attrs['data-reason'])
-            if expected_verdict != 'Not assessed' and len(verdict_nodes) == 1 and verdict_nodes[0].text().strip() == expected_verdict + '. ' + expected_test:
+            if expected_verdict != 'Not assessed' and len(verdict_nodes) == 1 and verdict_nodes[0].text().strip().startswith(expected_verdict + ': ') and expected_test in reason.text():
                 verdict_ok += 1
     draw_verdicts = [n for n in nodes if 'data-context-verdict' in n.attrs]
     draw_expected = 'Holds.' if data['numbers']['v4.draws_among_largest_luna_populations'] == data['numbers']['v4.draws'] else 'Does not hold.'
@@ -1063,13 +1153,15 @@ def reason1_specs(data):
 def render_reason1_chart(spec):
     esc = lambda v: html.escape(str(v), quote=True)
     ident, rows, form = spec["id"], spec["rows"], spec["form"]
-    width, left, right = 720, 145, 480 if form == "stack" else 690
+    width, left, right = 720, 190, 480 if form == "stack" else 690
     height = max(180, 75 + 26 * (len(rows) if form == "paired" else 2))
     if form == "stack":
         height = 100 + len(rows) * (60 + 22 * len(spec["categories"]))
     svg = [f'<svg id="{esc(ident)}" viewBox="0 0 {width} {height}" role="img" aria-label="{esc(spec["title"])}">']
     def label(x,y,text,anchor="start"):
-        if isinstance(text, (int, float)):
+        if isinstance(text, float):
+            text = f"{text:,.2f}".rstrip("0").rstrip(".")
+        elif isinstance(text, int):
             text = f"{text:,}"
         svg.append(f'<text data-chart-label="{esc(ident)}" x="{x:.2f}" y="{y:.2f}" text-anchor="{anchor}" fill="currentColor">{esc(text)}</text>')
     def circle(x,y,filled=True):
@@ -1083,7 +1175,7 @@ def render_reason1_chart(spec):
         for threshold in spec.get("thresholds", []):
             svg.append(f'<path d="M{x(threshold):.2f} 20 V{height-35}" stroke="currentColor" stroke-dasharray="4 4"/>'); label(x(threshold), 15, threshold, "middle")
         for i, r in enumerate(rows):
-            y = 35+i*26; label(left-10,y+4,r["game"],"end")
+            y = 35+i*26; label(left-10,y+4,f"Game {i+1}","end")
             if r["Sol"] is not None and r["Luna"] is not None:
                 svg.append(f'<path d="M{x(r["Sol"]):.2f} {y} H{x(r["Luna"]):.2f}" stroke="currentColor"/>')
             if r["Sol"] is not None: circle(x(r["Sol"]),y)
@@ -1105,8 +1197,6 @@ def render_reason1_chart(spec):
                     ly=y+38+j*22
                     svg.append(f'<path d="M{pos+w/2:.2f} {y+12} L{right+8} {ly-5}" fill="none" stroke="currentColor" stroke-width="1"/>')
                     label(right+10,ly,f"{k}: {val}")
-                else:
-                    label(right+10,y+38+j*22,f"{k}: {val} (no segment)")
                 pos+=w
             label(left,y+25,"0%"); label(right,y+25,"100%","end")
         legend="Each segment has a leader to its unit or location and count."
@@ -1181,7 +1271,7 @@ def render_reason2_chart(spec):
     esc = lambda x: html.escape(str(x), quote=True)
     ident, kind, rows = spec['id'], spec['reason'], spec['rows']
     height = max(180, 75 + 25 * (len(rows) if kind in ('3','4') else (len(spec.get('health',[])) if kind == '2' else 4)))
-    svg = [f'<svg id="{esc(ident)}" viewBox="0 0 760 {height}" role="img" aria-label="{esc(spec["title"])}">']
+    svg = [f'<svg id="{esc(ident)}" viewBox="0 0 850 {height}" role="img" aria-label="{esc(spec["title"])}">']
     def label(x,y,s,anchor='start'):
         svg.append(f'<text data-chart-label="{esc(ident)}" x="{x}" y="{y}" text-anchor="{anchor}" fill="currentColor">{esc(s)}</text>')
     def marker(x,y,model):
@@ -1212,7 +1302,8 @@ def render_reason2_chart(spec):
             label(8,y+12,r[0].title())
             for j,v in enumerate(r[1:]):
                 w=500*v/total if total else 0
-                svg.append(f'<rect x="{pos:.2f}" y="{y}" width="{w:.2f}" height="16" fill="{colors[j]}" stroke="currentColor" stroke-dasharray="{["none","4 2","1 2"][j]}"/>')
+                if v:
+                    svg.append(f'<rect x="{pos:.2f}" y="{y}" width="{w:.2f}" height="16" fill="{colors[j]}" stroke="currentColor" stroke-dasharray="{["none","4 2","1 2"][j]}"/>')
                 if w>30: label(pos+w/2,y+12,str(v),'middle')
                 pos+=w
             label(690,y+12,' / '.join(str(v) for v in r[1:]))
@@ -1220,14 +1311,14 @@ def render_reason2_chart(spec):
         health=spec['health']; maximum=max([r[2] for r in health if r[2] is not None]+[1])
         axis(180,height-20,500); label(180,height-4,0); label(680,height-4,maximum,'end')
         for i,(match,model,value) in enumerate(health):
-            label(8,134+i*12,match+' '+model.title())
+            label(8,134+i*12,model.title())
             if value is not None: marker(180+500*value/maximum,130+i*12,model)
     elif kind == '3':
         x0=190; width=500; scale=lambda n:x0+width*n/14400
         svg.append(f'<path d="M{scale(4800):.2f} 30V{height-30}" stroke="currentColor" stroke-dasharray="4 4"/>')
         label(scale(4800),28,'4,800','middle'); label(x0,38,'Attack: circle; arrival: diamond; line: ticks left')
         for i,(match,model,attack,arrival,left) in enumerate(rows):
-            y=55+25*i; label(8,y+4,match+' '+model.title())
+            y=55+25*i; label(8,y+4,model.title())
             if attack is not None: svg.append(f'<circle cx="{scale(attack):.2f}" cy="{y}" r="4" fill="var(--chart-main,#004b8d)"/>')
             if arrival is not None:
                 x=scale(arrival); end=scale(arrival+left)
@@ -1241,7 +1332,7 @@ def render_reason2_chart(spec):
         maxval=max([r[2] for r in rows]+[1]); x0=240; width=310
         label(x0,38,'Added wall tiles'); label(590,38,'Orders / ring')
         for i,(match,model,tiles,orders,ring) in enumerate(rows):
-            y=55+25*i; label(8,y+4,match+' '+model.title()); marker(x0+width*tiles/maxval,y,model)
+            y=55+25*i; label(8,y+4,model.title()); marker(x0+width*tiles/maxval,y,model)
             label(590,y+4,str(orders)+' / '+('yes' if ring else 'no' if ring is False else 'unknown'))
         axis(x0,height-20,width); label(x0,height-4,0); label(x0+width,height-4,maxval,'end')
     svg.append('</svg>')
@@ -1325,10 +1416,13 @@ def render_other_chart(spec):
             if row["count"]:
                 x = lambda t: 150 + 550 * t / 14400
                 svg.append(f'<path d="M{x(row["min"]):.2f} {y}H{x(row["max"]):.2f}" stroke="var(--chart-main, #004b8d)" stroke-width="3"/><circle cx="{x(row["median"]):.2f}" cy="{y}" r="5" fill="var(--chart-main, #004b8d)"/>')
+            else:
+                svg.append(f'<text {tag} x="155" y="{y+4}" fill="currentColor">none</text>')
             svg.append(f'<text {tag} x="695" y="{y+4}" text-anchor="end" fill="currentColor">{row["count"]}</text>')
             table.append(f'<tr><td>{esc(row["event"])}</td><td>{row["count"]}</td><td>{esc(row["min"])}</td><td>{esc(row["median"])}</td><td>{esc(row["max"])}</td></tr>')
         for t in (0,4800,9600,14400):
-            svg.append(f'<text {tag} x="{150+550*t/14400:.2f}" y="200" text-anchor="middle" fill="currentColor">{t:,}</text>')
+            anchor = 'start' if t == 0 else 'end' if t == 14400 else 'middle'
+            svg.append(f'<text {tag} x="{150+550*t/14400:.2f}" y="200" text-anchor="{anchor}" fill="currentColor">{t:,}</text>')
         caption = f'{spec["model"].title()} first accepted orders in {spec["run"]}. Dot: median. Bar: range. Number: games with an event.'
         headers = ('Event','Games','Minimum tick','Median tick','Maximum tick')
     elif spec["kind"] == "orders":
@@ -1339,44 +1433,43 @@ def render_other_chart(spec):
             y = 25 + i*30
             total = row["accepted"] + row["refused"]
             percent = (row["refused"] * 200 + total) // (2 * total) if total else 0
-            svg.append(f'<text x="145" y="{y+4}" text-anchor="end" fill="currentColor">{esc(row["command"])}</text><rect x="150" y="{y-8}" width="{350*row["mean"]/maxval:.2f}" height="16" fill="var(--chart-main, #004b8d)"/><text {tag} x="510" y="{y+4}" fill="currentColor">{row["mean"]:,}; {row["refused"]:,} of {total:,}, {percent}% refused</text>')
+            mean = f'{row["mean"]:,.2f}'.rstrip('0').rstrip('.')
+            svg.append(f'<text x="145" y="{y+4}" text-anchor="end" fill="currentColor">{esc(row["command"])}</text><rect x="150" y="{y-8}" width="{350*row["mean"]/maxval:.2f}" height="16" fill="var(--chart-main, #004b8d)"/><text {tag} x="510" y="{y+4}" fill="currentColor">{mean}; {percent}% refused</text>')
             table.append(f'<tr><td>{esc(row["command"])}</td><td>{row["accepted"]}</td><td>{row["refused"]}</td><td>{row["games"]}</td><td>{row["mean"]}</td><td>{row["refused_share"]}</td></tr>')
         svg.append(f'<path d="M150 10V{height-20}H600" fill="none" stroke="currentColor"/>')
-        caption = f'{spec["model"].title()} orders in {spec["run"]}. Bar: accepted orders per game. Labels: refused share of that command.'
+        caption = f'{spec["model"].title()} orders in {spec["run"]}. Bars show accepted orders per game; labels show that average and the percentage refused. An accepted order was allowed by the game; a refused order was rejected.'
         headers = ('Command','Accepted','Refused','Games','Accepted per game','Refused share')
     else:
         w,h = spec['width'],spec['height']
-        svg.append(f'<svg id="{esc(ident)}" viewBox="0 0 {w} {h}" role="img" aria-label="Soldier losses on map">')
+        svg.append(f'<svg id="{esc(ident)}" viewBox="-100 -40 {w+200} {h+80}" role="img" aria-label="Soldier losses on map">')
         svg.append(f'<rect width="{w}" height="{h}" fill="var(--chart-band, #999)" fill-opacity=".2"/>')
-        # Preserve each terrain code rather than flattening all non-ground cells.
-        # Distinct dash patterns supplement colour for common terrain classes.
         terrain_codes = sorted(set(''.join(spec['terrain'])) - {' ', '.'})
-        patterns = ('1 1', '3 1', '1 2', '4 2', '2 2', '5 1')
+        terrain_fills = ('#a7bf8c', '#8aa6ae', '#c3a47c', '#99928b', '#718a72', '#b7ab89')
+        for i, code in enumerate(terrain_codes):
+            table.append(f'<tr><td>Terrain code</td><td>{esc(code)}</td><td>Fill</td><td>{terrain_fills[i % len(terrain_fills)]}</td><td></td><td></td></tr>')
         for y, row in enumerate(spec['terrain']):
             start = 0
             while start < len(row):
-                ch = row[start]
                 end = start + 1
-                while end < len(row) and row[end] == ch:
+                while end < len(row) and row[end] == row[start]:
                     end += 1
-                if ch not in (' ', '.'):
-                    pattern = patterns[terrain_codes.index(ch) % len(patterns)]
-                    svg.append(f'<path d="M{start} {y}H{end}" stroke="var(--chart-muted, #666)" stroke-dasharray="{pattern}"/>')
+                if row[start] in terrain_codes:
+                    fill = terrain_fills[terrain_codes.index(row[start]) % len(terrain_fills)]
+                    svg.append(f'<rect x="{start}" y="{y}" width="{end-start}" height="1" fill="{fill}"/>')
                 start = end
-        for i, ch in enumerate(terrain_codes):
-            table.append(f'<tr><td>Terrain code</td><td>{esc(ch)}</td><td>Dash pattern</td><td>{patterns[i % len(patterns)]}</td><td></td><td></td></tr>')
-        for y, row in enumerate(spec['terrain']):
             table.append(f'<tr><td>Terrain row</td><td>{y}</td><td>{esc(row)}</td><td></td><td></td><td></td></tr>')
         for keep in spec['keeps']:
             x,y=keep['x'],keep['y']
             table.append(f'<tr><td>Keep</td><td></td><td>{esc(keep["model"])}</td><td>{x}</td><td>{y}</td><td>Radius 30</td></tr>')
-            svg.append(f'<ellipse cx="{x}" cy="{y}" rx="15" ry="30" fill="none" stroke="currentColor" stroke-dasharray="3 2"/><text x="{x}" y="{y}" fill="currentColor">{esc(keep["model"].title())} keep</text>')
+            anchor = 'start' if x < w / 2 else 'end'
+            label_x = x + 32 if anchor == 'start' else x - 32
+            svg.append(f'<circle cx="{x}" cy="{y}" r="30" fill="none" stroke="currentColor" stroke-dasharray="3 2"/><text x="{label_x}" y="{y}" text-anchor="{anchor}" fill="currentColor">{esc(keep["model"].title())} keep</text>')
         for mark in spec['marks']:
             x,y=mark['x'],mark['y']
             if mark['model']=='sol': svg.append(f'<circle cx="{x}" cy="{y}" r="2" fill="var(--chart-main, #004b8d)"/>')
             else: svg.append(f'<path d="M{x} {y-3}l-3 6h6Z" fill="var(--chart-alt, #922b21)"/>')
             table.append(f'<tr><td>{esc(mark["match"])}</td><td>{mark["tick"]}</td><td>{esc(mark["model"])}</td><td>{x}</td><td>{y}</td><td>{esc(mark["place"])}</td></tr>')
-        caption = f'{spec["run"]}: Sol in seat {spec["seat"]}. Each mark is a lost soldier at its last position. Circles: Sol. Triangles: Luna. Marks: {len(spec["marks"])}.'
+        caption = f'{spec["run"]}: Sol in seat {spec["seat"]}. Each mark is a lost soldier at its last position. Circles: Sol. Triangles: Luna. Dashed circles show the 30-tile keep radius. Flat colours show terrain codes, not elevation; the data table maps codes to colours. Marks: {len(spec["marks"])}.'
         headers = ('Game','Tick','Model','X','Y','Place')
     svg.append('</svg>')
     payload=json.dumps(spec,sort_keys=True,separators=(',', ':')).replace('</','<\\/')
@@ -1438,7 +1531,7 @@ def render_chart(spec):
         return render_other_chart(spec)
     ident = spec["id"]
     esc = lambda value: html.escape(str(value), quote=True)
-    width, height, left, top, plot_w, plot_h = 720, 320, 55, 25, 640, 225
+    width, height, left, top, plot_w, plot_h = 720, 350, 55, 25, 640, 225
     values = [p[1] for series in spec["series"] for p in series["points"]]
     ymin, ymax = min(values + [0]), max(values + [1])
     x = lambda tick: left + plot_w * tick / 14400
@@ -1465,14 +1558,19 @@ def render_chart(spec):
     for tick, label in ((0, "0"), (4800, "4,800"), (9600, "9,600"), (14400, "14,400")):
         svg.append(f'<text data-chart-label="{esc(ident)}" x="{x(tick):.2f}" y="{top+plot_h+20}" text-anchor="middle" fill="currentColor">{label}</text>')
     svg.append(f'<text data-chart-label="{esc(ident)}" x="{left-5}" y="{top+5}" text-anchor="end" fill="currentColor">{ymax:,}</text>')
-    if ymin < 0:
-        svg.append(f'<text data-chart-label="{esc(ident)}" x="{left-5}" y="{top+plot_h}" text-anchor="end" fill="currentColor">{ymin:,}</text>')
-    svg.append(f'<text x="{left}" y="{height-7}" fill="currentColor">Games still running:</text>')
+    svg.append(f'<text data-chart-label="{esc(ident)}" x="{left-5}" y="{top+plot_h}" text-anchor="end" fill="currentColor">{ymin:,}</text>')
+    svg.append(f'<text x="{left+plot_w/2:.2f}" y="{height-50}" text-anchor="middle" fill="currentColor">Game tick</text>')
+    last_label_right = float('-inf')
     previous_count = None
+    max_count = max((row[1] for row in spec["summary"]), default=1) or 1
     for tick, count, _, _, _ in spec["summary"]:
-        svg.append(f'<rect x="{x(tick):.2f}" y="{height-30}" width="8" height="{count}" fill="var(--chart-main, #004b8d)"><title>{count}</title></rect>')
-        if count != previous_count:
-            svg.append(f'<text data-chart-label="{esc(ident)}" x="{x(tick):.2f}" y="{height-31}" fill="currentColor">{count}</text>')
+        strip_x = x(tick)
+        bar_height = 12 * count / max_count
+        svg.append(f'<rect x="{strip_x - 1:.2f}" y="{height - 2 - bar_height:.2f}" width="2" height="{bar_height:.2f}" fill="var(--chart-main, #004b8d)"><title>{count} games at tick {tick}</title></rect>')
+        label_width = len(str(count)) * 8
+        if count != previous_count and strip_x - label_width / 2 >= last_label_right + 8:
+            svg.append(f'<text data-chart-label="{esc(ident)}" x="{strip_x:.2f}" y="{height-17}" text-anchor="middle" fill="currentColor">{count}</text>')
+            last_label_right = strip_x + label_width / 2
         previous_count = count
     svg.append('</svg>')
     rows = []
@@ -1482,7 +1580,7 @@ def render_chart(spec):
     payload = json.dumps(spec, sort_keys=True, separators=(",", ":")).replace("</", "<\\/")
     return (f'<figure class="chart"><figcaption>{esc(spec["model"].title())}: {esc(spec["metric"])} in {esc(spec["run"])}. '
             'Each thin line is a game; the thick line is the median and the shaded band shows the range. '
-            'Late in v4 only the longer games remain.</figcaption><div class="chart-legend">Dashed lines: games. Solid line: median. Shading: range.</div>' + ''.join(svg) +
+            'The strip under the tick axis shows games still running at every sampled tick; labels show spaced count changes. The table lists every count. Late in v4 only the longer games remain.</figcaption>' + ''.join(svg) +
             f'<script type="application/json" data-chart="{esc(ident)}">{payload}</script>' +
             f'<details data-chart-label="{esc(ident)}"><summary>View chart data</summary><table><thead><tr><th>Game</th><th>Tick</th><th>Value</th></tr></thead><tbody>{"".join(rows)}</tbody></table>' +
             f'<table><thead><tr><th>Tick</th><th>Games</th><th>Minimum</th><th>Median</th><th>Maximum</th></tr></thead><tbody>{summary}</tbody></table></details></figure>')
@@ -1522,13 +1620,15 @@ def selected_attack_turn(data):
     if not attacks:
         return game, None
     first = min(attacks, key=lambda e: e['tick'])
-    candidates = []
     for turn in game['states']:
-        tick = turn.get('saw', {}).get('state', {}).get('tick')
-        if turn.get('player') != seat or not isinstance(tick, (int, float)) or tick > first['tick']:
+        if turn.get('player') != seat or turn.get('turn') != first.get('slice'):
             continue
         messages = turn.get('exchange', [])
-        for message in messages:
+        for i, message in enumerate(messages):
+            if message.get('role') != 'assistant':
+                continue
+            end = next((j for j in range(i + 1, len(messages))
+                        if messages[j].get('role') == 'assistant'), len(messages))
             for call in message.get('tool_calls', []):
                 function = call.get('function', {})
                 try:
@@ -1537,14 +1637,15 @@ def selected_attack_turn(data):
                     continue
                 if function.get('name') != 'attack' or args != first.get('args'):
                     continue
-                results = [m for m in messages if m.get('role') == 'tool' and m.get('tool_call_id') == call.get('id')]
+                results = [m for m in messages[i + 1:end] if m.get('role') == 'tool'
+                           and m.get('tool_call_id') == call.get('id')]
                 try:
                     result = json.loads(results[0].get('content', '')) if len(results) == 1 else None
                 except (ValueError, TypeError):
                     result = None
-                if isinstance(result, dict) and result.get('ok') is True:
-                    candidates.append(turn)
-    return game, max(candidates, key=lambda t: (t['saw']['state']['tick'], t.get('turn', 0)), default=None)
+                if isinstance(result, dict) and result.get('queued') is True:
+                    return game, turn
+    return game, None
 
 
 def turn_section(data):
@@ -1559,7 +1660,23 @@ def turn_section(data):
         for model in ('sol', 'luna'):
             prefix = f'turn.{run}.{model}'
             tools = [key for key in sorted(numbers) if key.startswith(prefix + '.tool.')]
-            tool_text = ', '.join(esc(key.split('.tool.', 1)[1]) + ': ' + number(key) for key in tools) or 'none'
+            gloss = {'state': 'read the current state', 'look': 'inspect an area',
+                     'events': 'read recent events', 'ascii_map': 'read a text map',
+                     'select': 'select units', 'commands': 'list available commands',
+                     'find_sites': 'find building sites', 'building_info': 'inspect a building',
+                     'report': 'read a report', 'end_turn': 'finish the turn',
+                     'build': 'construct a building', 'build_wall': 'construct walls',
+                     'recruit': 'recruit units', 'move': 'move units', 'attack': 'attack units',
+                     'attack_building': 'attack a building', 'attack_ground': 'attack a location',
+                     'trade': 'buy or sell goods', 'set_tax': 'change tax',
+                     'set_rations': 'change rations', 'set_stance': 'change unit stance',
+                     'set_food_allowed': 'change allowed food', 'set_workshop_product': 'change workshop production',
+                     'build_siege': 'construct a siege engine', 'buy_ammo': 'buy ammunition'}
+            def tool_line(key):
+                name = key.split('.tool.', 1)[1]
+                description = gloss.get(name, name.replace('_', ' '))
+                return '<div>' + esc(name) + ' — ' + esc(description) + ': ' + number(key) + '</div>'
+            tool_text = ''.join(tool_line(key) for key in tools) or 'none'
             rows.append(f'<tr><th>{esc(run)} {esc(model.title())}</th><td>{number(prefix + ".median")} ({number(prefix + ".min")} to {number(prefix + ".max")})</td><td>{tool_text}</td></tr>')
     game, turn = selected_attack_turn(data)
     shown = '<p>The first accepted attack turn was not observed in the trace.</p>'
@@ -1583,8 +1700,9 @@ def turn_section(data):
         shown += '</div>'
     return ('<section data-section="turn"><h2>How an agent plays a turn</h2>'
         '<div class="turn-loop" role="img" aria-label="The game pauses, models read the state, call tools and queue orders, both end their turn, then the game runs.">'
-        '<span>Game pauses</span> → <span>Models see the state</span> → <span>Read tools and queue orders</span> → <span>Both end their turn</span> → <span>Game runs</span></div>'
-        '<p>Each model gets a summary of the state. It calls read tools and queues at most twelve orders. Both players end their turn. The game then runs for up to two hundred ticks. An alert can end it early, after at least twenty-five ticks.</p>'
+        '<span>Game pauses</span> → <span>Models see the state</span> → <span>Read tools and queue orders</span> → <span>Both end their turn</span> → <span>Game runs</span> → <span>Game pauses again</span></div>'
+        '<p>Each model gets a summary of the state. Read tools inspect the game; order tools queue actions to execute when play resumes. Each player can queue at most twelve orders and calls end_turn when finished. The game then runs for up to two hundred ticks; an alert can stop it early, after at least twenty-five ticks. The gap between turns is this elapsed game time, not time spent thinking.</p>'
+        '<p>Tool names in the table are calls made by each model. Their counts include reads and orders; a queued order is not necessarily successfully executed.</p>'
         '<table data-turn-summary><thead><tr><th>Rule and model</th><th>Ticks between turns: median (range)</th><th>Tools called and counts</th></tr></thead><tbody>'
         + ''.join(rows) + '</tbody></table>' + shown + '</section>')
 
@@ -1775,7 +1893,17 @@ def render(data):
                     result = 'yes' if ring is True else 'no' if ring is False else 'unassessed'
                     extra += f'<p>{esc(match)}, {esc(model.title())}: accepted wall orders {num(key + ".wall_orders")}, tiles queued in those orders {num(key + ".wall_order_tiles")}, net surviving wall tiles above baseline {num(key + ".wall_tiles")}, own wall-class cells outside stockpile footprints and proximity proxy {num(key + ".wall_tiles_not_stockpile")}, above the initial filtered count {num(key + ".wall_tiles_not_stockpile_above_initial")}; ordered ring: {result}.</p>'
         verdict, test = reason_verdict(data, run, ident)
-        return (f'<article data-reason="{ident}"><h3>{esc(heading)}</h3><p data-verdict>{esc(verdict)}. {esc(test)}</p>' +
+        evidence = {
+            ('v4', '1'): lambda: f'Luna matched Sol’s recruit spending in {num("v4.luna_matching_recruit_gold")} of {num("v4.games")} games and its peak army in {num("v4.luna_matching_army")} games; Sol had the larger peak army in {num("v4.sol_larger_army")} games',
+            ('v4', '2'): lambda: f'Sol reached the enemy keep in {num("v4.sol.arrivals")} of {num("v4.games")} games versus Luna in {num("v4.luna.arrivals")}, and their home-loss shares were {num("v4.sol.home_loss_percent")}% versus {num("v4.luna.home_loss_percent")}%; Sol lost {num("v4.sol.losses.enemy keep")} of {num("v4.sol.losses.total")} soldiers at the enemy keep',
+            ('v4', '3'): lambda: f'Luna’s lord was first hit within the keep radius in {num("v4.luna.first_hit_within_30")} of {num("v4.luna.hit_games")} hit games and last seen beyond it in {num("v4.luna.dead_last_beyond_30")} of {num("v4.luna.lord_deaths")} deaths, with {num("v4.luna.lord_moves_before_hit")} moves before and {num("v4.luna.lord_moves_after_hit")} after the first hit',
+            ('v4', '4'): lambda: f'the recruit mixes overlapped by {num("v4.recruit_mix_overlap_percent")}%, and Sol’s wins without horse archers ended by tick {num("v4.wins.no_horse_archer.max")} versus the earliest with them at {num("v4.wins.horse_archer.min")}',
+            ('peace', '1'): lambda: f'median recruit gold changed from {num("v4.sol.recruit_gold.median")} to {num("peace.sol.recruit_gold.median")} for Sol and {num("v4.luna.recruit_gold.median")} to {num("peace.luna.recruit_gold.median")} for Luna, while median net trade gold changed from {num("v4.sol.trade_gold.median")} to {num("peace.sol.trade_gold.median")} for Sol and {num("v4.luna.trade_gold.median")} to {num("peace.luna.trade_gold.median")} for Luna',
+            ('peace', '2'): lambda: f'melee recruits were {num("peace.sol.melee_recruits")} of {num("peace.sol.recruits.total")} for Sol and {num("peace.luna.melee_recruits")} of {num("peace.luna.recruits.total")} for Luna; field losses were {num("peace.sol.losses.field")} of {num("peace.sol.losses.total")} and {num("peace.luna.losses.field")} of {num("peace.luna.losses.total")}, with {num("peace.sol.losses.enemy keep")} and {num("peace.luna.losses.enemy keep")} at enemy keeps',
+            ('peace', '3'): lambda: f'time after peace arrivals ranged from {num("peace.ticks_after_arrival.min")} to {num("peace.ticks_after_arrival.max")} ticks versus a v4 median of {num("v4.arrival_to_kill.median")} ticks from arrival to victory',
+            ('peace', '4'): lambda: f'{num("peace.rings.ordered")} ordered rings were found among {num("peace.rings.assessed")} assessed seats out of {num("peace.rings.total")}, and Sol and Luna ended with enclosed keeps in {num("peace.sol.enclosed_end")} and {num("peace.luna.enclosed_end")} of {num("peace.games")} games respectively',
+        }[(run, ident)]()
+        return (f'<article data-reason="{ident}"><h3>{esc(heading)}</h3><p data-verdict>{esc(verdict)}: {evidence}.</p><p>{esc(test)}</p>' +
                 ''.join(model_stats(run, model, keys) for model in ('sol', 'luna')) + ''.join(render_chart(spec) for spec in charts.values() if spec['kind'] == f'reason-{1 if run == "v4" else 2}.{ident}') + extra + links + '</article>')
     summary = (f'<section data-section="summary"><h2>Summary</h2>'
         f'<p>We ran GPT-6.1 Sol and GPT-6 Luna through Codex on one map. '
@@ -1784,13 +1912,15 @@ def render(data):
         f'We ran {num("peace.games")} peace games with seeds {num("peace.seeds.min")} to {num("peace.seeds.max")}.</p>'
         '<p>A lord is the unit each player must protect. A player wins by killing the opposing lord. '
         'A game is a draw if neither wins before the time limit.</p>'
-        f'<p>Sol won {num("v4.sol_wins")} v4 games. '
-        'The reasons below describe differences between the models, not proven causes.</p>'
+        f'<p><strong>Sol dominated v4; the peace games ended in draws.</strong> Sol won {num("v4.sol_wins")} v4 games. '
+        f'Why did Sol beat Luna? Army spending: {esc(reason_verdict(data, "v4", "1")[0]).lower()}; fighting at Luna’s keep: {esc(reason_verdict(data, "v4", "2")[0]).lower()}; lord movement: {esc(reason_verdict(data, "v4", "3")[0]).lower()}; unit choices: {esc(reason_verdict(data, "v4", "4")[0]).lower()}. '
+        f'Why did peace yield draws and no completed defences? Recruitment and trade: {esc(reason_verdict(data, "peace", "1")[0]).lower()}; unit types and field losses: {esc(reason_verdict(data, "peace", "2")[0]).lower()}; time after arrival: {esc(reason_verdict(data, "peace", "3")[0]).lower()}; no ring ordered: {esc(reason_verdict(data, "peace", "4")[0]).lower()}. '
+        'These are observed differences, not proven causes.</p>'
         '<p>In v4, Sol spent more on an army and fought near Luna’s keep. '
         'The evidence also tracks lord movement and unit choices.</p>'
-        '<p>A tick is one step of game time. The peace rule refuses combat orders until the early period ends. '
+        '<p>A tick is one step of game time. Games end at tick fourteen thousand four hundred unless a lord dies first. The peace rule refuses combat orders until tick four thousand eight hundred. '
         f'The peace games produced {num("peace.draws")} draws. '
-        'An enclosed keep has a complete ring of defences. '
+        'An enclosed keep has no walkable path from outside to the keep. '
         'The evidence below examines whether either model enclosed its keep.</p>'
         '<p>A mercenary is a unit hired without first making weapons. '
         'An accepted order passed the game’s checks. A refused order did not.</p></section>')
@@ -1823,6 +1953,32 @@ def render(data):
         match = game['row']['match_id']
         facts = game['facts']
         blocks.append(f'<section data-timeline="{run}" data-match="{esc(match)}"><h3>{"v4" if run == "v4" else "Peace"} typical game: {esc(match)}</h3>')
+        outcome = ('a draw' if game['row']['winner'] is None else
+                   next((model.title() + ' winning' for model in ('sol', 'luna')
+                         if game['players'][model] == game['row']['winner']), 'a decisive result'))
+        opening = ('During the peace period, ' if run == 'peace' else 'At the early sample, ')
+        story = (f'{opening}Sol had {num(f"{run}.timeline.sol.gold")} gold and Luna had {num(f"{run}.timeline.luna.gold")}. '
+                 f'Sol’s army peaked at {num(f"{run}.timeline.sol.peak")} soldiers at tick {num(f"{run}.timeline.sol.peak_tick")}; Luna’s peaked at {num(f"{run}.timeline.luna.peak")} at tick {num(f"{run}.timeline.luna.peak_tick")}. ')
+        events = []
+        for model in ('sol', 'luna'):
+            for key, phrase in (('attack', 'first issued an accepted attack'), ('arrival', 'reached the enemy keep'), ('hit', 'had its lord first lose health')):
+                value = all_numbers[f'{run}.timeline.{model}.{key}']
+                if isinstance(value, (int, float)):
+                    events.append((value, model, key, phrase))
+        events.sort()
+        if events:
+            story += 'Then '.join(
+                f'{model.title()} {phrase} at tick {num(f"{run}.timeline.{model}.{key}")}. '
+                for _, model, key, phrase in events)
+        for model in ('sol', 'luna'):
+            if all_numbers[f'{run}.timeline.{model}.arrival'] == 'not observed':
+                story += f'{model.title()} was not observed reaching the enemy keep. '
+            if all_numbers[f'{run}.timeline.{model}.hit'] == 'not observed':
+                story += f'{model.title()}’s lord had no observed health loss. '
+        story += (f'The game ended at tick {num(f"{run}.timeline.end")} in {esc(outcome)}: '
+                  f'Sol’s lord had {num(f"{run}.timeline.sol.hp")} health and Luna’s had {num(f"{run}.timeline.luna.hp")}. '
+                  'These observations describe the sequence, not the cause of the result.')
+        blocks.append('<p>' + story + '</p>')
         fields = [('economy', 'Economy at the latest sample at or before the early tick', ('population', 'gold')), ('army', 'Army at end', ('army',)), ('attack', 'First accepted attack', ('attack',)), ('damage', 'First lord health loss', ('hit',)), ('hp', 'Lord health at end', ('hp',))]
         for name, label, measures in fields:
             content = '; '.join(model.title() + ' ' + measure + ' ' + num(f'{run}.timeline.{model}.{measure}') for model in ('sol', 'luna') for measure in measures)
