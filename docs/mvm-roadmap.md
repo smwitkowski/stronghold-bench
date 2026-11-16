@@ -241,3 +241,16 @@ what changed because of it in the goal's Decision journal.
 
 Not in this goal: new games, model or OpenRouter spend, reference or harness changes, publishing anywhere outside the
 repo (the user decides on sharing).
+
+### R3 status (2026-11-15): built, pending sign-off
+`tools/mvm_why.py` builds the why page from R2c's run data (`reports`, `build`, `check`); reasons were declared first in
+[mvm-why.md](mvm-why.md) (8 reasons, after advisor consult (a)), and the page states each with a computed verdict
+against its declared falsifier. On the real data (crusader-bench-pml, `logs/why/mvm-why.html`, 24 reports in
+`logs/why/reports/`): `WHY-CHECK PASS` with 420 numbers recomputed and 0 mismatched, 99 report links at their moments,
+both typical-game timelines picked by rule, 7/7 limits, and a rebuild is byte-identical. All 8 declared reasons are
+not falsified; where a reason's own numbers weaken it the page says so ("Against:" lines: v4 wins without horse
+archers ended sooner, peace recruit spending per game rose for both models), and the declared draws context line is
+shown as not holding (1 of the 2 draws is among Luna's two largest tick-4,800 populations). In short: on v4 Sol spends
+its gold on assassins and horse archers at once and fights at Luna's keep, where Luna's lord is hit, runs and dies in
+the open; under peace both models bought goods and ranged armies that died in the field, and Sol's 7 accepted wall
+orders never formed a ring. Rebuild steps are in mvm-why.md; reports and the page stay under `logs/`.
