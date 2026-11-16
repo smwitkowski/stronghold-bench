@@ -174,6 +174,22 @@ def main():
         import argparse
         import mvm_why
         source = mvm_why.collect(argparse.Namespace(league_root=league, telemetry_root=telemetry, cdx_root=cdx))
+        # Three or more samples suppress the displayed n, but later rendering
+        # still needs the count to decide whether to display it.
+        larger = copy.deepcopy(source)
+        for run_name in ("v4", "peace"):
+            larger["games"][run_name].append(copy.deepcopy(larger["games"][run_name][0]))
+        larger["numbers"] = mvm_why.aggregate(larger)
+        supplemental, larger["status"] = mvm_why.extra_measures(larger)
+        larger["numbers"].update(supplemental)
+        larger["all_numbers"] = dict(larger["numbers"])
+        parser = mvm_why._WhyParser()
+        parser.feed(mvm_why.render(larger))
+        displayed = {node.attrs["data-n"] for node in mvm_why._why_walk(parser.root) if "data-n" in node.attrs}
+        larger["numbers"] = {key: value for key, value in larger["numbers"].items() if key in displayed}
+        assert larger["all_numbers"]["v4.sol.recruit_gold.n"] == 3
+        assert "v4.sol.recruit_gold.n" not in larger["numbers"]
+        mvm_why.render(larger)
         broken = copy.deepcopy(source)
         del broken["numbers"]["v4.sol.recruit_gold.median"]
         try:
