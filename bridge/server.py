@@ -574,7 +574,7 @@ class MatchReferee:
     def player(self, request):
         auth = request.headers.get("authorization", "")
         token = auth[7:] if auth.startswith("Bearer ") else ""
-        return next((p for p, t in self.tokens.items() if token and hmac.compare_digest(token, t)), None)
+        return next((p for p, t in self.tokens.items() if token and hmac.compare_digest(token.encode(), t.encode())), None)
 
     def _watch_timeout(self):
         while True:
@@ -1081,7 +1081,7 @@ async def finish(request: Request):
     the end entry. Needs the log key, which only the game container has."""
     if MVM:
         return JSONResponse({"error": "finish is disabled in referee matches"}, status_code=403)
-    if not hmac.compare_digest(request.headers.get("x-bench-finish", ""), FINISH_TOKEN):
+    if not hmac.compare_digest(request.headers.get("x-bench-finish", "").encode(), FINISH_TOKEN.encode()):
         return JSONResponse({"error": "forbidden"}, status_code=403)
     if not hasattr(game, "finish"):
         return JSONResponse({"error": "this backend has no finish"}, status_code=404)

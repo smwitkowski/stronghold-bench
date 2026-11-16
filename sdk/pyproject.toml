@@ -1,6 +1,7 @@
 [project]
 name = "crusader-sdk"
 version = "0.1.0"
+description = "Client for bench-bridge: play Stronghold Crusader (unofficial benchmark) from Python"
 requires-python = ">=3.10"
 
 [build-system]

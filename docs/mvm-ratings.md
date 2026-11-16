@@ -138,7 +138,7 @@ from the bridge health endpoint and reads the corresponding local scenario file;
 frozen scenario contents. State summaries retain zero-valued stock goods. `state` and `events` tool results have a 40,000-character serialized limit; other tool results have a
 6,000-character limit. Oversized results use a marked JSON preview with guidance. Trace metadata records original and
 sent sizes so smoke reports can measure them; older truncated traces cannot reveal original sizes. Replies allow up to
-4,000 tokens to reduce cut tool calls. The historical runs below used earlier tool sets and primers; their observations
+16,000 tokens (raised from 4,000 in R2b, when a Luna reply was cut) to reduce cut tool calls. The historical runs below used earlier tool sets and primers; their observations
 should not be treated as measurements of the current seat.
 
 The supervisor runs live matches in an isolated environment. The short `f3-smoke` schedule uses
@@ -865,12 +865,14 @@ with the Codex CLI: `tools/codex_relay.py` serves a Chat Completions endpoint on
 tunnel lets the droplet's league runner reach it:
 
 ```sh
-python3 tools/codex_relay.py --port 18080 --jobs 2                      # Mac
+CODEX_RELAY_TOKEN=<random> python3 tools/codex_relay.py --port 18080 --jobs 2   # Mac
 ssh -N -R 18080:127.0.0.1:18080 crusader-bench-pml                      # Mac, keep running
-MVM_MODEL_API_URL=http://127.0.0.1:18080/chat/completions OPENROUTER_API_KEY=codex MVM_LLM_BUDGET_USD=1 \
+MVM_MODEL_API_URL=http://127.0.0.1:18080/chat/completions OPENROUTER_API_KEY=<same token> MVM_LLM_BUDGET_USD=1 \
   MVM_LLM_USAGE=... python3 tools/mvm_league.py play --schedule tools/schedules/codex-test.json --run codex1  # droplet
 ```
 
+The relay answers 401 without that bearer token (a random one is printed at start when CODEX_RELAY_TOKEN is unset), so
+other processes on the Mac or the droplet cannot use the subscription or ask Codex to read files.
 Policy `llm:codex/<model>` (e.g. `llm:codex/gpt-6.1-sol`, the subscription's default); `llm:codex` uses Codex's default.
 Usage rows record cost 0, provider `codex-subscription` and Codex's own token count. This is for testing, not rated
 runs: Codex wraps every call in its own agent prompt (about 25,000 tokens a call) and its own reasoning, a call takes
