@@ -15,3 +15,5 @@ log.key
 /logs/
 tasks-dev/*-redteam/
 tasks-dev/*-probe/
+sdk/build/
+sdk/*.egg-info/
