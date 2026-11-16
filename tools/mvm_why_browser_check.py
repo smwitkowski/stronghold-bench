@@ -89,7 +89,19 @@ def main():
                     tab.screenshot(path=str(shot), full_page=True)
                     print(f"SCREENSHOT {shot}")
                     if width == 390:
-                        print(f"SCROLLWIDTH-390 {tab.evaluate('document.documentElement.scrollWidth')}")
+                        scrollwidth = tab.evaluate('document.documentElement.scrollWidth')
+                        print(f"SCROLLWIDTH-390 {scrollwidth}")
+                        if scrollwidth > width:
+                            errors.append(f"page overflows at {width}px: {scrollwidth}px")
+                        minimum = tab.evaluate("""() => {
+                            const sizes = [...document.querySelectorAll('figure.chart svg text')]
+                                .filter(el => el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden')
+                                .map(el => parseFloat(getComputedStyle(el).fontSize) * Math.hypot(el.getScreenCTM().a, el.getScreenCTM().b));
+                            return sizes.length ? Math.min(...sizes) : null;
+                        }""")
+                        print(f"MIN-CHART-TEXT-390 {minimum:.2f}" if minimum is not None else "MIN-CHART-TEXT-390 bad")
+                        if minimum is None or minimum < 10:
+                            errors.append(f"chart text too small at 390px: {minimum}")
                 contrast = tab.evaluate(CONTRAST_SCRIPT)
                 print(f"CONTRAST-MIN {scheme} {contrast:.2f}" if contrast is not None
                       else f"CONTRAST-MIN {scheme} bad")
@@ -122,6 +134,8 @@ def main():
                     break
             print(f"SHOW-ALL {'ok' if show_ok else 'bad'}")
         browser.close()
+        if errors:
+            raise SystemExit(1)
 
 
 if __name__ == "__main__":

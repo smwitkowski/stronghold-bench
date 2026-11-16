@@ -265,6 +265,25 @@ def main():
         import argparse
         import mvm_why
         source = mvm_why.collect(argparse.Namespace(league_root=league, telemetry_root=telemetry, cdx_root=cdx))
+        rendered = mvm_why.render(source)
+        assert rendered.index('Verdicts describe how each reason fares') < rendered.index('Why did Sol beat Luna? Army spending:')
+        reasons_start = rendered.index('<section data-section="reasons">')
+        assert reasons_start < rendered.index('Holds means the failure test did not fire', reasons_start) < rendered.index('<article data-reason=', reasons_start)
+        peace_reason = rendered[rendered.index('Peace-time gold went into goods and buildings, not an army'):]
+        peace_reason = peace_reason[:peace_reason.index('</article>')]
+        visible_reason = peace_reason.split('<details>', 1)[0]
+        assert visible_reason.index('From v4 to peace, recruits per game') > visible_reason.index('data-verdict')
+        for model in ('sol', 'luna'):
+            for rule in ('v4', 'peace'):
+                for measure in ('recruits.per_game', 'recruit_gold.median'):
+                    assert f'data-n="{rule}.{model}.{measure}"' in visible_reason
+        assert 'Both models recruited more per game' not in peace_reason
+        singular = copy.deepcopy(source)
+        for key in ('v4.sol_larger_army', 'v4.luna_matching_army', 'v4.sol.arrivals', 'v4.luna.arrivals', 'v4.attacks_same_tick'):
+            singular['numbers'][key] = singular['all_numbers'][key] = 1
+        singular_html = mvm_why.render(singular)
+        visible = re.sub(r'<[^>]+>', '', singular_html.split('<script id="why-data"')[0])
+        assert not re.search(r'\b(?:in|uses) 1 games\b', visible, re.I)
         # Three or more samples suppress the displayed n, but later rendering
         # still needs the count to decide whether to display it.
         larger = copy.deepcopy(source)
@@ -332,7 +351,7 @@ def main():
         assert "lord health" in text.lower() and "last seen" in text.lower()
         assert "smaller of the two" in text.lower()
         assert "no control" in text.lower()
-        assert "against:" in text.lower()
+        assert "comparison:" in text.lower()
         assert re.search(r'seat <span data-n="measure.first_seat"[^>]*>1</span>', text.lower()) and "lockstep" in text.lower()
         # Every displayed moment link identifies what event it represents.
         from html.parser import HTMLParser
