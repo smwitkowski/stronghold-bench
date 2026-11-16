@@ -208,10 +208,28 @@ a direct label, never colour alone; colours readable in light and dark mode; eve
 Stories. The two typical games of R3's rule come before the aggregate charts: a timeline of key moments with the
 models' own notes quoted (R3's quote rule) and a link into the match report at each moment.
 
+## Phone charts (narrow variants)
+
+Every chart figure holds two SVGs from the same spec: the desktop one (`data-variant="wide"`, id = chart id, unchanged)
+and a phone one (`data-variant="narrow"`, id = chart id + `-narrow`, about 360 units wide so 16-unit text reads at about
+15 px on a 375 px screen). The page CSS shows the narrow one below 700 px and the wide one above. Narrow layouts:
+over-time charts keep the plot with three axis ticks (0, 7,200, 14,400); timing and order-mix rows put the label and
+number on a line above the bar; the v4 paired dot plots keep a short "Game N" column; stacked bars (1.2, 1.4) list
+their segment labels under the bar on vertical leaders; the 1.3 scatter puts the y title above the plot; peace 2.1
+stacks its three panels; 2.2 puts counts above each bar and the health strip below; 2.3 gives the v4 median its own
+label line; loss maps keep map coordinates (404 units wide) with 18-unit keep labels above the circles. Nothing is
+dropped: every mark of the wide chart is in the narrow one, and the data table is shared.
+
+`check` lints both SVGs (`chart_lint`) and compares the whole figure, both variants, to a fresh render from recomputed
+data, so a changed narrow label fails as `chart:<id>`; `tools/mvm_why_check.py` asserts that a changed narrow number,
+a dropped narrow chart and a narrow label outside its viewBox are each rejected. The browser check now requires
+`MIN-CHART-TEXT-390` of at least 14.
+
 ## Publishing as an artifact
 
 `tools/mvm_why_artifact.py` re-wraps the generated page for a claude.ai Artifact: no document skeleton, a theme-aware
-phone-first stylesheet, a sticky section menu, charts and tables in their own sideways scrollers, and the 24 match
+phone-first stylesheet, a sticky section menu, narrow chart variants at full width below 700 px, wide charts
+and tables in their own sideways scrollers, and the 24 match
 reports copied as supporting pages. The page itself is unchanged, so `mvm_why.py --check` still applies to it.
 
 ```

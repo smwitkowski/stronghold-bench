@@ -7,8 +7,10 @@ re-wraps its output for publishing as a claude.ai Artifact:
 * drops the document skeleton (the Artifact host adds its own),
 * replaces the stylesheet with a theme-aware, phone-first one (light, dark and
   the viewer's explicit theme choice; safe-area side gutters),
-* adds a sticky section menu, puts each chart and table in its own sideways
-  scroller with a hint on narrow screens, and gives tap targets room,
+* adds a sticky section menu, shows each chart's narrow (phone) variant below
+  700 px at full width, puts the wide variant and each table in its own
+  sideways scroller (with a hint when the wide chart is wider than the screen),
+  and gives tap targets room,
 * copies the match reports with a doctype and viewport so they render in
   standards mode as supporting pages.
 
@@ -74,7 +76,10 @@ figcaption{font:500 .95rem/1.5 var(--body);margin-bottom:.25rem}
 .chart-scroll{overflow-x:auto;-webkit-overflow-scrolling:touch;border:1px solid var(--rule);border-radius:6px;background:var(--page)}
 .chart-scroll svg{display:block;min-width:850px}
 svg{width:100%;height:auto}
+svg[data-variant="narrow"]{display:none;max-width:32rem;min-width:0}
 .swipe-hint{display:none;color:var(--muted);font-size:.85rem;margin:.2rem 0 .4rem}
+@media (max-width:899px){.chart-wide .swipe-hint{display:block}}
+@media (max-width:699px){.chart-wide{display:none}svg[data-variant="narrow"]{display:block}}
 .table-scroll{overflow-x:auto;-webkit-overflow-scrolling:touch;max-width:100%}
 table{border-collapse:collapse;font-size:.9rem;font-variant-numeric:tabular-nums;width:100%}
 th,td{border:1px solid var(--rule);padding:.35rem .45rem;text-align:left;vertical-align:top}
@@ -85,7 +90,6 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:.85rem/1.5 var(--mono);back
 .turn-loop{display:flex;flex-wrap:wrap;gap:.5rem}
 .turn-loop span{border:1px solid var(--rule);border-radius:6px;padding:.4rem .6rem;background:var(--surface)}
 @media (max-width:700px){
-  .swipe-hint{display:block}
   .turn-loop{flex-direction:column;align-items:stretch}
   table{width:max-content;min-width:100%}
   td,th{max-width:16rem}
@@ -126,7 +130,10 @@ def package_page(page):
     nav = '<nav class="why-nav" aria-label="Sections"><ol>' + ''.join(links) + '</ol></nav>'
     out = re.sub(r'(<main>\s*<h1>.*?</h1>)', lambda m: m.group(1) + nav, out, count=1, flags=re.S)
     hint = '<p class="swipe-hint">Swipe sideways to see the whole chart.</p>'
-    out = re.sub(r'(<svg\b.*?</svg>)', lambda m: hint + '<div class="chart-scroll">' + m.group(1) + '</div>', out, flags=re.S)
+    # Narrow (phone) variants stay as they are; only wide charts get the hint and scroller.
+    out = re.sub(r'(<svg\b(?![^>]*data-variant="narrow").*?</svg>)',
+                 lambda m: '<div class="chart-wide">' + hint + '<div class="chart-scroll">' + m.group(1) + '</div></div>',
+                 out, flags=re.S)
     out = re.sub(r'(<table\b.*?</table>)', r'<div class="table-scroll">\1</div>', out, flags=re.S)
     return HEAD.format(title=title.group(1), css=CSS) + out
 
@@ -180,12 +187,20 @@ def self_test():
     sections = ''.join(f'<section {attr}><h2>x</h2></section>' for attr, _, _ in SECTIONS)
     page = ('<!doctype html><html><head><title>T</title><style>x{}</style></head><body><main><h1>T</h1>'
             + sections + '<figure class="chart"><svg viewBox="0 0 1 1"></svg><table><tr><td>1</td></tr></table></figure>'
+            '<figure class="chart"><svg id="c" data-variant="wide" viewBox="0 0 2 1"></svg>'
+            '<svg id="c-narrow" data-variant="narrow" viewBox="0 0 1 1"></svg></figure>'
             '</main></body></html>')
     body = package_page(page)
     assert '<!doctype' not in body and '<html' not in body and '<body' not in body
     assert body.startswith('<title>T</title>') and 'claude:viewport-fit-sides' in body
     assert body.count('class="why-nav"') == 1 and 'id="why-peace"' in body
     assert '<div class="chart-scroll"><svg' in body and '<div class="table-scroll"><table' in body
+    # Wide charts (and charts without a variant) get the hint and scroller; narrow ones do not.
+    assert body.count('class="swipe-hint"') == body.count('class="chart-scroll"') == body.count('class="chart-wide"') == 2
+    assert '<div class="chart-scroll"><svg id="c" data-variant="wide"' in body
+    assert '</div></div><svg id="c-narrow" data-variant="narrow"' in body
+    assert '@media (max-width:699px){.chart-wide{display:none}svg[data-variant="narrow"]{display:block}}' in body
+    assert 'svg[data-variant="narrow"]{display:none;max-width:32rem;min-width:0}' in body
     assert ':root[data-theme="dark"]' in body and ':root:not([data-theme="light"])' in body
     assert package_report('<meta charset="utf-8">x').startswith('<!doctype html>')
     try:

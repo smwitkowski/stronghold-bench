@@ -752,12 +752,16 @@ def check_page(page_path, data, html=None):
         return (node.tag, node.attrs, [child if isinstance(child, str) else tree(child) for child in node.children])
     for figure in figures:
         descendants = list(_why_walk(figure))
-        ids = [n.attrs.get('id') for n in descendants if n.tag == 'svg']
-        if len(ids) != 1 or ids[0] not in specs or not any(n.tag == 'details' and any(c.tag == 'table' for c in _why_walk(n)) for n in descendants):
+        # Every chart has a wide and a narrow (phone) variant; both are linted
+        # and both are compared to a fresh render below.
+        svgs = [n for n in descendants if n.tag == 'svg']
+        ids = [n.attrs.get('id') for n in svgs]
+        variants = [n.attrs.get('data-variant') for n in svgs]
+        if (len(ids) != 2 or ids[0] not in specs or ids[1] != ids[0] + '-narrow' or variants != ['wide', 'narrow']
+                or not any(n.tag == 'details' and any(c.tag == 'table' for c in _why_walk(n)) for n in descendants)):
             chart_lint_bad += 1
             continue
-        svg = next(n for n in descendants if n.tag == 'svg')
-        if chart_lint(svg):
+        if any(chart_lint(svg) for svg in svgs):
             chart_lint_bad += 1
             continue
         reference = _WhyParser()
@@ -1177,6 +1181,135 @@ import html
 import json
 
 
+NARROW_WIDTH = 360  # Phone variant width in SVG units; 16-unit text reads >= 15 px at 343 px.
+
+
+def narrow_label(ident, x, y, text, anchor='start'):
+    """Return one chart-labelled SVG text element for a narrow chart.
+
+    Args:
+        ident: Chart id; tags the label as chart-verified.
+        x: Anchor x in SVG units.
+        y: Baseline y in SVG units.
+        text: Label text; floats are shown with at most two decimals.
+        anchor: SVG text-anchor value.
+
+    Returns:
+        The ``<text>`` element as a string.
+    """
+    if isinstance(text, float):
+        text = f'{text:.2f}'
+    esc = html.escape(str(ident), quote=True)
+    return (f'<text data-chart-label="{esc}" x="{x:.2f}" y="{y:.2f}" text-anchor="{anchor}" fill="currentColor">'
+            f'{html.escape(chart_number_text(text), quote=True)}</text>')
+
+
+def narrow_svg(ident, height, aria, body, viewbox=None):
+    """Wrap narrow chart marks in an SVG element marked as the phone variant.
+
+    Args:
+        ident: Chart id; the SVG id is ``<ident>-narrow``.
+        height: viewBox height in SVG units.
+        aria: Accessible label, the same as the wide variant's.
+        body: List of SVG element strings.
+        viewbox: Optional explicit viewBox, for charts in map coordinates.
+
+    Returns:
+        The ``<svg>`` element as a string.
+    """
+    viewbox = viewbox or f'0 0 {NARROW_WIDTH} {height}'
+    return (f'<svg id="{html.escape(str(ident), quote=True)}-narrow" data-variant="narrow" viewBox="{viewbox}" '
+            f'role="img" aria-label="{html.escape(str(aria), quote=True)}">' + ''.join(body) + '</svg>')
+
+
+def narrow_reason1_svg(spec):
+    """Render a v4 reason chart for phones: labels above rows, legends on top.
+
+    Args:
+        spec: A reason-1 chart spec from ``reason1_specs``.
+
+    Returns:
+        The narrow ``<svg>`` element as a string; same marks and values as the wide one.
+    """
+    ident, rows, form = spec['id'], spec['rows'], spec['form']
+    out = []
+    label = lambda x, y, text, anchor='start': out.append(narrow_label(ident, x, y, text, anchor))
+    def circle(x, y, filled=True):
+        out.append(f'<circle cx="{x:.2f}" cy="{y:.2f}" r="5" fill="{("var(--chart-main)" if filled else "var(--page)")}" stroke="var(--chart-main)" stroke-width="2"/>')
+    def triangle(x, y):
+        out.append(f'<path d="M{x:.2f} {y-6:.2f} l-6 11 h12 Z" fill="var(--chart-muted)" stroke="var(--chart-muted)"/>')
+    left, right = 84, NARROW_WIDTH - 16
+    if form == 'paired':
+        thresholds = spec.get('thresholds', [])
+        values = [r[k] for r in rows for k in ('Sol', 'Luna') if r[k] is not None] + thresholds
+        maximum = max(values + [1]); x = lambda v: left + (right-left)*v/maximum
+        top = 35 + 18 * max(0, len(thresholds) - 1)
+        height = top + 26 * len(rows) + 20
+        for i, threshold in enumerate(thresholds):
+            # Stagger reference labels so close lines keep readable numbers.
+            out.append(f'<path d="M{x(threshold):.2f} {20 + 18*i} V{height-35}" stroke="currentColor" stroke-dasharray="4 4"/>')
+            half = 4.5 * len(chart_number_text(threshold))
+            label(min(max(x(threshold), half + 2), NARROW_WIDTH - half - 2), 15 + 18*i, threshold, 'middle')
+        for i, r in enumerate(rows):
+            y = top + i*26; label(left-10, y+5, f'Game {i+1}', 'end')
+            if r['Sol'] is not None and r['Luna'] is not None:
+                out.append(f'<path d="M{x(r["Sol"]):.2f} {y} H{x(r["Luna"]):.2f}" stroke="currentColor"/>')
+            if r['Sol'] is not None: circle(x(r['Sol']), y)
+            if r['Luna'] is not None: triangle(x(r['Luna']), y)
+        label(left, height-10, '0'); label(right, height-10, maximum, 'end'); label((left+right)/2, height-10, 'Gold', 'middle')
+    elif form == 'stack':
+        cats = spec['categories']
+        left, right = 8, NARROW_WIDTH - 8
+        height = 10
+        for r in rows:
+            y = height + 12; label(left, y, r['model']); total = sum(r[k] for k in cats); pos = left
+            label(left, y + 22, '0%'); label(right, y + 22, '100%', 'end')
+            bar = y + 30
+            segments = []
+            for j, k in enumerate(cats):
+                val = r[k]; w = (right-left)*val/total if total else 0
+                if w:
+                    pattern = ('none', '5 2', '1 2', '8 2 1 2')[j % 4]
+                    out.append(f'<rect x="{pos:.2f}" y="{bar}" width="{w:.2f}" height="24" fill="var(--chart-band)" stroke="currentColor" stroke-width="2" stroke-dasharray="{pattern}"/>')
+                    segments.append((pos + w/2, k, val))
+                pos += w
+            # Labels list under the bar, rightmost segment first; each hangs off a
+            # vertical leader from its segment so leaders do not cross other labels.
+            for n, (cx, k, val) in enumerate(reversed(segments)):
+                ly = bar + 50 + n*22
+                out.append(f'<path d="M{cx:.2f} {bar+24}V{ly-5}" fill="none" stroke="currentColor" stroke-width="1"/>')
+                text = f'{k}: {val}'
+                if cx + 6 + 9*len(text) <= right:
+                    label(cx + 6, ly, text)
+                else:
+                    label(cx - 6, ly, text, 'end')
+            height = bar + 40 + 22*len(segments)
+    elif form == 'scatter':
+        left, top = 64, 40
+        bottom = top + 250; height = bottom + 50
+        maximum = max([r[k] for r in rows for k in ('first', 'last') if r[k] is not None] + [30, 1])
+        x = lambda v: left+(right-left)*v/maximum; y = lambda v: bottom-(bottom-top)*v/maximum
+        for a in (f'M{x(30):.2f} {top}V{bottom}', f'M{left} {y(30):.2f}H{right}'):
+            out.append(f'<path d="{a}" stroke="currentColor" stroke-dasharray="4 4"/>')
+        for r in rows:
+            if r['first'] is not None and r['last'] is not None: circle(x(r['first']), y(r['last']), r['died'])
+        out.append(f'<path d="M{left} {top}V{bottom}H{right}" fill="none" stroke="currentColor"/>')
+        label(8, 20, 'Last distance (units)')
+        label(left-6, top+5, maximum, 'end'); label(left-6, bottom, '0', 'end')
+        label(left, bottom+20, '0'); label(right, bottom+20, maximum, 'end')
+        label((left+right)/2, bottom+42, 'First hit distance (units)', 'middle')
+    else:
+        left = 50; height = 150
+        maximum = max([r['ticks'] for r in rows] + [1]); x = lambda v: left+(right-left)*v/maximum
+        for i, group in enumerate(('Yes', 'No')):
+            y = 30 + i*45; label(left-10, y+5, group, 'end')
+            for r in rows:
+                if r['group'] == group:
+                    (circle if group == 'Yes' else triangle)(x(r['ticks']), y)
+        label(left, height-30, '0'); label(right, height-30, maximum, 'end'); label((left+right)/2, height-8, 'End tick', 'middle')
+    return narrow_svg(ident, height, spec['title'], out)
+
+
 # Temporary chart helper. Integrate into tools/mvm_why.py; requires html, json, statistics.
 # Reason charts: merge these functions into mvm_why.py. Requires html and json.
 def reason1_specs(data):
@@ -1201,7 +1334,7 @@ def render_reason1_chart(spec):
     height = max(180, 75 + 26 * (len(rows) if form == "paired" else 2))
     if form == "stack":
         height = 100 + len(rows) * (60 + 22 * len(spec["categories"]))
-    svg = [f'<svg id="{esc(ident)}" viewBox="0 0 {width} {height}" role="img" aria-label="{esc(spec["title"])}">']
+    svg = [f'<svg id="{esc(ident)}" data-variant="wide" viewBox="0 0 {width} {height}" role="img" aria-label="{esc(spec["title"])}">']
     def label(x,y,text,anchor="start"):
         if isinstance(text, float):
             text = f"{text:.2f}"
@@ -1269,7 +1402,7 @@ def render_reason1_chart(spec):
     payload=json.dumps(spec,sort_keys=True,separators=(",", ":")).replace("</", "<\\/")
     thresholds = ''.join(f'<tr><td>{esc(value)}</td></tr>' for value in spec.get("thresholds", []))
     threshold_table = f'<table><thead><tr><th>Reference line</th></tr></thead><tbody>{thresholds}</tbody></table>' if thresholds else ''
-    return f'<figure class="chart"><figcaption data-chart-label="{esc(ident)}">{esc(spec["title"])}</figcaption><div class="chart-legend" data-chart-label="{esc(ident)}">{esc(legend)}</div>{"".join(svg)}<script type="application/json" data-chart="{esc(ident)}">{payload}</script><details data-chart-label="{esc(ident)}"><summary>View chart data</summary><table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>{threshold_table}</details></figure>'
+    return f'<figure class="chart"><figcaption data-chart-label="{esc(ident)}">{esc(spec["title"])}</figcaption><div class="chart-legend" data-chart-label="{esc(ident)}">{esc(legend)}</div>{"".join(svg)}{narrow_reason1_svg(spec)}<script type="application/json" data-chart="{esc(ident)}">{payload}</script><details data-chart-label="{esc(ident)}"><summary>View chart data</summary><table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>{threshold_table}</details></figure>'
 
 
 def reason2_specs(data):
@@ -1313,7 +1446,7 @@ def render_reason2_chart(spec):
     esc = lambda x: html.escape(str(x), quote=True)
     ident, kind, rows = spec['id'], spec['reason'], spec['rows']
     height = max(180, 75 + 25 * (len(rows) + (1 if kind == '3' else 0) if kind in ('3','4') else (len(spec.get('health',[])) if kind == '2' else 4)))
-    svg = [f'<svg id="{esc(ident)}" viewBox="0 0 850 {height}" role="img" aria-label="{esc(spec["title"])}">']
+    svg = [f'<svg id="{esc(ident)}" data-variant="wide" viewBox="0 0 850 {height}" role="img" aria-label="{esc(spec["title"])}">']
     def label(x,y,s,anchor='start'):
         svg.append(f'<text data-chart-label="{esc(ident)}" x="{x}" y="{y}" text-anchor="{anchor}" fill="currentColor">{esc(chart_number_text(s))}</text>')
     def marker(x,y,model):
@@ -1387,9 +1520,105 @@ def render_reason2_chart(spec):
     if kind=='2': tables+=table(['Game','Model','Lord health at end'],spec['health'])
     if kind=='3': tables+=table(['v4 median arrival to kill'],[[spec['median']]])
     payload=json.dumps(spec,sort_keys=True,separators=(',',':')).replace('</','<\\/')
-    return (f'<figure class="chart"><figcaption>{esc(spec["title"])}</figcaption>'+''.join(svg)+
+    return (f'<figure class="chart"><figcaption>{esc(spec["title"])}</figcaption>'+''.join(svg)+narrow_reason2_svg(spec)+
             f'<script type="application/json" data-chart="{esc(ident)}">{payload}</script>'+
             f'<details data-chart-label="{esc(ident)}"><summary>View chart data</summary>{tables}</details></figure>')
+
+
+def narrow_reason2_svg(spec):
+    """Render a peace reason chart for phones: panels stacked, legends above.
+
+    Args:
+        spec: A reason-2 chart spec from ``reason2_specs``.
+
+    Returns:
+        The narrow ``<svg>`` element as a string; same marks and values as the wide one.
+    """
+    ident, kind, rows = spec['id'], spec['reason'], spec['rows']
+    out = []
+    label = lambda x, y, text, anchor='start': out.append(narrow_label(ident, x, y, text, anchor))
+    right = NARROW_WIDTH - 8
+    def marker(x, y, model):
+        if model == 'sol':
+            out.append(f'<circle cx="{x:.2f}" cy="{y:.2f}" r="5" fill="var(--chart-main,#004b8d)"/>')
+        else:
+            out.append(f'<path d="M{x:.2f} {y-6:.2f}l-6 11h12z" fill="var(--chart-alt,#8b3150)"/>')
+    def axis(x, y, w):
+        out.append(f'<path d="M{x} {y-8}v8h{w}" fill="none" stroke="currentColor"/>')
+    label(8, 18, 'Sol: circle; Luna: triangle')
+    if kind == '1':
+        groups = [('sol', 'v4'), ('luna', 'v4'), ('sol', 'peace'), ('luna', 'peace')]
+        x0, width, panel_h = 100, right - 100 - 4, 190
+        for panel, col in enumerate((3, 4, 5)):
+            top = 30 + panel*panel_h
+            vals = [r[col] for r in rows]; lo = min([0]+vals); hi = max([0]+vals); span = max(1, hi-lo)
+            label(8, top+20, spec['columns'][col])
+            for i, (model, run) in enumerate(groups):
+                y = top + 45 + i*28
+                label(8, y+5, model.title()+' '+run)
+                for r in rows:
+                    if r[1:3] == [model, run]: marker(x0+width*(r[col]-lo)/span, y, model)
+            axis(x0, top+160, width); label(x0, top+178, lo); label(x0+width, top+178, hi, 'end')
+        height = 30 + 3*panel_h
+    elif kind == '2':
+        label(8, 40, 'Home: solid. Field: dashed.')
+        label(8, 60, 'Enemy keep: dotted. Counts at right.')
+        colors = ('var(--chart-main,#004b8d)', 'var(--chart-alt,#8b3150)', 'var(--chart-third,#4e5b00)')
+        left = 8
+        for i, r in enumerate(rows):
+            y = 90 + i*56; total = sum(r[1:]); pos = left
+            label(left, y, r[0].title()); label(right, y, ' / '.join(str(v) for v in r[1:]), 'end')
+            for j, v in enumerate(r[1:]):
+                w = (right-left)*v/total if total else 0
+                if v:
+                    out.append(f'<rect x="{pos:.2f}" y="{y+8}" width="{w:.2f}" height="20" fill="{colors[j]}" stroke="currentColor" stroke-dasharray="{["none","4 2","1 2"][j]}"/>')
+                if w > 30:  # In-bar count in the page colour, readable on the filled bar.
+                    out.append(narrow_label(ident, pos+w/2, y+24, str(v), 'middle').replace('fill="currentColor"', 'fill="var(--page, #fff)"'))
+                pos += w
+        top = 90 + len(rows)*56
+        label(8, top, 'Lord health at end: one mark per seat-game')
+        health = spec['health']; maximum = max([r[2] for r in health if r[2] is not None]+[1])
+        x0 = 64; width = right - x0
+        for i, (match, model, value) in enumerate(health):
+            y = top + 24 + i*22
+            label(8, y+5, model.title())
+            if value is not None: marker(x0+width*value/maximum, y, model)
+        base = top + 24 + len(health)*22
+        axis(x0, base, width); label(x0, base+18, 0); label(x0+width, base+18, maximum, 'end')
+        height = base + 26
+    elif kind == '3':
+        x0 = 56; width = right - x0; scale = lambda n: x0+width*n/14400
+        label(8, 40, 'Attack: circle; arrival: diamond;')
+        label(8, 60, 'line: ticks left.')
+        top = 100
+        median = spec['median']
+        median_rows = 2 if isinstance(median, (int, float)) else 0
+        bottom = top + 26*len(rows) + 26*median_rows
+        out.append(f'<path d="M{scale(4800):.2f} {top-16}V{top + 26*len(rows) - 13}" stroke="currentColor" stroke-dasharray="4 4"/>')
+        label(scale(4800), top-20, '4,800', 'middle')
+        for i, (match, model, attack, arrival, left) in enumerate(rows):
+            y = top + 26*i; label(8, y+5, model.title())
+            if attack is not None: out.append(f'<circle cx="{scale(attack):.2f}" cy="{y}" r="5" fill="var(--chart-main,#004b8d)"/>')
+            if arrival is not None:
+                x = scale(arrival); end = scale(arrival+left)
+                out.append(f'<path d="M{x:.2f} {y}H{end:.2f} M{x:.2f} {y-6}l6 6-6 6-6-6z" stroke="var(--chart-alt,#8b3150)" fill="var(--chart-alt,#8b3150)"/>')
+        if median_rows:
+            # The median gets its own label line so the label never covers the bar.
+            median_y = top + 26*len(rows)
+            label(8, median_y+5, 'v4 median: '+str(median)+' ticks')
+            out.append(f'<path d="M{x0} {median_y+26}h{width*median/14400:.2f}" stroke="var(--chart-alt,#8b3150)" stroke-width="3"/>')
+        axis(x0, bottom+16, width); label(x0, bottom+34, 0); label(x0+width, bottom+34, '14,400', 'end')
+        height = bottom + 42
+    else:
+        maxval = max([r[2] for r in rows]+[1]); x0 = 64; width = 160
+        label(x0, 48, 'Added wall tiles'); label(right, 48, 'Orders / ring', 'end')
+        for i, (match, model, tiles, orders, ring) in enumerate(rows):
+            y = 76 + 26*i; label(8, y+5, model.title()); marker(x0+width*tiles/maxval, y, model)
+            label(right, y+5, str(orders)+' / '+('yes' if ring else 'no' if ring is False else 'unknown'), 'end')
+        base = 76 + 26*len(rows)
+        axis(x0, base, width); label(x0, base+18, 0); label(x0+width, base+18, maxval, 'end')
+        height = base + 26
+    return narrow_svg(ident, height, spec['title'], out)
 
 
 def other_chart_specs(data):
@@ -1451,7 +1680,7 @@ def render_other_chart(spec):
     svg = []
     table = []
     if spec["kind"] == "timing":
-        svg.append('<svg id="%s" viewBox="0 0 720 230" role="img" aria-label="First order timing">' % esc(ident))
+        svg.append('<svg id="%s" data-variant="wide" viewBox="0 0 720 230" role="img" aria-label="First order timing">' % esc(ident))
         svg.append('<path d="M150 10V180H700" fill="none" stroke="currentColor"/>')
         for i, row in enumerate(spec["rows"]):
             y = 25 + i * 30
@@ -1471,7 +1700,7 @@ def render_other_chart(spec):
     elif spec["kind"] == "orders":
         height = max(100, 55 + 30 * len(spec["rows"]))
         label_width = max(150, 12 * max((len(r["command"]) for r in spec["rows"]), default=0) + 10)
-        svg.append(f'<svg id="{esc(ident)}" viewBox="0 0 {label_width + 570} {height}" role="img" aria-label="Accepted orders per game and refused share">')
+        svg.append(f'<svg id="{esc(ident)}" data-variant="wide" viewBox="0 0 {label_width + 570} {height}" role="img" aria-label="Accepted orders per game and refused share">')
         maxval = max([r["mean"] for r in spec["rows"]]+[1])
         for i,row in enumerate(spec["rows"]):
             y = 25 + i*30
@@ -1485,7 +1714,7 @@ def render_other_chart(spec):
         headers = ('Command','Accepted','Refused','Games','Accepted per game','Refused share')
     else:
         w,h = spec['width'],spec['height']
-        svg.append(f'<svg id="{esc(ident)}" viewBox="-100 -40 {w+200} {h+80}" role="img" aria-label="Soldier losses on map">')
+        svg.append(f'<svg id="{esc(ident)}" data-variant="wide" viewBox="-100 -40 {w+200} {h+80}" role="img" aria-label="Soldier losses on map">')
         svg.append(f'<rect width="{w}" height="{h}" fill="var(--chart-band, #999)" fill-opacity=".2"/>')
         terrain_codes = sorted(set(''.join(spec['terrain'])) - {' ', '.'})
         terrain_fills = ('#a7bf8c', '#8aa6ae', '#c3a47c', '#99928b', '#718a72', '#b7ab89')
@@ -1517,8 +1746,90 @@ def render_other_chart(spec):
         headers = ('Game','Tick','Model','X','Y','Place')
     svg.append('</svg>')
     payload=json.dumps(spec,sort_keys=True,separators=(',', ':')).replace('</','<\\/')
-    return (f'<figure class="chart" {tag}><figcaption>{esc(caption)}</figcaption>'+''.join(svg)+
+    return (f'<figure class="chart" {tag}><figcaption>{esc(caption)}</figcaption>'+''.join(svg)+narrow_other_svg(spec)+
             f'<script type="application/json" data-chart="{esc(ident)}">{payload}</script><details {tag}><summary>View chart data</summary><table><thead><tr>'+''.join(f'<th>{esc(h)}</th>' for h in headers)+'</tr></thead><tbody>'+''.join(table)+'</tbody></table></details></figure>')
+
+
+def narrow_other_svg(spec):
+    """Render a timing, order-mix or loss-map chart for phones.
+
+    Timing and order rows put their label and number on a line above the bar.
+    The map keeps map coordinates (it is about 400 units wide), puts keep labels
+    above their circles in larger text and draws marks slightly larger.
+
+    Args:
+        spec: A spec of kind ``timing``, ``orders`` or ``map`` from ``other_chart_specs``.
+
+    Returns:
+        The narrow ``<svg>`` element as a string; same marks and values as the wide one.
+    """
+    ident = spec['id']
+    out = []
+    label = lambda x, y, text, anchor='start': out.append(narrow_label(ident, x, y, text, anchor))
+    left, right = 8, NARROW_WIDTH - 8
+    if spec['kind'] == 'timing':
+        x = lambda t: left + (right-left) * t / 14400
+        for i, row in enumerate(spec['rows']):
+            y = 22 + i*44
+            label(left, y, row['event']); label(right, y, row['count'], 'end')
+            if row['count']:
+                out.append(f'<path d="M{x(row["min"]):.2f} {y+16}H{x(row["max"]):.2f}" stroke="var(--chart-main, #004b8d)" stroke-width="3"/><circle cx="{x(row["median"]):.2f}" cy="{y+16}" r="5" fill="var(--chart-main, #004b8d)"/>')
+            else:
+                label(left, y+21, 'none')
+        base = 22 + len(spec['rows'])*44
+        out.append(f'<path d="M{left} {base-8}H{right}" fill="none" stroke="currentColor"/>')
+        for t, anchor in ((0, 'start'), (7200, 'middle'), (14400, 'end')):
+            label(x(t), base+12, f'{t:,}', anchor)
+        return narrow_svg(ident, base + 20, 'First order timing', out)
+    if spec['kind'] == 'orders':
+        maxval = max([r['mean'] for r in spec['rows']]+[1])
+        for i, row in enumerate(spec['rows']):
+            y = 22 + i*44
+            total = row['accepted'] + row['refused']
+            percent = (row['refused'] * 200 + total) // (2 * total) if total else 0
+            mean = f'{row["mean"]:,.2f}'.rstrip('0').rstrip('.')
+            label(left, y, row['command']); label(right, y, f'{mean}; {percent}% refused', 'end')
+            out.append(f'<rect x="{left}" y="{y+6}" width="{(right-left)*row["mean"]/maxval:.2f}" height="14" fill="var(--chart-main, #004b8d)"/>')
+        base = 22 + len(spec['rows'])*44
+        out.append(f'<path d="M{left} {base-18}H{right}" fill="none" stroke="currentColor"/>')
+        return narrow_svg(ident, base - 10, 'Accepted orders per game and refused share', out)
+    w, h = spec['width'], spec['height']
+    out.append(f'<rect width="{w}" height="{h}" fill="var(--chart-band, #999)" fill-opacity=".2"/>')
+    terrain_codes = sorted(set(''.join(spec['terrain'])) - {' ', '.'})
+    terrain_fills = ('#a7bf8c', '#8aa6ae', '#c3a47c', '#99928b', '#718a72', '#b7ab89')
+    for y, row in enumerate(spec['terrain']):
+        start = 0
+        while start < len(row):
+            end = start + 1
+            while end < len(row) and row[end] == row[start]:
+                end += 1
+            if row[start] in terrain_codes:
+                fill = terrain_fills[terrain_codes.index(row[start]) % len(terrain_fills)]
+                out.append(f'<rect x="{start}" y="{y}" width="{end-start}" height="1" fill="{fill}"/>')
+            start = end
+    for mark in spec['marks']:
+        x, y = mark['x'], mark['y']
+        if mark['model'] == 'sol': out.append(f'<circle cx="{x}" cy="{y}" r="3" fill="var(--chart-main, #004b8d)"/>')
+        else: out.append(f'<path d="M{x} {y-4}l-4 8h8Z" fill="var(--chart-alt, #922b21)"/>')
+    # The viewBox is the map itself unless a mark, keep circle or label reaches past it.
+    xs = [0, w] + [m['x'] + d for m in spec['marks'] for d in (-4, 4)]
+    ys = [0, h] + [m['y'] + d for m in spec['marks'] for d in (-4, 4)]
+    labels = []
+    for keep in spec['keeps']:
+        x, y = keep['x'], keep['y']
+        text = keep['model'].title() + ' keep'
+        out.append(f'<circle cx="{x}" cy="{y}" r="30" fill="none" stroke="currentColor" stroke-dasharray="3 2"/>')
+        # Label above the circle (below it near the top edge), kept inside the map when it fits.
+        half = len(text) * 5  # 18-unit text is about 10 units per character.
+        label_x = min(max(x, half), w - half) if w >= 2 * half else x
+        label_y = y - 36 if y - 36 > 20 else y + 50
+        xs += [x - 30, x + 30, label_x - half, label_x + half]
+        ys += [y - 30, y + 30, label_y - 18, label_y + 5]
+        labels.append(narrow_label(ident, label_x, label_y, text, 'middle').replace(
+            '<text ', '<text font-size="18" font-weight="600" stroke="var(--page, #fff)" stroke-width="4" paint-order="stroke" ', 1))
+    out += labels
+    viewbox = f'{min(xs):g} {min(ys):g} {max(xs) - min(xs):g} {max(ys) - min(ys):g}'
+    return narrow_svg(ident, None, 'Soldier losses on map', out, viewbox=viewbox)
 
 
 def chart_specs(data):
@@ -1565,23 +1876,32 @@ def chart_specs(data):
     return specs
 
 
-def render_chart(spec):
-    """Render one recomputed spec as an SVG, JSON block and data tables."""
-    if spec["kind"].startswith("reason-1."):
-        return render_reason1_chart(spec)
-    if spec["kind"].startswith("reason-2."):
-        return render_reason2_chart(spec)
-    if spec["kind"] in ("timing", "orders", "map"):
-        return render_other_chart(spec)
+def time_svg(spec, narrow=False):
+    """Draw an over-time chart: game lines, median, range band and running-games strip.
+
+    Args:
+        spec: A ``time`` chart spec from ``chart_specs``.
+        narrow: True for the phone variant (360 units wide, three axis ticks).
+
+    Returns:
+        The ``<svg>`` element as a string.
+    """
     ident = spec["id"]
     esc = lambda value: html.escape(str(value), quote=True)
-    width, height, left, top, plot_w, plot_h = 720, 350, 55, 25, 640, 225
+    if narrow:
+        variant, tag = 'narrow', f' data-chart-label="{esc(ident)}"'
+        width, height, left, top, plot_w, plot_h = NARROW_WIDTH, 325, 56, 25, 294, 200
+        ticks = ((0, "0", "start"), (7200, "7,200", "middle"), (14400, "14,400", "end"))
+    else:
+        variant, tag = 'wide', ''
+        width, height, left, top, plot_w, plot_h = 720, 350, 55, 25, 640, 225
+        ticks = ((0, "0", "middle"), (4800, "4,800", "middle"), (9600, "9,600", "middle"), (14400, "14,400", "middle"))
     values = [p[1] for series in spec["series"] for p in series["points"]]
     ymin, ymax = min(values + [0]), max(values + [1])
     x = lambda tick: left + plot_w * tick / 14400
     y = lambda value: top + plot_h * (ymax - value) / (ymax - ymin)
     path = lambda points: " ".join(f"{x(t):.2f},{y(v):.2f}" for t, v in points)
-    svg = [f'<svg id="{esc(ident)}" viewBox="0 0 {width} {height}" role="img" aria-label="{esc(spec["model"].title() + " " + spec["metric"] + " over time")}">',
+    svg = [f'<svg id="{esc(ident)}{"-narrow" if narrow else ""}" data-variant="{variant}" viewBox="0 0 {width} {height}" role="img" aria-label="{esc(spec["model"].title() + " " + spec["metric"] + " over time")}">',
            f'<path d="M{left} {top}V{top+plot_h}H{left+plot_w}" fill="none" stroke="currentColor"/>']
     for series in spec["series"]:
         if series["points"]:
@@ -1599,11 +1919,11 @@ def render_chart(spec):
         lower = [(row[0], row[2]) for row in reversed(segment)]
         svg.append(f'<polygon points="{path(upper+lower)}" fill="var(--chart-band, #999)" fill-opacity=".25"/>')
         svg.append(f'<polyline points="{path([(row[0], row[3]) for row in segment])}" fill="none" stroke="var(--chart-main, #004b8d)" stroke-width="3"/>')
-    for tick, label in ((0, "0"), (4800, "4,800"), (9600, "9,600"), (14400, "14,400")):
-        svg.append(f'<text data-chart-label="{esc(ident)}" x="{x(tick):.2f}" y="{top+plot_h+20}" text-anchor="middle" fill="currentColor">{label}</text>')
+    for tick, label, anchor in ticks:
+        svg.append(f'<text data-chart-label="{esc(ident)}" x="{x(tick):.2f}" y="{top+plot_h+20}" text-anchor="{anchor}" fill="currentColor">{label}</text>')
     svg.append(f'<text data-chart-label="{esc(ident)}" x="{left-5}" y="{top+5}" text-anchor="end" fill="currentColor">{chart_number_text(ymax)}</text>')
     svg.append(f'<text data-chart-label="{esc(ident)}" x="{left-5}" y="{top+plot_h}" text-anchor="end" fill="currentColor">{chart_number_text(ymin)}</text>')
-    svg.append(f'<text x="{left+plot_w/2:.2f}" y="{height-50}" text-anchor="middle" fill="currentColor">Game tick</text>')
+    svg.append(f'<text{tag} x="{left+plot_w/2:.2f}" y="{height-50}" text-anchor="middle" fill="currentColor">Game tick</text>')
     last_label_right = float('-inf')
     previous_count = None
     max_count = max((row[1] for row in spec["summary"]), default=1) or 1
@@ -1617,6 +1937,20 @@ def render_chart(spec):
             last_label_right = strip_x + label_width / 2
         previous_count = count
     svg.append('</svg>')
+    return ''.join(svg)
+
+
+def render_chart(spec):
+    """Render one recomputed spec as an SVG, JSON block and data tables."""
+    if spec["kind"].startswith("reason-1."):
+        return render_reason1_chart(spec)
+    if spec["kind"].startswith("reason-2."):
+        return render_reason2_chart(spec)
+    if spec["kind"] in ("timing", "orders", "map"):
+        return render_other_chart(spec)
+    ident = spec["id"]
+    esc = lambda value: html.escape(str(value), quote=True)
+    svg = time_svg(spec) + time_svg(spec, narrow=True)
     rows = []
     for game in spec["series"]:
         rows.extend(f'<tr><td>{esc(game["match"])}</td><td>{t}</td><td>{esc(v)}</td></tr>' for t, v in game["points"])
@@ -1625,7 +1959,7 @@ def render_chart(spec):
     return (f'<figure class="chart"><figcaption>{esc(spec["model"].title())}: {esc(spec["metric"])} in {esc(spec["run"])}. '
             'Each thin line is a game; the thick line is the median and the shaded band shows the range. '
             'The strip under the tick axis shows games still running at every sampled tick; labels show spaced count changes. The table lists every count.' +
-            (' Late in v4 only the longer games remain.' if spec['run'] == 'v4' else '') + '</figcaption>' + ''.join(svg) +
+            (' Late in v4 only the longer games remain.' if spec['run'] == 'v4' else '') + '</figcaption>' + svg +
             f'<script type="application/json" data-chart="{esc(ident)}">{payload}</script>' +
             f'<details data-chart-label="{esc(ident)}"><summary>View chart data</summary><table><thead><tr><th>Game</th><th>Tick</th><th>Value</th></tr></thead><tbody>{"".join(rows)}</tbody></table>' +
             f'<table><thead><tr><th>Tick</th><th>Games</th><th>Minimum</th><th>Median</th><th>Maximum</th></tr></thead><tbody>{summary}</tbody></table></details></figure>')
@@ -2103,7 +2437,7 @@ def render(data):
     blocks.append("<p>The behaviour measure’s wall tiles include stockpile tiles (the game marks them in the same layer). That can only make a keep look more enclosed, not less, so ‘no keep enclosed’ stands.</p>")
     blocks.append('</section>')
     payload=json.dumps(numbers,sort_keys=True,separators=(',',':')).replace('</','<\\/')
-    return ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Why the games ended as they did</title><style> :root{color-scheme:light dark;font:1rem/1.55 system-ui;--page:#fff;--ink:#152335;--chart-main:#004b8d;--chart-muted:#526477;--chart-band:#657d98;--chart-alt:#8b3150;--chart-third:#4e5b00} @media(prefers-color-scheme:dark){:root{--page:#111a25;--ink:#edf3fa;--chart-main:#a4d1ff;--chart-muted:#b6c7da;--chart-band:#8fa9c5;--chart-alt:#ffb4cb;--chart-third:#d4e783}} body{box-sizing:border-box;max-width:70rem;margin:auto;padding:1rem;background:var(--page);color:var(--ink)}article,section{overflow-wrap:anywhere}article{border-block-start:1px solid;padding:1rem 0}a{color:light-dark(#144b88,#9bcaff)}figure{margin:1.5rem 0}.chart{overflow-x:auto}.chart svg{min-width:850px}svg{width:100%;height:auto}table{border-collapse:collapse;max-width:100%;font-size:.875rem}th,td{border:1px solid;padding:.25rem;text-align:left}details{max-width:100%;overflow-wrap:anywhere}pre{white-space:pre-wrap;overflow-wrap:anywhere}table{table-layout:fixed;width:100%;overflow-wrap:anywhere}.turn-loop{display:flex;flex-wrap:wrap;gap:.5rem}.turn-loop span{border:1px solid;padding:.35rem}@media(max-width:599px){.turn-loop{flex-direction:column;align-items:stretch}} </style></head><body><main><h1>Why the games ended as they did</h1>' + summary + turn_section(data) + ''.join(blocks[reason_end:story_end]) + '<section data-section="models"><h2>What each model does</h2>' + ''.join(render_chart(spec) for spec in charts.values() if spec['kind'] in ('time', 'timing', 'orders', 'map')) + '</section><section data-section="reasons"><h2>The reasons</h2><p>Holds means the failure test did not fire and supporting conditions held. Partly holds means the test did not fire but some support was weaker. Does not hold means the failure test fired. Not assessed means observations were insufficient.</p>' + ''.join(blocks[:reason_end]) + '</section>' + ''.join(blocks[story_end:]) + '</main><script id="why-data" type="application/json">' + payload + '</script></body></html>')
+    return ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Why the games ended as they did</title><style> :root{color-scheme:light dark;font:1rem/1.55 system-ui;--page:#fff;--ink:#152335;--chart-main:#004b8d;--chart-muted:#526477;--chart-band:#657d98;--chart-alt:#8b3150;--chart-third:#4e5b00} @media(prefers-color-scheme:dark){:root{--page:#111a25;--ink:#edf3fa;--chart-main:#a4d1ff;--chart-muted:#b6c7da;--chart-band:#8fa9c5;--chart-alt:#ffb4cb;--chart-third:#d4e783}} body{box-sizing:border-box;max-width:70rem;margin:auto;padding:1rem;background:var(--page);color:var(--ink)}article,section{overflow-wrap:anywhere}article{border-block-start:1px solid;padding:1rem 0}a{color:light-dark(#144b88,#9bcaff)}figure{margin:1.5rem 0}.chart{overflow-x:auto}svg{width:100%;height:auto}.chart svg[data-variant=wide]{min-width:850px}.chart svg[data-variant=narrow]{display:none;max-width:32rem}@media(max-width:699px){.chart svg[data-variant=wide]{display:none}.chart svg[data-variant=narrow]{display:block}}table{border-collapse:collapse;max-width:100%;font-size:.875rem}th,td{border:1px solid;padding:.25rem;text-align:left}details{max-width:100%;overflow-wrap:anywhere}pre{white-space:pre-wrap;overflow-wrap:anywhere}table{table-layout:fixed;width:100%;overflow-wrap:anywhere}.turn-loop{display:flex;flex-wrap:wrap;gap:.5rem}.turn-loop span{border:1px solid;padding:.35rem}@media(max-width:599px){.turn-loop{flex-direction:column;align-items:stretch}} </style></head><body><main><h1>Why the games ended as they did</h1>' + summary + turn_section(data) + ''.join(blocks[reason_end:story_end]) + '<section data-section="models"><h2>What each model does</h2>' + ''.join(render_chart(spec) for spec in charts.values() if spec['kind'] in ('time', 'timing', 'orders', 'map')) + '</section><section data-section="reasons"><h2>The reasons</h2><p>Holds means the failure test did not fire and supporting conditions held. Partly holds means the test did not fire but some support was weaker. Does not hold means the failure test fired. Not assessed means observations were insufficient.</p>' + ''.join(blocks[:reason_end]) + '</section>' + ''.join(blocks[story_end:]) + '</main><script id="why-data" type="application/json">' + payload + '</script></body></html>')
 
 
 def main():

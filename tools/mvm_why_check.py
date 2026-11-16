@@ -570,6 +570,18 @@ def main():
         reject(changed, r'^TERMS [0-6]/7$', 'terms')
         changed = re.sub(r'(<details data-chart-label="[^"]+"><summary>View chart data</summary>)<table>.*?</table>', r'\1', original, count=1, flags=re.S)
         reject(changed, r'^CHART-LINT ok=\d+ bad=[1-9]', 'chart')
+        # Narrow (phone) variants are checked like the wide ones: a changed
+        # number, a dropped narrow chart and a narrow chart outside its viewBox
+        # are each rejected.
+        assert original.count('data-variant="narrow"') == original.count('data-variant="wide"') > 0
+        changed = re.sub(r'(<svg id="[^"]+-narrow" data-variant="narrow".*?<text[^>]*>)(\d[^<]*)<',
+                         r'\g<1>9\g<2><', original, count=1, flags=re.S)
+        reject(changed, r'^CHARTS checked=\d+ mismatched=[1-9]', 'chart:')
+        changed = re.sub(r'<svg id="[^"]+-narrow" data-variant="narrow".*?</svg>', '', original, count=1, flags=re.S)
+        reject(changed, r'^CHART-LINT ok=\d+ bad=[1-9]', 'chart-lint')
+        changed = re.sub(r'(<svg id="[^"]+-narrow" data-variant="narrow".*?<text[^>]*?) x="[^"]+"',
+                         r'\g<1> x="9999"', original, count=1, flags=re.S)
+        reject(changed, r'^CHART-LINT ok=\d+ bad=[1-9]', 'chart-lint')
         page.write_text(original)
 
         # With no recorded hit, lord moves count as before-hit, never after-hit.
@@ -854,10 +866,13 @@ def check_chart_lint():
                    'columns': ['Game', 'Model', 'Attack', 'Arrival', 'Left'],
                    'rows': [['g', 'sol', 100, 200, 300], ['h', 'luna', 100, 200, 300]], 'median': 1234.0}
     parser = mvm_why._WhyParser(); parser.feed(mvm_why.render_reason2_chart(timing_spec))
-    texts = [n for n in mvm_why._why_walk(parser.root) if n.tag == 'text']
-    median_label = next(n for n in texts if n.text().startswith('v4 median:'))
-    assert median_label.text() == 'v4 median: 1,234 ticks'
-    assert float(median_label.attrs['y']) > max(float(n.attrs['y']) for n in texts if n.text() in ('Sol', 'Luna'))
+    svgs = [n for n in mvm_why._why_walk(parser.root) if n.tag == 'svg']
+    assert [n.attrs.get('data-variant') for n in svgs] == ['wide', 'narrow']
+    for svg in svgs:
+        texts = [n for n in mvm_why._why_walk(svg) if n.tag == 'text']
+        median_label = next(n for n in texts if n.text().startswith('v4 median:'))
+        assert median_label.text() == 'v4 median: 1,234 ticks'
+        assert float(median_label.attrs['y']) > max(float(n.attrs['y']) for n in texts if n.text() in ('Sol', 'Luna'))
     assert 'label exceeds three decimal places' in lint('<text x="10" y="20">1.2345</text>')
     for body in ('<rect x="90" y="10" width="11" height="3"/>',
                  '<circle cx="99" cy="20" r="2"/>', '<path d="M10 10H101"/>',
@@ -873,8 +888,9 @@ def check_chart_lint():
                  "rows": [["sol", 0, 2, 0], ["luna", 0, 0, 0]], "health": []}
     loss_chart = mvm_why.render_reason2_chart(loss_spec)
     parser = mvm_why._WhyParser(); parser.feed(loss_chart)
-    rects = [n for n in mvm_why._why_walk(parser.root) if n.tag == 'rect']
-    assert len(rects) == 1 and float(rects[0].attrs['width']) > 0
+    for svg in (n for n in mvm_why._why_walk(parser.root) if n.tag == 'svg'):
+        rects = [n for n in mvm_why._why_walk(svg) if n.tag == 'rect']
+        assert len(rects) == 1 and float(rects[0].attrs['width']) > 0
     time_spec = {"id": "sample", "kind": "time", "model": "sol", "metric": "gold", "run": "v4",
                  "series": [{"match": "one", "points": [[0, 1], [14400, 1]]}],
                  "summary": [[0, 4, 1, 1, 1], [200, 3, 1, 1, 1], [4800, 2, 1, 1, 1], [14400, 0, None, None, None]]}
@@ -883,17 +899,20 @@ def check_chart_lint():
     peace_chart = mvm_why.render_chart({**time_spec, 'run': 'peace'})
     assert 'Late in v4 only the longer games remain.' not in peace_chart
     parser = mvm_why._WhyParser(); parser.feed(chart)
-    nodes = list(mvm_why._why_walk(parser.root))
-    bars = [n for n in nodes if n.tag == 'rect' and any(c.tag == 'title' for c in n.children if not isinstance(c, str))]
-    assert len(bars) == len(time_spec['summary'])
-    assert [round(float(n.attrs['x']) + 1, 2) for n in bars] == [55, 63.89, 268.33, 695]
+    wide, narrow = [n for n in mvm_why._why_walk(parser.root) if n.tag == 'svg']
+    def strip(svg):
+        return [n for n in mvm_why._why_walk(svg) if n.tag == 'rect' and any(c.tag == 'title' for c in n.children if not isinstance(c, str))]
+    assert len(strip(wide)) == len(strip(narrow)) == len(time_spec['summary'])
+    assert [round(float(n.attrs['x']) + 1, 2) for n in strip(wide)] == [55, 63.89, 268.33, 695]
+    assert [round(float(n.attrs['x']) + 1, 2) for n in strip(narrow)] == [56, 60.08, 154, 350]
     map_spec = {"id": "map-test", "kind": "map", "width": 4, "height": 2, "terrain": [".AA.", ".BB."],
                 "keeps": [], "marks": [], "run": "v4", "seat": 1}
     chart = mvm_why.render_chart(map_spec)
     parser = mvm_why._WhyParser(); parser.feed(chart)
-    rects = [n for n in mvm_why._why_walk(parser.root) if n.tag == 'rect']
-    assert len(rects) == 3 and rects[1].attrs['fill'] != rects[2].attrs['fill']
-    assert all('stroke-dasharray' not in n.attrs for n in rects)
+    for svg in (n for n in mvm_why._why_walk(parser.root) if n.tag == 'svg'):
+        rects = [n for n in mvm_why._why_walk(svg) if n.tag == 'rect']
+        assert len(rects) == 3 and rects[1].attrs['fill'] != rects[2].attrs['fill']
+        assert all('stroke-dasharray' not in n.attrs for n in rects)
 
 
 

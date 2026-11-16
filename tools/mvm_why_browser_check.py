@@ -100,7 +100,7 @@ def main():
                             return sizes.length ? Math.min(...sizes) : null;
                         }""")
                         print(f"MIN-CHART-TEXT-390 {minimum:.2f}" if minimum is not None else "MIN-CHART-TEXT-390 bad")
-                        if minimum is None or minimum < 10:
+                        if minimum is None or minimum < 14:
                             errors.append(f"chart text too small at 390px: {minimum}")
                 contrast = tab.evaluate(CONTRAST_SCRIPT)
                 print(f"CONTRAST-MIN {scheme} {contrast:.2f}" if contrast is not None
