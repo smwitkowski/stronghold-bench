@@ -164,6 +164,17 @@ fixes are pre-authorized when the guard passes; these acceptance and reference c
 
 ## R2c brief: mvm-peace (same two models under two rules)
 
+### R2c status (2026-11-15): done, pending sign-off
+On `mvm-ltn-v4` Sol beats Luna 16/2/0 over 9 side-swapped pairs (sign test p = 0.0039, BT Sol 1446 vs Luna 1000), no
+lost turns. New frozen scenario `mvm-ltn-peace-v4` (image `crusader-base:r5`, guard 24/24; scripted rush vs castle2:
+no attack landed during peace, draw at the cap). Behaviour measure declared and committed before the first peace game
+(`docs/mvm-behaviour-measure.md`), validated on castle2 (enclosed) and rush (open) after fixing a row-stagger bug in
+replay telemetry. `cdx-peace`: the first 3 pairs were all draws, so the stop rule ended it; not separated. Peace grew
+both economies and moved every accepted attack order past tick 4,800 (one
+was tried and refused), but no keep was enclosed in any game under either rule:
+"economy, then attack" appeared, "economy and defence, then attack" did not. Units in range still fight during peace
+(the rule refuses orders only). Details in docs/mvm-ratings.md "R2c". Next: R3 (why page).
+
 Adopted 2026-11-15 on Fable 5.2's advice after the Codex head-to-head on `mvm-ltn-v4` (gpt-6.1-sol 6 lord kills, 2 draws,
 Luna 0 after 8 games). In those games both models build one small opening economy, attack from about tick 400-2,000,
 then spend nearly every turn re-issuing move/attack orders; nobody encloses a keep (5 wall pieces and 2 towers in 8

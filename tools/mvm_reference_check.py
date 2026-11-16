@@ -10,7 +10,7 @@ from unittest.mock import patch
 import mvm_llm_bot as bot
 
 ROOT = Path(__file__).resolve().parent.parent
-for name in ("mvm-rush-v1", "mvm-ltn-v4"):
+for name in ("mvm-rush-v1", "mvm-ltn-v4", "mvm-ltn-peace-v4"):
     config = json.loads((ROOT / "bridge/scenarios" / (name + ".json")).read_text())
     seat = bot.LLMBot(1, "test")
     seat.set_scenario(name)
@@ -18,7 +18,7 @@ for name in ("mvm-rush-v1", "mvm-ltn-v4"):
     assert seat.reference_sha256 == hashlib.sha256(seat.system.encode()).hexdigest()
     assert seat.model_settings()["reference_version"] == seat.reference_sha256[:12]
     assert "{{SCENARIO_CAP_RULE}}" not in seat.system
-    if name == "mvm-ltn-v4":
+    if config["mvm"].get("draw_at_cap", False):
         assert "skirmish scores" not in seat.system
         assert seat.reference_version != "9e75f01f8241"
     else:
