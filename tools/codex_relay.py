@@ -2,7 +2,7 @@
 
   python3 tools/codex_relay.py [--port 18080] [--jobs 2]          serve http://127.0.0.1:PORT/chat/completions
   ssh -N -R 18080:127.0.0.1:18080 crusader-bench-pml               let the droplet reach it (its own 127.0.0.1:18080)
-  MVM_MODEL_API_URL=http://127.0.0.1:18080/chat/completions OPENROUTER_API_KEY=codex \\
+  MVM_MODEL_API_URL=http://127.0.0.1:18080/chat/completions OPENROUTER_API_KEY=<relay token> \\
       python3 tools/mvm_league.py play ... with policy llm:codex/<model>   (on the droplet; <model> e.g. gpt-6.1-sol)
 
 Each request becomes one `codex exec --output-schema` run in an empty folder with a read-only sandbox: the
@@ -10,12 +10,16 @@ conversation and the tool list go in the prompt, and Codex returns the tool call
 as an OpenAI-style assistant message with tool_calls. The subscription is not metered per call, so usage.cost is 0;
 usage.prompt_tokens carries Codex's own "tokens used" figure. For testing the LLM seat while the OpenRouter key is at
 its monthly limit, not for rated runs: Codex adds its own agent prompt (~25k tokens per call) and its own reasoning.
+Every request must carry `Authorization: Bearer <token>`, the token in CODEX_RELAY_TOKEN (a random one is made and
+printed at start when it is unset); the seat sends its OPENROUTER_API_KEY as that bearer. Without it any local process
+(or any process on the droplet while the tunnel is up) could ask Codex to read the Mac's files and return them.
 `python3 tools/codex_relay.py --self-test` checks the request/response translation offline.
 """
 import argparse
 import json
 import os
 import re
+import secrets
 import subprocess
 import tempfile
 import threading
@@ -24,6 +28,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 SCHEMA = {"type": "object", "additionalProperties": False, "required": ["calls"], "properties": {"calls": {
     "type": "array", "items": {"type": "object", "additionalProperties": False, "required": ["name", "arguments"],
                                "properties": {"name": {"type": "string"}, "arguments": {"type": "string"}}}}}}
+MAX_BODY = 2_000_000
 TIMEOUT = float(os.environ.get("CODEX_RELAY_TIMEOUT", "85"))  # keep below the seat's MVM_LLM_HTTP_TIMEOUT (default 90)
 
 
@@ -83,16 +88,28 @@ def run_codex(payload):
 
 class Handler(BaseHTTPRequestHandler):
     gate = threading.Semaphore(2)
+    token = ""
 
     def do_POST(self):
         try:
-            payload = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+            if not authorized(self.headers.get("Authorization", ""), self.token):
+                body, status = {"error": "unauthorized"}, 401
+                return
+            size = int(self.headers.get("Content-Length", 0))
+            if size > MAX_BODY:
+                body, status = {"error": "request too large"}, 413
+                return
+            payload = json.loads(self.rfile.read(size))
             with self.gate:
                 body, status = run_codex(payload), 200
         except subprocess.TimeoutExpired:
             body, status = {"error": "codex timed out"}, 504
         except Exception as exc:  # reported to the seat as a server error, which it treats as a skipped turn
             body, status = {"error": f"{type(exc).__name__}: {exc}"[:500]}, 502
+        finally:
+            self.reply(body, status)
+
+    def reply(self, body, status):
         data = json.dumps(body).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -102,6 +119,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt, *args):
         print("relay", fmt % args, flush=True)
+
+
+def authorized(header, token):
+    """True when the Authorization header is `Bearer <token>`."""
+    return bool(token) and secrets.compare_digest(header.encode(), f"Bearer {token}".encode())
 
 
 def self_test():
@@ -114,6 +136,8 @@ def self_test():
     m = message([{"name": "build", "arguments": "{\"x\": 1}"}])
     assert m["tool_calls"][0]["function"] == {"name": "build", "arguments": "{\"x\": 1}"}
     assert message([])["content"] and "tool_calls" not in message([])
+    assert authorized("Bearer t0k", "t0k") and not authorized("Bearer x", "t0k") and not authorized("", "")
+    assert not authorized("Bearer \u00e9", "t0k")
     print("CODEX-RELAY-OFFLINE PASS")
 
 
@@ -127,5 +151,8 @@ if __name__ == "__main__":
         self_test()
     else:
         Handler.gate = threading.Semaphore(a.jobs)
+        Handler.token = os.environ.get("CODEX_RELAY_TOKEN") or secrets.token_urlsafe(24)
         print(f"codex relay on http://127.0.0.1:{a.port}/chat/completions, {a.jobs} at a time", flush=True)
+        if not os.environ.get("CODEX_RELAY_TOKEN"):
+            print(f"relay token (pass as OPENROUTER_API_KEY): {Handler.token}", flush=True)
         ThreadingHTTPServer(("127.0.0.1", a.port), Handler).serve_forever()

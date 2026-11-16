@@ -11,6 +11,12 @@ are grouped by date, newest first. Results live in [docs/mvm-ratings.md](docs/mv
 
 ### Added
 - `CHANGELOG.md`; Google-style docstrings and type hints on every public `crusader-sdk` call (no behaviour change).
+- `docs/security-review.md`: dependency, secret, static and manual review before publishing.
+
+### Security
+- The Codex relay requires a bearer token (`CODEX_RELAY_TOKEN`, sent by the seat as `OPENROUTER_API_KEY`) and caps
+  request bodies at 2 MB; before, any local process could use it to make Codex read and return the Mac's files.
+- The bridge compares seat and finish tokens as bytes, so a non-ASCII header gets 401/403 instead of 500.
 
 ## 2026-11-15: R2c, Codex head-to-head and the peace scenario (image `crusader-base:r5`)
 
