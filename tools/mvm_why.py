@@ -149,7 +149,7 @@ def timeline_notes(game):
 
 def aggregate(data):
     """Compute source-backed measures without relying on serialized page data."""
-    numbers = {"limit.prompt_tokens": 25000, "limit.radius": 30, "measure.early_tick": 4800, "measure.gold_threshold": 200, "measure.keep_walls": 25, "measure.gold_high": 1200, "measure.gold_low": 150, "measure.zero": 0, "measure.first_seat": 1, "limit.peace_pairs": 3}
+    numbers = {"limit.prompt_tokens": 25000, "limit.game_ticks": 14400, "limit.radius": 30, "measure.early_tick": 4800, "measure.gold_threshold": 200, "measure.keep_walls": 25, "measure.gold_high": 1200, "measure.gold_low": 150, "measure.zero": 0, "measure.first_seat": 1, "limit.peace_pairs": 3}
     numbers['limit.near_empty_units'] = 1
     near_empty_counts = [sum(len(units) == 1 for _, units in g['tel']['frames']) for games in data['games'].values() for g in games]
     numbers['limit.near_empty_files'] = sum(count > 0 for count in near_empty_counts)
@@ -160,6 +160,7 @@ def aggregate(data):
         numbers[f"{run}.draws"] = sum(g["row"]["winner"] is None for g in games)
         numbers[f"{run}.lost_turns"] = data["lost"][run]
         numbers[f"{run}.sol_wins"] = sum(g["row"]["winner"] == g["players"]["sol"] for g in games)
+        numbers[f"{run}.sol_losses"] = sum(g["row"]["winner"] == g["players"]["luna"] for g in games)
         numbers[f"{run}.sol_larger_army"] = sum(g["facts"]["seats"][g["players"]["sol"]]["army_peak"] > g["facts"]["seats"][g["players"]["luna"]]["army_peak"] for g in games)
         for seat in (1, 2):
             numbers[f"{run}.sol_seat.{seat}.decisive_wins"] = sum(g['row']['winner'] == seat and g['players']['sol'] == seat for g in games)
@@ -1008,17 +1009,30 @@ def check_page(page_path, data, html=None):
     if term_ok != 7 or not defined_before_use('accepted', 'An accepted order passed') or not defined_before_use('refused', 'A refused order did not'):
         errors.append('terms')
     def prose_blocks(node):
-        if node.tag in {'script', 'style', 'head', 'table', 'svg', 'pre', 'q'} or 'data-turn-piece' in node.attrs:
-            return []
-        if node.tag in {'p', 'h1', 'h2', 'h3', 'figcaption', 'summary', 'li'}:
-            def visible_text(part):
-                if isinstance(part, str):
-                    return part
-                if part.tag in {'q', 'table', 'svg', 'pre'} or 'data-quote-match' in part.attrs:
-                    return ''
-                return ''.join(visible_text(child) for child in part.children)
-            return [visible_text(node)]
-        return [text for child in node.children if isinstance(child, _WhyNode) for text in prose_blocks(child)]
+        blocks = {'p', 'h1', 'h2', 'h3', 'figcaption', 'summary', 'li'}
+        excluded = {'script', 'style', 'head', 'table', 'svg', 'pre', 'q'}
+        result, current = [], []
+        def flush():
+            text = ''.join(current).strip()
+            if text:
+                result.append(text)
+            current.clear()
+        def walk(part, in_block=False):
+            if isinstance(part, str):
+                if in_block:
+                    current.append(part)
+                return
+            if part.tag in excluded or 'data-turn-piece' in part.attrs or 'data-quote-match' in part.attrs:
+                return
+            boundary = part.tag in blocks
+            if boundary:
+                flush()
+            for child in part.children:
+                walk(child, in_block or boundary)
+            if boundary:
+                flush()
+        walk(node)
+        return result
     sentences = [part for text in prose_blocks(parser.root) for part in re.split(r'(?<=[.!?])\s+', text) if part.strip()]
     lengths = [len(re.findall(r"[\w]+(?:[’'-][\w]+)*", sentence)) for sentence in sentences]
     mean = sum(lengths) / len(lengths) if lengths else 0
@@ -1427,16 +1441,17 @@ def render_other_chart(spec):
         headers = ('Event','Games','Minimum tick','Median tick','Maximum tick')
     elif spec["kind"] == "orders":
         height = max(100, 55 + 30 * len(spec["rows"]))
-        svg.append(f'<svg id="{esc(ident)}" viewBox="0 0 720 {height}" role="img" aria-label="Accepted orders per game and refused share">')
+        label_width = max(150, 12 * max((len(r["command"]) for r in spec["rows"]), default=0) + 10)
+        svg.append(f'<svg id="{esc(ident)}" viewBox="0 0 {label_width + 570} {height}" role="img" aria-label="Accepted orders per game and refused share">')
         maxval = max([r["mean"] for r in spec["rows"]]+[1])
         for i,row in enumerate(spec["rows"]):
             y = 25 + i*30
             total = row["accepted"] + row["refused"]
             percent = (row["refused"] * 200 + total) // (2 * total) if total else 0
             mean = f'{row["mean"]:,.2f}'.rstrip('0').rstrip('.')
-            svg.append(f'<text x="145" y="{y+4}" text-anchor="end" fill="currentColor">{esc(row["command"])}</text><rect x="150" y="{y-8}" width="{350*row["mean"]/maxval:.2f}" height="16" fill="var(--chart-main, #004b8d)"/><text {tag} x="510" y="{y+4}" fill="currentColor">{mean}; {percent}% refused</text>')
+            svg.append(f'<text x="{label_width-5}" y="{y+4}" text-anchor="end" fill="currentColor">{esc(row["command"])}</text><rect x="{label_width}" y="{y-8}" width="{350*row["mean"]/maxval:.2f}" height="16" fill="var(--chart-main, #004b8d)"/><text {tag} x="{label_width+360}" y="{y+4}" fill="currentColor">{mean}; {percent}% refused</text>')
             table.append(f'<tr><td>{esc(row["command"])}</td><td>{row["accepted"]}</td><td>{row["refused"]}</td><td>{row["games"]}</td><td>{row["mean"]}</td><td>{row["refused_share"]}</td></tr>')
-        svg.append(f'<path d="M150 10V{height-20}H600" fill="none" stroke="currentColor"/>')
+        svg.append(f'<path d="M{label_width} 10V{height-20}H{label_width+450}" fill="none" stroke="currentColor"/>')
         caption = f'{spec["model"].title()} orders in {spec["run"]}. Bars show accepted orders per game; labels show that average and the percentage refused. An accepted order was allowed by the game; a refused order was rejected.'
         headers = ('Command','Accepted','Refused','Games','Accepted per game','Refused share')
     else:
@@ -1588,7 +1603,7 @@ def render_chart(spec):
 
 def turn_numbers(data):
     """Recompute turn intervals and per-tool call counts from all trace records."""
-    result = {}
+    result = {"turn.limit.orders": 12, "turn.limit.ticks": 200, "turn.limit.alert_ticks": 25}
     for run, games in data['games'].items():
         for model in ('sol', 'luna'):
             gaps, calls = [], {}
@@ -1607,6 +1622,7 @@ def turn_numbers(data):
                 result[f'{prefix}.{suffix}'] = value
             for name, count in calls.items():
                 result[f'{prefix}.tool.{name}'] = count
+            result.setdefault(f'{prefix}.tool.end_turn', 0)
     return result
 
 
@@ -1701,8 +1717,9 @@ def turn_section(data):
     return ('<section data-section="turn"><h2>How an agent plays a turn</h2>'
         '<div class="turn-loop" role="img" aria-label="The game pauses, models read the state, call tools and queue orders, both end their turn, then the game runs.">'
         '<span>Game pauses</span> → <span>Models see the state</span> → <span>Read tools and queue orders</span> → <span>Both end their turn</span> → <span>Game runs</span> → <span>Game pauses again</span></div>'
-        '<p>Each model gets a summary of the state. Read tools inspect the game; order tools queue actions to execute when play resumes. Each player can queue at most twelve orders and calls end_turn when finished. The game then runs for up to two hundred ticks; an alert can stop it early, after at least twenty-five ticks. The gap between turns is this elapsed game time, not time spent thinking.</p>'
+        f'<p>Each model gets a summary of the state. Read tools inspect the game; order tools queue actions to execute when play resumes. Each player can queue at most {number("turn.limit.orders")} orders and calls end_turn when finished. The game then runs for up to {number("turn.limit.ticks")} ticks; an alert can stop it early, after at least {number("turn.limit.alert_ticks")} ticks. The gap between turns is this elapsed game time, not time spent thinking.</p>'
         '<p>Tool names in the table are calls made by each model. Their counts include reads and orders; a queued order is not necessarily successfully executed.</p>'
+        f'<p>Recorded end_turn calls in v4: Sol {number("turn.v4.sol.tool.end_turn")}, Luna {number("turn.v4.luna.tool.end_turn")}. In peace: Sol {number("turn.peace.sol.tool.end_turn")}, Luna {number("turn.peace.luna.tool.end_turn")}. These totals do not establish why the gaps between turns differ.</p>'
         '<table data-turn-summary><thead><tr><th>Rule and model</th><th>Ticks between turns: median (range)</th><th>Tools called and counts</th></tr></thead><tbody>'
         + ''.join(rows) + '</tbody></table>' + shown + '</section>')
 
@@ -1894,11 +1911,11 @@ def render(data):
                     extra += f'<p>{esc(match)}, {esc(model.title())}: accepted wall orders {num(key + ".wall_orders")}, tiles queued in those orders {num(key + ".wall_order_tiles")}, net surviving wall tiles above baseline {num(key + ".wall_tiles")}, own wall-class cells outside stockpile footprints and proximity proxy {num(key + ".wall_tiles_not_stockpile")}, above the initial filtered count {num(key + ".wall_tiles_not_stockpile_above_initial")}; ordered ring: {result}.</p>'
         verdict, test = reason_verdict(data, run, ident)
         evidence = {
-            ('v4', '1'): lambda: f'Luna matched Sol’s recruit spending in {num("v4.luna_matching_recruit_gold")} of {num("v4.games")} games and its peak army in {num("v4.luna_matching_army")} games; Sol had the larger peak army in {num("v4.sol_larger_army")} games',
+            ('v4', '1'): lambda: f'Luna matched Sol’s recruit spending in {num("v4.luna_matching_recruit_gold")} of {num("v4.games")} games and peak army in {num("v4.luna_matching_army")}; Sol’s peak army was larger in {num("v4.sol_larger_army")} games',
             ('v4', '2'): lambda: f'Sol reached the enemy keep in {num("v4.sol.arrivals")} of {num("v4.games")} games versus Luna in {num("v4.luna.arrivals")}, and their home-loss shares were {num("v4.sol.home_loss_percent")}% versus {num("v4.luna.home_loss_percent")}%; Sol lost {num("v4.sol.losses.enemy keep")} of {num("v4.sol.losses.total")} soldiers at the enemy keep',
             ('v4', '3'): lambda: f'Luna’s lord was first hit within the keep radius in {num("v4.luna.first_hit_within_30")} of {num("v4.luna.hit_games")} hit games and last seen beyond it in {num("v4.luna.dead_last_beyond_30")} of {num("v4.luna.lord_deaths")} deaths, with {num("v4.luna.lord_moves_before_hit")} moves before and {num("v4.luna.lord_moves_after_hit")} after the first hit',
             ('v4', '4'): lambda: f'the recruit mixes overlapped by {num("v4.recruit_mix_overlap_percent")}%, and Sol’s wins without horse archers ended by tick {num("v4.wins.no_horse_archer.max")} versus the earliest with them at {num("v4.wins.horse_archer.min")}',
-            ('peace', '1'): lambda: f'median recruit gold changed from {num("v4.sol.recruit_gold.median")} to {num("peace.sol.recruit_gold.median")} for Sol and {num("v4.luna.recruit_gold.median")} to {num("peace.luna.recruit_gold.median")} for Luna, while median net trade gold changed from {num("v4.sol.trade_gold.median")} to {num("peace.sol.trade_gold.median")} for Sol and {num("v4.luna.trade_gold.median")} to {num("peace.luna.trade_gold.median")} for Luna',
+            ('peace', '1'): lambda: f'median recruit gold: {num("v4.sol.recruit_gold.median")} to {num("peace.sol.recruit_gold.median")} Sol, {num("v4.luna.recruit_gold.median")} to {num("peace.luna.recruit_gold.median")} Luna; median net trade gold: {num("v4.sol.trade_gold.median")} to {num("peace.sol.trade_gold.median")} Sol, {num("v4.luna.trade_gold.median")} to {num("peace.luna.trade_gold.median")} Luna',
             ('peace', '2'): lambda: f'melee recruits were {num("peace.sol.melee_recruits")} of {num("peace.sol.recruits.total")} for Sol and {num("peace.luna.melee_recruits")} of {num("peace.luna.recruits.total")} for Luna; field losses were {num("peace.sol.losses.field")} of {num("peace.sol.losses.total")} and {num("peace.luna.losses.field")} of {num("peace.luna.losses.total")}, with {num("peace.sol.losses.enemy keep")} and {num("peace.luna.losses.enemy keep")} at enemy keeps',
             ('peace', '3'): lambda: f'time after peace arrivals ranged from {num("peace.ticks_after_arrival.min")} to {num("peace.ticks_after_arrival.max")} ticks versus a v4 median of {num("v4.arrival_to_kill.median")} ticks from arrival to victory',
             ('peace', '4'): lambda: f'{num("peace.rings.ordered")} ordered rings were found among {num("peace.rings.assessed")} assessed seats out of {num("peace.rings.total")}, and Sol and Luna ended with enclosed keeps in {num("peace.sol.enclosed_end")} and {num("peace.luna.enclosed_end")} of {num("peace.games")} games respectively',
@@ -1912,13 +1929,11 @@ def render(data):
         f'We ran {num("peace.games")} peace games with seeds {num("peace.seeds.min")} to {num("peace.seeds.max")}.</p>'
         '<p>A lord is the unit each player must protect. A player wins by killing the opposing lord. '
         'A game is a draw if neither wins before the time limit.</p>'
-        f'<p><strong>Sol dominated v4; the peace games ended in draws.</strong> Sol won {num("v4.sol_wins")} v4 games. '
-        f'Why did Sol beat Luna? Army spending: {esc(reason_verdict(data, "v4", "1")[0]).lower()}; fighting at Luna’s keep: {esc(reason_verdict(data, "v4", "2")[0]).lower()}; lord movement: {esc(reason_verdict(data, "v4", "3")[0]).lower()}; unit choices: {esc(reason_verdict(data, "v4", "4")[0]).lower()}. '
-        f'Why did peace yield draws and no completed defences? Recruitment and trade: {esc(reason_verdict(data, "peace", "1")[0]).lower()}; unit types and field losses: {esc(reason_verdict(data, "peace", "2")[0]).lower()}; time after arrival: {esc(reason_verdict(data, "peace", "3")[0]).lower()}; no ring ordered: {esc(reason_verdict(data, "peace", "4")[0]).lower()}. '
-        'These are observed differences, not proven causes.</p>'
-        '<p>In v4, Sol spent more on an army and fought near Luna’s keep. '
-        'The evidence also tracks lord movement and unit choices.</p>'
-        '<p>A tick is one step of game time. Games end at tick fourteen thousand four hundred unless a lord dies first. The peace rule refuses combat orders until tick four thousand eight hundred. '
+        f'<p><strong>In {num("v4.games")} v4 games, Sol won {num("v4.sol_wins")}, lost {num("v4.sol_losses")}, and drew {num("v4.draws")}. The peace games had {num("peace.draws")} draws in {num("peace.games")} games.</strong></p>'
+        f'<p>Why did Sol beat Luna? Army spending: {esc(reason_verdict(data, "v4", "1")[0]).lower()}; fighting at Luna’s keep: {esc(reason_verdict(data, "v4", "2")[0]).lower()}; lord movement: {esc(reason_verdict(data, "v4", "3")[0]).lower()}; unit choices: {esc(reason_verdict(data, "v4", "4")[0]).lower()}. '
+        f'Luna matched Sol’s recruitment spending in {num("v4.luna_matching_recruit_gold")} of {num("v4.games")} games and its peak army in {num("v4.luna_matching_army")} games. Sol reached the enemy keep in {num("v4.sol.arrivals")} games; Luna did so in {num("v4.luna.arrivals")}. These differences do not prove why the gap occurred.</p>'
+        f'<p>Why did peace yield draws and no completed defences? Recruitment and trade: {esc(reason_verdict(data, "peace", "1")[0]).lower()}; unit types and field losses: {esc(reason_verdict(data, "peace", "2")[0]).lower()}; time after arrival: {esc(reason_verdict(data, "peace", "3")[0]).lower()}; no ring ordered: {esc(reason_verdict(data, "peace", "4")[0]).lower()}. These findings do not prove causation.</p>'
+        f'<p>A tick is one step of game time. Games end at tick {num("limit.game_ticks")} unless a lord dies first. The peace rule refuses combat orders until tick {num("measure.early_tick")}. '
         f'The peace games produced {num("peace.draws")} draws. '
         'An enclosed keep has no walkable path from outside to the keep. '
         'The evidence below examines whether either model enclosed its keep.</p>'
@@ -1979,13 +1994,14 @@ def render(data):
                   f'Sol’s lord had {num(f"{run}.timeline.sol.hp")} health and Luna’s had {num(f"{run}.timeline.luna.hp")}. '
                   'These observations describe the sequence, not the cause of the result.')
         blocks.append('<p>' + story + '</p>')
-        fields = [('economy', 'Economy at the latest sample at or before the early tick', ('population', 'gold')), ('army', 'Army at end', ('army',)), ('attack', 'First accepted attack', ('attack',)), ('damage', 'First lord health loss', ('hit',)), ('hp', 'Lord health at end', ('hp',))]
+        fields = [('economy', 'Economy at the latest sample at or before tick', (('population', 'Population'), ('gold', 'Gold'))), ('army', 'Army at end', (('army', 'Soldiers'),)), ('attack', 'First accepted attack', (('attack', 'Tick'),)), ('damage', 'First lord health loss', (('hit', 'Tick'),)), ('hp', 'Lord health at end', (('hp', 'Health'),))]
+        blocks.append('<details><summary>View game facts</summary><table><thead><tr><th>Measure</th><th>Sol and Luna</th></tr></thead><tbody>')
         for name, label, measures in fields:
-            content = '; '.join(model.title() + ' ' + measure + ' ' + num(f'{run}.timeline.{model}.{measure}') for model in ('sol', 'luna') for measure in measures)
+            content = '; '.join(model.title() + ' ' + measure_label.lower() + ': ' + num(f'{run}.timeline.{model}.{measure}') for model in ('sol', 'luna') for measure, measure_label in measures)
             if name == 'economy':
-                label += ' (' + num('measure.early_tick') + ')'
-            blocks.append(f'<div data-field="{name}">{label}: {content}</div>')
-        blocks.append(f'<div data-field="end">End tick: {num(f"{run}.timeline.end")}</div>')
+                label += ' ' + num('measure.early_tick')
+            blocks.append(f'<tr data-field="{name}"><th>{label}</th><td>{content}</td></tr>')
+        blocks.append(f'<tr data-field="end"><th>End tick</th><td>{num(f"{run}.timeline.end")}</td></tr></tbody></table></details>')
         for i, note in enumerate(timeline_notes(game)):
             text = note_excerpt(note['text'])
             moment_links = ', '.join(f'<a href="reports/{esc(match)}.html#t={tick}">{esc(label)} at tick {num(f"{run}.timeline.quote.{i}.moment.{j}")}</a>' for j, (label, tick) in enumerate(zip(note['moment_labels'], note['moment_ticks'])))

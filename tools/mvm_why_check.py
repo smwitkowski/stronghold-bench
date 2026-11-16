@@ -27,7 +27,7 @@ def signed(entries):
     return entries
 
 
-def fixture(root, extra_seeds=0):
+def fixture(root, extra_seeds=0, peace_extra_seeds=None):
     league, telemetry, cdx = root / "league", root / "telemetry", root / "cdx"
     cdx.mkdir()
     for run in ("cdx-h2h", "cdx-peace"):
@@ -56,7 +56,9 @@ def fixture(root, extra_seeds=0):
                 commands = [("recruit", {"unit": "archer" if peace else ("assassin" if seat == sol else "slave"), "count": 10}, {"ok": True, "result": {"count": 10, "gold": -cost}}),
                             ("trade", {"resource": "wood", "amount": 20}, {"ok": True, "result": {"gold": -trade}}),
                             ("attack", {"unit_ids": [seat * 100 + 1]}, {"ok": True}),
-                            ("move", {"unit_ids": [seat]}, {"ok": True})]
+                            ("move", {"unit_ids": [seat]}, {"ok": True}),
+                            ("set_building_active", {"building_id": 1, "active": True}, {"ok": True}),
+                            ("set_workshop_product", {"building_id": 1, "product": "bows"}, {"ok": True})]
                 if peace:
                     commands += [("build_wall", {"kind": kind, "x1": 1, "y1": 1, "x2": 9, "y2": 1}, {"ok": ok})
                                  for kind, ok in (("wall", True), ("stairs", True), ("wall", False))]
@@ -116,7 +118,8 @@ def fixture(root, extra_seeds=0):
                 json.dump(tel, f)
         # Optional extra independent match IDs let browser tests exercise
         # collapsed evidence with more than the visible strongest examples.
-        for seed in range(2, extra_seeds + 2):
+        additional = peace_extra_seeds if run == "cdx-peace" and peace_extra_seeds is not None else extra_seeds
+        for seed in range(2, additional + 2):
             for original in rows[:2]:
                 old_match = original["match_id"]
                 new_match = old_match.replace("-s1-", f"-s{seed}-", 1)
@@ -301,6 +304,11 @@ def main():
                 assert values[f"{rule}.{model}.recruits.per_game"] == 10
         assert "Why did the peace rule give draws and no enclosed keep?" in page.read_text()
         text = page.read_text()
+        # Both long commands must fit to the left of the order-mix bars.
+        for command in ("set_building_active", "set_workshop_product"):
+            label = re.search(rf'<text x="(\d+)" y="\d+" text-anchor="end" fill="currentColor">{command}</text><rect x="(\d+)"', text)
+            assert label and int(label.group(1)) >= 12 * len(command)
+            assert int(label.group(2)) > int(label.group(1))
         for key in ('v4.luna_matching_recruit_gold', 'v4.luna_matching_army',
                     'peace.sol.melee_recruits', 'peace.luna.melee_recruits',
                     'peace.rings.ordered', 'peace.rings.assessed', 'peace.rings.total'):
@@ -462,6 +470,24 @@ def main():
             assert result.returncode == 1, (line, result.stdout)
             assert re.search(line, result.stdout, re.M), result.stdout
             assert re.search(r"^WHY-CHECK FAIL .*" + failure, result.stdout, re.M), result.stdout
+
+        # Sentence length must include verdict prose, independently of the
+        # deterministic-page check. Forty-one words are one word over the cap.
+        long_verdict = ' '.join(['word'] * 41) + '.'
+        changed = re.sub(r'(<p data-verdict>).*?(</p>)',
+                         lambda m: m.group(1) + long_verdict + m.group(2), original, count=1)
+        reject(changed, r'^PROSE .*max=41\b', 'prose')
+        # A nested heading and disclosure summary start separate blocks even
+        # when their parent list item has no terminal punctuation.
+        boundary = ('<li>' + ' '.join(['word'] * 25) + '<h3>' +
+                    ' '.join(['word'] * 25) + '</h3><details><summary>' +
+                    ' '.join(['word'] * 25) + '</summary></details></li>')
+        changed = original.replace('<li>', boundary + '<li>', 1)
+        page.write_text(changed)
+        boundary_result = subprocess.run([sys.executable, str(TOOL), "check", "--page", str(page), *flags],
+                                         text=True, capture_output=True)
+        assert boundary_result.returncode == 1 and 'page-content' in boundary_result.stdout
+        assert not re.search(r'^WHY-CHECK FAIL .*\bprose\b', boundary_result.stdout, re.M), boundary_result.stdout
 
         changed = re.sub(r'(<p data-verdict>)(?:Holds|Partly holds|Does not hold)',
                          r'\1Wrong verdict', original, count=1)
@@ -703,6 +729,20 @@ def main():
             jsonl(path, signed(entries))
         data = mvm_why.collect(argparse.Namespace(league_root=league, telemetry_root=telemetry, cdx_root=cdx))
         assert data["picks"]["v4"] is None and data["picks"]["peace"] is None
+    # Exercise the declared 18-game / 6-game run shape, not just the small
+    # two-game fixture above. All source data here remains synthetic.
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        league, telemetry, cdx = fixture(root, extra_seeds=8, peace_extra_seeds=2)
+        args = argparse.Namespace(league_root=league, telemetry_root=telemetry, cdx_root=cdx)
+        data = mvm_why.collect(args)
+        assert len(data['games']['v4']) == 18 and len(data['games']['peace']) == 6
+        page = mvm_why.render(data)
+        parser = mvm_why._WhyParser(); parser.feed(page)
+        reasons = [n for n in mvm_why._why_walk(parser.root) if n.attrs.get('data-question') == 'v4']
+        reason = next(n for n in mvm_why._why_walk(reasons[0]) if n.attrs.get('data-reason') == '1')
+        verdict = next(n.text() for n in mvm_why._why_walk(reason) if 'data-verdict' in n.attrs)
+        assert len(re.findall(r"[\w]+(?:[’'-][\w]+)*", verdict)) <= 40, verdict
     print("MVM-WHY-CHECK PASS")
 
 
