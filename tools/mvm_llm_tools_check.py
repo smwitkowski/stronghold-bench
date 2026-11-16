@@ -85,7 +85,7 @@ def check_catalogs():
     assert set(ast.literal_eval(gate.args[0])) == SIEGE_ECONOMY_COMMANDS, "referee gate differs from catalog gate"
     bot_tree = ast.parse((ROOT / "tools/mvm_llm_bot.py").read_text())
     assert not any(isinstance(n, (ast.Assign, ast.AnnAssign)) and any(isinstance(t, ast.Name) and t.id == "TOOLS" for t in (n.targets if isinstance(n, ast.Assign) else [n.target])) for n in ast.walk(bot_tree)), "hand-written TOOLS table"
-    for name in ("mvm-ltn-v3", "mvm-ltn-peace-v3", "mvm-ltn-peace-v4", "mvm-rush-v4"):
+    for name in ("mvm-ltn-v3", "mvm-ltn-peace-v3", "mvm-ltn-peace-v4", "mvm-ltn-std-v1", "mvm-rush-v4"):
         scenario = json.loads((ROOT / "bridge/scenarios" / (name + ".json")).read_text())
         entries, registered, game = offline_catalog(scenario)
         names = {e["name"] for e in entries}

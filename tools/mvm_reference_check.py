@@ -10,7 +10,7 @@ from unittest.mock import patch
 import mvm_llm_bot as bot
 
 ROOT = Path(__file__).resolve().parent.parent
-for name in ("mvm-rush-v1", "mvm-ltn-v4", "mvm-ltn-peace-v4"):
+for name in ("mvm-rush-v1", "mvm-ltn-v4", "mvm-ltn-peace-v4", "mvm-ltn-std-v1"):
     config = json.loads((ROOT / "bridge/scenarios" / (name + ".json")).read_text())
     seat = bot.LLMBot(1, "test")
     seat.set_scenario(name)
