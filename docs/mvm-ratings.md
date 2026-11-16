@@ -857,6 +857,114 @@ python3 tools/mvm_behaviour.py --run R --telemetry logs/peace/telemetry/R
 Telemetry recorded before commit `5b469f2` placed odd screen rows two cells off, which breaks straight walls into
 diagonal gaps; it cannot measure enclosure and must be re-recorded (all R2c telemetry was recorded after the fix).
 
+## R4: the standard format and economy facts (run `cdx-std`, crusader-bench-pml, 2026-11-16)
+
+**Result.** On `mvm-ltn-std-v1` (the peace-v4 rules with a 24,000-tick cap and 3,000 starting gold) GPT-6.1 Sol beats
+GPT-6 Luna in every pair: 8 wins, 2 draws, 0 losses over 5 side-swapped pairs, all 5 pairs Sol-positive, Bradley-Terry
+Sol 1342 [1224, 1581]. The declared sign test gives p = 0.0625, which is the smallest p five pairs can give, so by the
+declared test the pair is **not separated** at this sample size, although no pair went Luna's way. The Bradley-Terry
+interval is optimistic here: with all 5 pairs the same sign, no pair-bootstrap resample can favour Luna. 6 of Sol's 8
+lord kills came after tick 14,400, where R2c's peace games stopped as draws, and 2 came before it (peace-v4: 0 of 6).
+Why the late kills happened (attrition of Luna's town, whose population falls from 34 to 9, or a siege) is not
+measured here. No keep was enclosed in any game, at any sample.
+
+**The confound.** This run changed the format (cap, gold) and the turn view (economy facts, view version 2) together,
+as declared in [mvm-std-declaration.md](mvm-std-declaration.md) before the first game. A difference from R2c cannot be
+split between the two. The wins after 14,400 need the longer cap to be counted at all, but that does not make the cap
+their cause; whether the economy facts changed what either model built is not separable here. As in every Codex run,
+each model played inside Codex's own agent prompt (about 25,000 tokens a call; see "Testing the LLM seat with Codex"),
+so these are results for the models as Codex runs them.
+
+The run used Codex through the relay ($0 OpenRouter; 6,884 model calls, all provider `codex-subscription`), image
+`crusader-base:r6` (= `1.41`, r5 plus `start_gold`, guard 24/24), `--jobs 2`, retries on (MVM_LLM_RETRIES=3,
+MVM_LLM_HTTP_TIMEOUT=300, CODEX_RELAY_TIMEOUT=280). Reference version `400c3ec96ac8`, view version `"2"` on every row.
+The stop rule after 3 pairs did not fire (6 games, 2 draws). Every game verified (`LOGS VERIFIED 10`) and replayed
+strictly with telemetry (`REPLAY-SAME` 10, no `REPLAY-DIFF`). One R2c pair (`cdx-peace-s1`) also replays strictly on
+r6, so the default gold path is unchanged.
+
+**Lost turns.** None: 0 lost turns in all 20 seat rows (`mvm_h2h_analysis.py lost`), so no game is excluded.
+
+**Economy facts reached the models.** All 3,378 LLM turn records in the trace carry the five economy fields
+(`mvm_std_check.py view`: `VIEW-LIVE PASS`). Months of food left was a positive number in 2,480 turns, 0 in 439
+(empty granary; every game starts with no food) and null in 459 (no rations or no population). Starting gold reads
+3,088 at turn 0 (R2c: 2,088; the same +88 appears before the first turn in both).
+
+### Who won, per rule
+
+| | `mvm-ltn-v4` (`cdx-h2h`) | `mvm-ltn-peace-v4` (`cdx-peace`) | `mvm-ltn-std-v1` (`cdx-std`) |
+|---|---|---|---|
+| Cap, starting gold, view | 14,400, 2,000, view 1 | 14,400, 2,000, view 1 | 24,000, 3,000, view 2 |
+| Games | 18 | 6 (stop rule) | 10 |
+| Sol W/D/L | 16/2/0 | 0/6/0 | 8/2/0 |
+| Pairs Sol-positive / Luna-positive / zero | 9 / 0 / 0 | 0 / 0 / 3 | 5 / 0 / 0 |
+| Sign test (two-sided) | p = 0.0039 | not applicable | p = 0.0625 (floor for 5 pairs) |
+| Mean pair score, 95% pair bootstrap | 1.78 [1.44, 2.00] | 0.0 [0.0, 0.0] | 1.6 [1.2, 2.0] |
+| Bradley-Terry (Luna = 1000) | Sol 1446 [1301, 1670] | Sol 1000 | Sol 1342 [1224, 1581] |
+| Seat 1 / seat 2 wins | 8 / 8 (p = 1.0) | 0 / 0 | 5 / 3 (p = 0.73) |
+| Lord kills | Sol 16, Luna 0 | 0 | Sol 8, Luna 0 |
+| Game length | lord dead 3,463-12,201; 2 draws at 14,400 | all 14,400 (cap) | lord dead 7,162-23,999 (6 of 8 after 14,400); 2 draws at 24,000 |
+
+### What each side built (behaviour measure, `docs/mvm-behaviour-measure.md`)
+
+Median (range) per seat over the 10 games; v4 and peace-v4 columns are R2c's (above). Samples are the latest at or
+before the tick; a game that ended earlier reports its final state. Wall tiles include the keep's 25.
+
+| | Sol, peace-v4 | Luna, peace-v4 | Sol, std-v1 | Luna, std-v1 |
+|---|---|---|---|---|
+| Population, 4,800 | 43.5 (27-58) | 31.5 (15-38) | 42.5 (30-60) | 34 (15-39) |
+| Population, 14,400 | 48.5 (27-58) (end) | 29 (6-36) (end) | 47.5 (35-59) | 15.5 (4-35) |
+| Population, end | | | 42 (4-51) | 9 (3-35) |
+| Economy buildings, 4,800 | 37.5 (33-41) | 16.5 (12-23) | 32.5 (24-49) | 17.5 (13-23) |
+| Military buildings, 4,800 | 6.5 (5-8) | 5 (4-6) | 7 (1-9) | 4 (0-5) |
+| Defence buildings, 4,800 / end | 1 / 1 | 1 / 1.5 | 1 / 1 | 1 / 2 |
+| Wall tiles, 4,800 and end | 53 (29-81) | 25 (25-25) | 53 (25-108) | 25 (25-41) |
+| Keep enclosed (all samples) | 0 of 6 | 0 of 6 | 0 of 10 | 0 of 10 |
+| Unspent gold, 4,800 | 17 (8-168) | 57.5 (4-1956) | 93 (2-294) | 2028 (1010-3132) |
+| Unspent gold, 14,400 | 93 (0-217) (end) | 246 (1-1932) (end) | 57.5 (19-222) | 1281 (157-3270) |
+| First accepted attack order (tick) | 5,920-9,647 | 4,948-6,154 | 4,800-8,984 | 4,819-6,992 |
+| First hp loss observed on the opponent | 5,140-7,220 | 2,220-7,543 | 3,580-6,460 | 2,440-6,780 |
+
+What changed against peace-v4:
+- **Sol's town looks the same; the extra time is spent fighting.** Sol's population, economy and military at 4,800
+  are within peace-v4's ranges, and it keeps about 50-100 gold unspent. Its walls are the same median (53 tiles, up to
+  108 in `cdx-std-s1-luna-p1`), never a closed ring. With 9,600 more ticks after 14,400, Sol killed Luna's lord in 6 games
+  that were still going at tick 14,400.
+- **Luna now keeps its gold.** With 3,000 starting gold Luna sits on a median 2,028 at tick 4,800 (peace-v4: 57.5)
+  and still 1,281 at 14,400, while its population falls from 34 to 9 by the end. So it spent about 1,060 by 4,800,
+  against about 2,030 on peace-v4: less, with more to spend. That is a change in play larger than the extra 1,000
+  gold, and this run cannot say whether the view, the scenario text or the seeds caused it (the economy facts were in
+  every one of its turns). Luna added walls in 2 of 10 games (36 and 41 tiles). The Sol column compares 10 games with
+  peace-v4's 6, so "the same" is a description, not evidence that the view had no effect.
+- **Building stops early.** The last change to either side's buildings comes at tick 2,200-12,864 (median 5,400); in `cdx-std-s1-sol-p1` nothing was built or destroyed after tick 3,039 in a game that lasted to
+  21,761. In 4 of 10 games no building changed after 4,800, and the median building counts are the same at 4,800,
+  14,400 and the end.
+- **Peace held for orders, not for units.** No attack order was accepted before tick 4,800 (earliest 4,800 for Sol,
+  4,819 for Luna). Hp loss on Luna's side is observed before 4,800 in 5 of 10 games, on Sol's side in 2. The hp
+  measure counts any sampled decrease, whatever its cause (declared); in R2c both combat between units already in
+  range and non-combat drops appeared, and this run does not separate them.
+
+**Why page.** Not added: `tools/mvm_why.py` is built around R2c's two runs, and the worker estimated a third run at
+1-2 days of generator and check changes. Recorded as a follow-up in the roadmap's next steps.
+
+### Commands
+
+```
+# scripted check of the scenario on r6 (rush vs castle2): PEACE-CHECK PASS x2, both seats 3,000 gold, draw at 24,000
+python3 tools/mvm_peace_check.py --run pc-std --telemetry logs/std/telemetry/pc-std \
+  --play-log pc-std-s1-rush-p1=logs/std/play-pc-std-s1-rush-p1.log --play-log pc-std-s1-castle2-p1=logs/std/play-pc-std-s1-castle2-p1.log
+# the run (schedules codex-std-first3, then codex-std-rest unless the stop rule fired); league log logs/std/cdx-std.log
+MVM_LLM_TRACE=logs/mvm-league/cdx-std/trace.jsonl BENCH_IMAGE=crusader-base:r6 \
+  python3 tools/mvm_league.py play --schedule tools/schedules/codex-std-first3.json --run cdx-std --jobs 2
+python3 tools/mvm_league.py verify --run cdx-std
+BENCH_IMAGE=crusader-base:r6 python3 tools/mvm_league.py replay --run cdx-std --pair cdx-std-sS --telemetry logs/std/telemetry/cdx-std
+python3 tools/mvm_std_check.py view --run cdx-std
+python3 tools/mvm_h2h_analysis.py report --results logs/mvm-league/cdx-std/results.jsonl --league-log logs/std/cdx-std.log \
+  --a llm:codex/gpt-6.1-sol --b llm:codex/gpt-6-luna
+python3 tools/mvm_behaviour.py --run cdx-std --telemetry logs/std/telemetry/cdx-std --at 4800 --at 14400
+# R2c's behaviour rows are unchanged by the new --at option: R2C-BEHAVIOUR-SAME 12
+python3 tools/mvm_std_check.py r2c-same --run cdx-peace --telemetry logs/peace/telemetry/cdx-peace --saved logs/peace/behaviour-cdx-peace.jsonl
+```
+
 ## Testing the LLM seat with Codex (2026-11-13)
 
 When the OpenRouter key is at its monthly limit, the LLM seat can be tested through the user's ChatGPT subscription
