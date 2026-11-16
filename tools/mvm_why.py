@@ -312,7 +312,7 @@ def extra_measures(data):
             status[("v4", "3")] = "Not falsified by observed last lord positions"
         a, b = mix(v4, "sol"), mix(v4, "luna")
         if sum(a.values()) and sum(b.values()):
-            overlap = sum(min(a[u] / sum(a.values()), b[u] / sum(b.values())) for u in a.keys() | b.keys())
+            overlap = sum(min(a[u] / sum(a.values()), b[u] / sum(b.values())) for u in sorted(a.keys() | b.keys()))
             numbers["v4.recruit_mix_overlap_percent"] = round(100 * overlap, 1)
             if overlap > .5:
                 status[("v4", "4")] = "Falsified: recruit mixes overlapped by more than half"
