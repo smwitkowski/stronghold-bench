@@ -19,6 +19,7 @@ def view(args):
     traces = mvm_league.read_jsonl(directory / "trace.jsonl")
     results = {row["match_id"]: row for row in rows if "error" not in row}
     versions = set()
+    expected = getattr(args, "expect_view", "2")
     valid_rows = bool(rows)
     for row in rows:
         seats = [str(p) for p in (1, 2) if row.get(f"p{p}", "").startswith("llm:")]
@@ -27,21 +28,25 @@ def view(args):
         for seat in seats:
             version = row.get("model_settings", {}).get(seat, {}).get("view_version")
             versions.add(version)
-            valid_rows &= version == "2"
-    samples, complete = {}, 0
+            valid_rows &= version == expected
+    samples, complete, economy_count = {}, 0, 0
     for trace in traces:
         economy = trace.get("saw", {}).get("state", {}).get("economy")
+        economy_count += isinstance(economy, dict)
         row = results.get(trace.get("match_id"))
         seat = trace.get("player")
         policy = row.get(f"p{seat}") if row and seat in (1, 2) else None
         if isinstance(economy, dict) and FIELDS <= economy.keys() and policy and policy.startswith("llm:"):
             complete += 1
             samples.setdefault(policy, economy)
-    print(f"LLM turn records: {len(traces)}; complete economy: {complete}")
+    if expected == "1":
+        print(f"LLM turn records: {len(traces)}; economy objects: {economy_count}")
+    else:
+        print(f"LLM turn records: {len(traces)}; complete economy: {complete}")
     for policy, sample in sorted(samples.items()):
         print(f"{policy}: {json.dumps(sample, sort_keys=True)}")
     print("view_version values: " + json.dumps(sorted(versions, key=str)))
-    passed = len(traces) > 0 and complete == len(traces) and valid_rows
+    passed = len(traces) > 0 and valid_rows and (economy_count == 0 if expected == "1" else complete == len(traces))
     print("VIEW-LIVE " + ("PASS" if passed else "FAIL"))
     return 0 if passed else 1
 
@@ -120,6 +125,14 @@ def self_test():
             economy["housing"] = 1
             write("trace.jsonl", trace)
             assert view(args) == 1
+            args.expect_view = "1"
+            assert view(args) == 1
+            trace[0]["saw"]["state"].pop("economy")
+            write("trace.jsonl", trace)
+            assert view(args) == 0
+            rows[0]["model_settings"]["1"]["view_version"] = "2"
+            write("results.jsonl", rows)
+            assert view(args) == 1
             sample = {"match": "m", "seat": 1, "at_4800": {"gold": 2}, "end": {"gold": 3}}
             write("saved.jsonl", [sample])
             def measure():
@@ -166,6 +179,7 @@ def main():
     sub = parser.add_subparsers(dest="mode", required=True)
     p = sub.add_parser("view")
     p.add_argument("--run", required=True)
+    p.add_argument("--expect-view", choices=("1", "2"), default="2")
     p.add_argument("--dir", default="logs/mvm-league")
     p.set_defaults(func=view)
     p = sub.add_parser("r2c-same")

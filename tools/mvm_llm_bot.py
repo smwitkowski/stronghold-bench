@@ -161,24 +161,25 @@ def enemy_view(state, me):
             "minimap_enemy_dots": [d[:2] for d in state.get("minimap", []) if d[2] not in (0, me)][:12]}
 
 
-def summary(state, me, previous_gold=None):
+def summary(state, me, previous_gold=None, view_version="2"):
     """A compact view of redact_state's output: counts instead of long lists, ids kept for own soldiers."""
     out = {k: state[k] for k in ("tick", "month", "ticks_left", "gold", "popularity", "population", "housing", "tax",
                                  "rations", "idle_peasants", "lord_alive", "peace_ticks_left") if k in state}
     out["stock"] = dict(state.get("stock", {}))
-    # Assumed ration factors: none=0, half=0.5, normal=1, extra=1.5, double=2.
-    factors = {"none": 0, "half": 0.5, "normal": 1, "extra": 1.5, "double": 2,
-               0: 0, 1: 0.5, 2: 1, 3: 1.5, 4: 2}
-    population = state.get("population")
-    factor = factors.get(state.get("rations"))
-    ticks_per_month = state.get("ticks_per_month")
-    food = sum(out["stock"].get(good, 0) for good in ("apples", "cheese", "meat", "bread"))
-    eaten = population * 3 * factor * ticks_per_month / 15000 if population and factor and ticks_per_month else 0
-    gold = state.get("gold")
-    out["economy"] = {"gold_change_since_last_turn": gold - previous_gold if gold is not None and previous_gold is not None else None,
-                      "food_months_left": round(food / eaten, 1) if eaten else None,
-                      "population": population, "housing": state.get("housing"),
-                      "idle_peasants": state.get("idle_peasants")}
+    if view_version == "2":
+        # Assumed ration factors: none=0, half=0.5, normal=1, extra=1.5, double=2.
+        factors = {"none": 0, "half": 0.5, "normal": 1, "extra": 1.5, "double": 2,
+                   0: 0, 1: 0.5, 2: 1, 3: 1.5, 4: 2}
+        population = state.get("population")
+        factor = factors.get(state.get("rations"))
+        ticks_per_month = state.get("ticks_per_month")
+        food = sum(out["stock"].get(good, 0) for good in ("apples", "cheese", "meat", "bread"))
+        eaten = population * 3 * factor * ticks_per_month / 15000 if population and factor and ticks_per_month else 0
+        gold = state.get("gold")
+        out["economy"] = {"gold_change_since_last_turn": gold - previous_gold if gold is not None and previous_gold is not None else None,
+                          "food_months_left": round(food / eaten, 1) if eaten else None,
+                          "population": population, "housing": state.get("housing"),
+                          "idle_peasants": state.get("idle_peasants")}
     mine = {}
     for u in state.get("units", []):
         if u.get("type") == "lord" and u.get("owner") not in (None, 0, me):
@@ -209,6 +210,9 @@ class LLMBot(RushBot):
     def __init__(self, player, model):
         super().__init__(player)
         self.model = model
+        self.view_version = os.environ.get("MVM_LLM_VIEW", "2")
+        if self.view_version not in ("1", "2"):
+            raise ValueError("MVM_LLM_VIEW must be 1 or 2")
         self.providers = set()
         self.note = ""
         self.last = []
@@ -231,7 +235,7 @@ class LLMBot(RushBot):
     def model_settings(self):
         return {"model": self.model, "temperature": TEMPERATURE, "providers": sorted(self.providers),
                 "reference_sha256": self.reference_sha256, "reference_version": self.reference_version,
-                "view_version": "2"}
+                "view_version": self.view_version}
 
     def resolved(self, result):
         names = list(self.names)
@@ -314,7 +318,7 @@ class LLMBot(RushBot):
             self.finish_reasons = []
             state = game.state()
             turn = {"you_are_player": self.player, "turn": self.turn, "note_from_last_turn": self.note,
-                    "last_turn_results": self.last, "state": summary(state, self.player, self.previous_gold)}
+                    "last_turn_results": self.last, "state": summary(state, self.player, self.previous_gold, self.view_version)}
             self.previous_gold = state.get("gold")
             messages = [{"role": "system", "content": self.system}, {"role": "user", "content": json.dumps(turn)}]
             finished = False
@@ -482,7 +486,7 @@ def demo():
         assert request_bot.model_settings() == {
             "model": "test/model", "temperature": 0, "providers": ["test-provider"],
             "reference_sha256": record["reference_sha256"], "reference_version": record["reference_version"],
-            "view_version": "2"}
+            "view_version": request_bot.view_version}
         _spent = None
     # A completed league row includes only LLM seats, not scripted seats.
     import mvm_league
