@@ -77,8 +77,9 @@ One report per R2 game (46) in `logs/reports/r2/<match_id>.html` on crusader-ben
 Three games have films in `logs/films/r2/` (named in docs/mvm-ratings.md, "R2"). The result itself is in
 docs/mvm-ratings.md; the cross-match why page is R3.
 
+The cross-match why page and its rebuild instructions are documented in [mvm-why.md](mvm-why.md).
+
 ## Not built yet
-- A summary page across many matches (the `facts` JSON per match is its input).
 - The game's own graphics with a free camera. Options: film any stretch from any camera position on demand (replays
   are free), stitched full-map pictures at chosen ticks as the viewer's background, or a live replay session a
   person pans in the real game.
