@@ -284,6 +284,7 @@ def aggregate(data):
                     units[unit] = units.get(unit, 0) + count
             numbers[prefix + "recruits.total"] = sum(units.values())
             numbers[prefix + "recruits.per_game"] = round(sum(units.values()) / len(games), 1) if games else "not observed"
+            numbers[prefix + "recruit_gold_per_unit"] = round(sum(measure(g)["recruit_gold"] for g in games) / sum(units.values()), 2) if sum(units.values()) else "not observed"
             for group, members in {"mercenaries": ("assassin", "horse_archer"),
                                    "trained": ("slave", "archer", "arabian_archer"),
                                    "ranged": ("slinger", "archer")}.items():
@@ -398,6 +399,10 @@ def extra_measures(data):
         army_matches = sum(fact(g, "luna")["army_peak"] >= fact(g, "sol")["army_peak"] for g in v4)
         numbers['v4.luna_matching_recruit_gold'] = gold_matches
         numbers['v4.luna_matching_army'] = army_matches
+        sol_total = sum(fact(g, "sol")["soldiers_lost"] for g in v4)
+        sol_enemy = sum(fact(g, "sol")["lost_at"]["enemy keep"] for g in v4)
+        numbers['v4.sol.enemy_loss_half_margin'] = sol_enemy - sol_total / 2 if sol_total else 'not observed'
+        numbers['v4.sol.enemy_loss_half_threshold'] = sol_total / 2 if sol_total else 'not observed'
         if max(gold_matches, army_matches) > len(v4) / 2:
             status[("v4", "1")] = "Falsified: Luna matched Sol in most games"
         else:
@@ -461,6 +466,8 @@ def extra_measures(data):
                      if (arrival := fact(g, model)["arrived_at_enemy_keep"]) is not None]
         numbers['peace.ticks_after_arrival.min'] = min(remaining) if remaining else 'not observed'
         numbers['peace.ticks_after_arrival.max'] = max(remaining) if remaining else 'not observed'
+        numbers['peace.arrival_min_margin'] = min(remaining) - v4_median if remaining and isinstance(v4_median, (int, float)) else 'not observed'
+        numbers['peace.arrival_max_margin'] = max(remaining) - v4_median if remaining and isinstance(v4_median, (int, float)) else 'not observed'
         if remaining and isinstance(v4_median, (int, float)):
             if all(t < v4_median for t in remaining):
                 status[("peace", "3")] = "Falsified: every arrival left less time than the v4 median"
@@ -790,7 +797,7 @@ def check_page(page_path, data, html=None):
     # Remove keyed values, quoted source text and names with declared digits only.
     allow = re.compile(r'(?<![A-Za-z0-9])(?:GPT-6\.1(?: Sol)?|GPT-6(?: Luna)?|codex/gpt-6\.1-sol|codex/gpt-6-luna|mvm-ltn-peace-v4|mvm-ltn-v4|cdx-h2h(?:-s[0-9]+-(?:sol|luna)-p[12])?|cdx-peace(?:-s[0-9]+-(?:sol|luna)-p[12])?|R2c|v4)(?![A-Za-z0-9])', re.I)
     def stray_text(node):
-        if node.tag in {'script', 'style', 'head', 'title'} or 'data-n' in node.attrs or 'data-quote-match' in node.attrs or 'data-chart-label' in node.attrs or 'data-turn-piece' in node.attrs or 'data-turn-summary' in node.attrs or 'hidden' in node.attrs or node.attrs.get('aria-hidden') == 'true':
+        if node.tag in {'script', 'style', 'head', 'title'} or 'data-n' in node.attrs or 'data-quote-match' in node.attrs or 'data-chart-label' in node.attrs or 'data-turn-piece' in node.attrs or 'data-turn-heading' in node.attrs or 'data-turn-summary' in node.attrs or 'hidden' in node.attrs or node.attrs.get('aria-hidden') == 'true':
             return ''
         return ' '.join(c if isinstance(c, str) else stray_text(c) for c in node.children)
     remaining = allow.sub('', stray_text(parser.root))
@@ -971,7 +978,7 @@ def check_page(page_path, data, html=None):
     if chosen:
         state = chosen.get('saw', {}).get('state', {})
         fields = {key: state.get(key) for key in ('tick', 'gold', 'population', 'popularity')}
-        fields['own_unit_count'] = len(state.get('my_units', []))
+        fields['own_unit_count'] = sum(group['count'] for group in state.get('my_units', {}).values())
         fields['enemy_units_in_view'] = state.get('enemy_units_total', len(state.get('enemy_units', [])))
         pieces.append(json.dumps(fields, ensure_ascii=False, sort_keys=True))
         for message in chosen.get('exchange', []):
@@ -981,6 +988,11 @@ def check_page(page_path, data, html=None):
             if message.get('role') == 'tool':
                 pieces.append(str(message.get('content', '')))
         pieces.append(str(chosen.get('note') or ''))
+    headings = [n for n in nodes if 'data-turn-heading' in n.attrs]
+    tick = chosen.get("saw", {}).get("state", {}).get("tick") if chosen else None
+    expected_heading = f"Example turn {turn} at tick {tick} — player {player}, match {match}"
+    if len(headings) != 1 or headings[0].text() != expected_heading:
+        errors.append('turn-heading')
     verified_turn = sum(node.attrs.get('data-turn-piece') == str(i) and node.text() == piece
                         for i, (node, piece) in enumerate(zip(turn_nodes, pieces)))
     print(f'TURN match={match} player={player} turn={turn} pieces={len(turn_nodes)} verified={verified_turn}')
@@ -1595,7 +1607,8 @@ def render_chart(spec):
     payload = json.dumps(spec, sort_keys=True, separators=(",", ":")).replace("</", "<\\/")
     return (f'<figure class="chart"><figcaption>{esc(spec["model"].title())}: {esc(spec["metric"])} in {esc(spec["run"])}. '
             'Each thin line is a game; the thick line is the median and the shaded band shows the range. '
-            'The strip under the tick axis shows games still running at every sampled tick; labels show spaced count changes. The table lists every count. Late in v4 only the longer games remain.</figcaption>' + ''.join(svg) +
+            'The strip under the tick axis shows games still running at every sampled tick; labels show spaced count changes. The table lists every count.' +
+            (' Late in v4 only the longer games remain.' if spec['run'] == 'v4' else '') + '</figcaption>' + ''.join(svg) +
             f'<script type="application/json" data-chart="{esc(ident)}">{payload}</script>' +
             f'<details data-chart-label="{esc(ident)}"><summary>View chart data</summary><table><thead><tr><th>Game</th><th>Tick</th><th>Value</th></tr></thead><tbody>{"".join(rows)}</tbody></table>' +
             f'<table><thead><tr><th>Tick</th><th>Games</th><th>Minimum</th><th>Median</th><th>Maximum</th></tr></thead><tbody>{summary}</tbody></table></details></figure>')
@@ -1606,12 +1619,15 @@ def turn_numbers(data):
     result = {"turn.limit.orders": 12, "turn.limit.ticks": 200, "turn.limit.alert_ticks": 25}
     for run, games in data['games'].items():
         for model in ('sol', 'luna'):
-            gaps, calls = [], {}
+            gaps, calls, consecutive_gaps = [], {}, []
             for game in games:
                 seat = game['players'][model]
                 turns = sorted((t for t in game['states'] if t.get('player') == seat), key=lambda t: t.get('turn', 0))
                 ticks = [t.get('saw', {}).get('state', {}).get('tick') for t in turns]
                 gaps.extend(b-a for a,b in zip(ticks, ticks[1:]) if isinstance(a, (int,float)) and isinstance(b, (int,float)) and b >= a)
+                consecutive_gaps.extend(b-a for left, right, a, b in zip(turns, turns[1:], ticks, ticks[1:])
+                                        if isinstance(left.get('turn'), int) and right.get('turn') == left['turn'] + 1
+                                        and isinstance(a, (int, float)) and isinstance(b, (int, float)) and b >= a)
                 for turn in turns:
                     for message in turn.get('exchange', []):
                         for call in message.get('tool_calls', []):
@@ -1620,6 +1636,11 @@ def turn_numbers(data):
             prefix = f'turn.{run}.{model}'
             for suffix, value in (('median', statistics.median(gaps) if gaps else 'not observed'), ('min', min(gaps) if gaps else 'not observed'), ('max', max(gaps) if gaps else 'not observed')):
                 result[f'{prefix}.{suffix}'] = value
+            if run == 'v4' and model == 'luna':
+                count_25 = sum(gap == 25 for gap in consecutive_gaps)
+                result[prefix + '.gap25.count'] = count_25
+                result[prefix + '.gap25.total'] = len(consecutive_gaps)
+                result[prefix + '.gap25.percent'] = 100 * count_25 / len(consecutive_gaps) if consecutive_gaps else 'not observed'
             for name, count in calls.items():
                 result[f'{prefix}.tool.{name}'] = count
             result.setdefault(f'{prefix}.tool.end_turn', 0)
@@ -1699,7 +1720,7 @@ def turn_section(data):
     if turn:
         state = turn.get('saw', {}).get('state', {})
         fields = {key: state.get(key) for key in ('tick', 'gold', 'population', 'popularity')}
-        fields['own_unit_count'] = len(state.get('my_units', []))
+        fields['own_unit_count'] = sum(group['count'] for group in state.get('my_units', {}).values())
         fields['enemy_units_in_view'] = state.get('enemy_units_total', len(state.get('enemy_units', [])))
         excerpts = [('State seen', json.dumps(fields, ensure_ascii=False, sort_keys=True), False)]
         for message in turn.get('exchange', []):
@@ -1710,6 +1731,7 @@ def turn_section(data):
                 excerpts.append(('Tool result', str(message.get('content', '')), True))
         excerpts.append(('Note', str(turn.get('note') or ''), False))
         shown = f'<div data-turn-match="{esc(game["row"]["match_id"], quote=True)}" data-turn-player="{esc(str(turn.get("player")), quote=True)}" data-turn-number="{esc(str(turn.get("turn")), quote=True)}">'
+        shown += f'<h3 data-turn-heading>Example turn {esc(str(turn.get("turn")))} at tick {esc(str(state.get("tick")))} — player {esc(str(turn.get("player")))}, match {esc(game["row"]["match_id"])}</h3>'
         for index, (label, value, is_result) in enumerate(excerpts):
             body = f'<pre data-turn-piece="{index}">{esc(value)}</pre>'
             shown += f'<h3>{esc(label)}</h3>' + (f'<details><summary>Show full result</summary>{body}</details>' if is_result and len(value) > 600 else body)
@@ -1720,6 +1742,7 @@ def turn_section(data):
         f'<p>Each model gets a summary of the state. Read tools inspect the game; order tools queue actions to execute when play resumes. Each player can queue at most {number("turn.limit.orders")} orders and calls end_turn when finished. The game then runs for up to {number("turn.limit.ticks")} ticks; an alert can stop it early, after at least {number("turn.limit.alert_ticks")} ticks. The gap between turns is this elapsed game time, not time spent thinking.</p>'
         '<p>Tool names in the table are calls made by each model. Their counts include reads and orders; a queued order is not necessarily successfully executed.</p>'
         f'<p>Recorded end_turn calls in v4: Sol {number("turn.v4.sol.tool.end_turn")}, Luna {number("turn.v4.luna.tool.end_turn")}. In peace: Sol {number("turn.peace.sol.tool.end_turn")}, Luna {number("turn.peace.luna.tool.end_turn")}. These totals do not establish why the gaps between turns differ.</p>'
+        f'<p>In v4, Luna had {number("turn.v4.luna.gap25.count")} observed consecutive-turn gaps of exactly {number("turn.limit.alert_ticks")} ticks out of {number("turn.v4.luna.gap25.total")} gaps (percentage: {number("turn.v4.luna.gap25.percent")}). This describes recorded gaps, not their cause.</p>'
         '<table data-turn-summary><thead><tr><th>Rule and model</th><th>Ticks between turns: median (range)</th><th>Tools called and counts</th></tr></thead><tbody>'
         + ''.join(rows) + '</tbody></table>' + shown + '</section>')
 
@@ -1729,17 +1752,17 @@ def reason_verdict(data, run, ident):
     status = data['status'][(run, ident)]
     n = data['all_numbers']
     tests = {
-        ('v4', '1'): 'The test compares recruitment and peak armies.',
-        ('v4', '2'): 'The test compares arrivals and losses at home.',
-        ('v4', '3'): 'The test checks where Luna’s lord died.',
-        ('v4', '4'): 'The test compares the recruit mixes.',
-        ('peace', '1'): 'The test compares recruitment and trade with v4.',
-        ('peace', '2'): 'The test checks recruit types and loss locations.',
-        ('peace', '3'): 'The test compares time after arrival with v4.',
-        ('peace', '4'): 'The test checks for an ordered ring.',
+        ('v4', '1'): 'It fails if Luna matches recruitment spending or peak army in most games; fewer than fifteen larger Sol peaks makes it partial.',
+        ('v4', '2'): 'It fails if Luna arrives as often as Sol, or Sol’s home-loss share matches Luna’s. It is partial if fewer than half of Sol’s losses were at the enemy keep.',
+        ('v4', '3'): 'It fails if most Luna lord deaths were within the keep radius; fewer than three quarters beyond it makes it partial.',
+        ('v4', '4'): 'It fails if recruit mixes overlap by more than half; the horse-archer comparison can make it partial.',
+        ('peace', '1'): 'It fails if any model’s median recruitment or trade gold is unchanged from v4. The recruitment comparison also counts against the claim.',
+        ('peace', '2'): 'It fails if a peace army is mostly mercenary melee or most losses are at the enemy keep. Under sixty-seven percent field losses for either model makes it partial.',
+        ('peace', '3'): 'It fails if every peace arrival leaves less time than the v4 median. It is partial if at least one arrival leaves less time, but not all do.',
+        ('peace', '4'): 'It fails if an ordered ring was missed by the enclosure measure.',
     }
     if status.startswith('Falsified'):
-        test = tests[(run, ident)]
+        test = tests[(run, ident)] + ' The failure test fired: ' + status.partition(': ')[2] + '.'
         if (run, ident) == ('v4', '3'):
             test += ' The lord mostly died at the keep; the keep was undefended.'
         if (run, ident) == ('peace', '4'):
@@ -1768,7 +1791,17 @@ def reason_verdict(data, run, ident):
     if status.startswith('Not fully assessed'):
         detail = ' Gate or keep geometry is unavailable.' if (run, ident) == ('peace', '4') else ' Some observations are unavailable.'
         return 'Not assessed', tests[(run, ident)] + detail
-    return ('Partly holds' if weak else 'Holds'), tests[(run, ident)]
+    rationale = {
+        ('v4', '1'): ('Sol’s larger-peak count is below the partial threshold.' if weak else 'Sol’s larger-peak count meets the partial threshold.'),
+        ('v4', '2'): ('Sol’s enemy-keep loss count is below half.' if weak else 'Sol’s enemy-keep loss count is at least half.'),
+        ('v4', '3'): ('The share of Luna lord deaths beyond the radius is below the partial threshold.' if weak else 'The share of Luna lord deaths beyond the radius meets the partial threshold.'),
+        ('v4', '4'): ('Wins without horse archers ended earlier than the first win with them.' if weak else 'The horse-archer comparison does not count against the claim.'),
+        ('peace', '1'): 'Recruit counts are shown as evidence against the spending claim.',
+        ('peace', '2'): ('At least one field-loss share is below the partial threshold.' if weak else 'Both field-loss shares meet the partial threshold.'),
+        ('peace', '3'): ('Some arrivals left less time than the v4 median, but not all.' if weak else 'No arrival left less time than the v4 median.'),
+        ('peace', '4'): 'No ordered ring was found in the assessed seats.',
+    }[(run, ident)]
+    return ('Partly holds' if weak else 'Holds'), tests[(run, ident)] + ' The failure test did not fire. ' + rationale
 
 
 def display_number(value, key=''):
@@ -1875,17 +1908,17 @@ def render(data):
             extra = f'<p>Early gold is sampled at tick {num("measure.early_tick")}. Games where Sol had the larger peak: {num("v4.sol_larger_army")} of {num("v4.games")}; Luna early gold at least {num("measure.gold_high")}: {num("v4.luna.gold_at_least_1200")} of {num("v4.luna.early_samples")}; Sol early gold at most {num("measure.gold_low")}: {num("v4.sol.gold_at_most_150")} of {num("v4.sol.early_samples")}.</p>'
         elif (run, ident) == ('v4', '2'):
             extra = ''.join(model_stats(run, model, [('home loss percentage', 'home_loss_percent'), ('field loss percentage', 'field_loss_percent'), ('arrival percentage', 'arrival_percent')]) for model in ('sol', 'luna'))
-            extra += f'<p>Luna arrival median uses {num("v4.luna.arrivals")} games.</p>'
+            extra += f'<p>Luna arrival median uses {num("v4.luna.arrivals")} {"game" if all_numbers["v4.luna.arrivals"] == 1 else "games"}.</p>'
         elif (run, ident) == ('v4', '3'):
             no_hit_clause = ", including all moves in games with no hit" if all_numbers["v4.luna.hit_games"] < all_numbers["v4.games"] else ""
-            extra = f'<p>Keep radius: {num("limit.radius")} units. Luna first hit within the keep radius: {num("v4.luna.first_hit_within_30")} of {num("v4.luna.hit_games")}; last observed beyond the radius among deaths: {num("v4.luna.dead_last_beyond_30")} of {num("v4.luna.lord_deaths")}. Luna lord moves before the first hit{no_hit_clause}: {num("v4.luna.lord_moves_before_hit")}; at or after it: {num("v4.luna.lord_moves_after_hit")}; total lord moves {num("v4.luna.lord_moves_total")}. Moves after a hit are consistent with a response, but do not establish cause.</p>'
+            extra = f'<p>Keep radius: {num("limit.radius")} units. Luna first hit within the keep radius: {num("v4.luna.first_hit_within_30")} of {num("v4.luna.hit_games")}; last observed beyond the radius among deaths: {num("v4.luna.dead_last_beyond_30")} of {num("v4.luna.lord_deaths")}. Luna lord moves before the first hit{no_hit_clause}: {num("v4.luna.lord_moves_before_hit")}; at or after it: {num("v4.luna.lord_moves_after_hit")}; total lord moves {num("v4.luna.lord_moves_total")}.</p>'
         elif (run, ident) == ('v4', '4'):
             extra = ''.join(model_stats(run, model, [('assassins and horse archers recruit percentage', 'recruits.mercenaries.percent'), ('slave, archer and Arabian archer recruit percentage', 'recruits.trained.percent')]) for model in ('sol', 'luna'))
             no_ha = numbers['v4.wins.no_horse_archer.max']
             with_ha = numbers['v4.wins.horse_archer.min']
             if isinstance(no_ha, (int, float)) and isinstance(with_ha, (int, float)) and no_ha < with_ha:
                 extra += '<p>Against: wins without horse archers ended earlier than wins with them, contradicting the fast-win reading.</p>'
-            extra += f'<p>Recruit mix overlap adds the smaller of the two shares for each unit type. The overlap was {num("v4.recruit_mix_overlap_percent")}%.</p><p>Sol won {num("v4.wins.no_horse_archer.count")} games without horse archers. Those games ended between ticks {num("v4.wins.no_horse_archer.min")} and {num("v4.wins.no_horse_archer.max")}. Sol won {num("v4.wins.horse_archer.count")} games with horse archers. Those ended between ticks {num("v4.wins.horse_archer.min")} and {num("v4.wins.horse_archer.max")}.</p>'
+            extra += f'<p>Recruit mix overlap adds the smaller of the two shares for each unit type. The overlap was {num("v4.recruit_mix_overlap_percent")}%.</p><p>Sol won {num("v4.wins.no_horse_archer.count")} {"game" if all_numbers["v4.wins.no_horse_archer.count"] == 1 else "games"} without horse archers. Those games ended between ticks {num("v4.wins.no_horse_archer.min")} and {num("v4.wins.no_horse_archer.max")}. Sol won {num("v4.wins.horse_archer.count")} {"game" if all_numbers["v4.wins.horse_archer.count"] == 1 else "games"} with horse archers. Those ended between ticks {num("v4.wins.horse_archer.min")} and {num("v4.wins.horse_archer.max")}.</p>'
         elif (run, ident) == ('peace', '1'):
             extra = f'<p>Early means tick {num("measure.early_tick")}; little gold means at most {num("measure.gold_threshold")}. Trade gold is net: sales are positive and purchases negative, so many games can include buying even when median net trade is near {num("measure.zero")}.</p><p>For comparison, v4:</p>' + ''.join(model_stats('v4', model, [('recruit gold median', 'recruit_gold.median'), ('trade gold median', 'trade_gold.median'), ('games buying goods', 'bought_games'), ('economy buildings median', 'economy_buildings.median'), ('seats with little gold', 'gold_at_most_200')]) for model in ('sol', 'luna'))
             for model in ('sol', 'luna'):
@@ -1893,7 +1926,9 @@ def render(data):
                     value = num(f'{run}.{model}.recruit_gold.median')
                     sample = f'{run}.{model}.recruit_gold.n'
                     return value + (' (n=' + num(sample) + ')' if all_numbers[sample] < 3 else '')
-                extra += f'<p>Against: {esc(model.title())} recruit gold median changed from {gold_median("v4")} to {gold_median("peace")}; recruits per game changed from {num(f"v4.{model}.recruits.per_game")} to {num(f"peace.{model}.recruits.per_game")}.</p>'
+                extra += f'<p>Against: {esc(model.title())} recruit gold median changed from {gold_median("v4")} to {gold_median("peace")}; recruits per game changed from {num(f"v4.{model}.recruits.per_game")} to {num(f"peace.{model}.recruits.per_game")}. Total recruit gold divided by recruits was {num(f"v4.{model}.recruit_gold_per_unit")} in v4 and {num(f"peace.{model}.recruit_gold_per_unit")} in peace. Spending and headcount are different measures.</p>'
+            if all(isinstance(all_numbers[f'{rule}.{model}.{key}'], (int, float)) for rule in ('v4', 'peace') for model in ('sol', 'luna') for key in ('recruits.per_game', 'recruit_gold_per_unit')) and all(all_numbers[f'peace.{model}.recruits.per_game'] > all_numbers[f'v4.{model}.recruits.per_game'] and all_numbers[f'peace.{model}.recruit_gold_per_unit'] < all_numbers[f'v4.{model}.recruit_gold_per_unit'] for model in ('sol', 'luna')):
+                extra += f'<p>Against: Both models recruited more per game in peace: Sol {num("v4.sol.recruits.per_game")} to {num("peace.sol.recruits.per_game")}, Luna {num("v4.luna.recruits.per_game")} to {num("peace.luna.recruits.per_game")}. Both spent less gold per recruit. The spending claim is not a claim about headcount.</p>'
         elif (run, ident) == ('peace', '2'):
             extra = ''.join(model_stats(run, model, [('ranged recruit percentage', 'recruits.ranged.percent'), ('field loss percentage', 'field_loss_percent'), ('lowest end lord health percent', 'lowest_lord_health_end'), ('lord deaths', 'lord_deaths')]) for model in ('sol', 'luna'))
             extra += '<p>For comparison, v4:</p>' + model_stats('v4', 'sol', [('assassins and horse archers recruit percentage', 'recruits.mercenaries.percent')])
@@ -1910,6 +1945,12 @@ def render(data):
                     result = 'yes' if ring is True else 'no' if ring is False else 'unassessed'
                     extra += f'<p>{esc(match)}, {esc(model.title())}: accepted wall orders {num(key + ".wall_orders")}, tiles queued in those orders {num(key + ".wall_order_tiles")}, net surviving wall tiles above baseline {num(key + ".wall_tiles")}, own wall-class cells outside stockpile footprints and proximity proxy {num(key + ".wall_tiles_not_stockpile")}, above the initial filtered count {num(key + ".wall_tiles_not_stockpile_above_initial")}; ordered ring: {result}.</p>'
         verdict, test = reason_verdict(data, run, ident)
+        if (run, ident) == ('v4', '2'):
+            comparison = {'Does not hold': 'The failure test fired.', 'Partly holds': 'The failure test did not fire, but the enemy-keep loss count was below half.', 'Holds': 'The failure test did not fire, and the enemy-keep loss count was at least half.', 'Not assessed': 'The available observations do not establish the result.'}[verdict]
+            explanation = f'{esc(comparison)} Half of Sol’s losses is {num("v4.sol.enemy_loss_half_threshold")}; the enemy-keep count minus half is {num("v4.sol.enemy_loss_half_margin")} soldiers.'
+        elif (run, ident) == ('peace', '3'):
+            comparison = {'Does not hold': 'Every arrival left less time than the v4 median.', 'Partly holds': 'Some arrivals left less time than the v4 median, but not all.', 'Holds': 'No arrival left less time than the v4 median.', 'Not assessed': 'The available observations do not establish the result.'}[verdict]
+            explanation = f'{esc(comparison)} The minimum and maximum margins are {num("peace.arrival_min_margin")} and {num("peace.arrival_max_margin")} ticks; negative means less time.'
         evidence = {
             ('v4', '1'): lambda: f'Luna matched Sol’s recruit spending in {num("v4.luna_matching_recruit_gold")} of {num("v4.games")} games and peak army in {num("v4.luna_matching_army")}; Sol’s peak army was larger in {num("v4.sol_larger_army")} games',
             ('v4', '2'): lambda: f'Sol reached the enemy keep in {num("v4.sol.arrivals")} of {num("v4.games")} games versus Luna in {num("v4.luna.arrivals")}, and their home-loss shares were {num("v4.sol.home_loss_percent")}% versus {num("v4.luna.home_loss_percent")}%; Sol lost {num("v4.sol.losses.enemy keep")} of {num("v4.sol.losses.total")} soldiers at the enemy keep',
@@ -1920,20 +1961,39 @@ def render(data):
             ('peace', '3'): lambda: f'time after peace arrivals ranged from {num("peace.ticks_after_arrival.min")} to {num("peace.ticks_after_arrival.max")} ticks versus a v4 median of {num("v4.arrival_to_kill.median")} ticks from arrival to victory',
             ('peace', '4'): lambda: f'{num("peace.rings.ordered")} ordered rings were found among {num("peace.rings.assessed")} assessed seats out of {num("peace.rings.total")}, and Sol and Luna ended with enclosed keeps in {num("peace.sol.enclosed_end")} and {num("peace.luna.enclosed_end")} of {num("peace.games")} games respectively',
         }[(run, ident)]()
-        return (f'<article data-reason="{ident}"><h3>{esc(heading)}</h3><p data-verdict>{esc(verdict)}: {evidence}.</p><p>{esc(test)}</p>' +
-                ''.join(model_stats(run, model, keys) for model in ('sol', 'luna')) + ''.join(render_chart(spec) for spec in charts.values() if spec['kind'] == f'reason-{1 if run == "v4" else 2}.{ident}') + extra + links + '</article>')
+        headline = {
+            ('v4', '1'): lambda: f'Sol had the larger army peak in {num("v4.sol_larger_army")} of {num("v4.games")} games',
+            ('v4', '2'): lambda: f'Sol lost {num("v4.sol.losses.enemy keep")} of {num("v4.sol.losses.total")} soldiers at the enemy keep',
+            ('v4', '3'): lambda: f'Luna’s lord was last seen beyond the keep radius in {num("v4.luna.dead_last_beyond_30")} of {num("v4.luna.lord_deaths")} deaths',
+            ('v4', '4'): lambda: f'the recruit mixes overlapped by {num("v4.recruit_mix_overlap_percent")}%',
+            ('peace', '1'): lambda: f'Sol’s median recruit gold changed from {num("v4.sol.recruit_gold.median")} to {num("peace.sol.recruit_gold.median")}',
+            ('peace', '2'): lambda: f'Sol lost {num("peace.sol.losses.field")} of {num("peace.sol.losses.total")} soldiers in the field',
+            ('peace', '3'): lambda: f'time after peace arrivals ranged from {num("peace.ticks_after_arrival.min")} to {num("peace.ticks_after_arrival.max")} ticks',
+            ('peace', '4'): lambda: f'{num("peace.rings.ordered")} ordered rings were found among {num("peace.rings.assessed")} assessed seats',
+        }[(run, ident)]()
+        if (run, ident) not in (('v4', '2'), ('peace', '3')):
+            explanation = ''
+        else:
+            explanation = f'<p>{explanation}</p>'
+        import re
+        against = ''.join(p for p in re.findall(r'<p>Against:.*?</p>', extra) if 'data-n=' not in p)
+        rows = ''.join(f'<tr><th>{esc(model.title())}</th><td>{model_stats(run, model, keys)}</td></tr>' for model in ('sol', 'luna'))
+        details = ('<details><summary>View reason data</summary><table><thead><tr><th>Model</th><th>Measures</th></tr></thead><tbody>' + rows + '<tr><th>Test results</th><td>' + evidence + '.</td></tr><tr><th>Further data</th><td>' + extra + '</td></tr></tbody></table></details>')
+        return (f'<article data-reason="{ident}"><h3>{esc(heading)}</h3><p data-verdict>{esc(verdict)}: {headline}.</p>{explanation}<p>{esc(test)}</p>' +
+                against + ''.join(render_chart(spec) for spec in charts.values() if spec['kind'] == f'reason-{1 if run == "v4" else 2}.{ident}') + details + links + '</article>')
     summary = (f'<section data-section="summary"><h2>Summary</h2>'
         f'<p>We ran GPT-6.1 Sol and GPT-6 Luna through Codex on one map. '
         f'A seat is a player position. A pair is two games with seats swapped. '
         f'We ran {num("v4.games")} v4 games with seeds {num("v4.seeds.min")} to {num("v4.seeds.max")}. '
         f'We ran {num("peace.games")} peace games with seeds {num("peace.seeds.min")} to {num("peace.seeds.max")}.</p>'
-        '<p>A lord is the unit each player must protect. A player wins by killing the opposing lord. '
+        f'<p>A tick is one step of game time. The time limit is tick {num("limit.game_ticks")}. '
+        'A lord is the unit each player must protect. A player wins by killing the opposing lord. '
         'A game is a draw if neither wins before the time limit.</p>'
         f'<p><strong>In {num("v4.games")} v4 games, Sol won {num("v4.sol_wins")}, lost {num("v4.sol_losses")}, and drew {num("v4.draws")}. The peace games had {num("peace.draws")} draws in {num("peace.games")} games.</strong></p>'
         f'<p>Why did Sol beat Luna? Army spending: {esc(reason_verdict(data, "v4", "1")[0]).lower()}; fighting at Luna’s keep: {esc(reason_verdict(data, "v4", "2")[0]).lower()}; lord movement: {esc(reason_verdict(data, "v4", "3")[0]).lower()}; unit choices: {esc(reason_verdict(data, "v4", "4")[0]).lower()}. '
         f'Luna matched Sol’s recruitment spending in {num("v4.luna_matching_recruit_gold")} of {num("v4.games")} games and its peak army in {num("v4.luna_matching_army")} games. Sol reached the enemy keep in {num("v4.sol.arrivals")} games; Luna did so in {num("v4.luna.arrivals")}. These differences do not prove why the gap occurred.</p>'
-        f'<p>Why did peace yield draws and no completed defences? Recruitment and trade: {esc(reason_verdict(data, "peace", "1")[0]).lower()}; unit types and field losses: {esc(reason_verdict(data, "peace", "2")[0]).lower()}; time after arrival: {esc(reason_verdict(data, "peace", "3")[0]).lower()}; no ring ordered: {esc(reason_verdict(data, "peace", "4")[0]).lower()}. These findings do not prove causation.</p>'
-        f'<p>A tick is one step of game time. Games end at tick {num("limit.game_ticks")} unless a lord dies first. The peace rule refuses combat orders until tick {num("measure.early_tick")}. '
+        f'<p>Why did peace yield draws and no completed defences? Recruitment and trade: {esc(reason_verdict(data, "peace", "1")[0]).lower()}; unit types and field losses: {esc(reason_verdict(data, "peace", "2")[0]).lower()}; time after arrival: {esc(reason_verdict(data, "peace", "3")[0]).lower()}; no ring ordered: {esc(reason_verdict(data, "peace", "4")[0]).lower()}.</p>'
+        f'<p>The peace rule refuses combat orders until tick {num("measure.early_tick")}; this interval is the peace period. '
         f'The peace games produced {num("peace.draws")} draws. '
         'An enclosed keep has no walkable path from outside to the keep. '
         'The evidence below examines whether either model enclosed its keep.</p>'
@@ -1951,7 +2011,7 @@ def render(data):
     cutoff_matches = ', '.join(esc(match) for match in data['draw_population_cutoff_matches']) or 'not observed'
     draw_claim = numbers['v4.draws_among_largest_luna_populations'] == numbers['v4.draws']
     prefix = 'Holds. ' if draw_claim else 'Does not hold. '
-    blocks.append(f'<p data-context-verdict>{prefix}At tick {num("measure.early_tick")}, {num("v4.draws_among_largest_luna_populations")} of {num("v4.draws")} draws were among Luna’s highest populations (draw populations: {populations}). The cutoff rank is the number of draws, {num("v4.draw_population_cutoff_rank")}; its population is {num("v4.draw_population_cutoff")}. Matches at the cutoff, including ties: {cutoff_matches}.</p>')
+    blocks.append(f'<p data-context-verdict>{prefix}The claim is that the draws had Luna’s largest populations at tick {num("measure.early_tick")}. {num("v4.draws_among_largest_luna_populations")} of {num("v4.draws")} draws were among Luna’s highest populations (draw populations: {populations}). The cutoff rank is the number of draws, {num("v4.draw_population_cutoff_rank")}; its population is {num("v4.draw_population_cutoff")}. Matches at the cutoff, including ties: {cutoff_matches}.</p>')
     blocks.append(f'</section><section data-question="peace"><h2>Why did the peace rule give draws and no enclosed keep?</h2><p>The peace cutoff is tick {num("measure.early_tick")}.</p>')
     blocks.append(reason('peace','1','Peace-time gold went into goods and buildings, not an army', [('recruit gold median','recruit_gold.median'),('trade gold median','trade_gold.median'),('games buying goods','bought_games'),('economy buildings median','economy_buildings.median'),('seats with little gold','gold_at_most_200')], 'army_peak_tick'))
     blocks.append(reason('peace','2','The armies were ranged trained units that died in the field and never reached a kill', [('ranged recruits','recruits.ranged'),('all recruits','recruits.total'),('field losses','losses.field'),('arrivals','arrivals'),('lord health loss games','hit_games')], 'arrived_at_enemy_keep'))
@@ -1959,7 +2019,7 @@ def render(data):
     blocks.append(reason('peace','4','No keep was enclosed because no ring was ordered', [('keeps enclosed at early snapshot','enclosed_early'),('keeps enclosed at end','enclosed_end'),('wall tiles minimum','wall_tiles.min'),('wall tiles maximum','wall_tiles.max'),('wall orders','build_orders.wall'),('gatehouse orders','build_orders.gatehouse'),('large gatehouse orders','build_orders.large_gatehouse'),('defence buildings median','defence_buildings.median')], 'army_peak_tick'))
     blocks.append('</section>')
     reason_end = len(blocks)
-    blocks.append(f'<section data-section="stories"><h2>Two games as stories</h2><p>Match IDs use &lt;seed&gt;-&lt;model&gt;-p{num("measure.first_seat")} to name the model in seat {num("measure.first_seat")}. First attacks at the same tick occur in the same lockstep turn.</p>')
+    blocks.append(f'<section data-section="stories"><h2>Two games as stories</h2><p>The early snapshot is the latest sample at or before tick {num("measure.early_tick")}. Match IDs use &lt;seed&gt;-&lt;model&gt;-p{num("measure.first_seat")} to name the model in seat {num("measure.first_seat")}. First attacks at the same tick occur in the same lockstep turn.</p>')
     for run in ('v4', 'peace'):
         game = next((g for g in data['games'][run] if g['row']['match_id'] == data['picks'][run]), None)
         if game is None:
@@ -1971,7 +2031,7 @@ def render(data):
         outcome = ('a draw' if game['row']['winner'] is None else
                    next((model.title() + ' winning' for model in ('sol', 'luna')
                          if game['players'][model] == game['row']['winner']), 'a decisive result'))
-        opening = ('During the peace period, ' if run == 'peace' else 'At the early sample, ')
+        opening = 'At the early snapshot, '
         story = (f'{opening}Sol had {num(f"{run}.timeline.sol.gold")} gold and Luna had {num(f"{run}.timeline.luna.gold")}. '
                  f'Sol’s army peaked at {num(f"{run}.timeline.sol.peak")} soldiers at tick {num(f"{run}.timeline.sol.peak_tick")}; Luna’s peaked at {num(f"{run}.timeline.luna.peak")} at tick {num(f"{run}.timeline.luna.peak_tick")}. ')
         events = []
@@ -1992,7 +2052,7 @@ def render(data):
                 story += f'{model.title()}’s lord had no observed health loss. '
         story += (f'The game ended at tick {num(f"{run}.timeline.end")} in {esc(outcome)}: '
                   f'Sol’s lord had {num(f"{run}.timeline.sol.hp")} health and Luna’s had {num(f"{run}.timeline.luna.hp")}. '
-                  'These observations describe the sequence, not the cause of the result.')
+                  )
         blocks.append('<p>' + story + '</p>')
         fields = [('economy', 'Economy at the latest sample at or before tick', (('population', 'Population'), ('gold', 'Gold'))), ('army', 'Army at end', (('army', 'Soldiers'),)), ('attack', 'First accepted attack', (('attack', 'Tick'),)), ('damage', 'First lord health loss', (('hit', 'Tick'),)), ('hp', 'Lord health at end', (('hp', 'Health'),))]
         blocks.append('<details><summary>View game facts</summary><table><thead><tr><th>Measure</th><th>Sol and Luna</th></tr></thead><tbody>')

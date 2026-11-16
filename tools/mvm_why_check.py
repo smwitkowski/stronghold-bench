@@ -79,7 +79,7 @@ def fixture(root, extra_seeds=0, peace_extra_seeds=None):
                     trace.append(dict(match_id=match, model=names[seat], player=seat, turn=turn,
                                       saw={"you_are_player": seat, "turn": turn,
                                            "state": {"tick": tick, "gold": 500, "population": 20 + seat,
-                                                     "popularity": 75, "my_units": [[seat, "lord"]],
+                                                     "popularity": 75, "my_units": {"lord": {"count": 1, "ids": [seat]}, "archer": {"count": 5, "ids": [10, 11]}},
                                                      "enemy_units": [], "enemy_units_total": 0,
                                                      "my_buildings": {"keep": [[seat, 2, 2]]}}},
                                       exchange=[{"role": "assistant", "content": None,
@@ -304,6 +304,15 @@ def main():
                 assert values[f"{rule}.{model}.recruits.per_game"] == 10
         assert "Why did the peace rule give draws and no enclosed keep?" in page.read_text()
         text = page.read_text()
+        assert text.index('A tick is one step') < text.index('The time limit is tick')
+        assert text.index('The early snapshot is the latest sample') < text.index('At the early snapshot,')
+        assert 'this interval is the peace period' in text
+        assert 'These observations describe the sequence, not the cause' not in text
+        articles = re.findall(r'<article data-reason="[^"]+">(.*?)</article>', text, re.S)
+        assert len(articles) == 8
+        for article in articles:
+            assert '<details><summary>View reason data</summary><table>' in article
+            assert article.index('<summary>View reason data</summary>') < article.index('<th>Further data</th>')
         # Both long commands must fit to the left of the order-mix bars.
         for command in ("set_building_active", "set_workshop_product"):
             label = re.search(rf'<text x="(\d+)" y="\d+" text-anchor="end" fill="currentColor">{command}</text><rect x="(\d+)"', text)
@@ -456,6 +465,13 @@ def main():
         page.write_text(original)
         run("build", "--out", str(page))
         assert page.read_bytes() == first, "rebuild changed page bytes"
+        assert '&quot;own_unit_count&quot;: 6' in original
+        altered_heading = original.replace('data-turn-heading>Example turn 0', 'data-turn-heading>Example turn 99', 1)
+        assert altered_heading != original
+        page.write_text(altered_heading)
+        rejected = subprocess.run([sys.executable, str(TOOL), "check", "--page", str(page), *flags], text=True, capture_output=True)
+        assert rejected.returncode == 1 and 'turn-heading' in rejected.stdout, rejected.stdout
+        page.write_text(original)
         tamper = run("check", "--page", str(page), "--tamper-number", "--tamper-digit", "--tamper-chart")
         assert "TAMPER-CAUGHT 3/3" in tamper
         assert len(re.findall(r"^WHY-CHECK FAIL", tamper, re.M)) == 3
@@ -737,7 +753,28 @@ def main():
         args = argparse.Namespace(league_root=league, telemetry_root=telemetry, cdx_root=cdx)
         data = mvm_why.collect(args)
         assert len(data['games']['v4']) == 18 and len(data['games']['peace']) == 6
+        gap_data = copy.deepcopy(data)
+        for game in gap_data['games']['v4']:
+            seat = game['players']['luna']
+            turns = sorted((t for t in game['states'] if t['player'] == seat), key=lambda t: t['turn'])
+            for turn, tick in zip(turns, (0, 25, 50, 150, 175)):
+                turn['saw']['state']['tick'] = tick
+        gap_numbers = mvm_why.turn_numbers(gap_data)
+        assert gap_numbers['turn.v4.luna.gap25.count'] == 54
+        assert gap_numbers['turn.v4.luna.gap25.total'] == 72
+        assert gap_numbers['turn.v4.luna.gap25.percent'] == 75
         page = mvm_why.render(data)
+        assert 'The claim is that the draws had Luna’s largest populations' in page
+        assert 'enemy-keep count minus half' in page
+        assert 'minimum and maximum margins' in page
+        assert 'Total recruit gold divided by recruits' in page
+        for run in ('v4', 'peace'):
+            for model in ('sol', 'luna'):
+                games = data['games'][run]
+                count = sum(sum(g['measures'][model]['recruits'].values()) for g in games)
+                gold = sum(g['measures'][model]['recruit_gold'] for g in games)
+                expected = round(gold / count, 2) if count else 'not observed'
+                assert data['all_numbers'][f'{run}.{model}.recruit_gold_per_unit'] == expected
         parser = mvm_why._WhyParser(); parser.feed(page)
         reasons = [n for n in mvm_why._why_walk(parser.root) if n.attrs.get('data-question') == 'v4']
         reason = next(n for n in mvm_why._why_walk(reasons[0]) if n.attrs.get('data-reason') == '1')
@@ -774,6 +811,9 @@ def check_chart_lint():
                  "series": [{"match": "one", "points": [[0, 1], [14400, 1]]}],
                  "summary": [[0, 4, 1, 1, 1], [200, 3, 1, 1, 1], [4800, 2, 1, 1, 1], [14400, 0, None, None, None]]}
     chart = mvm_why.render_chart(time_spec)
+    assert 'Late in v4 only the longer games remain.' in chart
+    peace_chart = mvm_why.render_chart({**time_spec, 'run': 'peace'})
+    assert 'Late in v4 only the longer games remain.' not in peace_chart
     parser = mvm_why._WhyParser(); parser.feed(chart)
     nodes = list(mvm_why._why_walk(parser.root))
     bars = [n for n in nodes if n.tag == 'rect' and any(c.tag == 'title' for c in n.children if not isinstance(c, str))]
