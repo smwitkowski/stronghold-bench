@@ -1,4 +1,4 @@
-# R5 standard ladder declaration (draft)
+# R5 standard ladder declaration
 
 All games use `mvm-ltn-std-v1` on image `crusader-base:r6`. Model games use the Codex relay only, with R4's retry settings: `MVM_LLM_RETRIES=3`, `MVM_LLM_HTTP_TIMEOUT=300`, and `CODEX_RELAY_TIMEOUT=280`. Use `--jobs 2` for each Codex run and at most five games total on the droplet. If more than 5% of a seat's turns are lost in a game, stop that run, fix the cause, journal it, and replay the affected game.
 
@@ -23,3 +23,7 @@ For each Sol–Luna game report the winner and reason, and these three numbers w
 - Luna's population at Sol's arrival, using the last telemetry or behaviour sample at or before that tick; identify the source.
 
 The ladder uses Bradley–Terry via `mvm_league.py rate --anchor castle2` over every std-v1 view-2 game from `std-anchors`, `cdx-std-bots`, `cdx-std`, `cdx-terra`, and `cdx-terra-bots`. Exclude view-1 games. The enclosed-versus-open sentence comes from castle2's games against rush and assault in `std-anchors`.
+
+The ladder's `cdx-std` games are all 18 (R4's seeds 1-5 and this run's seeds 6-9). Every finished game is verified
+(`mvm_league.py verify`) and replayed strictly with telemetry before it is counted in any measure. Committed on
+2026-11-16 before the first R5 game.
