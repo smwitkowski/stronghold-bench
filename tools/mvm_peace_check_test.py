@@ -38,6 +38,39 @@ class PeaceCheckTest(unittest.TestCase):
                      "building_hp": [[0, [[1, 100, 100]]], [20, [[1, 95, 100]]]]}
         self.assertEqual(check.building_hp_loss(telemetry, 4800), {1: 5, 2: 0})
 
+    def test_standard_scenario_uses_its_own_cap(self):
+        import gzip
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            directory = root / "run"
+            (directory / "logs").mkdir(parents=True)
+            (directory / "log.key").write_text("key")
+            play_log = root / "play.log"
+            play_log.write_text("player 1 attack submission refused: peace time: no attacks\n")
+            telemetry = {"frames": [[0, []]], "buildings": [[0, []]], "building_hp": [[0, []]]}
+            with gzip.open(root / "standard.telemetry.json.gz", "wt") as f:
+                json.dump(telemetry, f)
+            args = SimpleNamespace(dir=tmp, run="run", telemetry=tmp, play_log=[f"standard={play_log}"])
+            row = {"match_id": "standard", "scenario": "mvm-ltn-std-v1", "winner": None,
+                   "reason": "tick cap", "orders": {"1": {"refused": 1}, "2": {"refused": 0}}}
+            for tick, expected in ((24000, 0), (14400, 1)):
+                with self.subTest(tick=tick):
+                    row["ticks"] = tick
+                    (directory / "results.jsonl").write_text(json.dumps(row) + "\n")
+                    entry = {"kind": "slice", "slice": 0, "ticks_run": tick, "fingerprint": "x",
+                             "match_over": {"winner": None, "reason": "tick cap"}}
+                    (directory / "logs" / "standard.jsonl").write_text(json.dumps(entry) + "\n")
+                    output = io.StringIO()
+                    with patch.object(check.mvm_replay, "verify"), redirect_stdout(output):
+                        self.assertEqual(check.check(args), expected)
+                    self.assertIn(f"end_tick={tick}", output.getvalue())
+                    self.assertIn("PEACE-CHECK " + ("PASS" if expected == 0 else "FAIL"), output.getvalue())
+
     def test_any_unit_damage_not_mistaken_for_enemy_attribution(self):
         frames = [[0, [[3, "archer", 1, 0, 0, 10]]],
                   [20, [[3, "archer", 1, 0, 0, 7]]],
