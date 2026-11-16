@@ -207,3 +207,14 @@ a direct label, never colour alone; colours readable in light and dark mode; eve
 
 Stories. The two typical games of R3's rule come before the aggregate charts: a timeline of key moments with the
 models' own notes quoted (R3's quote rule) and a link into the match report at each moment.
+
+## Publishing as an artifact
+
+`tools/mvm_why_artifact.py` re-wraps the generated page for a claude.ai Artifact: no document skeleton, a theme-aware
+phone-first stylesheet, a sticky section menu, charts and tables in their own sideways scrollers, and the 24 match
+reports copied as supporting pages. The page itself is unchanged, so `mvm_why.py --check` still applies to it.
+
+```
+python3 tools/mvm_why_artifact.py --page logs/why/mvm-why.html --reports logs/why/reports --out logs/why-artifact
+python3 tools/mvm_why_artifact.py --self-test   # MVM-WHY-ARTIFACT PASS
+```
