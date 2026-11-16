@@ -97,6 +97,26 @@ def fixture(root):
     return league, telemetry, cdx
 
 
+def check_stockpile_wall_cells():
+    import mvm_why
+
+    # Terrain and building centers use screen coordinates, with doubled x.
+    rows = [list("." * 32) for _ in range(6)]
+    for u, char in ((8, "1"), (16, "A"), (18, "I"), (24, "1"), (26, "2")):
+        rows[2][u] = char
+    rows = ["".join(row) for row in rows]
+    own = [1, "stockpile", 1, 8, 2, []]
+    enemy = [2, "stockpile", 2, 24, 2, []]
+    later = [3, "stockpile", 1, 18, 2, []]
+    tel = {"terrain_layers": [[0, rows]], "buildings": [[0, [own, enemy]], [100, [own, enemy, later]]]}
+    # Own center and radius-four boundary are excluded. A radius-five wall and
+    # a wall at an enemy stockpile remain; enemy wall-class cells do not count.
+    assert mvm_why.wall_tiles_not_stockpile(tel, 1, 99) == 2
+    assert mvm_why.wall_tiles_not_stockpile(tel, 1, 100) == 0
+    assert mvm_why.wall_tiles_not_stockpile(tel, 2, 99) == 0
+    assert mvm_why.wall_tiles_not_stockpile({"terrain_layers": [[0, rows]], "buildings": [[0, []]]}, 1, 0) == 4
+
+
 def check_ordered_ring():
     import mvm_why
 
@@ -146,6 +166,7 @@ def check_ordered_ring():
 
 def main():
     check_ordered_ring()
+    check_stockpile_wall_cells()
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
         league, telemetry, cdx = fixture(root)
@@ -213,9 +234,11 @@ def main():
                 assert values[f"{rule}.{model}.recruits.per_game"] == 10
         assert "Why did the peace rule give draws and no enclosed keep?" in page.read_text()
         text = page.read_text()
+        assert values["limit.near_empty_files"] == 0
+        assert "including all moves in games with no hit" not in text.lower()
         assert "assassins and horse archers" in text.lower()
         assert "trade gold is net" in text.lower()
-        assert "lord hp" in text.lower() and "last seen" in text.lower()
+        assert "lord health" in text.lower() and "last seen" in text.lower()
         assert "smaller of the two" in text.lower()
         assert "no control" in text.lower()
         assert "against:" in text.lower()
@@ -331,6 +354,8 @@ def main():
             ("peace", "3", "peace.ticks_after_arrival.min"),
             ("peace", "3", "peace.ticks_after_arrival.max"),
             ("peace", "4", "peace.seat.cdx-peace-s1-sol-p1.sol.wall_order_tiles"),
+            ("peace", "4", "peace.seat.cdx-peace-s1-sol-p1.sol.wall_tiles_not_stockpile"),
+            ("peace", "4", "peace.seat.cdx-peace-s1-sol-p1.sol.wall_tiles_not_stockpile_above_initial"),
         ):
             section = re.search(rf'<section data-question="{rule}">.*?(?=</section>)', original, re.S)
             reason = re.search(rf'<article data-reason="{ident}">.*?</article>', section.group(), re.S)
@@ -340,6 +365,13 @@ def main():
             page.write_text(original[:start] + altered + original[start + len(reason.group()):])
             rejected = subprocess.run([sys.executable, str(TOOL), "check", "--page", str(page), *flags], text=True, capture_output=True)
             assert rejected.returncode == 1 and f"reason-measures-{rule}-{ident}" in rejected.stdout, (key, rejected.stdout)
+        # Changing a displayed per-seat filtered count must also be rejected.
+        key = "peace.seat.cdx-peace-s1-sol-p1.sol.wall_tiles_not_stockpile"
+        altered = re.sub(rf'(<span data-n="{re.escape(key)}">)[^<]+(</span>)', r'\g<1>999\g<2>', original, count=1)
+        assert altered != original
+        page.write_text(altered)
+        rejected = subprocess.run([sys.executable, str(TOOL), "check", "--page", str(page), *flags], text=True, capture_output=True)
+        assert rejected.returncode == 1 and key in rejected.stdout, rejected.stdout
         page.write_text(original)
         run("build", "--out", str(page))
         assert page.read_bytes() == first, "rebuild changed page bytes"
@@ -371,6 +403,8 @@ def main():
                 assert game["facts"]["seats"][game["players"][model]]["lord_first_hit"] is None
                 assert game["measures"][model]["lord_moves_before_hit"] == 1
                 assert game["measures"][model]["lord_moves_after_hit"] == 0
+        no_hit_page = mvm_why.render(no_hit)
+        assert "including all moves in games with no hit" in no_hit_page.lower()
 
         # Mutate source telemetry and ensure rebuilding changes a recomputed value.
         match = "cdx-h2h-s1-sol-p1"
@@ -386,6 +420,24 @@ def main():
         assert page.read_bytes() != first, "telemetry mutation did not change rebuilt page"
         assert payload()["v4.sol.gold_early.median"] == first_gold + 200
         assert "WHY-CHECK PASS" in run("check", "--page", str(page))
+
+        # Per-seat published counts use both the end sample and the actual
+        # initial filtered count, not a fixed keep baseline.
+        stock_source = copy.deepcopy(source)
+        game = stock_source["games"]["peace"][0]
+        seat = game["players"]["sol"]
+        rows = [list("." * 32) for _ in range(6)]
+        rows[2][8] = str(seat)   # stockpile center, excluded
+        rows[2][18] = str(seat)  # outside radius
+        initial = ["".join(row) for row in rows]
+        rows[2][24] = str(seat)  # another outside wall at end
+        final_rows = ["".join(row) for row in rows]
+        game["tel"]["terrain_layers"] = [[0, initial], [100, final_rows]]
+        game["tel"]["buildings"] = [[0, [[1, "stockpile", seat, 8, 2, []]]]]
+        stock_numbers, _ = mvm_why.extra_measures(stock_source)
+        prefix = f"peace.seat.{game['row']['match_id']}.sol."
+        assert stock_numbers[prefix + "wall_tiles_not_stockpile"] == 2
+        assert stock_numbers[prefix + "wall_tiles_not_stockpile_above_initial"] == 1
 
         # Rank and ties are checked against explicitly constructed independent populations.
         ranked_source = copy.deepcopy(source)
@@ -409,6 +461,33 @@ def main():
         ranked_source["numbers"].update(mvm_why.extra_measures(ranked_source)[0])
         ranked_page = mvm_why.render(ranked_source)
         assert "Declared context line did not hold:" in ranked_page
+
+        # Exercise both scope statements using independent near-empty frame counts.
+        near = copy.deepcopy(source)
+        near["games"]["v4"][0]["tel"]["frames"][0][1][:] = [[1, "lord", 1, 6, 6, 100]]
+        near["numbers"] = mvm_why.aggregate(near)
+        near["numbers"].update(mvm_why.extra_measures(near)[0])
+        assert near["numbers"]["limit.near_empty_files"] == 1
+        assert near["numbers"]["limit.near_empty_frames"] == 1
+        near_page = mvm_why.render(near)
+        assert "near-empty frame each" in near_page
+        near["games"]["v4"][0]["tel"]["frames"][1][1][:] = [[1, "lord", 1, 6, 6, 100]]
+        near["numbers"] = mvm_why.aggregate(near)
+        near["numbers"].update(mvm_why.extra_measures(near)[0])
+        assert near["numbers"]["limit.near_empty_files"] == 1
+        assert near["numbers"]["limit.near_empty_frames"] == 2
+        near_page = mvm_why.render(near)
+        assert "near-empty frames in total" in near_page
+        assert "near-empty frame each" not in near_page
+
+        # Count simultaneous attacks separately from Luna's strictly earlier attacks.
+        attack_source = copy.deepcopy(source)
+        for game, pair in zip(attack_source["games"]["v4"], ((100, 100), (200, 100))):
+            for model, tick in zip(("sol", "luna"), pair):
+                game["facts"]["seats"][game["players"][model]]["first_attack_order"] = tick
+        attack_numbers = mvm_why.aggregate(attack_source)
+        assert attack_numbers["v4.attacks_same_tick"] == 1
+        assert attack_numbers["v4.luna_attacks_first"] == 1
 
         # One missing early sample must not remain in the percentage denominator.
         partial = copy.deepcopy(source)

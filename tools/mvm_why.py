@@ -149,7 +149,10 @@ def aggregate(data):
     """Compute source-backed measures without relying on serialized page data."""
     numbers = {"limit.prompt_tokens": 25000, "limit.radius": 30, "measure.early_tick": 4800, "measure.gold_threshold": 200, "measure.keep_walls": 25, "measure.gold_high": 1200, "measure.gold_low": 150, "measure.zero": 0, "measure.first_seat": 1, "limit.peace_pairs": 3}
     numbers['limit.near_empty_units'] = 1
-    numbers['limit.near_empty_files'] = sum(any(len(units) == 1 for _, units in g['tel']['frames']) for games in data['games'].values() for g in games)
+    near_empty_counts = [sum(len(units) == 1 for _, units in g['tel']['frames']) for games in data['games'].values() for g in games]
+    numbers['limit.near_empty_files'] = sum(count > 0 for count in near_empty_counts)
+    numbers['limit.near_empty_frames'] = sum(near_empty_counts)
+    data['near_empty_one_each'] = all(count == 1 for count in near_empty_counts if count > 0)
     for run, games in data["games"].items():
         numbers[f"{run}.games"] = len(games)
         numbers[f"{run}.draws"] = sum(g["row"]["winner"] is None for g in games)
@@ -163,6 +166,7 @@ def aggregate(data):
         numbers[f"{run}.seeds.max"] = max(g["row"]["seed"] for g in games)
         attack_pairs = [(g["facts"]["seats"][g["players"]["sol"]]["first_attack_order"], g["facts"]["seats"][g["players"]["luna"]]["first_attack_order"]) for g in games]
         numbers[f"{run}.luna_attacks_first"] = sum(a is not None and b is not None and b < a for a, b in attack_pairs)
+        numbers[f"{run}.attacks_same_tick"] = sum(a is not None and b is not None and a == b for a, b in attack_pairs)
         if run == 'v4':
             ranked = sorted((g for g in games if g['snapshots']['luna']['early'] is not None), key=lambda g: (-g['snapshots']['luna']['early']['population'], g['row']['match_id']))
             draw_count = sum(g['row']['winner'] is None for g in games)
@@ -359,6 +363,18 @@ def ordered_ring(game, model):
     return None if gates else False
 
 
+def wall_tiles_not_stockpile(tel, seat, tick):
+    """Count own wall-class cells outside own stockpile footprint and proximity proxy."""
+    rows = behaviour.at(tel["terrain_layers"], tick)
+    buildings = behaviour.at(tel["buildings"], tick)
+    stockpiles = [b for b in buildings if b[1] == "stockpile" and b[2] == seat]
+    footprints = set().union(*(behaviour.footprint(b) for b in stockpiles))
+    wall_chars = {str(seat), chr(ord("A") + seat - 1), chr(ord("I") + seat - 1)}
+    return sum(ch in wall_chars and (u, v) not in footprints
+               and not any(abs(u - b[3]) + 2 * abs(v - b[4]) <= 8 for b in stockpiles)
+               for v, row in enumerate(rows) for u, ch in enumerate(row) if u % 2 == v % 2)
+
+
 def extra_measures(data):
     """Return (extra numeric measures, reason statuses); unknown stays explicitly unassessed."""
     numbers = {}
@@ -448,6 +464,8 @@ def extra_measures(data):
             numbers[prefix + '.wall_orders'] = g['measures'][model]['build_orders']['wall']
             numbers[prefix + '.wall_order_tiles'] = g['measures'][model]['wall_order_tiles']
             numbers[prefix + '.wall_tiles'] = max(0, g['snapshots'][model]['end']['wall_tiles'] - 25)
+            numbers[prefix + '.wall_tiles_not_stockpile'] = wall_tiles_not_stockpile(g['tel'], g['players'][model], g['tel']['economy'][-1][0])
+            numbers[prefix + '.wall_tiles_not_stockpile_above_initial'] = max(0, numbers[prefix + '.wall_tiles_not_stockpile'] - wall_tiles_not_stockpile(g['tel'], g['players'][model], g['tel']['economy'][0][0]))
         if any(ring is True and not g['snapshots'][model]['end']['enclosed'] for g, model, ring in rings):
             status[("peace", "4")] = "Falsified: an ordered ring surrounds the keep but the enclosure measure missed it"
         elif any(ring is None for _, _, ring in rings):
@@ -720,7 +738,7 @@ def check_page(page_path, data, html=None):
             if (question, ident) == ('peace', '4'):
                 needed.update(f"peace.seat.{g['row']['match_id']}.{model}.{measure}"
                               for g in data['games']['peace'] for model in ('sol', 'luna')
-                              for measure in ('wall_orders', 'wall_order_tiles', 'wall_tiles'))
+                              for measure in ('wall_orders', 'wall_order_tiles', 'wall_tiles', 'wall_tiles_not_stockpile', 'wall_tiles_not_stockpile_above_initial'))
             def visible_reason_nodes(node, hidden=False):
                 style = re.sub(r'\s+', '', node.attrs.get('style', '').lower())
                 hidden = (hidden or 'hidden' in node.attrs
@@ -876,7 +894,8 @@ def render(data):
             extra = ''.join(model_stats(run, model, [('home loss percentage', 'home_loss_percent'), ('field loss percentage', 'field_loss_percent'), ('arrival percentage', 'arrival_percent')]) for model in ('sol', 'luna'))
             extra += f'<p>Home losses as a share of each model’s losses: Sol {num("v4.sol.home_loss_percent")}% versus Luna {num("v4.luna.home_loss_percent")}%. Field shares: Sol {num("v4.sol.field_loss_percent")}% versus Luna {num("v4.luna.field_loss_percent")}%. Luna arrival median uses {num("v4.luna.arrivals")} games.</p>'
         elif (run, ident) == ('v4', '3'):
-            extra = f'<p>Keep radius: {num("limit.radius")} units. Luna first hit within the keep radius: {num("v4.luna.first_hit_within_30")} of {num("v4.luna.hit_games")}; last observed beyond the radius among deaths: {num("v4.luna.dead_last_beyond_30")} of {num("v4.luna.lord_deaths")}. Luna lord moves before the first hit, including all moves in games with no hit: {num("v4.luna.lord_moves_before_hit")}; at or after it: {num("v4.luna.lord_moves_after_hit")}; total lord moves {num("v4.luna.lord_moves_total")}. Moves after a hit are consistent with a response, but do not establish cause.</p>'
+            no_hit_clause = ", including all moves in games with no hit" if all_numbers["v4.luna.hit_games"] < all_numbers["v4.games"] else ""
+            extra = f'<p>Keep radius: {num("limit.radius")} units. Luna first hit within the keep radius: {num("v4.luna.first_hit_within_30")} of {num("v4.luna.hit_games")}; last observed beyond the radius among deaths: {num("v4.luna.dead_last_beyond_30")} of {num("v4.luna.lord_deaths")}. Luna lord moves before the first hit{no_hit_clause}: {num("v4.luna.lord_moves_before_hit")}; at or after it: {num("v4.luna.lord_moves_after_hit")}; total lord moves {num("v4.luna.lord_moves_total")}. Moves after a hit are consistent with a response, but do not establish cause.</p>'
         elif (run, ident) == ('v4', '4'):
             extra = ''.join(model_stats(run, model, [('assassins and horse archers recruit percentage', 'recruits.mercenaries.percent'), ('slave, archer and Arabian archer recruit percentage', 'recruits.trained.percent')]) for model in ('sol', 'luna'))
             no_ha = numbers['v4.wins.no_horse_archer.max']
@@ -899,14 +918,14 @@ def render(data):
             kill_n = f' (n={num("v4.arrival_to_kill.n")})' if all_numbers['v4.arrival_to_kill.n'] < 3 else ''
             extra = f'<p>Ticks left after peace arrivals ranged from {num("peace.ticks_after_arrival.min")} to {num("peace.ticks_after_arrival.max")}; v4 median from Sol arrival to a win: {num("v4.arrival_to_kill.median")}{kill_n}.</p>'
         elif (run, ident) == ('peace', '4'):
-            extra = '<p>Accepted orders report queued tiles, not confirmed placement. End-snapshot wall tiles show surviving walls above the baseline.</p>' + f'<p>Early enclosure is measured at tick {num("measure.early_tick")}; wall tiles are beyond the keep baseline of {num("measure.keep_walls")}. Among seats without extra walls, the most end gold was {num("peace.no_wall_most_gold")} ({esc(", ".join(model.title() for model in data["no_wall_most_gold_models"]) or "no qualifying seat")}).</p>' + ''.join(model_stats(run, model, [('games without extra walls', 'no_added_walls'), ('most gold at end without walls', 'no_wall_most_gold')]) for model in ('sol', 'luna'))
+            extra = '<p>Accepted orders report queued tiles, not confirmed placement. End-snapshot wall tiles show surviving walls above the baseline. The stockpile proximity proxy can also exclude actual nearby walls, so the filtered count is not an exact placement count.</p>' + f'<p>Early enclosure is measured at tick {num("measure.early_tick")}; wall tiles are beyond the keep baseline of {num("measure.keep_walls")}. Among seats without extra walls, the most end gold was {num("peace.no_wall_most_gold")} ({esc(", ".join(model.title() for model in data["no_wall_most_gold_models"]) or "no qualifying seat")}).</p>' + ''.join(model_stats(run, model, [('games without extra walls', 'no_added_walls'), ('most gold at end without walls', 'no_wall_most_gold')]) for model in ('sol', 'luna'))
             for g in data['games']['peace']:
                 match = g['row']['match_id']
                 for model in ('sol', 'luna'):
                     key = f'peace.seat.{match}.{model}'
                     ring = data['peace_rings'][(match, model)]
                     result = 'yes' if ring is True else 'no' if ring is False else 'unassessed'
-                    extra += f'<p>{esc(match)}, {esc(model.title())}: accepted wall orders {num(key + ".wall_orders")}, tiles queued in those orders {num(key + ".wall_order_tiles")}, net surviving wall tiles above baseline {num(key + ".wall_tiles")}; ordered ring: {result}.</p>'
+                    extra += f'<p>{esc(match)}, {esc(model.title())}: accepted wall orders {num(key + ".wall_orders")}, tiles queued in those orders {num(key + ".wall_order_tiles")}, net surviving wall tiles above baseline {num(key + ".wall_tiles")}, own wall-class cells outside stockpile footprints and proximity proxy {num(key + ".wall_tiles_not_stockpile")}, above the initial filtered count {num(key + ".wall_tiles_not_stockpile_above_initial")}; ordered ring: {result}.</p>'
         verdict = esc(status)
         if (run, ident) == ('v4', '2'):
             verdict += f'; home loss shares: Sol {num("v4.sol.home_loss_percent")}% versus Luna {num("v4.luna.home_loss_percent")}%'
@@ -918,7 +937,7 @@ def render(data):
     blocks.append(reason('v4','2',"The war is fought at Luna’s keep", [('games arriving','arrivals'),('arrival median tick','arrival.median'),('losses at home','losses.home'),('losses in the field','losses.field'),('losses at the enemy keep','losses.enemy keep')], 'arrived_at_enemy_keep'))
     blocks.append(reason('v4','3',"Luna’s lord is hit at its keep, runs, and is caught in the open", [('games with lord health loss','hit_games'),('first loss median tick','first_hit.median'),('lord move orders median','lord_moves.median')], 'lord_first_hit'))
     blocks.append(reason('v4','4','Sol buys fast mercenaries; Luna buys slaves and trains archers', [('assassins and horse archers recruited','recruits.mercenaries'),('slaves, archers and Arabian archers recruited','recruits.trained'),('all recruits','recruits.total')], 'army_peak_tick'))
-    blocks.append(f'<p>Context: from the first seat Sol won {num("v4.sol_seat.1.decisive_wins")} of {num("v4.sol_seat.1.decisive_games")} decisive games; from the second seat {num("v4.sol_seat.2.decisive_wins")} of {num("v4.sol_seat.2.decisive_games")}. Luna attacked first in {num("v4.luna_attacks_first")} of {num("v4.games")} games.</p>')
+    blocks.append(f'<p>Context: from the first seat Sol won {num("v4.sol_seat.1.decisive_wins")} of {num("v4.sol_seat.1.decisive_games")} decisive games; from the second seat {num("v4.sol_seat.2.decisive_wins")} of {num("v4.sol_seat.2.decisive_games")}. Luna attacked first in {num("v4.luna_attacks_first")} of {num("v4.games")} games; both first attacked on the same tick in {num("v4.attacks_same_tick")} games. Same-tick attacks occur in the same lockstep turn and are not counted as Luna attacking first.</p>')
     draw_pops = [num(f'v4.draw_luna_population.{i}') for i in range(sum(g['row']['winner'] is None and g['snapshots']['luna']['early'] is not None for g in data['games']['v4']))]
     populations = ', '.join(draw_pops) if draw_pops else 'not observed'
     cutoff_matches = ', '.join(esc(match) for match in data['draw_population_cutoff_matches']) or 'not observed'
@@ -984,8 +1003,10 @@ def render(data):
     blocks.append('<p data-limit="orders">The peace rule refuses orders only; units already in range can still fight.</p>')
     blocks.append(f'<p data-limit="lost">Lost turns: v4 {num("v4.lost_turns")}; peace {num("peace.lost_turns")}.</p>')
     blocks.append(f'<p data-limit="unmeasured">Damage sources, pathfinding beyond enclosure, and reasoning beyond turn notes were not measured. Home and enemy keep use a {num("limit.radius")}-unit radius proxy.</p>')
-    blocks.append(f'<p data-limit="scope">{num("limit.near_empty_files")} telemetry files each contain at least {num("limit.near_empty_units")} near-empty frame ({num("limit.near_empty_units")} unit); lord hp ignores them. This is what each model chose on one map under one harness, not what either can do.</p>')
+    near_empty = (f'{num("limit.near_empty_files")} telemetry files contain {num("limit.near_empty_units")} near-empty frame each' if data["near_empty_one_each"] else f'{num("limit.near_empty_files")} telemetry files contain {num("limit.near_empty_frames")} near-empty frames in total')
+    blocks.append(f'<p data-limit="scope">{near_empty}; each near-empty frame contains exactly {num("limit.near_empty_units")} unit. This is what each model chose on one map under one harness, not what either can do.</p>')
     blocks.append('<p>Lord health is carried forward when the lord is absent from a frame. Loss location is where the soldier was last seen. The end-tick comparison between wins with and without horse archers has no control.</p>')
+    blocks.append("<p>The behaviour measure’s wall tiles include stockpile tiles (the game marks them in the same layer). That can only make a keep look more enclosed, not less, so ‘no keep enclosed’ stands.</p>")
     blocks.append('</section>')
     payload=json.dumps(numbers,sort_keys=True,separators=(',',':')).replace('</','<\\/')
     return ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Why the games ended as they did</title><style> :root{color-scheme:light dark;font:1rem/1.55 system-ui}body{max-width:70rem;margin:auto;padding:1rem}article,section{overflow-wrap:anywhere}article{border-block-start:1px solid;padding:1rem 0}a{color:light-dark(#144b88,#9bcaff)} </style></head><body><main><h1>Why the games ended as they did</h1>' + ''.join(blocks) + '</main><script id="why-data" type="application/json">' + payload + '</script></body></html>')
