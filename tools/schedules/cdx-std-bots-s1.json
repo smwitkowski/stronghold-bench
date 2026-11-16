@@ -1,0 +1,98 @@
+[
+  {
+    "match_id": "cdx-std-bots-s1-sol-vs-rush-p1",
+    "unit_id": "cdx-std-bots-s1-sol-rush",
+    "seed": 1,
+    "scenario": "mvm-ltn-std-v1",
+    "p1": "llm:codex/gpt-6.1-sol",
+    "p2": "rush"
+  },
+  {
+    "match_id": "cdx-std-bots-s1-rush-vs-sol-p1",
+    "unit_id": "cdx-std-bots-s1-sol-rush",
+    "seed": 1,
+    "scenario": "mvm-ltn-std-v1",
+    "p1": "rush",
+    "p2": "llm:codex/gpt-6.1-sol"
+  },
+  {
+    "match_id": "cdx-std-bots-s1-sol-vs-castle2-p1",
+    "unit_id": "cdx-std-bots-s1-sol-castle2",
+    "seed": 1,
+    "scenario": "mvm-ltn-std-v1",
+    "p1": "llm:codex/gpt-6.1-sol",
+    "p2": "castle2"
+  },
+  {
+    "match_id": "cdx-std-bots-s1-castle2-vs-sol-p1",
+    "unit_id": "cdx-std-bots-s1-sol-castle2",
+    "seed": 1,
+    "scenario": "mvm-ltn-std-v1",
+    "p1": "castle2",
+    "p2": "llm:codex/gpt-6.1-sol"
+  },
+  {
+    "match_id": "cdx-std-bots-s1-sol-vs-assault-p1",
+    "unit_id": "cdx-std-bots-s1-sol-assault",
+    "seed": 1,
+    "scenario": "mvm-ltn-std-v1",
+    "p1": "llm:codex/gpt-6.1-sol",
+    "p2": "assault"
+  },
+  {
+    "match_id": "cdx-std-bots-s1-assault-vs-sol-p1",
+    "unit_id": "cdx-std-bots-s1-sol-assault",
+    "seed": 1,
+    "scenario": "mvm-ltn-std-v1",
+    "p1": "assault",
+    "p2": "llm:codex/gpt-6.1-sol"
+  },
+  {
+    "match_id": "cdx-std-bots-s1-luna-vs-rush-p1",
+    "unit_id": "cdx-std-bots-s1-luna-rush",
+    "seed": 1,
+    "scenario": "mvm-ltn-std-v1",
+    "p1": "llm:codex/gpt-6-luna",
+    "p2": "rush"
+  },
+  {
+    "match_id": "cdx-std-bots-s1-rush-vs-luna-p1",
+    "unit_id": "cdx-std-bots-s1-luna-rush",
+    "seed": 1,
+    "scenario": "mvm-ltn-std-v1",
+    "p1": "rush",
+    "p2": "llm:codex/gpt-6-luna"
+  },
+  {
+    "match_id": "cdx-std-bots-s1-luna-vs-castle2-p1",
+    "unit_id": "cdx-std-bots-s1-luna-castle2",
+    "seed": 1,
+    "scenario": "mvm-ltn-std-v1",
+    "p1": "llm:codex/gpt-6-luna",
+    "p2": "castle2"
+  },
+  {
+    "match_id": "cdx-std-bots-s1-castle2-vs-luna-p1",
+    "unit_id": "cdx-std-bots-s1-luna-castle2",
+    "seed": 1,
+    "scenario": "mvm-ltn-std-v1",
+    "p1": "castle2",
+    "p2": "llm:codex/gpt-6-luna"
+  },
+  {
+    "match_id": "cdx-std-bots-s1-luna-vs-assault-p1",
+    "unit_id": "cdx-std-bots-s1-luna-assault",
+    "seed": 1,
+    "scenario": "mvm-ltn-std-v1",
+    "p1": "llm:codex/gpt-6-luna",
+    "p2": "assault"
+  },
+  {
+    "match_id": "cdx-std-bots-s1-assault-vs-luna-p1",
+    "unit_id": "cdx-std-bots-s1-luna-assault",
+    "seed": 1,
+    "scenario": "mvm-ltn-std-v1",
+    "p1": "assault",
+    "p2": "llm:codex/gpt-6-luna"
+  }
+]

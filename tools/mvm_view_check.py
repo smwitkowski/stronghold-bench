@@ -14,7 +14,73 @@ import os
 import mvm_llm_bot as bot
 
 
+def compatibility_check():
+    import subprocess
+    import types
+
+    def historical(revision):
+        source = subprocess.check_output(["git", "show", f"{revision}:tools/mvm_llm_bot.py"],
+                                         cwd=Path(__file__).resolve().parent.parent, text=True)
+        module = types.ModuleType("historical_" + revision)
+        module.__file__ = bot.__file__
+        exec(compile(source, module.__file__, "exec"), module.__dict__)
+        return module
+
+    old, baseline = historical("0ad37ed"), historical("ea75b6c")
+    state = {"tick": 800, "gold": 100, "population": 25, "housing": 30,
+             "idle_peasants": 3, "rations": "normal", "ticks_per_month": 800,
+             "stock": {"apples": 9, "bread": 8, "wood": 20},
+             "units": [{"id": 1, "owner": 1, "type": "lord", "x": 1, "y": 2},
+                       {"id": 2, "owner": 1, "type": "archer", "x": 3, "y": 4},
+                       {"id": 3, "owner": 2, "type": "lord", "x": 5, "y": 6}],
+             "buildings": [{"id": 8, "type": "keep", "x": 1, "y": 2}],
+             "enemy": {"buildings": [{"id": 9, "type": "keep", "x": 5, "y": 6}]},
+             "minimap": [[5, 6, 2]], "view": {"centre": [2, 3]}}
+
+    class Game:
+        def state(self):
+            return state
+        def _call(self, name, **kwargs):
+            return [{"name": "end_turn", "description": "end turn",
+                     "parameters": {"type": "object", "properties": {}}}] if name == "commands" else {}
+
+    def messages(module, version):
+        env = {} if version is None else {"MVM_LLM_VIEW": version}
+        with patch.dict(os.environ, env, clear=True), tempfile.TemporaryDirectory() as tmp:
+            os.environ["MVM_LLM_TRACE"] = str(Path(tmp) / "trace")
+            model = module.LLMBot(1, "offline")
+            model.system = "reference"
+            seen = []
+            def ask(messages):
+                seen.append(messages[1]["content"])
+                return {"role": "assistant", "tool_calls": [
+                    {"id": "end", "function": {"name": "end_turn", "arguments": "{}"}}]}
+            model.ask = ask
+            state["gold"] = 100
+            model.step(Game())
+            state["gold"] = 135
+            model.since = 200
+            model.step(Game())
+            return seen, model.model_settings().get("view_version")
+
+    old_messages, _ = messages(old, None)
+    base_messages, _ = messages(baseline, None)
+    for version, expected in (("1", old_messages), ("2", base_messages), (None, base_messages)):
+        actual, recorded = messages(bot, version)
+        assert len(actual) == 2 and actual == expected
+        assert recorded == (version or "2")
+    with patch.dict(os.environ, {"MVM_LLM_VIEW": "invalid"}):
+        try:
+            bot.LLMBot(1, "offline")
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("invalid view accepted")
+    print("MVM-VIEW-COMPAT PASS")
+
+
 def check():
+    compatibility_check()
     # Extract the actual reader schema without importing its platform-specific runtime.
     import ast
     source = ast.parse((Path(__file__).resolve().parent.parent / "bridge" / "real_game.py").read_text())
