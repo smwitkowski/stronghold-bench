@@ -48,6 +48,9 @@ class Log:
 
 raw = (SCENARIO_DIR / f"{SCENARIO}.json").read_bytes()
 scenario = json.loads(raw)
+start_gold = scenario.get("mvm", {}).get("start_gold", 2000)
+if type(start_gold) is not int or start_gold <= 0:
+    raise ValueError("mvm.start_gold must be a positive integer")
 MVM = bool(scenario.get("mvm"))
 LEVEL = scenario.get("sdk_level", 1)  # SDK parity level: 2 adds G2's unit commands (registered only then)
 ALLOWED = scenario.get("commands")  # the game-changing commands this task offers (None: all); reads and advance always work
@@ -552,7 +555,7 @@ class MatchReferee:
             real.ui_write(0x0115BDF8 + 2 * real.STRIDE + 0x2300, 0, pid=game.pid)
             real.ui_write(0x0191DE10 + 8, 2, pid=game.pid)
         from mvm_setup import set_starting_gold
-        gold_before, gold_after = set_starting_gold(game, real)
+        gold_before, gold_after = set_starting_gold(game, real, start_gold)
         extra = {}
         if scenario["mvm"].get("equal_start"):
             if self.ai_seat is not None:

@@ -64,6 +64,29 @@ def check():
             assert sizes[name]["original_chars"] == len(json.dumps({"payload": name * 12000}))
             assert sizes[name]["sent_chars"] <= bot.STATE_EVENTS_CAP
     assert json.loads(seen[0][1]["content"])["state"]["stock"] == state["stock"]
+    assert model.model_settings()["view_version"] == "2"
+    state.update(gold=100, population=25, housing=30, idle_peasants=4,
+                 rations="normal", ticks_per_month=800)
+    state["stock"].update(apples=4, cheese=3, meat=2, bread=1, wheat=100)
+    model.since = 200
+    model.ask = lambda messages: {"role": "assistant", "tool_calls": [
+        {"id": "end", "function": {"name": "end_turn", "arguments": "{}"}}]}
+    with tempfile.TemporaryDirectory() as d, patch.dict(os.environ, {"MVM_LLM_TRACE": str(Path(d) / "trace")}):
+        model.step(Game())
+        state["gold"] = 135
+        state["rations"] = 0
+        model.since = 200
+        model.step(Game())
+        turns = [json.loads(line)["saw"]["state"]["economy"]
+                 for line in Path(os.environ["MVM_LLM_TRACE"]).read_text().splitlines()]
+    assert turns[0] == {"gold_change_since_last_turn": None, "food_months_left": 2.5,
+                        "population": 25, "housing": 30, "idle_peasants": 4}
+    assert turns[1]["gold_change_since_last_turn"] == 35 and turns[1]["food_months_left"] is None
+    state["rations"] = 2
+    assert bot.summary(state, 1)["economy"]["food_months_left"] == 2.5
+    state["population"] = 0
+    assert bot.summary(state, 1)["economy"]["food_months_left"] is None
+    print("economy turn view and version verified")
     for message in seen[1][-2:]:
         name = message["tool_call_id"]
         assert len(message["content"]) <= bot.STATE_EVENTS_CAP

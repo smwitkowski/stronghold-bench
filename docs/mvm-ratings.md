@@ -135,7 +135,7 @@ schemas as tools. There is no hand-maintained fallback: a missing command list s
 the neutral game reference in `docs/mvm-llm-reference.md`, with the cap rule selected for the match scenario.
 The reference version and SHA-256 identify the exact text sent for that scenario. The seat gets the scenario name
 from the bridge health endpoint and reads the corresponding local scenario file; this assumes the bridge uses the same
-frozen scenario contents. State summaries retain zero-valued stock goods. `state` and `events` tool results have a 40,000-character serialized limit; other tool results have a
+frozen scenario contents. State summaries retain zero-valued stock goods. View version `2` adds an `economy` object with `gold_change_since_last_turn`, `food_months_left`, `population`, `housing`, and `idle_peasants`; match model settings record `view_version`. Older rows without it used view 1. `state` and `events` tool results have a 40,000-character serialized limit; other tool results have a
 6,000-character limit. Oversized results use a marked JSON preview with guidance. Trace metadata records original and
 sent sizes so smoke reports can measure them; older truncated traces cannot reveal original sizes. Replies allow up to
 16,000 tokens (raised from 4,000 in R2b, when a Luna reply was cut) to reduce cut tool calls. The historical runs below used earlier tool sets and primers; their observations

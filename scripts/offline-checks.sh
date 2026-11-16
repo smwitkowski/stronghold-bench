@@ -19,10 +19,11 @@ run() {
 }
 for check in tools/*_check.py; do
     case "$check" in
-        tools/mvm_why_browser_check.py|tools/mvm_peace_check.py|tools/allow_check.py|tools/ally_check.py|tools/lord_death_check.py|tools/parity_check.py|tools/place_check.py|tools/rt_check.py) continue ;;
+        tools/mvm_std_check.py|tools/mvm_why_browser_check.py|tools/mvm_peace_check.py|tools/allow_check.py|tools/ally_check.py|tools/lord_death_check.py|tools/parity_check.py|tools/place_check.py|tools/rt_check.py) continue ;;
     esac
     run "$check" python3 "$check"
 done
+run mvm_std_check python3 tools/mvm_std_check.py self-test
 run mvm_peace_check_test python3 tools/mvm_peace_check_test.py
 run mvm_llm_bot python3 tools/mvm_llm_bot.py
 run mvm_soak_dry_run python3 tools/mvm_soak.py --dry-run
@@ -33,6 +34,7 @@ run footprint_measurement_unittests python3 -m unittest discover -s tools -p 'te
 # Brief 1's frozen existing-scenarios check.
 run frozen_scenarios sh -c 'git diff --quiet fb163e7 -- $(git ls-tree -r --name-only fb163e7 bridge/scenarios)'
 run frozen_peace_scenario python3 -c 'import hashlib; from pathlib import Path; assert hashlib.sha256(Path("bridge/scenarios/mvm-ltn-peace-v4.json").read_bytes()).hexdigest() == "349994e4a6ae7c6dd585a97bff5a43160d509a82b6b607a87cadf81064e97122"'
+run frozen_std_scenario python3 -c 'import hashlib; from pathlib import Path; assert hashlib.sha256(Path("bridge/scenarios/mvm-ltn-std-v1.json").read_bytes()).hexdigest() == "26471f8b0af69cf8f6bce6cd28602acf200a6f71a35be00abb58775b9ab58a84"'
 if [ "$passed" -eq "$total" ]; then
     printf 'OFFLINE-CHECKS PASS %s/%s\n' "$passed" "$total"
 else

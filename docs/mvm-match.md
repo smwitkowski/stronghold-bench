@@ -104,6 +104,10 @@ Each player has an independent virtual camera controlled by `look(x, y)`. Own ec
 
 Alerts are sampled state transitions, not confirmed game announcement text. The territory proxy requires an existing enemy soldier to move into the player's keep-bisector half within 20 tiles of an own building; it is not the game's actual territory boundary. Other proxies are own soldier HP loss, own building damage or disappearance, lord damage, food stock transitioning to zero, and a newly appearing own siege engine. Soldier disappearance alone does not trigger an alert. The proxies can have noncombat causes. Alerts are private to the affected player, although early stopping is public. The f-series live check observed an attack causing a shared stop after 149 ticks with the damaged player's alert; other proxy coverage remains incomplete.
 
+## Standard scenario
+
+`mvm-ltn-std-v1` uses the peace-v4 rules with 4,800 ticks of peace, a 24,000-tick (30-month) cap, a draw at the cap, and 3,000 starting gold per seat. Scenarios without `mvm.start_gold` retain the 2,000-gold start.
+
 ## Rush rules and results
 
 The scenario starts each side at 2,000 gold, with no peace period. Construction must fit in the owner's half, defined by the perpendicular bisector of the two keep centres. The tick cap is 14,400 (18 months). The referee checks both lords: a surviving side wins when the enemy lord dies. At the cap it compares skirmish scores excluding market sales; scores within 5% are a draw. Match results appear in `match_over`.
