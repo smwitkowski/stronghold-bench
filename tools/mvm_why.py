@@ -470,10 +470,10 @@ def extra_measures(data):
             numbers[prefix + '.wall_tiles'] = max(0, g['snapshots'][model]['end']['wall_tiles'] - 25)
             numbers[prefix + '.wall_tiles_not_stockpile'] = wall_tiles_not_stockpile(g['tel'], g['players'][model], g['tel']['economy'][-1][0])
             numbers[prefix + '.wall_tiles_not_stockpile_above_initial'] = max(0, numbers[prefix + '.wall_tiles_not_stockpile'] - wall_tiles_not_stockpile(g['tel'], g['players'][model], g['tel']['economy'][0][0]))
-        if any(ring is True and not g['snapshots'][model]['end']['enclosed'] for g, model, ring in rings):
-            status[("peace", "4")] = "Falsified: an ordered ring surrounds the keep but the enclosure measure missed it"
-        elif any(ring is None for _, _, ring in rings):
+        if any(ring is None for _, _, ring in rings):
             status[("peace", "4")] = "Not fully assessed: gate or keep geometry is unavailable"
+        elif any(ring is True and not g['snapshots'][model]['end']['enclosed'] for g, model, ring in rings):
+            status[("peace", "4")] = "Falsified: an ordered ring surrounds the keep but the enclosure measure missed it"
         elif any(ring is True for _, _, ring in rings):
             status[("peace", "4")] = "Falsified: an ordered ring surrounds a keep"
         else:
@@ -563,8 +563,8 @@ def required_links(data, run, reason):
                     for g in games for model in ('sol', 'luna') if g['facts']['seats'][g['players'][model]]['arrived_at_enemy_keep'] is not None]
         if not arrivals:
             return set()
-        tick, match = min(arrivals)
-        return {(match, tick)}
+        return {(g['row']['match_id'], min(a for a, match in arrivals if match == g['row']['match_id']))
+                for g in games if any(match == g['row']['match_id'] for _, match in arrivals)}
     for g in games:
         match = g['row']['match_id']
         sol = g['facts']['seats'][g['players']['sol']]
@@ -820,8 +820,13 @@ def check_page(page_path, data, html=None):
                 match = re.fullmatch(r'reports/([^/]+)\.html', urlsplit(link.attrs['href']).path).group(1)
                 tick = int(urlsplit(link.attrs['href']).fragment[2:])
                 observed.add((match, tick))
-            if observed != required_links(data, question, reason.attrs.get('data-reason')):
+            required_moments = required_links(data, question, reason.attrs.get('data-reason'))
+            if observed != required_moments:
                 errors.append('reason-moments-' + question + '-' + str(reason.attrs.get('data-reason')))
+            if (question, reason.attrs.get('data-reason')) == ('peace', '3') and required_moments:
+                earliest = min(required_moments, key=lambda moment: (moment[1], moment[0]))
+                if earliest not in observed:
+                    errors.append('reason-earliest-arrival-peace-3')
     print(f"REASONS v4={len(reasons['v4'])} peace={len(reasons['peace'])}")
     print(f'UNLINKED-REASONS {unlinked}')
     if unlinked:
@@ -959,7 +964,7 @@ def check_page(page_path, data, html=None):
         for reason in reasons[question]:
             verdict_nodes = [n for n in _why_walk(reason) if 'data-verdict' in n.attrs]
             expected_verdict, expected_test = reason_verdict(data, question, reason.attrs['data-reason'])
-            if len(verdict_nodes) == 1 and verdict_nodes[0].text().strip() == expected_verdict + '. ' + expected_test:
+            if expected_verdict != 'Not assessed' and len(verdict_nodes) == 1 and verdict_nodes[0].text().strip() == expected_verdict + '. ' + expected_test:
                 verdict_ok += 1
     draw_verdicts = [n for n in nodes if 'data-context-verdict' in n.attrs]
     draw_expected = 'Holds.' if data['numbers']['v4.draws_among_largest_luna_populations'] == data['numbers']['v4.draws'] else 'Does not hold.'
@@ -1626,8 +1631,8 @@ def reason_verdict(data, run, ident):
         weak = isinstance(minimum, (int, float)) and isinstance(median, (int, float)) and minimum < median
     # An unknown ring or an absent observation must not be presented as proof.
     if status.startswith('Not fully assessed'):
-        weak = True
-        return 'Partly holds', tests[(run, ident)] + ' Some observations are unavailable.'
+        detail = ' Gate or keep geometry is unavailable.' if (run, ident) == ('peace', '4') else ' Some observations are unavailable.'
+        return 'Not assessed', tests[(run, ident)] + detail
     return ('Partly holds' if weak else 'Holds'), tests[(run, ident)]
 
 
@@ -1724,7 +1729,8 @@ def render(data):
         def link_items(matches):
             return ''.join('<li>' + '; '.join(link(by_match[match], t, f'{run}.reason.{ident}.moment.{i}', moment_labels(data, run, ident, match, t)) for i, (m, t) in enumerate(ordered_moments) if m == match) + '</li>' for match in matches if any(m == match for m, _ in ordered_moments))
         selected = set(strongest + weakest)
-        other = sorted(set(by_match) - selected)
+        other = ([g['row']['match_id'] for g in ranked if g['row']['match_id'] not in selected]
+                 if (run, ident) == ('peace', '3') else sorted(set(by_match) - selected))
         links = ('<p>Strongest examples</p><ul>' + link_items(strongest) + '</ul>' +
                  ('<p>Weakest fit</p><ul>' + link_items(weakest) + '</ul>' if weakest else '') +
                  '<details><summary>Show all</summary><ul>' + link_items(other) + '</ul></details>') if moments else '<p>No declared moment was observed.</p>'

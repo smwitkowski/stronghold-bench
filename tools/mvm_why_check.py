@@ -573,6 +573,62 @@ def main():
         assert arrival_numbers["peace.ticks_after_arrival.min"] == 2000
         assert arrival_numbers["peace.ticks_after_arrival.max"] == 5000
 
+        # Every peace game with an arrival supplies its own earliest-arrival
+        # moment, including when Luna arrives first or only one seat arrives.
+        # The globally earliest arrival is not necessarily the strongest game.
+        ranked_arrivals = copy.deepcopy(source)
+        originals = ranked_arrivals["games"]["peace"]
+        games = []
+        cases = ((100, 500, 1000), (None, 300, 6000),
+                 (2500, 2000, 6000), (None, None, 6000))
+        for i, (sol_arrival, luna_arrival, end) in enumerate(cases):
+            game = copy.deepcopy(originals[i % 2])
+            game["row"]["match_id"] = f"arrival-match-{i}"
+            game["row"]["ticks"] = end
+            for model, arrival in (("sol", sol_arrival), ("luna", luna_arrival)):
+                game["facts"]["seats"][game["players"][model]]["arrived_at_enemy_keep"] = arrival
+            games.append(game)
+        ranked_arrivals["games"]["peace"] = games
+        expected = {("arrival-match-0", 100), ("arrival-match-1", 300), ("arrival-match-2", 2000)}
+        assert mvm_why.required_links(ranked_arrivals, "peace", "3") == expected
+        assert ("arrival-match-0", 100) in expected  # globally earliest arrival
+        assert mvm_why.moment_labels(ranked_arrivals, "peace", "3", "arrival-match-1", 300).startswith("Luna arrival")
+        ranked_arrivals["numbers"] = mvm_why.aggregate(ranked_arrivals)
+        extra, ranked_arrivals["status"] = mvm_why.extra_measures(ranked_arrivals)
+        ranked_arrivals["numbers"].update(extra)
+        ranked_arrivals["all_numbers"] = dict(ranked_arrivals["numbers"])
+        ranked_html = mvm_why.render(ranked_arrivals)
+        section = re.search(r'<section data-question="peace">.*?</section>', ranked_html, re.S).group()
+        reason = re.search(r'<article data-reason="3">.*?</article>', section, re.S).group()
+        strongest = reason.split('<p>Strongest examples</p><ul>', 1)[1].split('</ul>', 1)[0]
+        assert strongest.index('arrival-match-1') < strongest.index('arrival-match-2') < strongest.index('arrival-match-0')
+        for match, tick in expected:
+            assert f'reports/{match}.html#t={tick}' in reason
+
+        # Missing gate geometry cannot be reported as an assessed verdict, even
+        # if a different seat has an established ring or enclosure discrepancy.
+        from unittest.mock import patch
+        import contextlib
+        import io
+        for known_ring in (False, True):
+            uncertain = copy.deepcopy(source)
+            calls = iter((None, known_ring, False, False))
+            with patch.object(mvm_why, "ordered_ring", side_effect=lambda *_: next(calls)):
+                extra, uncertain["status"] = mvm_why.extra_measures(uncertain)
+            uncertain["numbers"].update(extra)
+            uncertain["all_numbers"] = dict(uncertain["numbers"])
+            assert uncertain["status"]["peace", "4"].startswith("Not fully assessed")
+            verdict, explanation = mvm_why.reason_verdict(uncertain, "peace", "4")
+            assert verdict == "Not assessed" and "geometry" in explanation.lower()
+            uncertain_html = mvm_why.render(uncertain)
+            section = re.search(r'<section data-question="peace">.*?</section>', uncertain_html, re.S).group()
+            reason = re.search(r'<article data-reason="4">.*?</article>', section, re.S).group()
+            assert re.search(r'<p data-verdict>Not assessed\..*geometry', reason, re.I)
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                accepted = mvm_why.check_page(page, uncertain, uncertain_html)
+            assert not accepted and re.search(r'^VERDICTS [0-7]/8$', output.getvalue(), re.M), output.getvalue()
+
         # Exercise verdict comparisons independently of generated HTML.
         import argparse
         import copy
