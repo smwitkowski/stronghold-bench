@@ -293,6 +293,8 @@ def aggregate(data):
                 numbers[prefix + "recruits." + group + ".percent"] = round(100 * count / sum(units.values()), 1) if units else "not observed"
             for kind in ("wall", "gatehouse", "large_gatehouse"):
                 numbers[prefix + "build_orders." + kind] = sum(measure(g)["build_orders"][kind] for g in games)
+            accepted_build_wall = sum(o["ok"] for g in games for o in g["facts"]["orders"][g["players"][model]] if o["cmd"] == "build_wall")
+            numbers[prefix + "order_mix.build_wall.mean"] = accepted_build_wall / len(games) if games else 0
     without_walls = [(g['snapshots'][model]['end']['gold'], model) for g in data['games']['peace'] for model in ('sol', 'luna') if g['snapshots'][model]['end']['wall_tiles'] <= 25]
     if without_walls:
         numbers['peace.no_wall_most_gold'] = max(without_walls)[0]
@@ -624,6 +626,19 @@ def moment_labels(data, run, reason, match, tick):
     return ', '.join(labels)
 
 
+def chart_number_text(text):
+    """Format numeric tokens in visible chart labels without changing their values."""
+    def format_token(match):
+        token = match.group().replace(',', '')
+        sign = token[0] if token[0] in '+-' else ''
+        unsigned = token[len(sign):]
+        whole, dot, fraction = unsigned.partition('.')
+        whole = f'{int(whole):,}'
+        fraction = fraction.rstrip('0')
+        return sign + whole + ('.' + fraction if dot and fraction else '')
+    return re.sub(r'(?<![\w.,])[-+]?\d[\d,]*(?:\.\d+)?(?![\w.])', format_token, str(text))
+
+
 def chart_lint(svg):
     """Return issues detectable from SVG coordinates and displayed numeric labels."""
     issues = []
@@ -649,6 +664,8 @@ def chart_lint(svg):
                     issues.append('text outside viewBox')
                 if re.search(r'(?<![\w.])[-+]?\d+\.\d{4,}(?!\d)', node.text()):
                     issues.append('label exceeds three decimal places')
+                if chart_number_text(node.text()) != node.text():
+                    issues.append('numeric label is not formatted')
             elif node.tag == 'path':
                 tokens = re.findall(r'[MmLlHhVvZz]|[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?', node.attrs.get('d', ''))
                 x = y = start_x = start_y = 0.0
@@ -990,7 +1007,8 @@ def check_page(page_path, data, html=None):
         pieces.append(str(chosen.get('note') or ''))
     headings = [n for n in nodes if 'data-turn-heading' in n.attrs]
     tick = chosen.get("saw", {}).get("state", {}).get("tick") if chosen else None
-    expected_heading = f"Example turn {turn} at tick {tick} — player {player}, match {match}"
+    model = str(chosen.get("model")) if chosen else ""
+    expected_heading = f"Example turn {turn} at tick {display_number(tick)} — {model}, player {player}, match {match}"
     if len(headings) != 1 or headings[0].text() != expected_heading:
         errors.append('turn-heading')
     verified_turn = sum(node.attrs.get('data-turn-piece') == str(i) and node.text() == piece
@@ -1186,10 +1204,8 @@ def render_reason1_chart(spec):
     svg = [f'<svg id="{esc(ident)}" viewBox="0 0 {width} {height}" role="img" aria-label="{esc(spec["title"])}">']
     def label(x,y,text,anchor="start"):
         if isinstance(text, float):
-            text = f"{text:,.2f}".rstrip("0").rstrip(".")
-        elif isinstance(text, int):
-            text = f"{text:,}"
-        svg.append(f'<text data-chart-label="{esc(ident)}" x="{x:.2f}" y="{y:.2f}" text-anchor="{anchor}" fill="currentColor">{esc(text)}</text>')
+            text = f"{text:.2f}"
+        svg.append(f'<text data-chart-label="{esc(ident)}" x="{x:.2f}" y="{y:.2f}" text-anchor="{anchor}" fill="currentColor">{esc(chart_number_text(text))}</text>')
     def circle(x,y,filled=True):
         svg.append(f'<circle cx="{x:.2f}" cy="{y:.2f}" r="5" fill="{("var(--chart-main)" if filled else "var(--page)")}" stroke="var(--chart-main)" stroke-width="2"/>')
     def triangle(x,y):
@@ -1296,10 +1312,10 @@ def render_reason2_chart(spec):
     """Draw the peace-reason data with a matching embedded payload and table."""
     esc = lambda x: html.escape(str(x), quote=True)
     ident, kind, rows = spec['id'], spec['reason'], spec['rows']
-    height = max(180, 75 + 25 * (len(rows) if kind in ('3','4') else (len(spec.get('health',[])) if kind == '2' else 4)))
+    height = max(180, 75 + 25 * (len(rows) + (1 if kind == '3' else 0) if kind in ('3','4') else (len(spec.get('health',[])) if kind == '2' else 4)))
     svg = [f'<svg id="{esc(ident)}" viewBox="0 0 850 {height}" role="img" aria-label="{esc(spec["title"])}">']
     def label(x,y,s,anchor='start'):
-        svg.append(f'<text data-chart-label="{esc(ident)}" x="{x}" y="{y}" text-anchor="{anchor}" fill="currentColor">{esc(s)}</text>')
+        svg.append(f'<text data-chart-label="{esc(ident)}" x="{x}" y="{y}" text-anchor="{anchor}" fill="currentColor">{esc(chart_number_text(s))}</text>')
     def marker(x,y,model):
         if model == 'sol':
             svg.append(f'<circle cx="{x:.2f}" cy="{y:.2f}" r="4" fill="var(--chart-main,#004b8d)"/>')
@@ -1352,8 +1368,9 @@ def render_reason2_chart(spec):
         axis(x0,height-20,width); label(x0,height-4,0); label(x0+width,height-4,'14,400','end')
         median=spec['median']
         if isinstance(median,(int,float)):
-            svg.append(f'<path d="M{x0} {height-45}h{width*median/14400:.2f}" stroke="var(--chart-alt,#8b3150)" stroke-width="3"/>')
-            label(8,height-41,'v4 median: '+str(median)+' ticks')
+            median_y = 55 + 25 * len(rows)
+            svg.append(f'<path d="M{x0} {median_y}h{width*median/14400:.2f}" stroke="var(--chart-alt,#8b3150)" stroke-width="3"/>')
+            label(8,median_y+4,'v4 median: '+str(median)+' ticks')
     else:
         maxval=max([r[2] for r in rows]+[1]); x0=240; width=310
         label(x0,38,'Added wall tiles'); label(590,38,'Orders / ring')
@@ -1584,8 +1601,8 @@ def render_chart(spec):
         svg.append(f'<polyline points="{path([(row[0], row[3]) for row in segment])}" fill="none" stroke="var(--chart-main, #004b8d)" stroke-width="3"/>')
     for tick, label in ((0, "0"), (4800, "4,800"), (9600, "9,600"), (14400, "14,400")):
         svg.append(f'<text data-chart-label="{esc(ident)}" x="{x(tick):.2f}" y="{top+plot_h+20}" text-anchor="middle" fill="currentColor">{label}</text>')
-    svg.append(f'<text data-chart-label="{esc(ident)}" x="{left-5}" y="{top+5}" text-anchor="end" fill="currentColor">{ymax:,}</text>')
-    svg.append(f'<text data-chart-label="{esc(ident)}" x="{left-5}" y="{top+plot_h}" text-anchor="end" fill="currentColor">{ymin:,}</text>')
+    svg.append(f'<text data-chart-label="{esc(ident)}" x="{left-5}" y="{top+5}" text-anchor="end" fill="currentColor">{chart_number_text(ymax)}</text>')
+    svg.append(f'<text data-chart-label="{esc(ident)}" x="{left-5}" y="{top+plot_h}" text-anchor="end" fill="currentColor">{chart_number_text(ymin)}</text>')
     svg.append(f'<text x="{left+plot_w/2:.2f}" y="{height-50}" text-anchor="middle" fill="currentColor">Game tick</text>')
     last_label_right = float('-inf')
     previous_count = None
@@ -1731,7 +1748,7 @@ def turn_section(data):
                 excerpts.append(('Tool result', str(message.get('content', '')), True))
         excerpts.append(('Note', str(turn.get('note') or ''), False))
         shown = f'<div data-turn-match="{esc(game["row"]["match_id"], quote=True)}" data-turn-player="{esc(str(turn.get("player")), quote=True)}" data-turn-number="{esc(str(turn.get("turn")), quote=True)}">'
-        shown += f'<h3 data-turn-heading>Example turn {esc(str(turn.get("turn")))} at tick {esc(str(state.get("tick")))} — player {esc(str(turn.get("player")))}, match {esc(game["row"]["match_id"])}</h3>'
+        shown += f'<h3 data-turn-heading>Example turn {esc(str(turn.get("turn")))} at tick {esc(display_number(state.get("tick")))} — {esc(str(turn.get("model")))}, player {esc(str(turn.get("player")))}, match {esc(game["row"]["match_id"])}</h3>'
         for index, (label, value, is_result) in enumerate(excerpts):
             body = f'<pre data-turn-piece="{index}">{esc(value)}</pre>'
             shown += f'<h3>{esc(label)}</h3>' + (f'<details><summary>Show full result</summary>{body}</details>' if is_result and len(value) > 600 else body)
@@ -1741,8 +1758,8 @@ def turn_section(data):
         '<span>Game pauses</span> → <span>Models see the state</span> → <span>Read tools and queue orders</span> → <span>Both end their turn</span> → <span>Game runs</span> → <span>Game pauses again</span></div>'
         f'<p>Each model gets a summary of the state. Read tools inspect the game; order tools queue actions to execute when play resumes. Each player can queue at most {number("turn.limit.orders")} orders and calls end_turn when finished. The game then runs for up to {number("turn.limit.ticks")} ticks; an alert can stop it early, after at least {number("turn.limit.alert_ticks")} ticks. The gap between turns is this elapsed game time, not time spent thinking.</p>'
         '<p>Tool names in the table are calls made by each model. Their counts include reads and orders; a queued order is not necessarily successfully executed.</p>'
-        f'<p>Recorded end_turn calls in v4: Sol {number("turn.v4.sol.tool.end_turn")}, Luna {number("turn.v4.luna.tool.end_turn")}. In peace: Sol {number("turn.peace.sol.tool.end_turn")}, Luna {number("turn.peace.luna.tool.end_turn")}. These totals do not establish why the gaps between turns differ.</p>'
-        f'<p>In v4, Luna had {number("turn.v4.luna.gap25.count")} observed consecutive-turn gaps of exactly {number("turn.limit.alert_ticks")} ticks out of {number("turn.v4.luna.gap25.total")} gaps (percentage: {number("turn.v4.luna.gap25.percent")}). This describes recorded gaps, not their cause.</p>'
+        f'<p>Recorded end_turn calls in v4: Sol {number("turn.v4.sol.tool.end_turn")}, Luna {number("turn.v4.luna.tool.end_turn")}. In peace: Sol {number("turn.peace.sol.tool.end_turn")}, Luna {number("turn.peace.luna.tool.end_turn")}.</p>'
+        f'<p>In v4, Luna had {number("turn.v4.luna.gap25.count")} observed consecutive-turn gaps of exactly {number("turn.limit.alert_ticks")} ticks out of {number("turn.v4.luna.gap25.total")} gaps (percentage: {number("turn.v4.luna.gap25.percent")}).</p>'
         '<table data-turn-summary><thead><tr><th>Rule and model</th><th>Ticks between turns: median (range)</th><th>Tools called and counts</th></tr></thead><tbody>'
         + ''.join(rows) + '</tbody></table>' + shown + '</section>')
 
@@ -1792,12 +1809,12 @@ def reason_verdict(data, run, ident):
         detail = ' Gate or keep geometry is unavailable.' if (run, ident) == ('peace', '4') else ' Some observations are unavailable.'
         return 'Not assessed', tests[(run, ident)] + detail
     rationale = {
-        ('v4', '1'): ('Sol’s larger-peak count is below the partial threshold.' if weak else 'Sol’s larger-peak count meets the partial threshold.'),
+        ('v4', '1'): ('Sol’s larger-peak count is below the threshold for full support.' if weak else 'Sol’s larger-peak count meets the threshold for full support.'),
         ('v4', '2'): ('Sol’s enemy-keep loss count is below half.' if weak else 'Sol’s enemy-keep loss count is at least half.'),
-        ('v4', '3'): ('The share of Luna lord deaths beyond the radius is below the partial threshold.' if weak else 'The share of Luna lord deaths beyond the radius meets the partial threshold.'),
+        ('v4', '3'): ('The share of Luna lord deaths beyond the radius is below the threshold for full support.' if weak else 'The share of Luna lord deaths beyond the radius meets the threshold for full support.'),
         ('v4', '4'): ('Wins without horse archers ended earlier than the first win with them.' if weak else 'The horse-archer comparison does not count against the claim.'),
         ('peace', '1'): 'Recruit counts provide context for the spending claim.',
-        ('peace', '2'): ('At least one field-loss share is below the partial threshold.' if weak else 'Both field-loss shares meet the partial threshold.'),
+        ('peace', '2'): ('At least one field-loss share is below the threshold for full support.' if weak else 'Both field-loss shares meet the threshold for full support.'),
         ('peace', '3'): ('Some arrivals left less time than the v4 median, but not all.' if weak else 'No arrival left less time than the v4 median.'),
         ('peace', '4'): 'No ordered ring was found in the assessed seats.',
     }[(run, ident)]
@@ -1921,14 +1938,15 @@ def render(data):
             extra += f'<p>Recruit mix overlap adds the smaller of the two shares for each unit type. The overlap was {num("v4.recruit_mix_overlap_percent")}%.</p><p>Sol won {num("v4.wins.no_horse_archer.count")} {"game" if all_numbers["v4.wins.no_horse_archer.count"] == 1 else "games"} without horse archers. Those games ended between ticks {num("v4.wins.no_horse_archer.min")} and {num("v4.wins.no_horse_archer.max")}. Sol won {num("v4.wins.horse_archer.count")} {"game" if all_numbers["v4.wins.horse_archer.count"] == 1 else "games"} with horse archers. Those ended between ticks {num("v4.wins.horse_archer.min")} and {num("v4.wins.horse_archer.max")}.</p>'
         elif (run, ident) == ('peace', '1'):
             extra = f'<p>Early means tick {num("measure.early_tick")}; little gold means at most {num("measure.gold_threshold")}. Trade gold is net: sales are positive and purchases negative, so many games can include buying even when median net trade is near {num("measure.zero")}.</p><p>For comparison, v4:</p>' + ''.join(model_stats('v4', model, [('recruit gold median', 'recruit_gold.median'), ('trade gold median', 'trade_gold.median'), ('games buying goods', 'bought_games'), ('economy buildings median', 'economy_buildings.median'), ('seats with little gold', 'gold_at_most_200')]) for model in ('sol', 'luna'))
-            for model in ('sol', 'luna'):
-                def gold_median(run):
-                    value = num(f'{run}.{model}.recruit_gold.median')
-                    sample = f'{run}.{model}.recruit_gold.n'
-                    return value + (' (n=' + num(sample) + ')' if all_numbers[sample] < 3 else '')
-                extra += f'<p>{esc(model.title())} comparison: recruit gold median changed from {gold_median("v4")} to {gold_median("peace")}; recruits per game changed from {num(f"v4.{model}.recruits.per_game")} to {num(f"peace.{model}.recruits.per_game")}. Total recruit gold divided by recruits was {num(f"v4.{model}.recruit_gold_per_unit")} in v4 and {num(f"peace.{model}.recruit_gold_per_unit")} in peace. Spending and headcount are different measures.</p>'
-            if all(isinstance(all_numbers[f'{rule}.{model}.{key}'], (int, float)) for rule in ('v4', 'peace') for model in ('sol', 'luna') for key in ('recruits.per_game', 'recruit_gold_per_unit')) and all(all_numbers[f'peace.{model}.recruits.per_game'] > all_numbers[f'v4.{model}.recruits.per_game'] and all_numbers[f'peace.{model}.recruit_gold_per_unit'] < all_numbers[f'v4.{model}.recruit_gold_per_unit'] for model in ('sol', 'luna')):
-                extra += f'<p>Against: Both models recruited more per game in peace: Sol {num("v4.sol.recruits.per_game")} to {num("peace.sol.recruits.per_game")}, Luna {num("v4.luna.recruits.per_game")} to {num("peace.luna.recruits.per_game")}. Both spent less gold per recruit. The spending claim is not a claim about headcount.</p>'
+            extra += '<p>Recruits per game, v4 to peace: Sol ' + num('v4.sol.recruits.per_game') + ' to ' + num('peace.sol.recruits.per_game') + '; Luna ' + num('v4.luna.recruits.per_game') + ' to ' + num('peace.luna.recruits.per_game') + '.</p>'
+            rates = [all_numbers[f'{rule}.{model}.recruits.per_game'] for model in ('sol', 'luna') for rule in ('v4', 'peace')]
+            if all(isinstance(value, (int, float)) for value in rates) and rates[1] > rates[0] and rates[3] > rates[2]:
+                against = f'<p>Against: Both models recruited more per game in peace: Sol {num("v4.sol.recruits.per_game")} to {num("peace.sol.recruits.per_game")}, Luna {num("v4.luna.recruits.per_game")} to {num("peace.luna.recruits.per_game")}.'
+                luna_v4 = all_numbers['v4.luna.recruit_gold.median']
+                luna_peace = all_numbers['peace.luna.recruit_gold.median']
+                if isinstance(luna_v4, (int, float)) and isinstance(luna_peace, (int, float)) and luna_peace > luna_v4:
+                    against += f' Luna median recruit gold rose from {num("v4.luna.recruit_gold.median")} to {num("peace.luna.recruit_gold.median")}.'
+                extra += against + '</p>'
         elif (run, ident) == ('peace', '2'):
             extra = ''.join(model_stats(run, model, [('ranged recruit percentage', 'recruits.ranged.percent'), ('field loss percentage', 'field_loss_percent'), ('lowest end lord health percent', 'lowest_lord_health_end'), ('lord deaths', 'lord_deaths')]) for model in ('sol', 'luna'))
             extra += '<p>For comparison, v4:</p>' + model_stats('v4', 'sol', [('assassins and horse archers recruit percentage', 'recruits.mercenaries.percent')])
@@ -1971,14 +1989,14 @@ def render(data):
             ('peace', '3'): lambda: f'time after peace arrivals ranged from {num("peace.ticks_after_arrival.min")} to {num("peace.ticks_after_arrival.max")} ticks',
             ('peace', '4'): lambda: f'{num("peace.rings.ordered")} ordered rings were found among {num("peace.rings.assessed")} assessed seats',
         }[(run, ident)]()
-        if (run, ident) == ('peace', '1'):
-            explanation = '<p>From v4 to peace, recruits per game changed for Sol from ' + num('v4.sol.recruits.per_game') + ' to ' + num('peace.sol.recruits.per_game') + ' and for Luna from ' + num('v4.luna.recruits.per_game') + ' to ' + num('peace.luna.recruits.per_game') + '. Median recruit gold changed for Sol from ' + num('v4.sol.recruit_gold.median') + ' to ' + num('peace.sol.recruit_gold.median') + ' and for Luna from ' + num('v4.luna.recruit_gold.median') + ' to ' + num('peace.luna.recruit_gold.median') + '.</p>'
-        elif (run, ident) in (('v4', '2'), ('peace', '3')):
+        if (run, ident) in (('v4', '2'), ('peace', '3')):
             explanation = f'<p>{explanation}</p>'
         else:
             explanation = ''
+        if (run, ident) == ('peace', '4'):
+            explanation = ('<p>The reviewed wall-order total counts accepted build_wall commands for wall and low_wall across games. The order-mix chart instead averages accepted build_wall commands per game regardless of kind and shows refused commands separately. ' + '; '.join(f'{esc(model.title())}: reviewed total {num(f"peace.{model}.build_orders.wall")}, order-mix mean {num(f"peace.{model}.order_mix.build_wall.mean")}' for model in ('sol', 'luna')) + '.</p>')
         import re
-        against = ''.join(p for p in re.findall(r'<p>Against:.*?</p>', extra) if 'data-n=' not in p)
+        against = ''.join(re.findall(r'<p>Against:.*?</p>', extra))
         rows = ''.join(f'<tr><th>{esc(model.title())}</th><td>{model_stats(run, model, keys)}</td></tr>' for model in ('sol', 'luna'))
         details = ('<details><summary>View reason data</summary><table><thead><tr><th>Model</th><th>Measures</th></tr></thead><tbody>' + rows + '<tr><th>Test results</th><td>' + evidence + '.</td></tr><tr><th>Further data</th><td>' + extra + '</td></tr></tbody></table></details>')
         return (f'<article data-reason="{ident}"><h3>{esc(heading)}</h3><p data-verdict>{esc(verdict)}: {headline}.</p>{explanation}<p>{esc(test)}</p>' +
@@ -1994,7 +2012,7 @@ def render(data):
         f'<p><strong>In {num("v4.games")} v4 games, Sol won {num("v4.sol_wins")}, lost {num("v4.sol_losses")}, and drew {num("v4.draws")}. The peace games had {num("peace.draws")} draws in {num("peace.games")} {"game" if all_numbers["peace.games"] == 1 else "games"}.</strong></p>'
         f'<p>Verdicts describe how each reason fares against its stated test. Holds means the test did not fail and supporting conditions held. Partly holds means the test did not fail but some support was weaker. Does not hold means the failure test fired. Not assessed means observations were insufficient. These verdicts do not prove causation.</p>'
         f'<p>Why did Sol beat Luna? Army spending: {esc(reason_verdict(data, "v4", "1")[0]).lower()}; fighting at Luna’s keep: {esc(reason_verdict(data, "v4", "2")[0]).lower()}; lord movement: {esc(reason_verdict(data, "v4", "3")[0]).lower()}; unit choices: {esc(reason_verdict(data, "v4", "4")[0]).lower()}. '
-        f'Luna matched Sol’s recruitment spending in {num("v4.luna_matching_recruit_gold")} of {num("v4.games")} {"game" if all_numbers["v4.games"] == 1 else "games"} and its peak army in {num("v4.luna_matching_army")} {"game" if all_numbers["v4.luna_matching_army"] == 1 else "games"}. Sol reached the enemy keep in {num("v4.sol.arrivals")} {"game" if all_numbers["v4.sol.arrivals"] == 1 else "games"}; Luna did so in {num("v4.luna.arrivals")}. These differences do not prove why the gap occurred.</p>'
+        f'Luna matched Sol’s recruitment spending in {num("v4.luna_matching_recruit_gold")} of {num("v4.games")} {"game" if all_numbers["v4.games"] == 1 else "games"} and its peak army in {num("v4.luna_matching_army")} {"game" if all_numbers["v4.luna_matching_army"] == 1 else "games"}. Sol reached the enemy keep in {num("v4.sol.arrivals")} {"game" if all_numbers["v4.sol.arrivals"] == 1 else "games"}; Luna did so in {num("v4.luna.arrivals")}. </p>'
         f'<p>Why did peace yield draws and no completed defences? Recruitment and trade: {esc(reason_verdict(data, "peace", "1")[0]).lower()}; unit types and field losses: {esc(reason_verdict(data, "peace", "2")[0]).lower()}; time after arrival: {esc(reason_verdict(data, "peace", "3")[0]).lower()}; no ring ordered: {esc(reason_verdict(data, "peace", "4")[0]).lower()}.</p>'
         f'<p>The peace rule refuses combat orders until tick {num("measure.early_tick")}; this interval is the peace period. '
         f'The peace games produced {num("peace.draws")} draws. '
@@ -2085,7 +2103,7 @@ def render(data):
     blocks.append("<p>The behaviour measure’s wall tiles include stockpile tiles (the game marks them in the same layer). That can only make a keep look more enclosed, not less, so ‘no keep enclosed’ stands.</p>")
     blocks.append('</section>')
     payload=json.dumps(numbers,sort_keys=True,separators=(',',':')).replace('</','<\\/')
-    return ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Why the games ended as they did</title><style> :root{color-scheme:light dark;font:1rem/1.55 system-ui;--page:#fff;--ink:#152335;--chart-main:#004b8d;--chart-muted:#526477;--chart-band:#657d98;--chart-alt:#8b3150;--chart-third:#4e5b00} @media(prefers-color-scheme:dark){:root{--page:#111a25;--ink:#edf3fa;--chart-main:#a4d1ff;--chart-muted:#b6c7da;--chart-band:#8fa9c5;--chart-alt:#ffb4cb;--chart-third:#d4e783}} body{box-sizing:border-box;max-width:70rem;margin:auto;padding:1rem;background:var(--page);color:var(--ink)}article,section{overflow-wrap:anywhere}article{border-block-start:1px solid;padding:1rem 0}a{color:light-dark(#144b88,#9bcaff)}figure{margin:1.5rem 0}.chart{overflow-x:auto}.chart svg{min-width:850px}svg{width:100%;height:auto}table{border-collapse:collapse;max-width:100%;font-size:.875rem}th,td{border:1px solid;padding:.25rem;text-align:left}details{max-width:100%;overflow-wrap:anywhere}pre{white-space:pre-wrap;overflow-wrap:anywhere}table{table-layout:fixed;width:100%;overflow-wrap:anywhere}.turn-loop{display:flex;flex-wrap:wrap;gap:.5rem}.turn-loop span{border:1px solid;padding:.35rem}@media(max-width:599px){.turn-loop{flex-direction:column;align-items:stretch}} </style></head><body><main><h1>Why the games ended as they did</h1>' + summary + turn_section(data) + ''.join(blocks[reason_end:story_end]) + '<section data-section="models"><h2>What each model does</h2>' + ''.join(render_chart(spec) for spec in charts.values() if spec['kind'] in ('time', 'timing', 'orders', 'map')) + '</section><section data-section="reasons"><h2>The reasons</h2><p>Holds means the failure test did not fire and supporting conditions held. Partly holds means the test did not fire but some support was weaker. Does not hold means the failure test fired. Not assessed means observations were insufficient. These verdicts do not prove causation.</p>' + ''.join(blocks[:reason_end]) + '</section>' + ''.join(blocks[story_end:]) + '</main><script id="why-data" type="application/json">' + payload + '</script></body></html>')
+    return ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Why the games ended as they did</title><style> :root{color-scheme:light dark;font:1rem/1.55 system-ui;--page:#fff;--ink:#152335;--chart-main:#004b8d;--chart-muted:#526477;--chart-band:#657d98;--chart-alt:#8b3150;--chart-third:#4e5b00} @media(prefers-color-scheme:dark){:root{--page:#111a25;--ink:#edf3fa;--chart-main:#a4d1ff;--chart-muted:#b6c7da;--chart-band:#8fa9c5;--chart-alt:#ffb4cb;--chart-third:#d4e783}} body{box-sizing:border-box;max-width:70rem;margin:auto;padding:1rem;background:var(--page);color:var(--ink)}article,section{overflow-wrap:anywhere}article{border-block-start:1px solid;padding:1rem 0}a{color:light-dark(#144b88,#9bcaff)}figure{margin:1.5rem 0}.chart{overflow-x:auto}.chart svg{min-width:850px}svg{width:100%;height:auto}table{border-collapse:collapse;max-width:100%;font-size:.875rem}th,td{border:1px solid;padding:.25rem;text-align:left}details{max-width:100%;overflow-wrap:anywhere}pre{white-space:pre-wrap;overflow-wrap:anywhere}table{table-layout:fixed;width:100%;overflow-wrap:anywhere}.turn-loop{display:flex;flex-wrap:wrap;gap:.5rem}.turn-loop span{border:1px solid;padding:.35rem}@media(max-width:599px){.turn-loop{flex-direction:column;align-items:stretch}} </style></head><body><main><h1>Why the games ended as they did</h1>' + summary + turn_section(data) + ''.join(blocks[reason_end:story_end]) + '<section data-section="models"><h2>What each model does</h2>' + ''.join(render_chart(spec) for spec in charts.values() if spec['kind'] in ('time', 'timing', 'orders', 'map')) + '</section><section data-section="reasons"><h2>The reasons</h2><p>Holds means the failure test did not fire and supporting conditions held. Partly holds means the test did not fire but some support was weaker. Does not hold means the failure test fired. Not assessed means observations were insufficient.</p>' + ''.join(blocks[:reason_end]) + '</section>' + ''.join(blocks[story_end:]) + '</main><script id="why-data" type="application/json">' + payload + '</script></body></html>')
 
 
 def main():

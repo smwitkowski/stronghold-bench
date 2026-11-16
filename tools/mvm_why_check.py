@@ -272,12 +272,30 @@ def main():
         peace_reason = rendered[rendered.index('Peace-time gold went into goods and buildings, not an army'):]
         peace_reason = peace_reason[:peace_reason.index('</article>')]
         visible_reason = peace_reason.split('<details>', 1)[0]
-        assert visible_reason.index('From v4 to peace, recruits per game') > visible_reason.index('data-verdict')
+        assert 'Against: Both models recruited more per game' not in visible_reason
+        rising = copy.deepcopy(source)
+        for model in ('sol', 'luna'):
+            for rule, value in (('v4', 2), ('peace', 3)):
+                key = f'{rule}.{model}.recruits.per_game'
+                rising['numbers'][key] = rising['all_numbers'][key] = value
+        for rule, value in (('v4', 100), ('peace', 200)):
+            key = f'{rule}.luna.recruit_gold.median'
+            rising['numbers'][key] = rising['all_numbers'][key] = value
+        rising_html = mvm_why.render(rising)
+        rising_reason = rising_html[rising_html.index('Peace-time gold went into goods and buildings, not an army'):].split('</article>', 1)[0].split('<details>', 1)[0]
+        assert 'Against: Both models recruited more per game' in rising_reason
+        against = re.search(r'<p>Against:.*?</p>', rising_reason).group()
+        assert 'Luna median recruit gold rose from' in against
+        assert 'data-n="v4.luna.recruit_gold.median"' in against
+        assert 'data-n="peace.luna.recruit_gold.median"' in against
+        rising['numbers']['peace.luna.recruit_gold.median'] = rising['all_numbers']['peace.luna.recruit_gold.median'] = 100
+        flat_html = mvm_why.render(rising)
+        flat_reason = flat_html[flat_html.index('Peace-time gold went into goods and buildings, not an army'):].split('</article>', 1)[0].split('<details>', 1)[0]
+        assert 'Against: Both models recruited more per game' in flat_reason
+        assert 'Luna median recruit gold rose from' not in flat_reason
         for model in ('sol', 'luna'):
             for rule in ('v4', 'peace'):
-                for measure in ('recruits.per_game', 'recruit_gold.median'):
-                    assert f'data-n="{rule}.{model}.{measure}"' in visible_reason
-        assert 'Both models recruited more per game' not in peace_reason
+                assert f'data-n="{rule}.{model}.recruits.per_game"' in rising_reason
         singular = copy.deepcopy(source)
         for key in ('v4.sol_larger_army', 'v4.luna_matching_army', 'v4.sol.arrivals', 'v4.luna.arrivals', 'v4.attacks_same_tick'):
             singular['numbers'][key] = singular['all_numbers'][key] = 1
@@ -308,6 +326,16 @@ def main():
             assert exc.args == ("v4.sol.recruit_gold.median",)
         else:
             raise AssertionError("render accepted an unknown numeric key")
+        for model in ("sol", "luna"):
+            chart = mvm_why.other_chart_specs(source)[f"order-mix-peace-{model}"]
+            wall = next(row for row in chart["rows"] if row["command"] == "build_wall")
+            assert values[f"peace.{model}.order_mix.build_wall.mean"] == wall["mean"]
+        peace_reason = page.read_text().split('data-reason="4"')[-1].split('<details>', 1)[0]
+        assert "The reviewed wall-order total" in peace_reason
+        assert "order-mix chart instead averages" in peace_reason
+        for model in ("sol", "luna"):
+            assert f'data-n="peace.{model}.build_orders.wall"' in peace_reason
+            assert f'data-n="peace.{model}.order_mix.build_wall.mean"' in peace_reason
         assert values["peace.sol.build_orders.wall"] == 2
         assert values["peace.luna.build_orders.wall"] == 2
         for match in ("cdx-peace-s1-sol-p1", "cdx-peace-s1-luna-p1"):
@@ -320,7 +348,7 @@ def main():
         assert values["v4.wins.horse_archer.count"] == 0
         for rule in ("v4", "peace"):
             for model in ("sol", "luna"):
-                assert values[f"{rule}.{model}.recruits.per_game"] == 10
+                assert source['all_numbers'][f"{rule}.{model}.recruits.per_game"] == 10
         assert "Why did the peace rule give draws and no enclosed keep?" in page.read_text()
         text = page.read_text()
         assert text.index('A tick is one step') < text.index('The time limit is tick')
@@ -351,7 +379,7 @@ def main():
         assert "lord health" in text.lower() and "last seen" in text.lower()
         assert "smaller of the two" in text.lower()
         assert "no control" in text.lower()
-        assert "comparison:" in text.lower()
+        assert "for comparison, v4:" in text.lower()
         assert re.search(r'seat <span data-n="measure.first_seat"[^>]*>1</span>', text.lower()) and "lockstep" in text.lower()
         # Every displayed moment link identifies what event it represents.
         from html.parser import HTMLParser
@@ -485,6 +513,15 @@ def main():
         run("build", "--out", str(page))
         assert page.read_bytes() == first, "rebuild changed page bytes"
         assert '&quot;own_unit_count&quot;: 6' in original
+        selected_game, selected_turn = mvm_why.selected_attack_turn(source)
+        expected_tick = mvm_why.display_number(selected_turn['saw']['state']['tick'])
+        heading = (f"Example turn {selected_turn['turn']} at tick {expected_tick} — "
+                   f"{selected_turn['model']}, player {selected_turn['player']}, match {selected_game['row']['match_id']}")
+        assert heading in original
+        wrong_model = original.replace(heading, heading.replace(str(selected_turn['model']), 'Wrong model', 1), 1)
+        page.write_text(wrong_model)
+        rejected = subprocess.run([sys.executable, str(TOOL), 'check', '--page', str(page), *flags], text=True, capture_output=True)
+        assert rejected.returncode == 1 and 'turn-heading' in rejected.stdout, rejected.stdout
         altered_heading = original.replace('data-turn-heading>Example turn 0', 'data-turn-heading>Example turn 99', 1)
         assert altered_heading != original
         page.write_text(altered_heading)
@@ -786,7 +823,6 @@ def main():
         assert 'The claim is that the draws had Luna’s largest populations' in page
         assert 'enemy-keep count minus half' in page
         assert 'minimum and maximum margins' in page
-        assert 'Total recruit gold divided by recruits' in page
         for run in ('v4', 'peace'):
             for model in ('sol', 'luna'):
                 games = data['games'][run]
@@ -809,6 +845,19 @@ def check_chart_lint():
         parser.feed('<svg viewBox="0 0 100 100">' + body + '</svg>')
         return mvm_why.chart_lint(next(n for n in mvm_why._why_walk(parser.root) if n.tag == 'svg'))
     assert not lint('<text x="10" y="20">1.234</text>')
+    for value in ('1000', '-1000', '12.0', '-1234.0'):
+        assert 'numeric label is not formatted' in lint(f'<text x="0" y="20">{value}</text>')
+    for value in ('1,000', '-1,000', '12', '-1,234', '1.25'):
+        assert not lint(f'<text x="0" y="20">{value}</text>')
+    assert mvm_why.chart_number_text('v4 median: -1234.0 ticks') == 'v4 median: -1,234 ticks'
+    timing_spec = {'id': 'timing-test', 'kind': 'reason-2.3', 'reason': '3', 'title': 'Timing',
+                   'columns': ['Game', 'Model', 'Attack', 'Arrival', 'Left'],
+                   'rows': [['g', 'sol', 100, 200, 300], ['h', 'luna', 100, 200, 300]], 'median': 1234.0}
+    parser = mvm_why._WhyParser(); parser.feed(mvm_why.render_reason2_chart(timing_spec))
+    texts = [n for n in mvm_why._why_walk(parser.root) if n.tag == 'text']
+    median_label = next(n for n in texts if n.text().startswith('v4 median:'))
+    assert median_label.text() == 'v4 median: 1,234 ticks'
+    assert float(median_label.attrs['y']) > max(float(n.attrs['y']) for n in texts if n.text() in ('Sol', 'Luna'))
     assert 'label exceeds three decimal places' in lint('<text x="10" y="20">1.2345</text>')
     for body in ('<rect x="90" y="10" width="11" height="3"/>',
                  '<circle cx="99" cy="20" r="2"/>', '<path d="M10 10H101"/>',
