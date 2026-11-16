@@ -839,6 +839,7 @@ import json
 def render(data):
     esc = html.escape
     numbers = data['numbers']
+    all_numbers = data['all_numbers']
     used = set()
     def num(key):
         used.add(key)
@@ -852,7 +853,7 @@ def render(data):
                 value += ' of ' + num(denominator)
             if key.endswith('.median'):
                 sample = f'{run}.{model}.{key[:-7]}.n'
-                if sample in numbers and numbers[sample] < 3:
+                if sample in all_numbers and all_numbers[sample] < 3:
                     value += ' (n=' + num(sample) + ')'
             if key.startswith('losses.'):
                 value += ' of ' + num(f'{run}.{model}.losses.total') + ' losses'
@@ -889,13 +890,13 @@ def render(data):
                 def gold_median(run):
                     value = num(f'{run}.{model}.recruit_gold.median')
                     sample = f'{run}.{model}.recruit_gold.n'
-                    return value + (' (n=' + num(sample) + ')' if numbers[sample] < 3 else '')
+                    return value + (' (n=' + num(sample) + ')' if all_numbers[sample] < 3 else '')
                 extra += f'<p>Against: {esc(model.title())} recruit gold median changed from {gold_median("v4")} to {gold_median("peace")}; recruits per game changed from {num(f"v4.{model}.recruits.per_game")} to {num(f"peace.{model}.recruits.per_game")}.</p>'
         elif (run, ident) == ('peace', '2'):
             extra = ''.join(model_stats(run, model, [('ranged recruit percentage', 'recruits.ranged.percent'), ('field loss percentage', 'field_loss_percent'), ('lowest end lord health percent', 'lowest_lord_health_end'), ('lord deaths', 'lord_deaths')]) for model in ('sol', 'luna'))
             extra += '<p>For comparison, v4:</p>' + model_stats('v4', 'sol', [('assassins and horse archers recruit percentage', 'recruits.mercenaries.percent')])
         elif (run, ident) == ('peace', '3'):
-            kill_n = f' (n={num("v4.arrival_to_kill.n")})' if numbers['v4.arrival_to_kill.n'] < 3 else ''
+            kill_n = f' (n={num("v4.arrival_to_kill.n")})' if all_numbers['v4.arrival_to_kill.n'] < 3 else ''
             extra = f'<p>Ticks left after peace arrivals ranged from {num("peace.ticks_after_arrival.min")} to {num("peace.ticks_after_arrival.max")}; v4 median from Sol arrival to a win: {num("v4.arrival_to_kill.median")}{kill_n}.</p>'
         elif (run, ident) == ('peace', '4'):
             extra = '<p>Accepted orders report queued tiles, not confirmed placement. End-snapshot wall tiles show surviving walls above the baseline.</p>' + f'<p>Early enclosure is measured at tick {num("measure.early_tick")}; wall tiles are beyond the keep baseline of {num("measure.keep_walls")}. Among seats without extra walls, the most end gold was {num("peace.no_wall_most_gold")} ({esc(", ".join(model.title() for model in data["no_wall_most_gold_models"]) or "no qualifying seat")}).</p>' + ''.join(model_stats(run, model, [('games without extra walls', 'no_added_walls'), ('most gold at end without walls', 'no_wall_most_gold')]) for model in ('sol', 'luna'))
