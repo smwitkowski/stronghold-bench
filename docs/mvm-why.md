@@ -114,6 +114,18 @@ uv run --no-project --with playwright python tools/mvm_why_browser_check.py page
 uv run --no-project --with playwright python tools/mvm_why_browser_check.py report logs/why/reports/MATCH_ID.html --tick 4800
 ```
 
+To confirm the page is complete and catches edits, rebuild it and compare bytes, then run the tamper check. It must
+print three `WHY-CHECK FAIL` lines and `TAMPER-CAUGHT 3/3`:
+
+```sh
+cp logs/why/mvm-why.html logs/why/mvm-why.first.html
+python3 tools/mvm_why.py build --out logs/why/mvm-why.html && cmp logs/why/mvm-why.first.html logs/why/mvm-why.html
+python3 tools/mvm_why.py check --page logs/why/mvm-why.html --tamper-number --tamper-digit --tamper-chart
+python3 tools/mvm_why_check.py
+```
+
+The page browser check covers light and dark mode at 1280 px and 390 px. It prints `SCROLLWIDTH-390`,
+`MIN-CHART-TEXT-390`, `CONTRAST-MIN`, `CONSOLE-ERRORS`, `REQUESTS-EXTERNAL`, `HOVER-EXACT` and `SHOW-ALL`.
 Replace `MATCH_ID` and the tick with a match and moment to inspect. Screenshots go to `logs/why-local/shots/`.
 Reports and the generated page live under `logs/` and are not committed.
 

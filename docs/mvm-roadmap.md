@@ -293,3 +293,35 @@ before the verifier; record each consult and what changed in the goal's Decision
 
 Not in this goal: new games, model or OpenRouter spend (Fable advisor calls excepted), harness or reference changes,
 publishing outside the repo (the user decides).
+
+### R3b status (2026-11-16): built, pending sign-off
+`tools/mvm_why.py build` now writes the plain-language why page from the same data. The presentation rules were declared in
+[mvm-why.md](mvm-why.md) "R3b presentation rules" before the build code changed, and the declared reasons are
+unchanged. The sections are Summary, the turn loop with one real turn shown in full (Sol, cdx-h2h-s7-luna-p1, turn
+14, tick 1,577), two typical games as stories, what each model does, the 8 reasons and the limits. The charts cover
+gold, army and population over time; first build, recruit and attack timing; order mix; death maps per seat
+arrangement; and one chart per reason. Every chart has an embedded data block and a table view, and the verdicts are
+Holds, Partly holds or Does not hold. Each comes with one sentence naming the test behind it, plus the margin where the
+test has a threshold.
+
+On the real data (crusader-bench-pml, `logs/why/mvm-why.html`):
+- `WHY-CHECK PASS`: 715 numbers recomputed with 0 mismatched, 34 charts checked with 0 mismatched, and chart lint 34 of 34.
+- TURN 10 of 10 pieces verified; TERMS 7 of 7; VERDICTS 8 of 8; SECTIONS 6 of 6.
+- Prose: mean sentence 8.7 words, longest 24.
+- The rebuild is byte-identical, and `--tamper-number --tamper-digit --tamper-chart` gives `TAMPER-CAUGHT 3/3`.
+
+Browser check on a local copy, in light and dark mode at 1280 px and 390 px:
+- no horizontal page scroll at 390 px;
+- smallest chart text 16 px at 390 px (wide charts scroll inside their own frame);
+- minimum contrast 6.09 in light mode and 10.16 in dark mode;
+- 0 console errors and 0 outside requests;
+- hover shows exact values, and "Show all" reveals the hidden links.
+
+Fable 5.2 advised three times: on the outline, the first draft and the final read.
+
+Backlog:
+- Use one y-scale for Sol and Luna's over-time charts so they can be compared.
+- Use one x-scale for the order-mix charts.
+- Redraw the 1.2 and 1.4 stacked bars with fill and hatch.
+- Label the 1.1 dot-plot rows with match ids.
+- Hint that wide charts scroll sideways at phone width.
