@@ -12,6 +12,7 @@ are grouped by date, newest first. Results live in [docs/mvm-ratings.md](docs/mv
 ### Added
 - `CHANGELOG.md`; Google-style docstrings and type hints on every public `crusader-sdk` call (no behaviour change).
 - `docs/security-review.md`: dependency, secret, static and manual review before publishing.
+- `docs/promotion.md`: launch plan pointing at the public `crusader-sdk` repo (this repo is private).
 
 ### Security
 - The Codex relay requires a bearer token (`CODEX_RELAY_TOKEN`, sent by the seat as `OPENROUTER_API_KEY`) and caps

@@ -5,32 +5,36 @@ Nothing here has been posted, and no accounts were made or people contacted. Rul
 fetches, so every subreddit rule below comes from mirrors or third-party guides. Read each live
 sidebar before you post.
 
+## What gets linked
+
+The public link everywhere is **https://github.com/smwitkowski/crusader-sdk**: the MIT-licensed Python SDK and
+local bridge, with `LEGAL.md`, `SECURITY.md`, docs, `llms.txt` and release v0.1.0 (also on PyPI). The benchmark
+repository (`stronghold-bench`) is **private**. The model-vs-model and benchmark results can be described in posts,
+but no post links to the private repo, its logs, replays or films. Each result needs a public home before it is
+cited with a link (see the checklist).
+
 ## Before posting
 
-- [ ] Public repo with a LICENSE chosen. The README notes there is no LICENSE yet, and the UCP3 module
-      is GPL-3.0, so check what that means for the Lua module.
-- [ ] Name and trademark decision. "Stronghold" and "Stronghold Crusader" are FireFly Studios
-      trademarks. Pick a neutral repo name (the README suggests e.g. `castle-econ-bench`) and keep the
-      line "runs on Stronghold Crusader HD; unofficial, not affiliated with FireFly" in the first
-      screen of the README and in every post.
-- [ ] Legal judgement on the RE notes (`docs/re-findings-*.md`: memory maps, hooks, addresses). Decide
-      whether they ship publicly, ship trimmed, or stay private. The game community and FireFly will
-      read these first.
-- [ ] A 60-90 s film clip from a signed replay (for example a Sol vs Luna game). Captions should show
-      the turn, the seat and the model. Host it as an MP4 in the repo or release, plus a GIF for the
-      README.
-- [ ] A results page covering Haiku vs Luna (not separated, about $34), Sol vs Luna (16/2/0, p = 0.0039),
-      peace (6/6 draws, no keep ever walled), and the ES result (9/20 to 18/20). Link each result to its
-      replay and log.
-- [ ] A clean-machine quickstart that has been tested: BYO game files, Docker, one Harbor task, and one
-      SDK call.
+- [ ] Push and release the pending `crusader-sdk` changes (branch `release-prep-2026-11-15`: worker-line fix, URL
+      scheme check, security review in `SECURITY.md`), so the repo people land on is current.
+- [ ] Name and trademark: crusader-sdk's README and `LEGAL.md` already say "unofficial; not affiliated with or
+      endorsed by Firefly Studios". Keep that line in every post.
+- [ ] Decide how much of the benchmark to make public. Options: (a) results only, as a page in crusader-sdk's
+      docs or a blog post, with numbers but no logs; (b) a public, trimmed copy of the bench (no RE notes, saves or
+      screenshots, fresh history); (c) keep it fully private and leave the results out. The drafts below assume
+      (a): results described, no links.
+- [ ] A 60-90 s film clip from a signed replay (for example a Sol vs Luna game), hosted as an MP4 in a
+      crusader-sdk release or on the results page, plus a GIF. Captions show the turn, the seat and the model.
+      Upload only if (a) or (b) is chosen.
+- [ ] A clean-machine quickstart test of crusader-sdk exactly as its README says: `pip install crusader-sdk`,
+      Docker with your own game files, one `Game.connect()` and one `advance`.
 - [ ] Be ready to answer the thread for the first 3-4 hours after each launch.
 
 ## Ranked venues
 
 | # | Venue | Fit | Self-promo rule (short) | What to post | When | Risk |
 |---|---|---|---|---|---|---|
-| 1 | Hacker News (Show HN) | High: it is runnable, odd, and has real game RE | Allowed for your own runnable work; no asking for votes | Show HN linking the repo | Tue-Thu ~8-10am PT, or Sun (data disagrees) | BYO game files means few can try it; trademark and RE questions in comments |
+| 1 | Hacker News (Show HN) | High: it is runnable, odd, and has real game RE | Allowed for your own runnable work; no asking for votes | Show HN linking crusader-sdk | Tue-Thu ~8-10am PT, or Sun (data disagrees) | BYO game files means few can try it; trademark and RE questions in comments |
 | 2 | X + Bluesky (AI evals and RL people) | High for reach to labs | None beyond platform norms | Thread with the film clip | Same day as HN, after it is live | Low |
 | 3 | r/MachineLearning | Medium-high | [P] tag; promo outside the self-promo thread restricted [UNVERIFIED] | [P] post focused on method and results | Weekday morning US | Removal if it reads as an ad |
 | 4 | LessWrong (to Alignment Forum) | Medium: eval design and the "no one walls their keep" finding | Personal blog by default; mods promote | Eval write-up post | Any weekday, not launch day | Low; readers are critical of stats |
@@ -38,7 +42,7 @@ sidebar before you post.
 | 6 | r/LocalLLaMA | Medium-low (no local-model results yet) | 1/10 self-promo, disclose affiliation, karma minimums | Only with a local-model run (e.g. an open-weights model vs CPU lord) | After HN | Removed if it lacks local-model content |
 | 7 | Newsletters (Import AI, Latent Space/AI News, The Batch) | Medium | Tip lines only | 3-line tip with the film and headline result | After HN, if it gets traction | None |
 | 8 | Game-benchmark peers (Kaggle Game Arena, TextArena, BALROG, Orak, FLE, VideoGameBench, SC2Arena) | Related work, not a listing | n/a | Cite in the README and paper; open an issue only where an intake exists | With the paper | None |
-| 9 | Harbor / Terminal-Bench | Medium (tasks are Harbor tasks) | Registry has a submit flow | Register the Harbor dataset if allowed (BYO files may block it) | After the license is chosen | Registry may reject tasks needing private assets |
+| 9 | Harbor / Terminal-Bench | Not now: the Harbor tasks live in the private bench | Registry has a submit flow | Only if the bench (or its tasks) is made public | n/a while private | Registry may reject tasks needing private assets |
 | 10 | arXiv (cs.AI primary, cs.LG cross-list) | Long-term citation | Endorsement needed; tighter since Jan 2026 | Short benchmark paper | When the writing is ready | Endorsement friction |
 | 11 | UCP3 GitHub/Discord, r/StrongholdCrusader, Steam HD hub | High interest, high sensitivity | Steam hubs ban spam and self-ads; subreddit [UNVERIFIED] | Courtesy note to UCP devs first, then a "watch LLMs play" film post | Last, after the legal and name decision | Highest: RE notes, trademark, FireFly attention |
 | 12 | r/singularity | Low fit, high noise | "No self-promotion/advertising" (mirror) | Skip, or let others share it | n/a | Removal |
@@ -185,72 +189,61 @@ https://www.eleuther.ai/faq The rules are inside the server [UNVERIFIED]. Low pr
 
 ## Drafts
 
-### Show HN title (77 chars)
+### Show HN title (67 chars; HN allows 80)
 
-`Show HN: LLM agents play a 2002 castle RTS, with signed deterministic replays`
+`Show HN: A Python SDK for LLM agents to play a real 2002 castle RTS`
 
-Alternative: `Show HN: A benchmark where LLMs play Stronghold Crusader against each other` (75 chars; it names
-the trademark, so use it only after the name decision).
+Alternative: `Show HN: Crusader SDK – drive Stronghold Crusader HD from Python or MCP` (71 chars; it names the
+game, which crusader-sdk's README already does, with the unofficial notice).
 
-### Show HN text (~210 words)
+### Show HN text (~200 words)
 
-> I built a benchmark and RL environment where LLM agents play the real Stronghold Crusader HD (the
-> 1.41 Steam build), not a clone. The game runs under Wine and Xvfb in Docker. A Lua module on top of
-> the community UCP3 patch exposes the game state and orders. It is unofficial and not affiliated with
-> FireFly Studios. You need your own copy of the game, and no game files are distributed.
+> I built crusader-sdk, a Python SDK and local bridge for the real Stronghold Crusader HD (the 1.41 Steam build),
+> not a clone. The game runs under Wine in Docker with the community UCP3 patch; a small Lua module and a checked
+> memory boundary (exe hash, mapped regions, write allowlist) expose state and orders. It is unofficial and not
+> affiliated with Firefly Studios. You need your own copy of the game; no game files are distributed.
 >
-> Agents use a small stdlib-only Python SDK (build, recruit, move, attack, siege engines, trade,
-> end_turn), which is also exposed as MCP tools. There are single-player tasks (economy, crisis
-> recovery, tax, siege defence, skirmish vs the game's CPU lords), scored in game units with hard
-> gates and calibrated against oracle, naive and do-nothing bots. There are also 1v1 model-vs-model
-> matches in lockstep turns with per-player views.
+> From Python (standard library only) or as MCP tools you can read state and the map, find legal build sites with
+> the game's own placement check, build, trade, set tax, recruit, move, siege, and advance time; refusals come back
+> in the game's terms. The bridge listens on loopback, with an optional token.
 >
-> Every match log is HMAC-chained. Replays are exact and deterministic: a replay must reproduce the
-> same game state, and it can be rendered to video.
+> I've been using the same approach privately for a model-vs-model benchmark with signed, deterministic replays.
+> Early results: gpt-6.1-sol beat gpt-6-luna 16-2-0 over 9 side-swapped pairs (sign test p = 0.0039); Claude
+> Haiku 5.5 vs Luna did not separate; on a map with no attacks allowed early, all 6 games drew and no model walled
+> its keep.
 >
-> Results so far:
-> - gpt-6.1-sol beat gpt-6-luna 16-2-0 over 9 side-swapped pairs (sign test p = 0.0039).
-> - Claude Haiku 5.5 vs Luna did not separate in two runs; all but one head-to-head game drew at the tick cap.
-> - On a "no attacks for the first 4,800 ticks" map, all 6 games drew, and no model ever walled its
->   keep.
->
-> Repo: <REPO_URL> Films: <FILMS_URL> Happy to answer questions about the reverse engineering or the
-> eval design.
+> Repo: https://github.com/smwitkowski/crusader-sdk. Happy to answer questions about the reverse engineering or
+> the agent interface.
 
 ### X / Bluesky thread
 
-1. LLMs playing a real 2002 castle RTS (Stronghold Crusader HD, the real Steam build plus the community UCP3 patch) in lockstep
-   1v1 matches. Every game is signed and replays exactly. Here's gpt-6.1-sol vs gpt-6-luna:
-   <FILM_CLIP>
-2. Setup: the game runs under Wine in Docker, and a UCP3 Lua module exposes state and orders. Models
-   get a small Python SDK or MCP tools: build, recruit, move, siege, trade, end_turn. You bring your
-   own game files. Code: <REPO_URL>
-3. Result 1: Sol beat Luna 16-2-0 over 9 side-swapped pairs (sign test p = 0.0039). Result 2: Claude
-   Haiku 5.5 vs Luna did not separate in two runs; all but one head-to-head game drew at the tick cap (about $34 of API calls).
-4. Result 3: on a "peace" map with no attacks allowed for the first 4,800 ticks, all 6 games drew.
-   Models built economies and then attacked. None ever walled in its keep.
-5. Also included: single-player tasks scored in game units and calibrated against oracle and naive
-   bots, a skirmish ladder, and a tiny RL result (an evolution strategy on a 10-param bot took
-   held-out wins from 9/20 to 18/20). Unofficial; not affiliated with FireFly Studios.
-6. Results page with every replay and film: <RESULTS_URL>. Feedback on the eval design is welcome.
+1. LLM agents can now play a real 2002 castle RTS (Stronghold Crusader HD, the Steam build plus the community
+   UCP3 patch) from Python or MCP. Unofficial, open source (MIT), bring your own game files. <FILM_CLIP or
+   screenshot>
+2. crusader-sdk: read state and the map, find legal build sites with the game's own check, build, trade, recruit,
+   move, siege, advance time. Standard library client; the bridge runs on loopback.
+   https://github.com/smwitkowski/crusader-sdk
+3. I've been running a private model-vs-model benchmark the same way. gpt-6.1-sol beat gpt-6-luna 16-2-0 over 9
+   side-swapped pairs (sign test p = 0.0039). Claude Haiku 5.5 vs Luna did not separate in two runs.
+4. On a "peace" map with no attacks allowed for the first 4,800 ticks, all 6 games drew. Models built economies,
+   then attacked. None ever walled in its keep.
+5. Not affiliated with Firefly Studios. Feedback on the agent interface is welcome.
 
 ### r/MachineLearning [P] draft
 
-> **[P] An RL environment and 1v1 LLM benchmark on a real commercial RTS, with signed, deterministic
-> replays**
+> **[P] crusader-sdk: an open Python/MCP interface for LLM agents to play a real commercial RTS**
 >
-> I've been building an environment where LLM agents play Stronghold Crusader HD (an unofficial
-> project; you bring your own game files) through a stdlib-only Python SDK and MCP tools. It has
-> calibrated single-player tasks (oracle, naive and do-nothing baselines, hard gates) and 1v1 matches
-> in lockstep turns with per-player views. Each match log is HMAC-chained, and replays must reproduce
-> the exact game state.
+> I've released crusader-sdk (MIT), which lets agents play Stronghold Crusader HD (unofficial; you bring your own
+> game files) through a standard-library Python client or MCP tools. Commands are checked against the game's own
+> rules and refusals come back in its terms, which makes it usable as an RL environment or eval harness.
 >
-> Results so far:
+> With the same setup I've been running a private 1v1 benchmark (lockstep turns, per-player views, HMAC-chained
+> logs, replays that must reproduce the exact game state). Results so far:
 > - gpt-6.1-sol beat gpt-6-luna 16-2-0 over 9 side-swapped pairs (sign test p = 0.0039).
-> - Claude Haiku 5.5 vs Luna did not separate (all draws at the tick cap).
-> - On a no-early-attack map, all 6 games drew and no model ever walled its keep, which suggests a
->   gap in defensive planning.
+> - Claude Haiku 5.5 vs Luna did not separate (all but one game drew at the tick cap).
+> - On a no-early-attack map, all 6 games drew and no model ever walled its keep, which suggests a gap in
+>   defensive planning.
 > - An evolution strategy on a 10-parameter scripted bot doubled held-out wins (9/20 to 18/20).
 >
-> Limits: few pairs, one map family, and a tick cap that produces draws. Code and replays:
-> <REPO_URL>. I'd welcome critique of the rating protocol.
+> Limits: few pairs, one map family, a tick cap that produces draws, and the benchmark itself is not public yet.
+> SDK: https://github.com/smwitkowski/crusader-sdk. I'd welcome critique of the interface and the rating protocol.
