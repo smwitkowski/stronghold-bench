@@ -325,3 +325,41 @@ Backlog:
 - Redraw the 1.2 and 1.4 stacked bars with fill and hatch.
 - Label the 1.1 dot-plot rows with match ids.
 - Hint that wide charts scroll sideways at phone width.
+
+## R4 brief: mvm-standard (a longer game, economy facts in the turn view, then Fable)
+
+Adopted 2026-11-15. In R2c's peace games both models built more economy but no lord died in the 9,600 ticks after
+peace, and no keep was enclosed. Two of Fable 5.2's open suggestions address that: a longer "standard" format (the
+2026-11-09 recommendations: about 6 months of peace, 3,000 gold, a 30-month cap) and neutral economy facts in the turn
+view (the view lists every army unit but shows the economy only as counts). This goal does both, plays Sol vs Luna
+through Codex, and ends with a Fable consult on the results and the R3b page.
+
+1. Harness version: add neutral economy facts to the LLM turn view (`tools/mvm_llm_bot.py` `summary`): gold change
+   since the seat's last turn, months of food left at the current ration and population, population against housing,
+   and idle peasants. Facts only, no advice, no thresholds or warnings. Record the view version in the per-match model
+   settings so runs are comparable; old logs still verify and replay (replay does not call the model). Offline check
+   for the new fields on a fixture.
+2. Scenario `mvm-ltn-std-v1` (new, frozen): `mvm-ltn-peace-v4` with a 30-month cap (24,000 ticks), 3,000 starting gold
+   per seat (add a scenario field for the equal-start gold, default unchanged at 2,000 so every older scenario plays
+   and replays exactly as before; the determinism guard must pass 24/24), peace 4,800 ticks, draw at cap. Check the
+   generated reference states the cap, gold and peace rules; one scripted game (rush vs castle2) shows no attack lands
+   during peace and the cap result follows the rule. New image tag; rollback tag kept.
+3. Declare before the first game (committed): the same behaviour measures as R2c (population, buildings by category,
+   wall tiles, keep enclosed, unspent gold, first attack, first damage) at tick 4,800, at 14,400 (R2c's cap, for a
+   like-for-like comparison) and at the end, plus pair scores. Name the confound plainly: this run changes the format
+   and the view together, so a difference from R2c cannot be split between them; if the result is interesting, a
+   follow-up isolates the view change.
+4. Head-to-head, gpt-6.1-sol vs gpt-6-luna via the Codex relay (it now needs `CODEX_RELAY_TOKEN`; the seat sends the
+   same value as `OPENROUTER_API_KEY`; see `docs/mvm-ratings.md`), retries on, seeds 1-5 side-swapped (10 games), run
+   `cdx-std`, `--jobs 2`, at most 5 games on the droplet. Stop rule: stop after 3 pairs if all 6 games are draws; stop
+   any time a game loses more than 5% of a seat's turns and fix the cause. Verify, replay strictly with telemetry,
+   rate, measure.
+5. Write the comparison into `docs/mvm-ratings.md` next to R2c (v4, peace-v4, std-v1): who won, what each side built,
+   walls and enclosure, when each attacked, lost turns. Add the std run to the why page if its generator supports a
+   third run cheaply; otherwise note it as a follow-up.
+6. Fable consult (a subagent on model fable, read-only, never secrets): give it R2c, R3b's page, this run's results and
+   the open items from its earlier advice; ask what to do next. Write its advice and your recommendation into
+   `docs/mvm-roadmap.md` as the next-steps section. Do not start any of it.
+
+Not in this goal: reference wording changes beyond stating the scenario's rules, strategy advice anywhere, more
+models, OpenRouter spend.
