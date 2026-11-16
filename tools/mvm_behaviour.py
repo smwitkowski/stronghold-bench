@@ -116,9 +116,13 @@ def main():
     parser.add_argument("--run", required=True)
     parser.add_argument("--telemetry", required=True)
     parser.add_argument("--dir", default="logs/mvm-league")
+    parser.add_argument("--at", type=int, action="append", help="sample tick (repeatable; default 4800)")
     parser.add_argument("--expect-enclosed", action="append", default=[])
     parser.add_argument("--expect-open", action="append", default=[])
     args = parser.parse_args()
+    if args.at and any(tick < 0 for tick in args.at):
+        parser.error("sample ticks must be non-negative")
+    sample_points = list(dict.fromkeys(args.at or [4800]))
     directory = Path(args.dir) / args.run
     key = (directory / "log.key").read_text().strip().encode()
     results = [json.loads(line) for line in (directory / "results.jsonl").read_text().splitlines() if line.strip()]
@@ -139,12 +143,12 @@ def main():
         end = tel["economy"][-1][0]
         for seat in (1, 2):
             policy = result[f"p{seat}"]
-            early = snapshot(tel, seat, 4800)
+            samples = {f"at_{tick}": snapshot(tel, seat, tick) for tick in sample_points}
             final = snapshot(tel, seat, end)
             attack = next((starts[e["slice"]] for e in entries if e.get("kind") == "command" and e.get("player") == seat
                            and e.get("cmd") in ATTACKS and e.get("result", {}).get("ok") is True), None)
             damage = first_damage(tel, 3 - seat)
-            print(json.dumps({"match": match, "seat": seat, "policy": policy, "at_4800": early, "end": final,
+            print(json.dumps({"match": match, "seat": seat, "policy": policy, **samples, "end": final,
                               "first_accepted_attack_tick": attack, "first_opponent_observed_hp_loss_tick": damage}, sort_keys=True))
             for expected, policies in ((True, args.expect_enclosed), (False, args.expect_open)):
                 if policy in policies:

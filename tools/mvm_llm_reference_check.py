@@ -44,11 +44,14 @@ assert re.search(r"\bCatapult \(150 gold, crew 2\)", reference), "missing catapu
 # Check rendered text and identities for both cap rules.
 import hashlib
 import mvm_llm_bot
-for name in ("mvm-rush-v1", "mvm-ltn-v4", "mvm-ltn-peace-v4"):
+for name in ("mvm-rush-v1", "mvm-ltn-v4", "mvm-ltn-peace-v4", "mvm-ltn-std-v1"):
     bot = mvm_llm_bot.LLMBot(1, "offline")
     bot.set_scenario(name)
     config = __import__("json").loads((ROOT / "bridge/scenarios" / (name + ".json")).read_text())
     assert ("At the tick cap, the match is a draw." in bot.system) == config["mvm"].get("draw_at_cap", False)
+    if "start_gold" in config["mvm"]:
+        assert f"The scenario sets {config['mvm']['start_gold']:,} starting gold per side." in bot.system
+        assert "The scenario sets 2,000 starting gold per side." not in bot.system
     assert bot.reference_sha256 == hashlib.sha256(bot.system.encode()).hexdigest()
     assert bot.model_settings()["reference_sha256"] == bot.reference_sha256
     assert bot.model_settings()["reference_version"] == bot.reference_sha256[:12]

@@ -363,3 +363,58 @@ through Codex, and ends with a Fable consult on the results and the R3b page.
 
 Not in this goal: reference wording changes beyond stating the scenario's rules, strategy advice anywhere, more
 models, OpenRouter spend.
+
+### R4 status (2026-11-16): done, pending sign-off
+
+Economy facts are in the turn view (view version 2), `mvm.start_gold` exists (default 2,000), and the frozen scenario
+`mvm-ltn-std-v1` is on image `crusader-base:r6` (guard 24/24, older logs replay unchanged). The declaration
+([mvm-std-declaration.md](mvm-std-declaration.md)) was committed before the first game. Run `cdx-std` (Codex relay, $0
+OpenRouter, 10 games, 0 lost turns, all verified and replayed strictly): Sol 8/2/0 against Luna, every pair
+Sol-positive, sign test p = 0.0625 (the floor for 5 pairs), so not separated by the declared test; no keep enclosed.
+Details and the comparison with v4 and peace-v4: [mvm-ratings.md](mvm-ratings.md), section R4.
+
+Why page: `cdx-std` is not on it. `tools/mvm_why.py` is built around R2c's two runs; adding a third run was
+estimated at 1-2 days of generator and check changes, so it is a follow-up (next steps, item 4).
+
+## Next steps after R4 (2026-11-16): not started
+
+Advisor consult: Fable (a subagent on the Agent model `fable`, read-only, no secrets) read this roadmap, the 2026-11-09
+recommendations, the R2c and R4 results, the R4 declaration and the why page. Nothing below has been started.
+
+**Fable's read of R4.** The Sol-over-Luna direction held in every pair, and with a draw at the cap 8 of 10 games were
+still decided, 6 of them after tick 14,400. R4 does not show that std-v1 separates the models (5 pairs cannot meet the
+declared test), that the economy facts changed anything (no view-1 control), or why the late kills happened. For a
+training curriculum the important fact is negative: 34 LLM games over three rules, no keep ever enclosed, and building
+stops by about tick 5,400 with most of the game left. On v4 the scripted ladder rates the enclosed bot lowest
+(assault 1260, rush 1130, castle2 1000), so enclosure may simply not pay on this map; on std-v1 that is unmeasured.
+Fable also found five overclaims in the first draft of the R4 section (a causal sentence about the cap, an optimistic
+Bradley-Terry interval at 5 same-sign pairs, Luna's gold read as "no effect", hp loss read as combat, and the missing
+Codex-wrapper caveat); all five are fixed in the R4 section.
+
+**Fable's ranked next steps.**
+1. **Anchor std-v1 with the scripted bots.** Rush, castle2 and assault against each other (3 seeds, side-swapped,
+   about 18 games, free, about an hour), then Sol and Luna against each (12-18 Codex games, about a day). Answers
+   whether the standard format rewards defence at all, without any model, and gives std-v1 a castle2 = 1000 anchor so
+   std and v4 ratings are comparable (open since 2026-11-09). Check: a Bradley-Terry ladder on std-v1 with castle2
+   pinned, and one sentence on whether the enclosed bot beats the open ones under peace.
+2. **Finish std-v1 to 9 pairs** (seeds 6-9, 8 Codex games, about a day). Nine pairs is the smallest sample that can
+   meet the declared test, and matches v4. Check: sign test p = 0.0039 if all pairs are Sol-positive, otherwise "not
+   separated". Add a standing rule: no sign test is declared at fewer than 8 pairs.
+3. **Isolate the view on a behaviour endpoint, not wins**: std-v1 with view 1, seeds 1-3 (6 Codex games). Luna's gold
+   at tick 4,800 (median 2,028 on std-v1, 57.5 on peace-v4) has far more power than the win rate at this size. Check:
+   if view-1 Luna also sits near 2,000 at 4,800, the format explains it and the confound closes; if it drops to the
+   peace-v4 level, the view changed play.
+4. **R4 why, cheap version.** Do not extend the why page generator yet. Run the match-report facts over the 10 std
+   games and write one paragraph with three numbers: when Sol's army arrived, where Luna's lord was when it died, and
+   Luna's population at Sol's arrival. Extend the page only once a format is frozen as the standard.
+5. **Third model.** Needs OpenRouter budget (a user decision; the $50 cap is nearly used). A std game has about 1.7
+   times v4's turns; worth it only after 1 and 2.
+
+Also open since 2026-11-09 and relevant to the learning signal: the 100-tick slice variant, commands per slice and
+think time (did the winners hit the 12-order cap?).
+
+**My recommendation.** Do 1 first: it is free, takes about an hour of games, and decides whether "economy and
+defence, then attack" is a fair expectation on this map at all. If the scripted castle2 still loses to rush under
+peace, stop pushing the models toward enclosure and treat the environment's reward for defence as the next design
+question. Then do 3 before 2: six games settle the confound R4 declared, while 2 only firms up a direction no pair has
+contradicted. Do 4 alongside (no games). Leave 5 until the user raises the budget.

@@ -114,8 +114,13 @@ def building_hp_loss(telemetry, peace_ticks):
 def check(args):
     directory = mvm_league.run_dir(args)
     key = mvm_league.get_key(directory).encode()
-    rows = [r for r in mvm_league.read_jsonl(directory / "results.jsonl")
-            if "error" not in r and "peace" in r.get("scenario", "")]
+    rows = []
+    for row in mvm_league.read_jsonl(directory / "results.jsonl"):
+        if "error" in row:
+            continue
+        config = json.loads((ROOT / "bridge/scenarios" / (row["scenario"] + ".json")).read_text())
+        if config.get("mvm", {}).get("peace_ticks", 0) > 0:
+            rows.append((row, config))
     if not rows:
         raise ValueError("no finished peace-scenario matches")
     play_logs = {}
@@ -125,11 +130,10 @@ def check(args):
             raise ValueError("--play-log must be a unique MATCH_ID=PATH")
         play_logs[match_id] = Path(path)
     all_pass = True
-    for row in rows:
+    for row, config in rows:
         match_id = row["match_id"]
         if match_id not in play_logs:
             raise ValueError(f"missing --play-log for {match_id}")
-        config = json.loads((ROOT / "bridge/scenarios" / (row["scenario"] + ".json")).read_text())
         limit = config["mvm"]["peace_ticks"]
         entries = mvm_league.read_jsonl(directory / "logs" / (match_id + ".jsonl"))
         mvm_replay.verify(entries, key)
