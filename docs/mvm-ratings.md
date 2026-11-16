@@ -138,7 +138,7 @@ from the bridge health endpoint and reads the corresponding local scenario file;
 frozen scenario contents. State summaries retain zero-valued stock goods. `state` and `events` tool results have a 40,000-character serialized limit; other tool results have a
 6,000-character limit. Oversized results use a marked JSON preview with guidance. Trace metadata records original and
 sent sizes so smoke reports can measure them; older truncated traces cannot reveal original sizes. Replies allow up to
-4,000 tokens to reduce cut tool calls. The historical runs below used earlier tool sets and primers; their observations
+16,000 tokens (raised from 4,000 in R2b, when a Luna reply was cut) to reduce cut tool calls. The historical runs below used earlier tool sets and primers; their observations
 should not be treated as measurements of the current seat.
 
 The supervisor runs live matches in an isolated environment. The short `f3-smoke` schedule uses

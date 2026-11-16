@@ -1,0 +1,6 @@
+pyproject.toml
+crusader/__init__.py
+crusader_sdk.egg-info/PKG-INFO
+crusader_sdk.egg-info/SOURCES.txt
+crusader_sdk.egg-info/dependency_links.txt
+crusader_sdk.egg-info/top_level.txt

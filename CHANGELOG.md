@@ -1,0 +1,91 @@
+# Changelog
+
+All notable changes to this project are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The Python SDK (`sdk/`, package `crusader-sdk`) has been
+version 0.1.0 since the first commit and has not been tagged or published; the bench itself is versioned by its frozen
+task and scenario versions (`-v2`, `mvm-ltn-v4`, ...) and its game images (`crusader-base:r1` ... `r5`). Entries below
+are grouped by date, newest first. Results live in [docs/mvm-ratings.md](docs/mvm-ratings.md); the plan in
+[docs/mvm-roadmap.md](docs/mvm-roadmap.md).
+
+## [Unreleased]
+
+### Added
+- `CHANGELOG.md`; Google-style docstrings and type hints on every public `crusader-sdk` call (no behaviour change).
+
+## 2026-11-15: R2c, Codex head-to-head and the peace scenario (image `crusader-base:r5`)
+
+### Added
+- Frozen scenario `mvm-ltn-peace-v4`: `mvm-ltn-peace-v3` plus draw at the tick cap (peace 4,800 ticks, cap 14,400,
+  equal start, siege economy).
+- Behaviour measure per seat at the end of peace (`docs/mvm-behaviour-measure.md`, `tools/mvm_behaviour.py`), declared
+  before the first peace game; head-to-head analysis script `tools/mvm_h2h_analysis.py`.
+- LLM seat retries transient model-request failures instead of losing the turn; settable seat and relay timeouts; a
+  `LOST TURN` log line.
+
+### Fixed
+- Replay telemetry tile geometry on staggered rows, and enclosure flood sources on blocked map borders.
+
+### Results
+- gpt-6.1-sol beat gpt-6-luna 16 wins, 2 losses, 0 draws over 9 side-swapped pairs on `mvm-ltn-v4` (sign test
+  p = 0.0039; Bradley-Terry Sol 1446 vs Luna 1000).
+- On `mvm-ltn-peace-v4` the first 3 pairs were all draws (stop rule): not separated. Peace grew both economies, but no
+  keep was enclosed under either rule.
+
+## 2026-11-14: R2 and R2b, Haiku 5.5 vs GPT-6 Luna (images `crusader-base:r3`, `r4`)
+
+### Added
+- Predeclared R2 analysis (`tools/mvm_r2_analysis.py`), anchor ladder schedules, "why R2 drew" scripts
+  (`tools/r2why/`), Codex head-to-head schedules.
+- Scenario rules generated into the LLM seat's reference (the real cap rule per scenario), complete state and event
+  views, goods at 0 shown, reply limit raised to 16,000 tokens.
+
+### Fixed
+- Food buys without a granary are refused at submission; every accepted trade is checked after the turn runs.
+- Ranged units ordered to attack from beyond 54 tiles now walk into range (the UI's rule, model-vs-model only).
+- Mercenary posts queued earlier in a turn now block the same footprint the game blocks (R2 step 0): a later build
+  there is refused instead of being reported accepted and then dropped.
+
+### Results
+- R2: not separated (first 5 pairs all drawn at the cap; 46 games, $14.51). Anchors fit: Haiku 998, Luna 988,
+  castle2 1000.
+- R2b after the harness fixes: still not separated (9 pairs, one non-zero, sign test p = 1.0; $19.0052).
+
+## 2026-11-13: R1 freeze and the anchor ladder (image `crusader-base:r1`)
+
+### Added
+- One snapshot per paused turn (deterministic refusal text), a determinism soak test (`tools/mvm_soak.py`),
+  `mvm-ltn-v4` (draw at the cap), per-match model settings in the results rows, `scripts/offline-checks.sh`.
+- Codex relay (`tools/codex_relay.py`): the LLM seat can run through a ChatGPT subscription.
+- Anchor ladder on `mvm-ltn-v4`: 180 scripted games with a consistent order and a 75% seat-1 effect.
+
+### Fixed
+- Referee: the single-player "town abandoned" rule no longer ends two-player matches; when the game ends a match
+  before the lord reads dead, the result comes from the game's winners record.
+
+## 2026-11-09 to 2026-11-12: model-vs-model matches
+
+### Added
+- Lockstep referee for two-player matches (`end_turn()` in the SDK) with private per-player views, turn deadlines,
+  signed logs and replays (`tools/mvm_replay.py`).
+- League runner and ratings (`tools/mvm_league.py`, `tools/mvm_rating.py`), scripted anchors (rush, castle2,
+  assault), LLM seat (`tools/mvm_llm_bot.py`) with a hard spend limit and traces.
+- Identical-start scenario `mvm-rush-v2`, the Love Thy Neighbour map with a peace rule, castle and siege commands for
+  both seats, match telemetry and report pages, filming per seat.
+
+## 2026-11-05 to 2026-11-09: ladders, learning and human parity (SDK levels 2-6)
+
+### Added
+- Skirmish ladder (Pig, Rat, Snake, Saladin, Wolf) and the Crusader Trail ladder, each rung admitted only with a
+  winning scripted bot.
+- Learning experiment: an evolution strategy on a 10-parameter bot doubled held-out wins (9/20 to 18/20).
+- SDK levels gating new calls per task: unit commands (2), siege engines (3), economy and upkeep (4), castle
+  defences (5), allies, scribe reports and building info (6). The gated `-v2` tasks refuse what the game's own menus
+  hide.
+
+## 2026-10-28 to 2026-11-03: the benchmark
+
+### Added
+- Harbor tasks on the real game under Wine: econ-food-rate, crisis-recovery, econ-tax-floor, defense-siege,
+  skirmish-ai; HMAC-chained logs and a separate verifier; scoring in the game's own units with hard gates.
+- `crusader-sdk` 0.1.0 (standard library only) and the same commands over MCP.
+- Red-team probe, egress allowlist, bring-your-own game-file check, film mode, fast ticks, human-parity tasks.

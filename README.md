@@ -2,6 +2,59 @@
 
 A Harbor dataset in which coding agents play Stronghold Crusader by writing Python against `crusader-sdk`
 (or by calling the same commands through MCP). Game time moves only when the agent calls `advance(ticks)`.
+It also runs referee matches between two models (model-vs-model) with signed logs and exact replays.
+Unofficial: not affiliated with or endorsed by FireFly Studios. You bring your own copy of the game (below).
+
+## Quickstart
+
+```sh
+pip install ./sdk          # crusader-sdk, Python >= 3.10, standard library only
+```
+
+```python
+from crusader import Game, CrusaderError
+
+g = Game.connect()                     # $CRUSADER_URL (default http://game:8000), $CRUSADER_TOKEN
+s = g.state()                          # your view: tick, gold, popularity, stock, buildings, units, ...
+site = g.find_sites("wheat_farm", limit=1, near=(235, 230))[0]
+g.build("wheat_farm", site["x"], site["y"])
+try:
+    g.recruit("archer", 5)
+except CrusaderError as e:             # every refusal says why
+    print(e)
+g.advance(800)                         # single-player tasks: one month; referee matches call g.end_turn()
+```
+
+Every call has a docstring (`help(Game.build)`). Which calls a task offers is set by its scenario's `sdk_level`;
+calls above it are refused:
+
+| sdk_level | Adds |
+|---|---|
+| 1 | state, map, find_sites, events, build, build_wall, demolish, set_tax, set_rations, trade, recruit, move, attack, attack_building, advance |
+| 2 | unit panel: set_stance, stop, disband, patrol, attack_ground, attack_wall, move waypoints; guilds and recruits |
+| 3 | siege engines: build_siege, man, unman, buy_ammo, throw_cow, set_ladder, dig_tunnel |
+| 4 | economy and upkeep: repair, set_building_active, set_workshop_product, set_food_allowed, ox tether, pitch rig |
+| 5 | castle defences: set_gate, plan_moat, dig_moat, fill_moat, delete_wall, light_pitch, oil_duty (pour_oil is always refused) |
+| 6 | allies and reports: ally_order, ally_send_goods, ally_request_goods, ally_answer, report, building_info (report and building_info also at 5 in `siege_economy` matches) |
+
+Each task's own reference (`tasks/<task>/environment/docs/README.md`, installed at `/bench/docs`) is the authority on
+what it offers; parity tasks add `look` and `select`. Referee matches list their commands with the free `commands`
+read (`docs/mvm-match.md`).
+
+## Model-vs-model results
+
+Two models play one 1v1 skirmish in lockstep 200-tick turns, each through its own token and view
+([match rules](docs/mvm-match.md), [LLM seat reference](docs/mvm-llm-reference.md)). Every match log is HMAC-signed
+and replays exactly (strict `REPLAY-SAME`). Headline results ([full results](docs/mvm-ratings.md),
+[roadmap](docs/mvm-roadmap.md), [changelog](CHANGELOG.md)):
+
+- Haiku 5.5 vs GPT-6 Luna on `mvm-ltn-v4`: not separated, before or after the harness fixes (R2, R2b).
+- gpt-6.1-sol vs gpt-6-luna on `mvm-ltn-v4`: Sol 16 wins, 2 losses, 0 draws over 9 side-swapped pairs
+  (sign test p = 0.0039) (R2c).
+- The same pair on `mvm-ltn-peace-v4` (no attacks for 4,800 ticks): 6 draws, not separated. No model enclosed its
+  keep under either rule.
+
+Run `sh scripts/offline-checks.sh` for the offline test suite (no game needed); live checks need the game image.
 
 **Status:** the benchmark tasks are `tasks/econ-food-rate-real` (grow food deliveries over 36 months),
 `tasks/crisis-recovery-real` (recover a starving, overtaxed town; scored on the months left in 18 once
@@ -27,7 +80,7 @@ lord-death and match-end events; the computer lord's play is deterministic from 
 
 ### Referee-match SDK: siege and economy
 
-Referee matches use `end_turn()` rather than `advance()`. The new `mvm-ltn-v3`, `mvm-ltn-peace-v3` and `mvm-rush-v4` scenarios enable the `siege_economy` flag. The flagged command surface is intended for both seats; live validation is still pending. The SDK calls are:
+Referee matches use `end_turn()` rather than `advance()`. The `mvm-ltn-v3`, `mvm-ltn-v4`, `mvm-ltn-peace-v3`, `mvm-ltn-peace-v4` and `mvm-rush-v4` scenarios enable the `siege_economy` flag. The flagged commands work for both seats; each was proven live for both seats by the six F2 smokes (`docs/re-findings-mvm.md`). The SDK calls are:
 
 ```python
 game.build_siege(engineer_ids, engine, x, y)
@@ -56,7 +109,9 @@ The four simulator tasks moved to **`tasks-dev/`**: they run against the stand-i
 | `bridge/saves/` | authored start states (game saves) with their sha256 |
 | `bridge/sim.py`, `bridge/scenarios/` | stand-in engine (dev only) and scenarios |
 | `sdk/` | `crusader-sdk` (standard library only) |
-| `docs/README.md` | agent-facing reference, installed at `/bench/docs` |
+| `docs/README.md` | agent-facing reference for the simulator dev tasks; each real task ships its own at `tasks/<task>/environment/docs/README.md`, installed at `/bench/docs` |
+| `tools/mvm_league.py`, `tools/mvm_llm_bot.py`, `tools/mvm_replay.py`, `tools/mvm_rating.py` | model-vs-model: league runner, LLM seat, strict replay, Bradley-Terry ratings (docs/mvm-match.md, docs/mvm-ratings.md) |
+| `scripts/offline-checks.sh` | every pure offline check; prints `OFFLINE-CHECKS PASS n/n` |
 | `verifier/score.py` | checks the log chain and scenario hash, recomputes the metric, writes `reward.json` (the reward only) and `details.json` (raw, gate, valid, complete, delta vs nop, fraction of a bound) |
 | `images/` | `crusader-bench/game` (sidecar + verifier base) and `crusader-bench/agent` |
 | `tasks/` | benchmark tasks on the real game: econ-food-rate-real, crisis-recovery-real, econ-tax-floor-real, defense-siege-real, skirmish-ai-real |
