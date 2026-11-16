@@ -106,6 +106,7 @@ def collect(args):
     data["numbers"] = aggregate(data)
     supplemental, data["status"] = extra_measures(data)
     data["numbers"].update(supplemental)
+    data["numbers"].update(turn_numbers(data))
     data["all_numbers"] = dict(data["numbers"])
     parser = _WhyParser()
     parser.feed(render(data))
@@ -140,8 +141,9 @@ def timeline_notes(game):
             existing = next ( (n for n in chosen if (n["player"], n["turn"]) == (note["player"], note["turn"])), None)
             if existing:
                 existing['moment_labels'].append(label)
+                existing['moment_ticks'].append(tick)
             else:
-                chosen.append({**note, 'moment_labels': [label]})
+                chosen.append({**note, 'moment_labels': [label], 'moment_ticks': [tick]})
     return chosen
 
 
@@ -209,6 +211,8 @@ def aggregate(data):
             for i, note in enumerate(timeline_notes(typical)):
                 numbers[f"{run}.timeline.quote.{i}.turn"] = note["turn"]
                 numbers[f"{run}.timeline.quote.{i}.tick"] = note["tick"]
+                for j, tick in enumerate(note['moment_ticks']):
+                    numbers[f"{run}.timeline.quote.{i}.moment.{j}"] = tick
             for model in ("sol", "luna"):
                 seat = typical["players"][model]
                 f = typical["facts"]["seats"][seat]
@@ -547,7 +551,13 @@ def required_links(data, run, reason):
     result = set()
     if run == 'v4' and reason == '4':
         wins = sorted((g for g in games if g['row']['winner'] == g['players']['sol']), key=lambda g: (g['row']['ticks'], g['row']['match_id']))
-        return {(g['row']['match_id'], g['row']['ticks']) for g in (wins[0], wins[-1])} if wins else set()
+        if not wins:
+            return set()
+        def mercenary_share(game):
+            units = game['measures']['sol']['recruits']
+            total = sum(units.values())
+            return (sum(units.get(unit, 0) for unit in ('assassin', 'horse_archer')) / total if total else 0, game['row']['match_id'])
+        return {(g['row']['match_id'], g['row']['ticks']) for g in (wins[0], wins[-1], min(wins, key=mercenary_share))}
     if run == 'peace' and reason == '3':
         arrivals = [(g['facts']['seats'][g['players'][model]]['arrived_at_enemy_keep'], g['row']['match_id'])
                     for g in games for model in ('sol', 'luna') if g['facts']['seats'][g['players'][model]]['arrived_at_enemy_keep'] is not None]
@@ -608,6 +618,47 @@ def check_page(page_path, data, html=None):
     parser.feed(html)
     nodes = list(_why_walk(parser.root))
     errors = []
+    specs = chart_specs(data)
+    chart_nodes = [n for n in nodes if n.tag == 'script' and 'data-chart' in n.attrs]
+    chart_bad = []
+    for node in chart_nodes:
+        ident = node.attrs['data-chart']
+        try:
+            observed = json.loads(node.text())
+        except ValueError:
+            observed = None
+        if ident not in specs or observed != specs[ident]:
+            chart_bad.append(ident)
+    if len(chart_nodes) != len(specs) or len({n.attrs['data-chart'] for n in chart_nodes}) != len(specs):
+        chart_bad.append('missing-or-duplicate')
+    required_chart_kinds = {'time', 'timing', 'orders', 'map', 'reason-1.1', 'reason-1.2', 'reason-1.3', 'reason-1.4', 'reason-2.1', 'reason-2.2', 'reason-2.3', 'reason-2.4'}
+    missing_kinds = sorted(required_chart_kinds - {spec['kind'] for spec in specs.values()})
+    if missing_kinds:
+        errors.append('missing-chart-kinds:' + ','.join(missing_kinds))
+    figures = [n for n in nodes if n.tag == 'figure' and 'chart' in n.attrs.get('class', '').split()]
+    chart_lint_bad = 0
+    def tree(node):
+        return (node.tag, node.attrs, [child if isinstance(child, str) else tree(child) for child in node.children])
+    for figure in figures:
+        descendants = list(_why_walk(figure))
+        ids = [n.attrs.get('id') for n in descendants if n.tag == 'svg']
+        if len(ids) != 1 or ids[0] not in specs or not any(n.tag == 'details' and any(c.tag == 'table' for c in _why_walk(n)) for n in descendants):
+            chart_lint_bad += 1
+            continue
+        reference = _WhyParser()
+        reference.feed(render_chart(specs[ids[0]]))
+        expected_figure = next(n for n in _why_walk(reference.root) if n.tag == 'figure')
+        if tree(figure) != tree(expected_figure):
+            chart_lint_bad += 1
+            chart_bad.append(ids[0])
+    chart_lint_bad += abs(len(figures) - len(specs))
+    chart_bad = sorted(set(chart_bad))
+    print(f"CHARTS checked={len(chart_nodes)} mismatched={len(chart_bad)} kinds={','.join(sorted({s['kind'] for s in specs.values()}))}")
+    if chart_bad:
+        errors.append('chart:' + ','.join(chart_bad))
+    print(f'CHART-LINT ok={max(0, len(figures)-chart_lint_bad)} bad={chart_lint_bad}')
+    if chart_lint_bad:
+        errors.append('chart-lint')
     # A generated page is deterministic. Compare the entire document as well as
     # checking individual facts, so edited prose, hidden spans, and chart paths
     # cannot evade the structured checks.
@@ -635,7 +686,7 @@ def check_page(page_path, data, html=None):
     mismatch = []
     for node in keyed:
         key = node.attrs['data-n']
-        if key not in expected or key not in embedded or embedded[key] != expected[key] or node.text().strip() != str(expected[key]):
+        if key not in expected or key not in embedded or embedded[key] != expected[key] or (node.text().strip() != display_number(expected[key], key) or node.attrs.get('title') != str(expected[key])):
             mismatch.append(key)
     for key in set(expected) | set(embedded):
         if key not in expected or key not in embedded or embedded[key] != expected[key] or not any(n.attrs['data-n'] == key for n in keyed):
@@ -648,7 +699,7 @@ def check_page(page_path, data, html=None):
     # Remove keyed values, quoted source text and names with declared digits only.
     allow = re.compile(r'(?<![A-Za-z0-9])(?:GPT-6\.1(?: Sol)?|GPT-6(?: Luna)?|codex/gpt-6\.1-sol|codex/gpt-6-luna|mvm-ltn-peace-v4|mvm-ltn-v4|cdx-h2h(?:-s[0-9]+-(?:sol|luna)-p[12])?|cdx-peace(?:-s[0-9]+-(?:sol|luna)-p[12])?|R2c|v4)(?![A-Za-z0-9])', re.I)
     def stray_text(node):
-        if node.tag in {'script', 'style', 'head', 'title'} or 'data-n' in node.attrs or 'data-quote-match' in node.attrs or 'hidden' in node.attrs or node.attrs.get('aria-hidden') == 'true':
+        if node.tag in {'script', 'style', 'head', 'title'} or 'data-n' in node.attrs or 'data-quote-match' in node.attrs or 'data-chart-label' in node.attrs or 'data-turn-piece' in node.attrs or 'data-turn-summary' in node.attrs or 'hidden' in node.attrs or node.attrs.get('aria-hidden') == 'true':
             return ''
         return ' '.join(c if isinstance(c, str) else stray_text(c) for c in node.children)
     remaining = allow.sub('', stray_text(parser.root))
@@ -797,6 +848,10 @@ def check_page(page_path, data, html=None):
             empty |= observed_keys != expected_keys
         distinct = {(n.attrs.get('data-quote-player'), n.attrs.get('data-quote-turn')) for n in tq}
         game = next((g for g in data['games'][rule] if g['row']['match_id'] == match), None)
+        story_links = {(re.fullmatch(r'reports/([^/]+)\.html', urlsplit(n.attrs['href']).path).group(1), int(urlsplit(n.attrs['href']).fragment[2:])) for n in descendants if n.tag == 'a' and id(n) in good_links}
+        expected_story_links = {(match, tick) for note in timeline_notes(game) for tick in note['moment_ticks']} if game else set()
+        if story_links != expected_story_links:
+            errors.append('timeline-moments-' + rule)
         allowed = {}
         if game:
             for note in timeline_notes(game):
@@ -810,6 +865,115 @@ def check_page(page_path, data, html=None):
     print(f'LIMITS {min(len(limit_names), 7)}/7')
     if limit_names != {'games', 'stop', 'codex', 'orders', 'lost', 'unmeasured', 'scope'} or any(not n.text().strip() for n in limits):
         errors.append('limits')
+    game, chosen = selected_attack_turn(data)
+    turn_nodes = [n for n in nodes if 'data-turn-piece' in n.attrs]
+    turn_meta = next((n for n in nodes if 'data-turn-match' in n.attrs), None)
+    match = turn_meta.attrs.get('data-turn-match', '') if turn_meta else ''
+    player = turn_meta.attrs.get('data-turn-player', '') if turn_meta else ''
+    turn = turn_meta.attrs.get('data-turn-number', '') if turn_meta else ''
+    pieces = []
+    if chosen:
+        state = chosen.get('saw', {}).get('state', {})
+        fields = {key: state.get(key) for key in ('tick', 'gold', 'population', 'popularity')}
+        fields['own_unit_count'] = len(state.get('my_units', []))
+        fields['enemy_units_in_view'] = state.get('enemy_units_total', len(state.get('enemy_units', [])))
+        pieces.append(json.dumps(fields, ensure_ascii=False, sort_keys=True))
+        for message in chosen.get('exchange', []):
+            for call in message.get('tool_calls', []):
+                function = call.get('function', {})
+                pieces.append(str(function.get('name', '')) + ' ' + str(function.get('arguments', '')))
+            if message.get('role') == 'tool':
+                pieces.append(str(message.get('content', '')))
+        pieces.append(str(chosen.get('note') or ''))
+    verified_turn = sum(node.attrs.get('data-turn-piece') == str(i) and node.text() == piece
+                        for i, (node, piece) in enumerate(zip(turn_nodes, pieces)))
+    print(f'TURN match={match} player={player} turn={turn} pieces={len(turn_nodes)} verified={verified_turn}')
+    if (not chosen or not game or match != game['row']['match_id'] or player != str(chosen.get('player'))
+            or turn != str(chosen.get('turn')) or len(turn_nodes) != len(pieces) or verified_turn != len(pieces)):
+        errors.append('turn')
+    def page_prose(node, excluded=False):
+        excluded = excluded or node.tag in {'script', 'style', 'head', 'table', 'svg', 'pre', 'q'} or 'data-turn-piece' in node.attrs
+        if excluded:
+            return ''
+        if node.tag in {'p', 'h1', 'h2', 'h3', 'figcaption', 'summary', 'li'}:
+            return node.text() + ' '
+        return ''.join(page_prose(child) for child in node.children if isinstance(child, _WhyNode))
+    text_body = page_prose(parser.root)
+    term_definitions = {
+        'tick': 'A tick is', 'seat': 'A seat is', 'pair': 'A pair is',
+        'lord': 'A lord is', 'peace rule': 'The peace rule',
+        'mercenary': 'A mercenary is', 'enclosed keep': 'An enclosed keep',
+    }
+    def defined_before_use(term, definition):
+        first = re.search(r'\b' + re.escape(term) + r'\b', text_body, re.I)
+        declared = re.search(re.escape(definition), text_body, re.I)
+        return bool(first and declared and declared.start() <= first.start() < declared.end())
+    term_ok = sum(defined_before_use(term, definition) for term, definition in term_definitions.items())
+    print(f'TERMS {term_ok}/7')
+    if term_ok != 7 or not defined_before_use('accepted', 'An accepted order passed') or not defined_before_use('refused', 'A refused order did not'):
+        errors.append('terms')
+    def prose_blocks(node):
+        if node.tag in {'script', 'style', 'head', 'table', 'svg', 'pre', 'q'} or 'data-turn-piece' in node.attrs:
+            return []
+        if node.tag in {'p', 'h1', 'h2', 'h3', 'figcaption', 'summary', 'li'}:
+            def visible_text(part):
+                if isinstance(part, str):
+                    return part
+                if part.tag in {'q', 'table', 'svg', 'pre'} or 'data-quote-match' in part.attrs:
+                    return ''
+                return ''.join(visible_text(child) for child in part.children)
+            return [visible_text(node)]
+        return [text for child in node.children if isinstance(child, _WhyNode) for text in prose_blocks(child)]
+    sentences = [part for text in prose_blocks(parser.root) for part in re.split(r'(?<=[.!?])\s+', text) if part.strip()]
+    lengths = [len(re.findall(r"[\w]+(?:[’'-][\w]+)*", sentence)) for sentence in sentences]
+    mean = sum(lengths) / len(lengths) if lengths else 0
+    maximum = max(lengths, default=0)
+    banned = sum(text_body.lower().count(phrase) for phrase in ('falsified', 'declared matching test', 'not fully assessed'))
+    print(f'PROSE sentences={len(sentences)} mean={mean:.1f} max={maximum} banned={banned}')
+    if not sentences or mean > 20 or maximum > 40 or banned:
+        errors.append('prose')
+    evidence = [r for run in reasons.values() for r in run]
+    first3 = 0
+    collapsed = 0
+    reference = _WhyParser()
+    reference.feed(render(data))
+    for run, run_reasons in reasons.items():
+        for reason in run_reasons:
+            expected = next((n for n in _why_walk(reference.root) if n.attrs.get('data-question') == run), None)
+            expected_reason = next((n for n in _why_walk(expected) if n.attrs.get('data-reason') == reason.attrs.get('data-reason')), None) if expected else None
+            def evidence_blocks(node):
+                if node is None:
+                    return []
+                children = node.children
+                start = next((i for i, n in enumerate(children) if isinstance(n, _WhyNode) and n.tag == 'p' and n.text() == 'Strongest examples'), None)
+                return [tree(n) for n in children[start:] if isinstance(n, _WhyNode)] if start is not None else []
+            if expected_reason and evidence_blocks(reason) == evidence_blocks(expected_reason) and evidence_blocks(reason):
+                first3 += 1
+            if any(n.tag == 'details' and any(c.tag == 'summary' and 'Show all' in c.text() for c in _why_walk(n)) for n in _why_walk(reason)):
+                collapsed += 1
+    print(f'EVIDENCE reasons={len(evidence)} first3={first3} collapsed={collapsed}')
+    if len(evidence) != 8 or first3 != 8 or collapsed != 8:
+        errors.append('evidence')
+    verdict_ok = 0
+    for question in ('v4', 'peace'):
+        for reason in reasons[question]:
+            verdict_nodes = [n for n in _why_walk(reason) if 'data-verdict' in n.attrs]
+            expected_verdict, expected_test = reason_verdict(data, question, reason.attrs['data-reason'])
+            if len(verdict_nodes) == 1 and verdict_nodes[0].text().strip() == expected_verdict + '. ' + expected_test:
+                verdict_ok += 1
+    draw_verdicts = [n for n in nodes if 'data-context-verdict' in n.attrs]
+    draw_expected = 'Holds.' if data['numbers']['v4.draws_among_largest_luna_populations'] == data['numbers']['v4.draws'] else 'Does not hold.'
+    if len(draw_verdicts) != 1 or not draw_verdicts[0].text().startswith(draw_expected):
+        errors.append('draw-verdict')
+    print(f'VERDICTS {verdict_ok}/8')
+    if verdict_ok != 8:
+        errors.append('verdicts')
+    sections = [n.attrs['data-section'] for n in nodes if 'data-section' in n.attrs]
+    section_order = ['summary', 'turn', 'stories', 'models', 'reasons', 'limits']
+    section_ok = sum(a == b for a, b in zip(sections, section_order))
+    print(f'SECTIONS {section_ok}/6')
+    if sections != section_order:
+        errors.append('sections')
     if errors:
         print('WHY-CHECK FAIL ' + ' '.join(errors))
         return False
@@ -823,8 +987,10 @@ def check(args):
     data = collect(args)
     path = Path(args.page)
     original = path.read_text()
-    if not args.tamper_number and not args.tamper_digit:
+    if not args.tamper_number and not args.tamper_digit and not args.tamper_chart:
         return 0 if check_page(path, data, original) else 1
+    with contextlib.redirect_stdout(io.StringIO()) as baseline_output:
+        baseline_ok = check_page(path, data, original)
     caught = 0
     if args.tamper_number:
         altered, count = re.subn(r'(<[^>]+data-n="[^"]+"[^>]*>)([^<]+)', lambda m: m.group(1) + m.group(2) + "9", original, count=1)
@@ -834,7 +1000,7 @@ def check(args):
         for line in lines:
             if line.startswith("WHY-CHECK FAIL"):
                 print(line)
-        caught += not ok
+        caught += bool(not ok and any(line.startswith('WHY-CHECK FAIL') and 'numbers:' in line for line in lines))
     if args.tamper_digit:
         altered, count = re.subn(r'(<body[^>]*>)', r'\g<1>9', original, count=1, flags=re.I)
         with contextlib.redirect_stdout(io.StringIO()) as capture:
@@ -843,10 +1009,28 @@ def check(args):
         for line in lines:
             if line.startswith("WHY-CHECK FAIL"):
                 print(line)
-        caught += not ok
-    total = int(args.tamper_number) + int(args.tamper_digit)
+        caught += bool(not ok and any(line.startswith('WHY-CHECK FAIL') and 'stray-digit:' in line for line in lines))
+    if args.tamper_chart:
+        def change_chart(match):
+            payload = json.loads(match.group(2))
+            for series in payload['series']:
+                if series['points']:
+                    series['points'][0][1] += 1
+                    break
+            return match.group(1) + json.dumps(payload, sort_keys=True, separators=(',', ':')) + match.group(3)
+        altered, count = re.subn(r'(<script type="application/json" data-chart="[^"]+">)(.*?)(</script>)', change_chart, original, count=1)
+        with contextlib.redirect_stdout(io.StringIO()) as capture:
+            ok = check_page(path, data, altered) if count else True
+        lines = capture.getvalue().splitlines()
+        for line in lines:
+            if line.startswith('WHY-CHECK FAIL'):
+                print(line)
+        caught += bool(not ok and any(line.startswith('WHY-CHECK FAIL') and 'chart:' in line for line in lines))
+    total = int(args.tamper_number) + int(args.tamper_digit) + int(args.tamper_chart)
     print(f"TAMPER-CAUGHT {caught}/{total}")
-    return 0 if caught == total else 1
+    if not baseline_ok:
+        print('WHY-CHECK BASELINE FAIL')
+    return 0 if caught == total and baseline_ok else 1
 
 
 """Render source-backed why-page content; imported only during development."""
@@ -854,17 +1038,635 @@ import html
 import json
 
 
+# Temporary chart helper. Integrate into tools/mvm_why.py; requires html, json, statistics.
+# Reason charts: merge these functions into mvm_why.py. Requires html and json.
+def reason1_specs(data):
+    games = data["games"]["v4"]
+    specs = {}
+    def add(ident, title, form, rows, **extra):
+        specs[ident] = dict(id=ident, kind="reason-" + ident.split("-")[1], title=title, form=form, rows=rows, **extra)
+    add("reason-1.1-recruit", "Recruit gold by game", "paired", [dict(game=g["row"]["match_id"], Sol=g["measures"]["sol"]["recruit_gold"], Luna=g["measures"]["luna"]["recruit_gold"]) for g in games])
+    add("reason-1.1-gold", "Gold at tick 4,800", "paired", [dict(game=g["row"]["match_id"], **{m.title(): (g["snapshots"][m]["early"] or {}).get("gold") for m in ("sol", "luna")}) for g in games], thresholds=[150, 1200])
+    add("reason-1.2-losses", "Where soldiers died", "stack", [dict(model=m.title(), **{p: sum(g["facts"]["seats"][g["players"][m]]["lost_at"][p] for g in games) for p in ("home", "field", "enemy keep")}) for m in ("sol", "luna")], categories=["home", "field", "enemy keep"])
+    add("reason-1.3-distance", "Luna lord distance at first hit and last sample", "scatter", [dict(game=g["row"]["match_id"], first=g["measures"]["luna"]["hit_distance"], last=g["measures"]["luna"]["last_lord_distance"], died=g["facts"]["seats"][g["players"]["luna"]]["lord_health_end"] == 0) for g in games if g["measures"]["luna"]["hit_distance"] is not None and g["measures"]["luna"]["last_lord_distance"] is not None], thresholds=[30])
+    units = sorted({unit for g in games for m in ("sol", "luna") for unit in g["measures"][m]["recruits"]})
+    add("reason-1.4-units", "Recruit mix by unit type", "stack", [dict(model=m.title(), **{unit: sum(g["measures"][m]["recruits"].get(unit, 0) for g in games) for unit in units}) for m in ("sol", "luna")], categories=units)
+    add("reason-1.4-wins", "Sol win end ticks by horse archers recruited", "strip", [dict(game=g["row"]["match_id"], ticks=g["row"]["ticks"], group="Yes" if g["measures"]["sol"]["recruits"].get("horse_archer", 0) else "No") for g in games if g["row"]["winner"] == g["players"]["sol"]])
+    return specs
+
+
+def render_reason1_chart(spec):
+    esc = lambda v: html.escape(str(v), quote=True)
+    ident, rows, form = spec["id"], spec["rows"], spec["form"]
+    width, left, right = 720, 145, 480 if form == "stack" else 690
+    height = max(180, 75 + 26 * (len(rows) if form == "paired" else 2))
+    if form == "stack":
+        height = 100 + len(rows) * (60 + 22 * len(spec["categories"]))
+    svg = [f'<svg id="{esc(ident)}" viewBox="0 0 {width} {height}" role="img" aria-label="{esc(spec["title"])}">']
+    def label(x,y,text,anchor="start"):
+        if isinstance(text, (int, float)):
+            text = f"{text:,}"
+        svg.append(f'<text data-chart-label="{esc(ident)}" x="{x:.2f}" y="{y:.2f}" text-anchor="{anchor}" fill="currentColor">{esc(text)}</text>')
+    def circle(x,y,filled=True):
+        svg.append(f'<circle cx="{x:.2f}" cy="{y:.2f}" r="5" fill="{("var(--chart-main)" if filled else "var(--page)")}" stroke="var(--chart-main)" stroke-width="2"/>')
+    def triangle(x,y):
+        svg.append(f'<path d="M{x:.2f} {y-6:.2f} l-6 11 h12 Z" fill="var(--chart-muted)" stroke="var(--chart-muted)"/>')
+    legend = ""
+    if form == "paired":
+        values = [r[k] for r in rows for k in ("Sol", "Luna") if r[k] is not None] + spec.get("thresholds", [])
+        maximum = max(values + [1]); x = lambda v: left + (right-left)*v/maximum
+        for threshold in spec.get("thresholds", []):
+            svg.append(f'<path d="M{x(threshold):.2f} 20 V{height-35}" stroke="currentColor" stroke-dasharray="4 4"/>'); label(x(threshold), 15, threshold, "middle")
+        for i, r in enumerate(rows):
+            y = 35+i*26; label(left-10,y+4,r["game"],"end")
+            if r["Sol"] is not None and r["Luna"] is not None:
+                svg.append(f'<path d="M{x(r["Sol"]):.2f} {y} H{x(r["Luna"]):.2f}" stroke="currentColor"/>')
+            if r["Sol"] is not None: circle(x(r["Sol"]),y)
+            if r["Luna"] is not None: triangle(x(r["Luna"]),y)
+        label(left,height-10,"0"); label(right,height-10,maximum,"end")
+        label((left+right)/2,height-10,"Gold", "middle")
+        legend = "Sol: circle. Luna: triangle. Dashed lines: thresholds."
+    elif form == "stack":
+        cats=spec["categories"]
+        block = 60 + 22 * len(cats)
+        for i,r in enumerate(rows):
+            y=35+i*block; label(left-10,y+5,r["model"],"end"); total=sum(r[k] for k in cats); pos=left
+            for j,k in enumerate(cats):
+                val=r[k]; w=(right-left)*val/total if total else 0
+                if w:
+                    pattern = ('none', '5 2', '1 2', '8 2 1 2')[j % 4]
+                    svg.append(f'<rect x="{pos:.2f}" y="{y-12}" width="{w:.2f}" height="24" fill="var(--chart-band)" stroke="currentColor" stroke-width="2" stroke-dasharray="{pattern}"/>')
+                    # A leader ties every category and count directly to its segment.
+                    ly=y+38+j*22
+                    svg.append(f'<path d="M{pos+w/2:.2f} {y+12} L{right+8} {ly-5}" fill="none" stroke="currentColor" stroke-width="1"/>')
+                    label(right+10,ly,f"{k}: {val}")
+                else:
+                    label(right+10,y+38+j*22,f"{k}: {val} (no segment)")
+                pos+=w
+            label(left,y+25,"0%"); label(right,y+25,"100%","end")
+        legend="Each segment has a leader to its unit or location and count."
+    elif form == "scatter":
+        maximum=max([r[k] for r in rows for k in ("first","last") if r[k] is not None]+[30,1]); bottom=height-35; top=25; x=lambda v:left+(right-left)*v/maximum; y=lambda v:bottom-(bottom-top)*v/maximum
+        for a in (f'M{x(30):.2f} {top}V{bottom}',f'M{left} {y(30):.2f}H{right}'):
+            svg.append(f'<path d="{a}" stroke="currentColor" stroke-dasharray="4 4"/>')
+        for r in rows:
+            if r["first"] is not None and r["last"] is not None: circle(x(r["first"]),y(r["last"]),r["died"])
+        svg.append(f'<path d="M{left} {top}V{bottom}H{right}" fill="none" stroke="currentColor"/>')
+        label(left,bottom+20,"0"); label(right,bottom+20,maximum,"end")
+        label((left+right)/2,bottom+20,"First hit distance (units)","middle")
+        label(left-10,top,maximum,"end"); label(left-10,bottom,"0","end")
+        label(left-10,(top+bottom)/2,"Last distance (units)","end")
+        legend="Filled circle: died. Open circle: survived. Dashed lines: keep radius of 30."
+    else:
+        maximum=max([r["ticks"] for r in rows]+[1]); x=lambda v:left+(right-left)*v/maximum
+        for i, group in enumerate(("Yes","No")):
+            y=50+i*45; label(left-10,y+4,group,"end")
+            for r in rows:
+                if r["group"]==group:
+                    (circle if group=="Yes" else triangle)(x(r["ticks"]),y)
+        label(left,height-10,"0"); label(right,height-10,maximum,"end"); label((left+right)/2,height-10,"End tick","middle"); legend="Yes: circle. No: triangle."
+    svg.append('</svg>')
+    columns = list(rows[0]) if rows else []
+    head = ''.join('<th>'+esc(c)+'</th>' for c in columns)
+    body = ''.join('<tr>'+''.join('<td>'+esc(r[c])+'</td>' for c in columns)+'</tr>' for r in rows)
+    payload=json.dumps(spec,sort_keys=True,separators=(",", ":")).replace("</", "<\\/")
+    thresholds = ''.join(f'<tr><td>{esc(value)}</td></tr>' for value in spec.get("thresholds", []))
+    threshold_table = f'<table><thead><tr><th>Reference line</th></tr></thead><tbody>{thresholds}</tbody></table>' if thresholds else ''
+    return f'<figure class="chart"><figcaption data-chart-label="{esc(ident)}">{esc(spec["title"])}</figcaption><div class="chart-legend" data-chart-label="{esc(ident)}">{esc(legend)}</div>{"".join(svg)}<script type="application/json" data-chart="{esc(ident)}">{payload}</script><details data-chart-label="{esc(ident)}"><summary>View chart data</summary><table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>{threshold_table}</details></figure>'
+
+
+def reason2_specs(data):
+    """Recompute the four peace-reason charts from game records."""
+    games = data['games']['peace']
+    fact = lambda g, m: g['facts']['seats'][g['players'][m]]
+    specs = {}
+    def add(n, title, columns, rows, **kw):
+        ident = 'reason-peace-' + n
+        specs[ident] = dict(id=ident, kind='reason-2.' + n, run='peace', reason=n,
+                            title=title, columns=columns, rows=rows, **kw)
+    rows = [[g['row']['match_id'], model, run, g['measures'][model]['recruit_gold'],
+             g['measures'][model]['trade_gold'], sum(g['measures'][model]['recruits'].values())]
+            for run in ('v4', 'peace') for g in data['games'][run] for model in ('sol', 'luna')]
+    add('1', 'Recruit spending, trade and recruits per game',
+        ['Game', 'Model', 'Rule', 'Recruit gold', 'Net trade gold', 'Recruits'], rows)
+    rows = [[m, *[sum(fact(g,m)['lost_at'][place] for g in games)
+                   for place in ('home', 'field', 'enemy keep')]] for m in ('sol','luna')]
+    health = [[g['row']['match_id'], m, fact(g,m)['lord_health_end']]
+              for g in games for m in ('sol','luna') if fact(g,m)['lord_health_end'] is not None]
+    add('2', 'Where soldiers died and lord health at the end',
+        ['Model', 'Home', 'Field', 'Enemy keep'], rows, health=health)
+    rows = [[g['row']['match_id'], m, fact(g,m)['first_attack_order'],
+             fact(g,m)['arrived_at_enemy_keep'],
+             g['row']['ticks'] - fact(g,m)['arrived_at_enemy_keep']
+             if fact(g,m)['arrived_at_enemy_keep'] is not None else None]
+            for g in games for m in ('sol','luna')]
+    add('3', 'First attack, arrival and time remaining',
+        ['Game', 'Model', 'First attack', 'Arrival', 'Ticks left'], rows,
+        median=data['numbers'].get('v4.arrival_to_kill.median'))
+    rows = [[g['row']['match_id'], m, max(0,g['snapshots'][m]['end']['wall_tiles']-25),
+             g['measures'][m]['build_orders']['wall'], data['peace_rings'].get((g['row']['match_id'],m))]
+            for g in games for m in ('sol','luna')]
+    add('4', 'Wall tiles, wall orders and ordered rings',
+        ['Game', 'Model', 'Added wall tiles', 'Wall orders', 'Ordered ring'], rows)
+    return specs
+
+
+def render_reason2_chart(spec):
+    """Draw the peace-reason data with a matching embedded payload and table."""
+    esc = lambda x: html.escape(str(x), quote=True)
+    ident, kind, rows = spec['id'], spec['reason'], spec['rows']
+    height = max(180, 75 + 25 * (len(rows) if kind in ('3','4') else (len(spec.get('health',[])) if kind == '2' else 4)))
+    svg = [f'<svg id="{esc(ident)}" viewBox="0 0 760 {height}" role="img" aria-label="{esc(spec["title"])}">']
+    def label(x,y,s,anchor='start'):
+        svg.append(f'<text data-chart-label="{esc(ident)}" x="{x}" y="{y}" text-anchor="{anchor}" fill="currentColor">{esc(s)}</text>')
+    def marker(x,y,model):
+        if model == 'sol':
+            svg.append(f'<circle cx="{x:.2f}" cy="{y:.2f}" r="4" fill="var(--chart-main,#004b8d)"/>')
+        else:
+            svg.append(f'<path d="M{x:.2f} {y-5:.2f}l-5 9h10z" fill="var(--chart-alt,#8b3150)"/>')
+    def axis(x,y,w):
+        svg.append(f'<path d="M{x} {y-8}v8h{w}" fill="none" stroke="currentColor"/>')
+    label(8,18,'Sol: circle; Luna: triangle')
+    if kind == '1':
+        groups = [('sol','v4'),('luna','v4'),('sol','peace'),('luna','peace')]
+        for panel, col in enumerate((3,4,5)):
+            x0 = 170+panel*195
+            vals = [r[col] for r in rows]; lo=min([0]+vals); hi=max([0]+vals); span=max(1,hi-lo)
+            label(x0,38,spec['columns'][col]); axis(x0,155,165)
+            label(x0,172,lo); label(x0+165,172,hi,'end')
+            for i,(model,run) in enumerate(groups):
+                y=55+i*25
+                if panel==0: label(8,y+4,model.title()+' '+run)
+                for r in rows:
+                    if r[1:3] == [model,run]: marker(x0+165*(r[col]-lo)/span,y,model)
+    elif kind == '2':
+        label(8,38,'Home: solid / Field: dashed / Enemy keep: dotted; counts at right')
+        colors=('var(--chart-main,#004b8d)','var(--chart-alt,#8b3150)','var(--chart-third,#4e5b00)')
+        for i,r in enumerate(rows):
+            y=50+i*26; total=sum(r[1:]); pos=180
+            label(8,y+12,r[0].title())
+            for j,v in enumerate(r[1:]):
+                w=500*v/total if total else 0
+                svg.append(f'<rect x="{pos:.2f}" y="{y}" width="{w:.2f}" height="16" fill="{colors[j]}" stroke="currentColor" stroke-dasharray="{["none","4 2","1 2"][j]}"/>')
+                if w>30: label(pos+w/2,y+12,str(v),'middle')
+                pos+=w
+            label(690,y+12,' / '.join(str(v) for v in r[1:]))
+        label(8,115,'Lord health at end: one mark per seat-game')
+        health=spec['health']; maximum=max([r[2] for r in health if r[2] is not None]+[1])
+        axis(180,height-20,500); label(180,height-4,0); label(680,height-4,maximum,'end')
+        for i,(match,model,value) in enumerate(health):
+            label(8,134+i*12,match+' '+model.title())
+            if value is not None: marker(180+500*value/maximum,130+i*12,model)
+    elif kind == '3':
+        x0=190; width=500; scale=lambda n:x0+width*n/14400
+        svg.append(f'<path d="M{scale(4800):.2f} 30V{height-30}" stroke="currentColor" stroke-dasharray="4 4"/>')
+        label(scale(4800),28,'4,800','middle'); label(x0,38,'Attack: circle; arrival: diamond; line: ticks left')
+        for i,(match,model,attack,arrival,left) in enumerate(rows):
+            y=55+25*i; label(8,y+4,match+' '+model.title())
+            if attack is not None: svg.append(f'<circle cx="{scale(attack):.2f}" cy="{y}" r="4" fill="var(--chart-main,#004b8d)"/>')
+            if arrival is not None:
+                x=scale(arrival); end=scale(arrival+left)
+                svg.append(f'<path d="M{x:.2f} {y}H{end:.2f} M{x:.2f} {y-5}l5 5-5 5-5-5z" stroke="var(--chart-alt,#8b3150)" fill="var(--chart-alt,#8b3150)"/>')
+        axis(x0,height-20,width); label(x0,height-4,0); label(x0+width,height-4,'14,400','end')
+        median=spec['median']
+        if isinstance(median,(int,float)):
+            svg.append(f'<path d="M{x0} {height-45}h{width*median/14400:.2f}" stroke="var(--chart-alt,#8b3150)" stroke-width="3"/>')
+            label(8,height-41,'v4 median: '+str(median)+' ticks')
+    else:
+        maxval=max([r[2] for r in rows]+[1]); x0=240; width=310
+        label(x0,38,'Added wall tiles'); label(590,38,'Orders / ring')
+        for i,(match,model,tiles,orders,ring) in enumerate(rows):
+            y=55+25*i; label(8,y+4,match+' '+model.title()); marker(x0+width*tiles/maxval,y,model)
+            label(590,y+4,str(orders)+' / '+('yes' if ring else 'no' if ring is False else 'unknown'))
+        axis(x0,height-20,width); label(x0,height-4,0); label(x0+width,height-4,maxval,'end')
+    svg.append('</svg>')
+    def table(columns, rows):
+        head=''.join('<th>'+esc(v)+'</th>' for v in columns)
+        body=''.join('<tr>'+''.join('<td>'+esc(v if v is not None else 'Not observed')+'</td>' for v in row)+'</tr>' for row in rows)
+        return '<table><thead><tr>'+head+'</tr></thead><tbody>'+body+'</tbody></table>'
+    tables=table(spec['columns'],rows)
+    if kind=='2': tables+=table(['Game','Model','Lord health at end'],spec['health'])
+    if kind=='3': tables+=table(['v4 median arrival to kill'],[[spec['median']]])
+    payload=json.dumps(spec,sort_keys=True,separators=(',',':')).replace('</','<\\/')
+    return (f'<figure class="chart"><figcaption>{esc(spec["title"])}</figcaption>'+''.join(svg)+
+            f'<script type="application/json" data-chart="{esc(ident)}">{payload}</script>'+
+            f'<details data-chart-label="{esc(ident)}"><summary>View chart data</summary>{tables}</details></figure>')
+
+
+def other_chart_specs(data):
+    """Compute timing, order mix and loss maps from the verified source games."""
+    specs = {}
+    for run, games in data["games"].items():
+        for model in ("sol", "luna"):
+            rows = []
+            for event in ("economy", "military", "defence", "recruit", "attack"):
+                ticks = []
+                for game in games:
+                    orders = game["facts"]["orders"][game["players"][model]]
+                    def matches(order):
+                        if not order["ok"]:
+                            return False
+                        if event in ("economy", "military", "defence"):
+                            return order["cmd"] == "build" and behaviour.CATEGORIES.get(order["args"].get("building")) == event
+                        return order["cmd"] == event
+                    found = [o["tick"] for o in orders if matches(o)]
+                    if found:
+                        ticks.append(min(found))
+                rows.append({"event": event, "count": len(ticks), "min": min(ticks) if ticks else None,
+                             "median": statistics.median(ticks) if ticks else None, "max": max(ticks) if ticks else None})
+            ident = f"timing-{run}-{model}"
+            specs[ident] = {"id": ident, "kind": "timing", "run": run, "model": model, "rows": rows}
+            commands = sorted({o["cmd"] for g in games for o in g["facts"]["orders"][g["players"][model]]})
+            rows = []
+            for cmd in commands:
+                orders = [o for g in games for o in g["facts"]["orders"][g["players"][model]] if o["cmd"] == cmd]
+                accepted = sum(o["ok"] for o in orders)
+                rows.append({"command": cmd, "accepted": accepted, "refused": len(orders)-accepted,
+                             "games": len(games), "mean": accepted / len(games) if games else 0,
+                             "refused_share": (len(orders)-accepted) / len(orders) if orders else 0})
+            ident = f"order-mix-{run}-{model}"
+            specs[ident] = {"id": ident, "kind": "orders", "run": run, "model": model, "rows": rows}
+        for seat in (1, 2):
+            selected = [g for g in games if g["players"]["sol"] == seat]
+            if not selected:
+                continue
+            game = selected[0]
+            grid = game["tel"]["grid"]
+            if isinstance(grid, list):
+                grid = {"w": len(grid[0]) if grid else 0, "h": len(grid), "rows": grid}
+            marks = [{"match": g["row"]["match_id"], "tick": t, "model": "sol" if owner == seat else "luna", "x": u, "y": v, "place": place}
+                     for g in selected for t, owner, u, v, place in g["facts"]["deaths"]]
+            keeps = [{"model": model, "x": game["facts"]["keeps"][game["players"][model]][0],
+                      "y": game["facts"]["keeps"][game["players"][model]][1]} for model in ("sol", "luna")]
+            ident = f"loss-map-{run}-seat-{seat}"
+            specs[ident] = {"id": ident, "kind": "map", "run": run, "seat": seat,
+                            "width": grid["w"], "height": grid["h"], "terrain": grid["rows"], "keeps": keeps, "marks": marks}
+    return specs
+
+
+def render_other_chart(spec):
+    """Render the chart and its complete source-derived data table."""
+    ident = spec["id"]
+    esc = lambda x: html.escape(str(x), quote=True)
+    tag = f'data-chart-label="{esc(ident)}"'
+    svg = []
+    table = []
+    if spec["kind"] == "timing":
+        svg.append('<svg id="%s" viewBox="0 0 720 230" role="img" aria-label="First order timing">' % esc(ident))
+        svg.append('<path d="M150 10V180H700" fill="none" stroke="currentColor"/>')
+        for i, row in enumerate(spec["rows"]):
+            y = 25 + i * 30
+            svg.append(f'<text x="145" y="{y+4}" text-anchor="end" fill="currentColor">{esc(row["event"])}</text>')
+            if row["count"]:
+                x = lambda t: 150 + 550 * t / 14400
+                svg.append(f'<path d="M{x(row["min"]):.2f} {y}H{x(row["max"]):.2f}" stroke="var(--chart-main, #004b8d)" stroke-width="3"/><circle cx="{x(row["median"]):.2f}" cy="{y}" r="5" fill="var(--chart-main, #004b8d)"/>')
+            svg.append(f'<text {tag} x="695" y="{y+4}" text-anchor="end" fill="currentColor">{row["count"]}</text>')
+            table.append(f'<tr><td>{esc(row["event"])}</td><td>{row["count"]}</td><td>{esc(row["min"])}</td><td>{esc(row["median"])}</td><td>{esc(row["max"])}</td></tr>')
+        for t in (0,4800,9600,14400):
+            svg.append(f'<text {tag} x="{150+550*t/14400:.2f}" y="200" text-anchor="middle" fill="currentColor">{t:,}</text>')
+        caption = f'{spec["model"].title()} first accepted orders in {spec["run"]}. Dot: median. Bar: range. Number: games with an event.'
+        headers = ('Event','Games','Minimum tick','Median tick','Maximum tick')
+    elif spec["kind"] == "orders":
+        height = max(100, 55 + 30 * len(spec["rows"]))
+        svg.append(f'<svg id="{esc(ident)}" viewBox="0 0 720 {height}" role="img" aria-label="Accepted orders per game and refused share">')
+        maxval = max([r["mean"] for r in spec["rows"]]+[1])
+        for i,row in enumerate(spec["rows"]):
+            y = 25 + i*30
+            total = row["accepted"] + row["refused"]
+            percent = (row["refused"] * 200 + total) // (2 * total) if total else 0
+            svg.append(f'<text x="145" y="{y+4}" text-anchor="end" fill="currentColor">{esc(row["command"])}</text><rect x="150" y="{y-8}" width="{350*row["mean"]/maxval:.2f}" height="16" fill="var(--chart-main, #004b8d)"/><text {tag} x="510" y="{y+4}" fill="currentColor">{row["mean"]:,}; {row["refused"]:,} of {total:,}, {percent}% refused</text>')
+            table.append(f'<tr><td>{esc(row["command"])}</td><td>{row["accepted"]}</td><td>{row["refused"]}</td><td>{row["games"]}</td><td>{row["mean"]}</td><td>{row["refused_share"]}</td></tr>')
+        svg.append(f'<path d="M150 10V{height-20}H600" fill="none" stroke="currentColor"/>')
+        caption = f'{spec["model"].title()} orders in {spec["run"]}. Bar: accepted orders per game. Labels: refused share of that command.'
+        headers = ('Command','Accepted','Refused','Games','Accepted per game','Refused share')
+    else:
+        w,h = spec['width'],spec['height']
+        svg.append(f'<svg id="{esc(ident)}" viewBox="0 0 {w} {h}" role="img" aria-label="Soldier losses on map">')
+        svg.append(f'<rect width="{w}" height="{h}" fill="var(--chart-band, #999)" fill-opacity=".2"/>')
+        # Preserve each terrain code rather than flattening all non-ground cells.
+        # Distinct dash patterns supplement colour for common terrain classes.
+        terrain_codes = sorted(set(''.join(spec['terrain'])) - {' ', '.'})
+        patterns = ('1 1', '3 1', '1 2', '4 2', '2 2', '5 1')
+        for y, row in enumerate(spec['terrain']):
+            start = 0
+            while start < len(row):
+                ch = row[start]
+                end = start + 1
+                while end < len(row) and row[end] == ch:
+                    end += 1
+                if ch not in (' ', '.'):
+                    pattern = patterns[terrain_codes.index(ch) % len(patterns)]
+                    svg.append(f'<path d="M{start} {y}H{end}" stroke="var(--chart-muted, #666)" stroke-dasharray="{pattern}"/>')
+                start = end
+        for i, ch in enumerate(terrain_codes):
+            table.append(f'<tr><td>Terrain code</td><td>{esc(ch)}</td><td>Dash pattern</td><td>{patterns[i % len(patterns)]}</td><td></td><td></td></tr>')
+        for y, row in enumerate(spec['terrain']):
+            table.append(f'<tr><td>Terrain row</td><td>{y}</td><td>{esc(row)}</td><td></td><td></td><td></td></tr>')
+        for keep in spec['keeps']:
+            x,y=keep['x'],keep['y']
+            table.append(f'<tr><td>Keep</td><td></td><td>{esc(keep["model"])}</td><td>{x}</td><td>{y}</td><td>Radius 30</td></tr>')
+            svg.append(f'<ellipse cx="{x}" cy="{y}" rx="15" ry="30" fill="none" stroke="currentColor" stroke-dasharray="3 2"/><text x="{x}" y="{y}" fill="currentColor">{esc(keep["model"].title())} keep</text>')
+        for mark in spec['marks']:
+            x,y=mark['x'],mark['y']
+            if mark['model']=='sol': svg.append(f'<circle cx="{x}" cy="{y}" r="2" fill="var(--chart-main, #004b8d)"/>')
+            else: svg.append(f'<path d="M{x} {y-3}l-3 6h6Z" fill="var(--chart-alt, #922b21)"/>')
+            table.append(f'<tr><td>{esc(mark["match"])}</td><td>{mark["tick"]}</td><td>{esc(mark["model"])}</td><td>{x}</td><td>{y}</td><td>{esc(mark["place"])}</td></tr>')
+        caption = f'{spec["run"]}: Sol in seat {spec["seat"]}. Each mark is a lost soldier at its last position. Circles: Sol. Triangles: Luna. Marks: {len(spec["marks"])}.'
+        headers = ('Game','Tick','Model','X','Y','Place')
+    svg.append('</svg>')
+    payload=json.dumps(spec,sort_keys=True,separators=(',', ':')).replace('</','<\\/')
+    return (f'<figure class="chart" {tag}><figcaption>{esc(caption)}</figcaption>'+''.join(svg)+
+            f'<script type="application/json" data-chart="{esc(ident)}">{payload}</script><details {tag}><summary>View chart data</summary><table><thead><tr>'+''.join(f'<th>{esc(h)}</th>' for h in headers)+'</tr></thead><tbody>'+''.join(table)+'</tbody></table></details></figure>')
+
+
+def chart_specs(data):
+    """Return source-derived over-time chart data, without extrapolating after game end."""
+    specs = {}
+    for run, games in data["games"].items():
+        for model in ("sol", "luna"):
+            for metric in ("gold", "army", "population"):
+                grid = list(range(0, 14401, 200))
+                series = []
+                for game in games:
+                    seat = game["players"][model]
+                    if metric == "army":
+                        source = list(zip(game["facts"]["series"]["ticks"], game["facts"]["series"]["soldiers"][seat]))
+                    else:
+                        source = [(tick, values[str(seat)][metric]) for tick, values in game["tel"]["economy"]]
+                    end = game["row"]["ticks"]
+                    points = []
+                    index = -1
+                    for tick in grid:
+                        while index + 1 < len(source) and source[index + 1][0] <= tick:
+                            index += 1
+                        if tick <= end and index >= 0:
+                            points.append([tick, source[index][1]])
+                    while index + 1 < len(source) and source[index + 1][0] <= end:
+                        index += 1
+                    if end % 200 and index >= 0:
+                        points.append([end, source[index][1]])
+                    series.append({"match": game["row"]["match_id"], "end": end, "points": points})
+                summaries = []
+                for tick in grid:
+                    running = sum(game["end"] >= tick for game in series)
+                    values = [point[1] for game in series for point in game["points"] if point[0] == tick]
+                    if running * 2 >= len(games) and values:
+                        summaries.append([tick, running, min(values), statistics.median(values), max(values)])
+                    else:
+                        summaries.append([tick, running, None, None, None])
+                ident = f"time-{run}-{model}-{metric}"
+                specs[ident] = {"id": ident, "kind": "time", "run": run, "model": model,
+                                "metric": metric, "series": series, "summary": summaries}
+    specs.update(reason1_specs(data))
+    specs.update(reason2_specs(data))
+    specs.update(other_chart_specs(data))
+    return specs
+
+
+def render_chart(spec):
+    """Render one recomputed spec as an SVG, JSON block and data tables."""
+    if spec["kind"].startswith("reason-1."):
+        return render_reason1_chart(spec)
+    if spec["kind"].startswith("reason-2."):
+        return render_reason2_chart(spec)
+    if spec["kind"] in ("timing", "orders", "map"):
+        return render_other_chart(spec)
+    ident = spec["id"]
+    esc = lambda value: html.escape(str(value), quote=True)
+    width, height, left, top, plot_w, plot_h = 720, 320, 55, 25, 640, 225
+    values = [p[1] for series in spec["series"] for p in series["points"]]
+    ymin, ymax = min(values + [0]), max(values + [1])
+    x = lambda tick: left + plot_w * tick / 14400
+    y = lambda value: top + plot_h * (ymax - value) / (ymax - ymin)
+    path = lambda points: " ".join(f"{x(t):.2f},{y(v):.2f}" for t, v in points)
+    svg = [f'<svg id="{esc(ident)}" viewBox="0 0 {width} {height}" role="img" aria-label="{esc(spec["model"].title() + " " + spec["metric"] + " over time")}">',
+           f'<path d="M{left} {top}V{top+plot_h}H{left+plot_w}" fill="none" stroke="currentColor"/>']
+    for series in spec["series"]:
+        if series["points"]:
+            svg.append(f'<polyline points="{path(series["points"])}" fill="none" stroke="var(--chart-muted, #666)" stroke-opacity=".55" stroke-width="1" stroke-dasharray="3 4"/>')
+    segments = []
+    for row in spec["summary"]:
+        if row[2] is None:
+            if segments and segments[-1]: segments.append([])
+        else:
+            if not segments: segments.append([])
+            segments[-1].append(row)
+    for segment in segments:
+        if not segment: continue
+        upper = [(row[0], row[4]) for row in segment]
+        lower = [(row[0], row[2]) for row in reversed(segment)]
+        svg.append(f'<polygon points="{path(upper+lower)}" fill="var(--chart-band, #999)" fill-opacity=".25"/>')
+        svg.append(f'<polyline points="{path([(row[0], row[3]) for row in segment])}" fill="none" stroke="var(--chart-main, #004b8d)" stroke-width="3"/>')
+    for tick, label in ((0, "0"), (4800, "4,800"), (9600, "9,600"), (14400, "14,400")):
+        svg.append(f'<text data-chart-label="{esc(ident)}" x="{x(tick):.2f}" y="{top+plot_h+20}" text-anchor="middle" fill="currentColor">{label}</text>')
+    svg.append(f'<text data-chart-label="{esc(ident)}" x="{left-5}" y="{top+5}" text-anchor="end" fill="currentColor">{ymax:,}</text>')
+    if ymin < 0:
+        svg.append(f'<text data-chart-label="{esc(ident)}" x="{left-5}" y="{top+plot_h}" text-anchor="end" fill="currentColor">{ymin:,}</text>')
+    svg.append(f'<text x="{left}" y="{height-7}" fill="currentColor">Games still running:</text>')
+    previous_count = None
+    for tick, count, _, _, _ in spec["summary"]:
+        svg.append(f'<rect x="{x(tick):.2f}" y="{height-30}" width="8" height="{count}" fill="var(--chart-main, #004b8d)"><title>{count}</title></rect>')
+        if count != previous_count:
+            svg.append(f'<text data-chart-label="{esc(ident)}" x="{x(tick):.2f}" y="{height-31}" fill="currentColor">{count}</text>')
+        previous_count = count
+    svg.append('</svg>')
+    rows = []
+    for game in spec["series"]:
+        rows.extend(f'<tr><td>{esc(game["match"])}</td><td>{t}</td><td>{esc(v)}</td></tr>' for t, v in game["points"])
+    summary = ''.join(f'<tr><td>{t}</td><td>{n}</td><td>{esc(lo)}</td><td>{esc(med)}</td><td>{esc(hi)}</td></tr>' for t,n,lo,med,hi in spec["summary"])
+    payload = json.dumps(spec, sort_keys=True, separators=(",", ":")).replace("</", "<\\/")
+    return (f'<figure class="chart"><figcaption>{esc(spec["model"].title())}: {esc(spec["metric"])} in {esc(spec["run"])}. '
+            'Each thin line is a game; the thick line is the median and the shaded band shows the range. '
+            'Late in v4 only the longer games remain.</figcaption><div class="chart-legend">Dashed lines: games. Solid line: median. Shading: range.</div>' + ''.join(svg) +
+            f'<script type="application/json" data-chart="{esc(ident)}">{payload}</script>' +
+            f'<details data-chart-label="{esc(ident)}"><summary>View chart data</summary><table><thead><tr><th>Game</th><th>Tick</th><th>Value</th></tr></thead><tbody>{"".join(rows)}</tbody></table>' +
+            f'<table><thead><tr><th>Tick</th><th>Games</th><th>Minimum</th><th>Median</th><th>Maximum</th></tr></thead><tbody>{summary}</tbody></table></details></figure>')
+
+
+def turn_numbers(data):
+    """Recompute turn intervals and per-tool call counts from all trace records."""
+    result = {}
+    for run, games in data['games'].items():
+        for model in ('sol', 'luna'):
+            gaps, calls = [], {}
+            for game in games:
+                seat = game['players'][model]
+                turns = sorted((t for t in game['states'] if t.get('player') == seat), key=lambda t: t.get('turn', 0))
+                ticks = [t.get('saw', {}).get('state', {}).get('tick') for t in turns]
+                gaps.extend(b-a for a,b in zip(ticks, ticks[1:]) if isinstance(a, (int,float)) and isinstance(b, (int,float)) and b >= a)
+                for turn in turns:
+                    for message in turn.get('exchange', []):
+                        for call in message.get('tool_calls', []):
+                            name = call.get('function', {}).get('name', 'unknown')
+                            calls[name] = calls.get(name, 0) + 1
+            prefix = f'turn.{run}.{model}'
+            for suffix, value in (('median', statistics.median(gaps) if gaps else 'not observed'), ('min', min(gaps) if gaps else 'not observed'), ('max', max(gaps) if gaps else 'not observed')):
+                result[f'{prefix}.{suffix}'] = value
+            for name, count in calls.items():
+                result[f'{prefix}.tool.{name}'] = count
+    return result
+
+
+def selected_attack_turn(data):
+    """Find the trace call matching the first accepted signed attack command."""
+    game = next((g for g in data['games']['v4'] if g['row']['match_id'] == data['picks']['v4']), None)
+    if not game:
+        return None, None
+    seat = game['players']['sol']
+    attacks = [e for e in game['entries'] if e.get('kind') == 'command' and e.get('player') == seat and e.get('cmd') == 'attack' and e.get('result', {}).get('ok') is True]
+    if not attacks:
+        return game, None
+    first = min(attacks, key=lambda e: e['tick'])
+    candidates = []
+    for turn in game['states']:
+        tick = turn.get('saw', {}).get('state', {}).get('tick')
+        if turn.get('player') != seat or not isinstance(tick, (int, float)) or tick > first['tick']:
+            continue
+        messages = turn.get('exchange', [])
+        for message in messages:
+            for call in message.get('tool_calls', []):
+                function = call.get('function', {})
+                try:
+                    args = json.loads(function.get('arguments', '{}'))
+                except (ValueError, TypeError):
+                    continue
+                if function.get('name') != 'attack' or args != first.get('args'):
+                    continue
+                results = [m for m in messages if m.get('role') == 'tool' and m.get('tool_call_id') == call.get('id')]
+                try:
+                    result = json.loads(results[0].get('content', '')) if len(results) == 1 else None
+                except (ValueError, TypeError):
+                    result = None
+                if isinstance(result, dict) and result.get('ok') is True:
+                    candidates.append(turn)
+    return game, max(candidates, key=lambda t: (t['saw']['state']['tick'], t.get('turn', 0)), default=None)
+
+
+def turn_section(data):
+    """Render the turn loop and every source piece of the chosen trace turn."""
+    esc = html.escape
+    numbers = turn_numbers(data)
+    def number(key):
+        value = numbers[key]
+        return f'<span data-n="{esc(key, quote=True)}" title="{esc(str(value), quote=True)}">{esc(display_number(value, key))}</span>'
+    rows = []
+    for run in ('v4', 'peace'):
+        for model in ('sol', 'luna'):
+            prefix = f'turn.{run}.{model}'
+            tools = [key for key in sorted(numbers) if key.startswith(prefix + '.tool.')]
+            tool_text = ', '.join(esc(key.split('.tool.', 1)[1]) + ': ' + number(key) for key in tools) or 'none'
+            rows.append(f'<tr><th>{esc(run)} {esc(model.title())}</th><td>{number(prefix + ".median")} ({number(prefix + ".min")} to {number(prefix + ".max")})</td><td>{tool_text}</td></tr>')
+    game, turn = selected_attack_turn(data)
+    shown = '<p>The first accepted attack turn was not observed in the trace.</p>'
+    if turn:
+        state = turn.get('saw', {}).get('state', {})
+        fields = {key: state.get(key) for key in ('tick', 'gold', 'population', 'popularity')}
+        fields['own_unit_count'] = len(state.get('my_units', []))
+        fields['enemy_units_in_view'] = state.get('enemy_units_total', len(state.get('enemy_units', [])))
+        excerpts = [('State seen', json.dumps(fields, ensure_ascii=False, sort_keys=True), False)]
+        for message in turn.get('exchange', []):
+            for call in message.get('tool_calls', []):
+                function = call.get('function', {})
+                excerpts.append(('Tool call', str(function.get('name', '')) + ' ' + str(function.get('arguments', '')), False))
+            if message.get('role') == 'tool':
+                excerpts.append(('Tool result', str(message.get('content', '')), True))
+        excerpts.append(('Note', str(turn.get('note') or ''), False))
+        shown = f'<div data-turn-match="{esc(game["row"]["match_id"], quote=True)}" data-turn-player="{esc(str(turn.get("player")), quote=True)}" data-turn-number="{esc(str(turn.get("turn")), quote=True)}">'
+        for index, (label, value, is_result) in enumerate(excerpts):
+            body = f'<pre data-turn-piece="{index}">{esc(value)}</pre>'
+            shown += f'<h3>{esc(label)}</h3>' + (f'<details><summary>Show full result</summary>{body}</details>' if is_result and len(value) > 600 else body)
+        shown += '</div>'
+    return ('<section data-section="turn"><h2>How an agent plays a turn</h2>'
+        '<div class="turn-loop" role="img" aria-label="The game pauses, models read the state, call tools and queue orders, both end their turn, then the game runs.">'
+        '<span>Game pauses</span> → <span>Models see the state</span> → <span>Read tools and queue orders</span> → <span>Both end their turn</span> → <span>Game runs</span></div>'
+        '<p>Each model gets a summary of the state. It calls read tools and queues at most twelve orders. Both players end their turn. The game then runs for up to two hundred ticks. An alert can end it early, after at least twenty-five ticks.</p>'
+        '<table data-turn-summary><thead><tr><th>Rule and model</th><th>Ticks between turns: median (range)</th><th>Tools called and counts</th></tr></thead><tbody>'
+        + ''.join(rows) + '</tbody></table>' + shown + '</section>')
+
+
+def reason_verdict(data, run, ident):
+    """Apply the declared falsifier, evidence objections, and weakness tests."""
+    status = data['status'][(run, ident)]
+    n = data['all_numbers']
+    tests = {
+        ('v4', '1'): 'The test compares recruitment and peak armies.',
+        ('v4', '2'): 'The test compares arrivals and losses at home.',
+        ('v4', '3'): 'The test checks where Luna’s lord died.',
+        ('v4', '4'): 'The test compares the recruit mixes.',
+        ('peace', '1'): 'The test compares recruitment and trade with v4.',
+        ('peace', '2'): 'The test checks recruit types and loss locations.',
+        ('peace', '3'): 'The test compares time after arrival with v4.',
+        ('peace', '4'): 'The test checks for an ordered ring.',
+    }
+    if status.startswith('Falsified'):
+        test = tests[(run, ident)]
+        if (run, ident) == ('v4', '3'):
+            test += ' The lord mostly died at the keep; the keep was undefended.'
+        if (run, ident) == ('peace', '4'):
+            test += ' An ordered ring reveals an enclosure measure error.'
+        return 'Does not hold', test
+    weak = False
+    if (run, ident) == ('v4', '1'):
+        weak = n['v4.sol_larger_army'] < 15
+    elif (run, ident) == ('v4', '2'):
+        total = n['v4.sol.losses.total']
+        weak = bool(total) and n['v4.sol.losses.enemy keep'] / total < .5
+    elif (run, ident) == ('v4', '3'):
+        deaths = n['v4.luna.lord_deaths']
+        weak = bool(deaths) and n['v4.luna.dead_last_beyond_30'] / deaths < .75
+    elif (run, ident) == ('v4', '4'):
+        a, b = n['v4.wins.no_horse_archer.max'], n['v4.wins.horse_archer.min']
+        weak = isinstance(a, (float, int)) and isinstance(b, (float, int)) and a < b
+    elif (run, ident) == ('peace', '1'):
+        weak = True  # This reason includes computed comparisons against its claim.
+    elif (run, ident) == ('peace', '2'):
+        weak = any(n[f'peace.{m}.losses.total'] and n[f'peace.{m}.losses.field'] / n[f'peace.{m}.losses.total'] < .67 for m in ('sol', 'luna'))
+    elif (run, ident) == ('peace', '3'):
+        minimum, median = n['peace.ticks_after_arrival.min'], n['v4.arrival_to_kill.median']
+        weak = isinstance(minimum, (int, float)) and isinstance(median, (int, float)) and minimum < median
+    # An unknown ring or an absent observation must not be presented as proof.
+    if status.startswith('Not fully assessed'):
+        weak = True
+        return 'Partly holds', tests[(run, ident)] + ' Some observations are unavailable.'
+    return ('Partly holds' if weak else 'Holds'), tests[(run, ident)]
+
+
+def display_number(value, key=''):
+    """Format source values for display without changing their stored precision."""
+    from decimal import Decimal, ROUND_HALF_UP
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if key.endswith('percent'):
+            return f"{Decimal(str(value)).quantize(Decimal('1'), rounding=ROUND_HALF_UP):,}"
+        if isinstance(value, float) and value.is_integer():
+            value = int(value)
+        return f'{value:,}'
+    return str(value)
+
+
 def render(data):
+    charts = chart_specs(data)
     esc = html.escape
     numbers = data['numbers']
     all_numbers = data['all_numbers']
     used = set()
     def num(key):
         used.add(key)
-        return f'<span data-n="{esc(key)}">{esc(str(numbers[key]))}</span>'
+        value = numbers[key]
+        return f'<span data-n="{esc(key)}" title="{esc(str(value), quote=True)}">{esc(display_number(value, key))}</span>'
     def model_stats(run, model, keys):
         def item(label, key):
-            value = esc(label) + ' ' + num(f'{run}.{model}.{key}')
+            value = esc(label) + ' '
+            percent_counts = {'home_loss_percent': ('losses.home', 'losses.total'),
+                              'field_loss_percent': ('losses.field', 'losses.total'),
+                              'arrival_percent': ('arrivals', None),
+                              'recruits.mercenaries.percent': ('recruits.mercenaries', 'recruits.total'),
+                              'recruits.trained.percent': ('recruits.trained', 'recruits.total'),
+                              'recruits.ranged.percent': ('recruits.ranged', 'recruits.total')}
+            if key in percent_counts:
+                numerator, denominator = percent_counts[key]
+                value += num(f'{run}.{model}.{numerator}') + ' of ' + num(f'{run}.{model}.{denominator}' if denominator else f'{run}.games') + ', ' + num(f'{run}.{model}.{key}') + '%'
+            else:
+                value += num(f'{run}.{model}.{key}')
             counts = {'arrivals', 'hit_games', 'bought_games', 'gold_at_most_200', 'enclosed_early', 'enclosed_end', 'no_added_walls', 'lord_deaths'}
             if key in counts:
                 denominator = f'{run}.{model}.early_samples' if key in ('gold_at_most_200', 'enclosed_early') else f'{run}.games'
@@ -885,14 +1687,54 @@ def render(data):
     def reason(run, ident, heading, keys, tick):
         moments = required_links(data, run, ident)
         by_match = {g['row']['match_id']: g for g in data['games'][run]}
-        links = '<ul>' + ''.join('<li>' + link(by_match[match], tick, f'{run}.reason.{ident}.moment.{i}', moment_labels(data, run, ident, match, tick)) + '</li>' for i, (match, tick) in enumerate(sorted(moments))) + '</ul>' if moments else '<p>No declared moment was observed.</p>'
+        ordered_moments = sorted(moments)
+        def score(game):
+            sm, lm = game['measures']['sol'], game['measures']['luna']
+            sf = game['facts']['seats'][game['players']['sol']]
+            lf = game['facts']['seats'][game['players']['luna']]
+            if (run, ident) == ('v4', '1'):
+                return sm['recruit_gold'] - lm['recruit_gold']
+            if (run, ident) == ('v4', '2'):
+                return sf['lost_at']['enemy keep']
+            if (run, ident) == ('v4', '3'):
+                return lm['last_lord_distance'] if lf['lord_health_end'] == 0 and lm['last_lord_distance'] is not None else None
+            if (run, ident) == ('peace', '1'):
+                return -sm['trade_gold'] - lm['trade_gold']
+            if (run, ident) == ('peace', '2'):
+                return sf['lost_at']['field'] + lf['lost_at']['field']
+            if (run, ident) == ('peace', '3'):
+                arrivals = [f['arrived_at_enemy_keep'] for f in (sf, lf) if f['arrived_at_enemy_keep'] is not None]
+                return game['row']['ticks'] - min(arrivals) if arrivals else None
+            if (run, ident) == ('peace', '4'):
+                return game['snapshots']['luna']['end']['gold']
+            return 0
+        ranked = sorted((g for g in by_match.values() if score(g) is not None), key=lambda g: (-score(g), g['row']['match_id']))
+        if (run, ident) == ('v4', '4'):
+            wins = [g for g in by_match.values() if g['row']['winner'] == g['players']['sol']]
+            wins.sort(key=lambda g: (g['row']['ticks'], g['row']['match_id']))
+            def share(g):
+                units = g['measures']['sol']['recruits']
+                return (sum(units.get(x, 0) for x in ('assassin', 'horse_archer')) / sum(units.values()) if sum(units.values()) else 0, g['row']['match_id'])
+            selected = [wins[0], wins[-1], min(wins, key=share)] if wins else []
+            strongest = [g['row']['match_id'] for g in selected]
+            weakest = []
+        else:
+            strongest = [g['row']['match_id'] for g in ranked[:3]]
+            weakest = [min(ranked, key=lambda g: (score(g), g['row']['match_id']))['row']['match_id']] if ranked else []
+        def link_items(matches):
+            return ''.join('<li>' + '; '.join(link(by_match[match], t, f'{run}.reason.{ident}.moment.{i}', moment_labels(data, run, ident, match, t)) for i, (m, t) in enumerate(ordered_moments) if m == match) + '</li>' for match in matches if any(m == match for m, _ in ordered_moments))
+        selected = set(strongest + weakest)
+        other = sorted(set(by_match) - selected)
+        links = ('<p>Strongest examples</p><ul>' + link_items(strongest) + '</ul>' +
+                 ('<p>Weakest fit</p><ul>' + link_items(weakest) + '</ul>' if weakest else '') +
+                 '<details><summary>Show all</summary><ul>' + link_items(other) + '</ul></details>') if moments else '<p>No declared moment was observed.</p>'
         status = data['status'][(run, ident)]
         extra = ''
         if (run, ident) == ('v4', '1'):
             extra = f'<p>Early gold is sampled at tick {num("measure.early_tick")}. Games where Sol had the larger peak: {num("v4.sol_larger_army")} of {num("v4.games")}; Luna early gold at least {num("measure.gold_high")}: {num("v4.luna.gold_at_least_1200")} of {num("v4.luna.early_samples")}; Sol early gold at most {num("measure.gold_low")}: {num("v4.sol.gold_at_most_150")} of {num("v4.sol.early_samples")}.</p>'
         elif (run, ident) == ('v4', '2'):
             extra = ''.join(model_stats(run, model, [('home loss percentage', 'home_loss_percent'), ('field loss percentage', 'field_loss_percent'), ('arrival percentage', 'arrival_percent')]) for model in ('sol', 'luna'))
-            extra += f'<p>Home losses as a share of each model’s losses: Sol {num("v4.sol.home_loss_percent")}% versus Luna {num("v4.luna.home_loss_percent")}%. Field shares: Sol {num("v4.sol.field_loss_percent")}% versus Luna {num("v4.luna.field_loss_percent")}%. Luna arrival median uses {num("v4.luna.arrivals")} games.</p>'
+            extra += f'<p>Luna arrival median uses {num("v4.luna.arrivals")} games.</p>'
         elif (run, ident) == ('v4', '3'):
             no_hit_clause = ", including all moves in games with no hit" if all_numbers["v4.luna.hit_games"] < all_numbers["v4.games"] else ""
             extra = f'<p>Keep radius: {num("limit.radius")} units. Luna first hit within the keep radius: {num("v4.luna.first_hit_within_30")} of {num("v4.luna.hit_games")}; last observed beyond the radius among deaths: {num("v4.luna.dead_last_beyond_30")} of {num("v4.luna.lord_deaths")}. Luna lord moves before the first hit{no_hit_clause}: {num("v4.luna.lord_moves_before_hit")}; at or after it: {num("v4.luna.lord_moves_after_hit")}; total lord moves {num("v4.luna.lord_moves_total")}. Moves after a hit are consistent with a response, but do not establish cause.</p>'
@@ -902,7 +1744,7 @@ def render(data):
             with_ha = numbers['v4.wins.horse_archer.min']
             if isinstance(no_ha, (int, float)) and isinstance(with_ha, (int, float)) and no_ha < with_ha:
                 extra += '<p>Against: wins without horse archers ended earlier than wins with them, contradicting the fast-win reading.</p>'
-            extra += f'<p>Recruit mix overlap is the sum, over unit types, of the smaller of the two recruit shares. Overlap percent: {num("v4.recruit_mix_overlap_percent")}. Sol wins without horse archers ({num("v4.wins.no_horse_archer.count")} games) ended between {num("v4.wins.no_horse_archer.min")} and {num("v4.wins.no_horse_archer.max")}; wins with horse archers ({num("v4.wins.horse_archer.count")} games) ended between {num("v4.wins.horse_archer.min")} and {num("v4.wins.horse_archer.max")}.</p>'
+            extra += f'<p>Recruit mix overlap adds the smaller of the two shares for each unit type. The overlap was {num("v4.recruit_mix_overlap_percent")}%.</p><p>Sol won {num("v4.wins.no_horse_archer.count")} games without horse archers. Those games ended between ticks {num("v4.wins.no_horse_archer.min")} and {num("v4.wins.no_horse_archer.max")}. Sol won {num("v4.wins.horse_archer.count")} games with horse archers. Those ended between ticks {num("v4.wins.horse_archer.min")} and {num("v4.wins.horse_archer.max")}.</p>'
         elif (run, ident) == ('peace', '1'):
             extra = f'<p>Early means tick {num("measure.early_tick")}; little gold means at most {num("measure.gold_threshold")}. Trade gold is net: sales are positive and purchases negative, so many games can include buying even when median net trade is near {num("measure.zero")}.</p><p>For comparison, v4:</p>' + ''.join(model_stats('v4', model, [('recruit gold median', 'recruit_gold.median'), ('trade gold median', 'trade_gold.median'), ('games buying goods', 'bought_games'), ('economy buildings median', 'economy_buildings.median'), ('seats with little gold', 'gold_at_most_200')]) for model in ('sol', 'luna'))
             for model in ('sol', 'luna'):
@@ -926,11 +1768,26 @@ def render(data):
                     ring = data['peace_rings'][(match, model)]
                     result = 'yes' if ring is True else 'no' if ring is False else 'unassessed'
                     extra += f'<p>{esc(match)}, {esc(model.title())}: accepted wall orders {num(key + ".wall_orders")}, tiles queued in those orders {num(key + ".wall_order_tiles")}, net surviving wall tiles above baseline {num(key + ".wall_tiles")}, own wall-class cells outside stockpile footprints and proximity proxy {num(key + ".wall_tiles_not_stockpile")}, above the initial filtered count {num(key + ".wall_tiles_not_stockpile_above_initial")}; ordered ring: {result}.</p>'
-        verdict = esc(status)
-        if (run, ident) == ('v4', '2'):
-            verdict += f'; home loss shares: Sol {num("v4.sol.home_loss_percent")}% versus Luna {num("v4.luna.home_loss_percent")}%'
-        return (f'<article data-reason="{ident}"><h3>Declared reason: {esc(heading)}</h3><p data-verdict>Verdict: {verdict}.</p>' +
-                ''.join(model_stats(run, model, keys) for model in ('sol', 'luna')) + extra + links + '</article>')
+        verdict, test = reason_verdict(data, run, ident)
+        return (f'<article data-reason="{ident}"><h3>{esc(heading)}</h3><p data-verdict>{esc(verdict)}. {esc(test)}</p>' +
+                ''.join(model_stats(run, model, keys) for model in ('sol', 'luna')) + ''.join(render_chart(spec) for spec in charts.values() if spec['kind'] == f'reason-{1 if run == "v4" else 2}.{ident}') + extra + links + '</article>')
+    summary = (f'<section data-section="summary"><h2>Summary</h2>'
+        f'<p>We ran GPT-6.1 Sol and GPT-6 Luna through Codex on one map. '
+        f'A seat is a player position. A pair is two games with seats swapped. '
+        f'We ran {num("v4.games")} v4 games with seeds {num("v4.seeds.min")} to {num("v4.seeds.max")}. '
+        f'We ran {num("peace.games")} peace games with seeds {num("peace.seeds.min")} to {num("peace.seeds.max")}.</p>'
+        '<p>A lord is the unit each player must protect. A player wins by killing the opposing lord. '
+        'A game is a draw if neither wins before the time limit.</p>'
+        f'<p>Sol won {num("v4.sol_wins")} v4 games. '
+        'The reasons below describe differences between the models, not proven causes.</p>'
+        '<p>In v4, Sol spent more on an army and fought near Luna’s keep. '
+        'The evidence also tracks lord movement and unit choices.</p>'
+        '<p>A tick is one step of game time. The peace rule refuses combat orders until the early period ends. '
+        f'The peace games produced {num("peace.draws")} draws. '
+        'An enclosed keep has a complete ring of defences. '
+        'The evidence below examines whether either model enclosed its keep.</p>'
+        '<p>A mercenary is a unit hired without first making weapons. '
+        'An accepted order passed the game’s checks. A refused order did not.</p></section>')
     blocks = []
     blocks.append('<section data-question="v4"><h2>Why does Sol beat Luna on v4?</h2>')
     blocks.append(reason('v4','1','Sol spends its gold on an army at once; Luna keeps its gold', [('recruit gold median','recruit_gold.median'),('recruit gold minimum','recruit_gold.min'),('recruit gold maximum','recruit_gold.max'),('gold at the early snapshot median','gold_early.median'),('army peak median','army_peak.median')], 'army_peak_tick'))
@@ -942,14 +1799,16 @@ def render(data):
     populations = ', '.join(draw_pops) if draw_pops else 'not observed'
     cutoff_matches = ', '.join(esc(match) for match in data['draw_population_cutoff_matches']) or 'not observed'
     draw_claim = numbers['v4.draws_among_largest_luna_populations'] == numbers['v4.draws']
-    prefix = '' if draw_claim else 'Declared context line did not hold: '
-    blocks.append(f'<p>{prefix}At tick {num("measure.early_tick")}, {num("v4.draws_among_largest_luna_populations")} of {num("v4.draws")} draws were among Luna’s highest populations (draw populations: {populations}). The cutoff rank is the number of draws, {num("v4.draw_population_cutoff_rank")}; its population is {num("v4.draw_population_cutoff")}. Matches at the cutoff, including ties: {cutoff_matches}.</p>')
+    prefix = 'Holds. ' if draw_claim else 'Does not hold. '
+    blocks.append(f'<p data-context-verdict>{prefix}At tick {num("measure.early_tick")}, {num("v4.draws_among_largest_luna_populations")} of {num("v4.draws")} draws were among Luna’s highest populations (draw populations: {populations}). The cutoff rank is the number of draws, {num("v4.draw_population_cutoff_rank")}; its population is {num("v4.draw_population_cutoff")}. Matches at the cutoff, including ties: {cutoff_matches}.</p>')
     blocks.append(f'</section><section data-question="peace"><h2>Why did the peace rule give draws and no enclosed keep?</h2><p>The peace cutoff is tick {num("measure.early_tick")}.</p>')
     blocks.append(reason('peace','1','Peace-time gold went into goods and buildings, not an army', [('recruit gold median','recruit_gold.median'),('trade gold median','trade_gold.median'),('games buying goods','bought_games'),('economy buildings median','economy_buildings.median'),('seats with little gold','gold_at_most_200')], 'army_peak_tick'))
     blocks.append(reason('peace','2','The armies were ranged trained units that died in the field and never reached a kill', [('ranged recruits','recruits.ranged'),('all recruits','recruits.total'),('field losses','losses.field'),('arrivals','arrivals'),('lord health loss games','hit_games')], 'arrived_at_enemy_keep'))
     blocks.append(reason('peace','3','Attacks came late, but time was not the binding limit', [('first attack earliest tick','first_attack.min'),('first attack latest tick','first_attack.max'),('earliest arrival tick','arrival.min'),('latest arrival tick','arrival.max')], 'arrived_at_enemy_keep'))
     blocks.append(reason('peace','4','No keep was enclosed because no ring was ordered', [('keeps enclosed at early snapshot','enclosed_early'),('keeps enclosed at end','enclosed_end'),('wall tiles minimum','wall_tiles.min'),('wall tiles maximum','wall_tiles.max'),('wall orders','build_orders.wall'),('gatehouse orders','build_orders.gatehouse'),('large gatehouse orders','build_orders.large_gatehouse'),('defence buildings median','defence_buildings.median')], 'army_peak_tick'))
-    blocks.append(f'</section><section><h2>How a game goes</h2><p>Match IDs use &lt;seed&gt;-&lt;model&gt;-p{num("measure.first_seat")} to name the model in seat {num("measure.first_seat")}. First attacks at the same tick occur in the same lockstep turn.</p>')
+    blocks.append('</section>')
+    reason_end = len(blocks)
+    blocks.append(f'<section data-section="stories"><h2>Two games as stories</h2><p>Match IDs use &lt;seed&gt;-&lt;model&gt;-p{num("measure.first_seat")} to name the model in seat {num("measure.first_seat")}. First attacks at the same tick occur in the same lockstep turn.</p>')
     for run in ('v4', 'peace'):
         game = next((g for g in data['games'][run] if g['row']['match_id'] == data['picks'][run]), None)
         if game is None:
@@ -958,33 +1817,6 @@ def render(data):
         match = game['row']['match_id']
         facts = game['facts']
         blocks.append(f'<section data-timeline="{run}" data-match="{esc(match)}"><h3>{"v4" if run == "v4" else "Peace"} typical game: {esc(match)}</h3>')
-        series = facts['series']
-        last_tick = max(series['ticks'][-1], 1)
-        economy = game['tel']['economy']
-        panels = [('Population', {seat: [(tick, row[str(seat)]['population']) for tick, row in economy] for seat in (1, 2)}),
-                  ('Gold', {seat: [(tick, row[str(seat)]['gold']) for tick, row in economy] for seat in (1, 2)}),
-                  ('Army', {seat: list(zip(series['ticks'], series['soldiers'][seat])) for seat in (1, 2)}),
-                  ('Lord health', {seat: list(zip(series['ticks'], series['lord'][seat])) for seat in (1, 2)})]
-        paths = []
-        for i, (label, values) in enumerate(panels):
-            top = i * 150
-            scale = max((v for points in values.values() for _, v in points), default=1) or 1
-            paths.append(f'<text x="0" y="{top+16}">{label}</text>')
-            scale_key = f'{run}.timeline.scale.{("population", "gold", "army", "lord")[i]}'
-            used.add(scale_key)
-            paths.append(f'<text x="55" y="{top+35}" data-n="{esc(scale_key)}">{esc(str(numbers[scale_key]))}</text>')
-            for model, color in (('sol', '#1476ad'), ('luna', '#d45c36')):
-                seat = game['players'][model]
-                coords = ' '.join(f'{round(120+860*t/last_tick, 2)},{round(top+140-105*v/scale, 2)}' for t, v in values[seat])
-                paths.append(f'<polyline fill="none" stroke="{color}" stroke-width="3" points="{coords}"/>')
-        for model, color in (('sol', '#1476ad'), ('luna', '#d45c36')):
-            f = facts['seats'][game['players'][model]]
-            for field in ('first_attack_order', 'lord_first_hit'):
-                if f[field] is not None:
-                    x = round(120+860*f[field]/last_tick, 2)
-                    paths.append(f'<line x1="{x}" x2="{x}" y1="20" y2="590" stroke="{color}" stroke-dasharray="5 6"/>')
-        paths.append('<line x1="980" x2="980" y1="20" y2="590" stroke="currentColor"/>')
-        blocks.append('<p>Sol is blue; Luna is orange. Dashed lines mark first attacks and first lord damage. The solid line marks the end.</p><svg viewBox="0 0 1000 600" role="img" aria-label="Population, gold, army and lord health over the game" style="width:100%;height:auto">' + ''.join(paths) + '</svg>')
         fields = [('economy', 'Economy at the latest sample at or before the early tick', ('population', 'gold')), ('army', 'Army at end', ('army',)), ('attack', 'First accepted attack', ('attack',)), ('damage', 'First lord health loss', ('hit',)), ('hp', 'Lord health at end', ('hp',))]
         for name, label, measures in fields:
             content = '; '.join(model.title() + ' ' + measure + ' ' + num(f'{run}.timeline.{model}.{measure}') for model in ('sol', 'luna') for measure in measures)
@@ -994,9 +1826,12 @@ def render(data):
         blocks.append(f'<div data-field="end">End tick: {num(f"{run}.timeline.end")}</div>')
         for i, note in enumerate(timeline_notes(game)):
             text = note_excerpt(note['text'])
-            blocks.append(f'<p>For {esc(", ".join(note["moment_labels"]))}: <q data-quote-match="{esc(match)}" data-quote-player="{note["player"]}" data-quote-turn="{note["turn"]}">{esc(text)}</q> — {esc(note["model"])}, turn {num(f"{run}.timeline.quote.{i}.turn")}, tick {num(f"{run}.timeline.quote.{i}.tick")}.</p>')
+            moment_links = ', '.join(f'<a href="reports/{esc(match)}.html#t={tick}">{esc(label)} at tick {num(f"{run}.timeline.quote.{i}.moment.{j}")}</a>' for j, (label, tick) in enumerate(zip(note['moment_labels'], note['moment_ticks'])))
+            blocks.append(f'<p>For {moment_links}: <q data-quote-match="{esc(match)}" data-quote-player="{note["player"]}" data-quote-turn="{note["turn"]}">{esc(text)}</q> — {esc(note["model"])}, turn {num(f"{run}.timeline.quote.{i}.turn")}, tick {num(f"{run}.timeline.quote.{i}.tick")}.</p>')
         blocks.append('</section>')
-    blocks.append('</section><section><h2>Limits</h2>')
+    blocks.append('</section>')
+    story_end = len(blocks)
+    blocks.append('<section data-section="limits"><h2>Limits</h2>')
     blocks.append(f'<p data-limit="games">v4 has {num("v4.games")} games, seeds {num("v4.seeds.min")}–{num("v4.seeds.max")}; peace has {num("peace.games")} games, seeds {num("peace.seeds.min")}–{num("peace.seeds.max")}.</p>')
     blocks.append(f'<p data-limit="stop">The declared peace stop rule was to stop after the first {num("limit.peace_pairs")} pairs all drew.</p>')
     blocks.append(f'<p data-limit="codex">Codex wraps every call in its own agent prompt of about {num("limit.prompt_tokens")} tokens and its own reasoning. This compares models inside Codex, not bare models.</p>')
@@ -1009,7 +1844,7 @@ def render(data):
     blocks.append("<p>The behaviour measure’s wall tiles include stockpile tiles (the game marks them in the same layer). That can only make a keep look more enclosed, not less, so ‘no keep enclosed’ stands.</p>")
     blocks.append('</section>')
     payload=json.dumps(numbers,sort_keys=True,separators=(',',':')).replace('</','<\\/')
-    return ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Why the games ended as they did</title><style> :root{color-scheme:light dark;font:1rem/1.55 system-ui}body{max-width:70rem;margin:auto;padding:1rem}article,section{overflow-wrap:anywhere}article{border-block-start:1px solid;padding:1rem 0}a{color:light-dark(#144b88,#9bcaff)} </style></head><body><main><h1>Why the games ended as they did</h1>' + ''.join(blocks) + '</main><script id="why-data" type="application/json">' + payload + '</script></body></html>')
+    return ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Why the games ended as they did</title><style> :root{color-scheme:light dark;font:1rem/1.55 system-ui;--page:#fff;--ink:#152335;--chart-main:#004b8d;--chart-muted:#526477;--chart-band:#657d98;--chart-alt:#8b3150;--chart-third:#4e5b00} @media(prefers-color-scheme:dark){:root{--page:#111a25;--ink:#edf3fa;--chart-main:#a4d1ff;--chart-muted:#b6c7da;--chart-band:#8fa9c5;--chart-alt:#ffb4cb;--chart-third:#d4e783}} body{box-sizing:border-box;max-width:70rem;margin:auto;padding:1rem;background:var(--page);color:var(--ink)}article,section{overflow-wrap:anywhere}article{border-block-start:1px solid;padding:1rem 0}a{color:light-dark(#144b88,#9bcaff)}figure{margin:1.5rem 0}svg{width:100%;height:auto}table{border-collapse:collapse;max-width:100%;font-size:.875rem}th,td{border:1px solid;padding:.25rem;text-align:left}details{max-width:100%;overflow-wrap:anywhere}pre{white-space:pre-wrap;overflow-wrap:anywhere}table{table-layout:fixed;width:100%;overflow-wrap:anywhere}.turn-loop{display:flex;flex-wrap:wrap;gap:.5rem}.turn-loop span{border:1px solid;padding:.35rem} </style></head><body><main><h1>Why the games ended as they did</h1>' + summary + turn_section(data) + ''.join(blocks[reason_end:story_end]) + '<section data-section="models"><h2>What each model does</h2>' + ''.join(render_chart(spec) for spec in charts.values() if spec['kind'] in ('time', 'timing', 'orders', 'map')) + '</section><section data-section="reasons"><h2>The reasons</h2>' + ''.join(blocks[:reason_end]) + '</section>' + ''.join(blocks[story_end:]) + '</main><script id="why-data" type="application/json">' + payload + '</script></body></html>')
 
 
 def main():
@@ -1028,6 +1863,7 @@ def main():
             p.add_argument("--page", required=True)
             p.add_argument("--tamper-number", action="store_true")
             p.add_argument("--tamper-digit", action="store_true")
+            p.add_argument("--tamper-chart", action="store_true")
     args = parser.parse_args()
     if args.command == "reports":
         report(args)

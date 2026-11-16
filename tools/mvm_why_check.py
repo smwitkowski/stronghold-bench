@@ -27,7 +27,7 @@ def signed(entries):
     return entries
 
 
-def fixture(root):
+def fixture(root, extra_seeds=0):
     league, telemetry, cdx = root / "league", root / "telemetry", root / "cdx"
     cdx.mkdir()
     for run in ("cdx-h2h", "cdx-peace"):
@@ -70,8 +70,26 @@ def fixture(root):
             jsonl(directory / "logs" / (match + ".jsonl"), signed(entries))
             for seat in (1, 2):
                 for turn, tick in enumerate((0, 400, 1200, 3000, end), 1):
+                    call_id = f"call-{seat}-{turn}"
+                    # The attack at tick 100 + seat * 20 is issued during turn 1.
+                    tool = "attack" if turn == 1 else "get_state"
+                    args = {"unit_ids": [seat * 100 + 1]} if tool == "attack" else {}
                     trace.append(dict(match_id=match, model=names[seat], player=seat, turn=turn,
-                                      saw={"state": {"tick": tick, "my_buildings": {"keep": [[seat, 2, 2]]}}}, exchange=[],
+                                      saw={"you_are_player": seat, "turn": turn,
+                                           "state": {"tick": tick, "gold": 500, "population": 20 + seat,
+                                                     "popularity": 75, "my_units": [[seat, "lord"]],
+                                                     "enemy_units": [], "enemy_units_total": 0,
+                                                     "my_buildings": {"keep": [[seat, 2, 2]]}}},
+                                      exchange=[{"role": "assistant", "content": None,
+                                                 "tool_calls": [{"id": call_id, "type": "function",
+                                                                 "function": {"name": tool, "arguments": json.dumps(args)}},
+                                                                {"id": call_id + "-read", "type": "function",
+                                                                 "function": {"name": "inspect", "arguments": "{}"}}]},
+                                                {"role": "tool", "tool_call_id": call_id,
+                                                 "content": json.dumps({"ok": True})},
+                                                {"role": "tool", "tool_call_id": call_id + "-read",
+                                                 "content": json.dumps({"visible": []})}],
+                                      tool_sizes={}, finish_reasons=[],
                                       note=f"Player {seat} turn {turn} considers the field and gives orders."))
             buildings = [[1,"keep",1,6,6,[[6,6,7]]], [2,"keep",2,14,14,[[14,14,15]]],
                          [3,"hovel",1,4,4,[[4,4,5]]], [4,"hovel",2,16,16,[[16,16,17]]]]
@@ -83,15 +101,40 @@ def fixture(root):
                     units[2-sol][5] = 60 if tick < end else 0
                 if tick >= 1200:
                     for seat in (1, 2):
-                        units += [[seat*100+i, "archer", seat, 12 if seat == 1 else 8, 12 if seat == 1 else 8, 100] for i in range(1, 7)]
+                        units += [[seat*100+i, "archer", seat, 12 if seat == 1 else 8, 12 if seat == 1 else 8, 100]
+                                  for i in range(1, 7) if tick < end or i != 6]
                 frames.append([tick, units])
-            economy = [[t, {str(p): {"population": 20 + p, "gold": (100 if p == sol else 1200)} for p in (1,2)}] for t in (0, 4800, end)]
+            economy = [[t, {str(p): {"population": 20 + p, "gold": (100 if p == sol else 1200),
+                                      "popularity": 75, "housing": 30, "tax": 0,
+                                      "stock": {"wood": 50, "stone": 25}}
+                             for p in (1, 2)}] for t in (0, 1200, 3000, 4800, end)]
             tel = dict(meta=dict(match_id=match, p1=SOL if sol == 1 else LUNA, p2=LUNA if sol == 1 else SOL,
                                  winner=winner, reason=row["reason"], ticks=end), grid=grid,
                        frames=frames, buildings=[[0,buildings]], terrain_layers=[[0,grid]], economy=economy,
                        building_hp=[[0,[[1,100,100],[2,100,100]]]])
             with gzip.open(tel_dir / (match + ".telemetry.json.gz"), "wt") as f:
                 json.dump(tel, f)
+        # Optional extra independent match IDs let browser tests exercise
+        # collapsed evidence with more than the visible strongest examples.
+        for seed in range(2, extra_seeds + 2):
+            for original in rows[:2]:
+                old_match = original["match_id"]
+                new_match = old_match.replace("-s1-", f"-s{seed}-", 1)
+                copied_row = dict(original, match_id=new_match, seed=seed)
+                rows.append(copied_row)
+                source_log = directory / "logs" / (old_match + ".jsonl")
+                entries = [json.loads(line) for line in source_log.read_text().splitlines()]
+                for entry in entries:
+                    for key in ("seq", "prev", "mac"):
+                        entry.pop(key, None)
+                jsonl(directory / "logs" / (new_match + ".jsonl"), signed(entries))
+                copied_trace = [dict(item, match_id=new_match) for item in trace if item["match_id"] == old_match]
+                trace.extend(copied_trace)
+                with gzip.open(tel_dir / (old_match + ".telemetry.json.gz"), "rt") as f:
+                    tel = json.load(f)
+                tel["meta"]["match_id"] = new_match
+                with gzip.open(tel_dir / (new_match + ".telemetry.json.gz"), "wt") as f:
+                    json.dump(tel, f)
         jsonl(directory / "results.jsonl", rows)
         jsonl(directory / "trace.jsonl", trace)
     return league, telemetry, cdx
@@ -242,7 +285,7 @@ def main():
         assert "smaller of the two" in text.lower()
         assert "no control" in text.lower()
         assert "against:" in text.lower()
-        assert 'seat <span data-n="measure.first_seat">1</span>' in text.lower() and "lockstep" in text.lower()
+        assert re.search(r'seat <span data-n="measure.first_seat"[^>]*>1</span>', text.lower()) and "lockstep" in text.lower()
         # Every displayed moment link identifies what event it represents.
         from html.parser import HTMLParser
         class MomentReader(HTMLParser):
@@ -295,9 +338,8 @@ def main():
                     self.field = attrs["data-field"]
                 if self.depth and tag == "span" and "data-n" in attrs:
                     self.key = attrs["data-n"]
-            def handle_data(self, value):
-                if self.key and self.field:
-                    self.values[self.rule, self.field, self.key] = value
+                    if self.field:
+                        self.values[self.rule, self.field, self.key] = attrs["title"]
             def handle_endtag(self, tag):
                 if tag == "span":
                     self.key = None
@@ -331,7 +373,7 @@ def main():
         original = page.read_text()
         article = re.search(r'<article data-reason="1">.*?</article>', original, re.S)
         assert article
-        missing = re.sub(r'<span data-n="v4.sol.recruit_gold.median">.*?</span>', '', article.group(), count=1)
+        missing = re.sub(r'<span data-n="v4.sol.recruit_gold.median"[^>]*>.*?</span>', '', article.group(), count=1)
         assert missing != article.group() and 'data-n="v4.sol.recruit_gold.median"' in original[article.end():]
         page.write_text(original[:article.start()] + missing + original[article.end():])
         rejected = subprocess.run([sys.executable, str(TOOL), "check", "--page", str(page), *flags], text=True, capture_output=True)
@@ -359,7 +401,7 @@ def main():
         ):
             section = re.search(rf'<section data-question="{rule}">.*?(?=</section>)', original, re.S)
             reason = re.search(rf'<article data-reason="{ident}">.*?</article>', section.group(), re.S)
-            altered = re.sub(rf'<span data-n="{re.escape(key)}">.*?</span>', '', reason.group())
+            altered = re.sub(rf'<span data-n="{re.escape(key)}"[^>]*>.*?</span>', '', reason.group())
             assert altered != reason.group(), key
             start = section.start() + reason.start()
             page.write_text(original[:start] + altered + original[start + len(reason.group()):])
@@ -367,7 +409,7 @@ def main():
             assert rejected.returncode == 1 and f"reason-measures-{rule}-{ident}" in rejected.stdout, (key, rejected.stdout)
         # Changing a displayed per-seat filtered count must also be rejected.
         key = "peace.seat.cdx-peace-s1-sol-p1.sol.wall_tiles_not_stockpile"
-        altered = re.sub(rf'(<span data-n="{re.escape(key)}">)[^<]+(</span>)', r'\g<1>999\g<2>', original, count=1)
+        altered = re.sub(rf'(<span data-n="{re.escape(key)}"[^>]*>)[^<]+(</span>)', r'\g<1>999\g<2>', original, count=1)
         assert altered != original
         page.write_text(altered)
         rejected = subprocess.run([sys.executable, str(TOOL), "check", "--page", str(page), *flags], text=True, capture_output=True)
@@ -375,7 +417,31 @@ def main():
         page.write_text(original)
         run("build", "--out", str(page))
         assert page.read_bytes() == first, "rebuild changed page bytes"
-        assert "TAMPER-CAUGHT 2/2" in run("check", "--page", str(page), "--tamper-number", "--tamper-digit")
+        tamper = run("check", "--page", str(page), "--tamper-number", "--tamper-digit", "--tamper-chart")
+        assert "TAMPER-CAUGHT 3/3" in tamper
+        assert len(re.findall(r"^WHY-CHECK FAIL", tamper, re.M)) == 3
+
+        # Each check must reject a separately altered page, not just report a
+        # whole-page mismatch. Keep the original data intact in every case.
+        def reject(changed, line, failure):
+            assert changed != original, line
+            page.write_text(changed)
+            result = subprocess.run([sys.executable, str(TOOL), "check", "--page", str(page), *flags],
+                                    text=True, capture_output=True)
+            assert result.returncode == 1, (line, result.stdout)
+            assert re.search(line, result.stdout, re.M), result.stdout
+            assert re.search(r"^WHY-CHECK FAIL .*" + failure, result.stdout, re.M), result.stdout
+
+        changed = re.sub(r'(<p data-verdict>)(?:Holds|Partly holds|Does not hold)',
+                         r'\1Wrong verdict', original, count=1)
+        reject(changed, r'^VERDICTS [0-7]/8$', 'verdicts')
+        changed = original.replace('<p>', '<p>Falsified. ', 1)
+        reject(changed, r'^PROSE .*banned=[1-9]', 'prose')
+        changed = original.replace('<p>', '<p>Tick. ', 1)
+        reject(changed, r'^TERMS [0-6]/7$', 'terms')
+        changed = re.sub(r'(<details data-chart-label="[^"]+"><summary>View chart data</summary>)<table>.*?</table>', r'\1', original, count=1, flags=re.S)
+        reject(changed, r'^CHART-LINT ok=\d+ bad=[1-9]', 'chart')
+        page.write_text(original)
 
         # With no recorded hit, lord moves count as before-hit, never after-hit.
         no_hit_root = root / "no-hit"
@@ -460,7 +526,7 @@ def main():
         ranked_source["numbers"] = mvm_why.aggregate(ranked_source)
         ranked_source["numbers"].update(mvm_why.extra_measures(ranked_source)[0])
         ranked_page = mvm_why.render(ranked_source)
-        assert "Declared context line did not hold:" in ranked_page
+        assert '<p data-context-verdict>Does not hold. ' in ranked_page
 
         # Exercise both scope statements using independent near-empty frame counts.
         near = copy.deepcopy(source)
