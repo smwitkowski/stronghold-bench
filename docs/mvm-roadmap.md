@@ -418,3 +418,40 @@ defence, then attack" is a fair expectation on this map at all. If the scripted 
 peace, stop pushing the models toward enclosure and treat the environment's reward for defence as the next design
 question. Then do 3 before 2: six games settle the confound R4 declared, while 2 only firms up a direction no pair has
 contradicted. Do 4 alongside (no games). Leave 5 until the user raises the budget.
+
+## R5 brief: mvm-std-ladder (all five of Fable's next steps after R4)
+
+Adopted 2026-11-16: the user said "do all" to the ranked list in "Next steps after R4". One goal, run in this order;
+each part has its own check and the declared tests are committed before the games they cover. All model games go
+through the Codex relay ($0 OpenRouter; relay token, timeouts and retries as in R4); at most 5 games on the droplet,
+`--jobs 2` for Codex games. Scripted-bot games may run alongside Codex games only if the droplet total stays at or
+under 5.
+
+1. **Anchor std-v1 with the scripted bots.** Rush, castle2 and assault against each other on `mvm-ltn-std-v1`, seeds
+   1-3, side-swapped (about 18 games, no model). Then gpt-6.1-sol and gpt-6-luna each against each bot, seeds 1-2,
+   side-swapped (24 Codex games; a stop rule per model-bot pairing: stop after the first pair if both games are
+   decided the same way by lord kill and nothing else is learned, declared before play). Output: a Bradley-Terry ladder
+   on std-v1 with castle2 pinned at 1000 (so std-v1 and v4 ratings are comparable), and one plain sentence on whether
+   the enclosed bot beats the open ones under peace. If it does not, say so plainly: then expecting the models to
+   enclose is not fair on this map, and the environment's reward for defence is the next design question.
+2. **Finish the std-v1 head-to-head to 9 pairs**: Sol vs Luna, seeds 6-9 (8 Codex games), added to `cdx-std`. Report
+   the declared sign test over all 9 pairs. Add the standing rule to the ratings doc: no sign test is declared at
+   fewer than 8 pairs.
+3. **Isolate the turn view on a behaviour endpoint**: std-v1 with view version 1 (no economy facts), Sol vs Luna,
+   seeds 1-3 (6 Codex games). Declared endpoint: Luna's unspent gold at tick 4,800 (std-v1 view 2 median 2,028;
+   peace-v4 57.5). If view-1 Luna also sits near 2,000, the format explains it; if it falls toward the peace-v4 level,
+   the view changed play. Wins are reported but are not the endpoint. The view version must be a recorded per-run
+   setting, not a code edit.
+4. **R4 why, cheap version**: over the std-v1 games (R4's 10 plus part 2's), one paragraph with three numbers: when
+   Sol's army arrived at Luna's keep, where Luna's lord was when it died, and Luna's population at Sol's arrival, from
+   the match-report facts. Do not extend the why page generator.
+5. **Third model, free**: gpt-6.1-terra through Codex (no OpenRouter budget needed). Terra vs Sol and Terra vs Luna on
+   std-v1, seeds 1-3 each, side-swapped (12 Codex games), plus Terra vs castle2 and vs rush, seeds 1-2 (8 games), so
+   Terra joins the std-v1 ladder. Stop rule per pairing: after 2 pairs if all games are draws.
+6. Write everything into `docs/mvm-ratings.md` (an R5 section: the std-v1 ladder with all three models and the bots,
+   the 9-pair result, the view isolation, the three-number why) and update the roadmap status. Then a Fable consult
+   (Agent model fable, read-only, never secrets) on the whole picture; record its advice and your recommendation as
+   "Next steps after R5". Start none of it.
+
+Not in this goal: OpenRouter spend, reference wording or strategy advice, scenario changes beyond recording the view
+version, changes to the why page generator.
