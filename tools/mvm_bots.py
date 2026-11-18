@@ -917,6 +917,8 @@ POLICIES["rush2"] = Rush2Bot
 class Rush3Bot(Rush2Bot):
     """Breach on arrival while keeping a persistent guard at the home lord."""
 
+    GUARD = 8
+
     def __init__(self, player=1):
         super().__init__(player)
         self.guard_ids = set()
@@ -957,7 +959,7 @@ class Rush3Bot(Rush2Bot):
         candidates = sorted((u for u in units if u["id"] not in self.guard_ids
                              and (not self._guard_initialized or distance(u) <= 15)),
                             key=lambda u: (distance(u), u["id"]))
-        self.guard_ids.update(u["id"] for u in candidates[:8-len(self.guard_ids)])
+        self.guard_ids.update(u["id"] for u in candidates[:self.GUARD-len(self.guard_ids)])
         self._guard_initialized = True
         guards = [u for u in units if u["id"] in self.guard_ids]
         self._guard_median = self._median(guards)
@@ -1019,7 +1021,17 @@ class Rush3Bot(Rush2Bot):
                 game.look(home_lord["x"], home_lord["y"])
 
 
+class Rush3G0Bot(Rush3Bot):
+    GUARD = 0
+
+
+class Rush3G16Bot(Rush3Bot):
+    GUARD = 16
+
+
 POLICIES["rush3"] = Rush3Bot
+POLICIES["rush3_g0"] = Rush3G0Bot
+POLICIES["rush3_g16"] = Rush3G16Bot
 
 
 class CastleAssaultBot(Castle2Bot, AssaultBot):

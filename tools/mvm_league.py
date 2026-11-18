@@ -19,7 +19,7 @@ import mvm_replay
 from mvm_league_sampler import LeagueSampler, DEFAULT_WEIGHTS
 
 POLICY_NAMES = ("nop", "turtle", "economy", "rush")  # the M2 league's policies (schedule m2, the sampler's weights)
-EXTRA_POLICIES = ("castle", "castle2", "siege", "assault", "ranged_rush", "castle_assault", "castle_assault2", "rush2", "rush3")  # additional policies; in schedule files only
+EXTRA_POLICIES = ("castle", "castle2", "siege", "assault", "ranged_rush", "castle_assault", "castle_assault2", "rush2", "rush3", "rush3_g0", "rush3_g16")  # additional policies; in schedule files only
 
 def known_policy(name):
     """A scripted policy, or llm:<model id> (tools/mvm_llm_bot.py)."""
@@ -344,7 +344,14 @@ def speed_up(src, factor=4):
     return dest
 
 
-def replay_match(row, directory, key, launcher, film_dir=None, film_seat=1, telemetry_dir=None, refusal_wording=False, image=None):
+def format_score_line(match_id, scores, tick=None):
+    payload = {str(p): scores[p] for p in (1, 2)}
+    if tick is not None:
+        payload['tick'] = tick
+    return f"SCORE {match_id} {json.dumps(payload, sort_keys=True)}"
+
+
+def replay_match(row, directory, key, launcher, film_dir=None, film_seat=1, telemetry_dir=None, refusal_wording=False, image=None, score=False):
     """Replay one match from its signed log; compare it with the log (REPLAY-SAME), optionally filming it from one
     seat's side and recording telemetry. Raises if the replay differs."""
     original = read_jsonl(directory / 'logs' / (row['match_id'] + '.jsonl'))
@@ -385,6 +392,18 @@ def replay_match(row, directory, key, launcher, film_dir=None, film_seat=1, tele
                 print(f"WORDING slice={slice_no} player={player} cmd={cmd} orig={orig[:200]} repl={repl[:200]}", flush=True)
         else:
             print(f"REPLAY-SAME {row['match_id']} winner={row['winner']}", flush=True)
+        if score:
+            with PID_LOCK:
+                os.environ['BENCH_CONTAINER_ID'] = handle
+                sys.path.insert(0, str(ROOT / 'bridge'))
+                import real_game
+                pid = real_game.game_pid()
+                scores = {p: real_game.skirmish_score(pid, player=p) for p in (1, 2)}
+                try:
+                    tick = real_game.i32(pid, real_game.TICK)
+                except (OSError, ValueError):
+                    tick = None
+            print(format_score_line(row['match_id'], scores, tick), flush=True)
     finally:
         if recorder:
             print(f"TELEMETRY {recorder.finish()}", flush=True)
@@ -410,7 +429,7 @@ def cmd_replay(args):
         rows = [r for r in rows if r['match_id'] == args.match]
     for row in rows:
         replay_match(row, directory, key, launcher, args.film, getattr(args, 'film_seat', 1), args.telemetry,
-                     getattr(args, 'allow_refusal_wording', False), getattr(args, 'image', None))
+                     getattr(args, 'allow_refusal_wording', False), getattr(args, 'image', None), getattr(args, 'score', False))
 
 def cmd_league(args):
     if not args.dry_run:
@@ -454,6 +473,7 @@ def main():
             p.add_argument('--film', help='directory for one MP4 per replayed match (droplet host, as root)')
             p.add_argument('--film-seat', type=int, choices=(1, 2), default=1, help='seat the camera follows')
             p.add_argument('--telemetry', help='directory: record full-state telemetry of the replay (tools/mvm_telemetry.py)')
+            p.add_argument('--score', action='store_true', help='read skirmish scores after replay')
         p.set_defaults(func=func)
     play.add_argument('--dir', default='logs/mvm-league')
     play.set_defaults(func=cmd_play)
