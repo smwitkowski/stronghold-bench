@@ -634,3 +634,36 @@ measures that bug. Do 1 alongside: it is small, and it makes the next probe and 
 the models. Then 5 before 3: a free scripted answer to "can defence hold against assault on this map at all" should
 come before spending Codex games and a new rated scenario on whether models should wall. 4 is free analysis for any
 gap. Steps 3 and 4 change rated play and need your decision and a declaration.
+
+## R7 brief: mvm-fix-rush-walls (steps 2 and 1 of "Next steps after R6")
+
+Adopted 2026-11-18: the user chose steps 2 and 1. One goal; part A first (it decides whether results against rush mean
+anything), part B alongside. Declarations are committed before the games they cover. At most 5 games on the droplet;
+Codex as in R6 (relay on the Mac with a fresh token, timeouts, retries, caffeinate; back off on HTTP 429).
+
+**A. Why does rush's army stay home, and a fixed rush.**
+1. Free analysis first, from existing logs and telemetry: in the 6 hybrid-vs-rush games (R6) and R5's rush-vs-castle2
+   draws, what happens to rush's accepted attack and move orders (target chosen, path found or not, units moving or
+   not, orders re-issued or cancelled). Name the cause with evidence in one paragraph for `docs/mvm-ratings.md`; if it is a
+   bridge or game-interface bug rather than a bot bug, say so and keep the fix in scope only if the determinism guard
+   still passes (pre-authorized for bridge determinism bugs; otherwise list it).
+2. `rush2`: a new scripted policy (rush stays as it is; frozen results keep it). It at least walks its army to the
+   enemy keep and, when the keep is enclosed, attacks the walls or gate (reuse the assault bot's wall logic) instead
+   of idling. Offline tests for the decision logic; a live smoke showing rush2's army arrives at a walled keep and
+   damages a wall.
+3. Declared before play: hybrid vs rush2 and castle2 vs rush2 on `mvm-ltn-std-v1`, seeds 1-3, side-swapped (12 free
+   games). Report "hybrid vs rush2 X/6" and "castle2 vs rush2 X/6", and refit the std-v1 ladder with rush2 added
+   (castle2 = 1000).
+
+**B. The three wall-interface fixes, then the probe again.**
+1. A map legend in the seats' reference (what every glyph of the ASCII map means); a wall glyph distinct from water;
+   wall-line refusals that say which tile is blocked and why (and, if the game allows it, place the buildable part or
+   say clearly that nothing was placed). These are interface changes: bump the reference/view version; frozen tasks
+   and rated scenarios keep their recorded versions, old logs still verify and replay, and the guard passes 24/24.
+2. Re-run the R6 enclosure probe for Luna seeds 1-3 plus Sol seed 1 as a regression (4 Codex games). Report Luna's
+   enclosed Y/3 and refusal counts beside R6's, and Sol's row beside R6's.
+
+**C. Write-up.** R7 sections in `docs/mvm-ratings.md`, R7 status here, and a Fable consult (Agent model fable,
+read-only, never secrets) recorded as "Next steps after R7", nothing started.
+
+Not in this goal: rated-scenario changes (walls in the task text, a tiebreak), OpenRouter spend, models vs rush2.
