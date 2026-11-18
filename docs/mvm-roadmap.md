@@ -455,3 +455,69 @@ under 5.
 
 Not in this goal: OpenRouter spend, reference wording or strategy advice, scenario changes beyond recording the view
 version, changes to the why page generator.
+
+### R5 status (2026-11-18): done, pending sign-off
+
+All six parts done on crusader-bench-pml under [mvm-r5-declaration.md](mvm-r5-declaration.md) (committed before the
+first game); every game verified and replayed strictly, $0 OpenRouter (20,233 Codex calls). Details:
+[mvm-ratings.md](mvm-ratings.md), section R5.
+
+1. **Ladder** (70 std-v1 games, castle2 = 1000): rush 1259, Sol 1116, Terra 1066, assault 1039, castle2 1000, Luna
+   809. Only rush > castle2, rush > Luna and castle2 > Luna separate; Sol, Terra, assault and castle2 overlap. The
+   enclosed bot does not beat the open ones under peace: castle2 won none of its 22 games, drawing all 12 against rush
+   and assault and losing 4 to models. Whether enclosing and then attacking wins is not measured.
+2. **Nine pairs**: Sol 14/4/0 against Luna, 8 pairs Sol-positive, sign test p = 0.0078, separated. Standing rule
+   added: no sign test is declared at fewer than 8 pairs.
+3. **View control**: with view 1 Luna's median unspent gold at tick 4,800 is 1,531.5 (view 2: 2,028, about 25%
+   higher; seeds not matched), above the declared 1,043, so by the declared rule the format explains it. A
+   description of six games, not a test.
+4. **What Sol's wins look like** (18 games): Sol arrives at Luna's keep at a median tick of 6,840; Luna's lord dies a
+   median 28.6 cells from its keep (10 of 14 in the facts' field zone); Luna's population at arrival is a median 29.
+   These describe the games, not a cause.
+5. **Terra** (Codex): draws Sol 4/4 (stop rule fired), beats Luna 5/1/0, loses to rush 4/4, 1/3/0 against castle2.
+
+Lost turns: 16, all Luna seats, from a three-hour Codex rate limit (429) on gpt-6-luna; the worst seat lost 2.37%, under
+the declared 5%, so nothing was re-played.
+
+## Next steps after R5 (2026-11-18): not started
+
+Advisor consult: Fable (a subagent on the Agent model `fable`, read-only, no secrets) read this roadmap's R4 and R5
+sections, the R5 declaration and the R5, R4, R2c, v4-ladder and Codex sections of the ratings doc. It rebuilt every
+W-D-L in the ladder from the per-pairing tables (all consistent) and found nine overclaims in the first R5 draft (the
+castle2-over-Luna separation read as head-to-head, "enclosure buys a draw" from one scripted build, "rush beats all
+three models", the optimistic nine-pair interval, Luna's gold as "most", the why numbers read as a cause, the ladder
+read as an order, and two smaller ones). The R5 section and status above carry the fixes. Nothing below has been
+started.
+
+**Fable's read of R5.** R5 settled the measurement questions (Sol beats Luna, Terra sits between them, the gold
+hoarding comes with the format) and left the curriculum question open. On std-v1 the best known policy is a scripted
+rush that no model beats consistently, the only defensive policy can only draw, and no model has enclosed its keep in
+over 100 games. So the current signal says "rush harder", which is not the skill the bench was built to teach.
+
+**Fable's ranked next steps.**
+1. **Does anything beat rush on std-v1?** A scripted hybrid, castle2's build during peace and then assault's attack
+   (both halves exist in `tools/mvm_bots.py`), against rush, assault and castle2, seeds 1-3 side-swapped (18 free
+   games, about 2 hours, plus about a day of bot code). Answers whether "defend, then attack" can win on this map at
+   all. Check: the hybrid on the std-v1 ladder and one sentence "hybrid vs rush X/6".
+2. **Can versus won't: an enclosure probe.** A diagnostic scenario, not rated: one seat, no opponent, 4,800 ticks,
+   scored by the existing enclosure check; Sol, Luna, Terra, 3 seeds each (9 short Codex games, about a day). Answers
+   whether wall placement through the interface defeats the models (an environment bug) or they choose not to wall.
+   Check: enclosed Y/3 per model, with refused or failed wall orders counted from the trace.
+3. **Diagnose the Terra-Sol draws (no games).** Behaviour and why measures over the 4 draws: did either attack, army
+   size and hp loss at the cap, who was ahead. Decides between a longer cap and a tiebreak at the cap. Check: a
+   paragraph and table in the ratings doc with a recommendation.
+4. **Models vs rush to 5 pairs.** Sol and Terra against rush, seeds 2-5 and 3-5 (14 Codex games, 2-3 days). The
+   model-rush margin is the cleanest curriculum signal. Check: 5 pair signs per pairing and the Sol/Terra/assault
+   overlap restated.
+5. **Seed-matched view check.** Luna's gold at 4,800 for view-2 seeds 1-3 from R4's telemetry beside the view-1
+   values per seed (free); if the gap stays near 500, view-1 seeds 4-5 (4 Codex games). Check: a per-seed table
+   replaces the unmatched comparison.
+
+A third model through OpenRouter remains the user's budget call.
+
+**My recommendation.** Do 2 first: it is cheap, and if the interface stops models from closing a ring, every
+enclosure result so far measures the tooling, not the models, and that is the highest-value fix for a training
+curriculum. Do 1 alongside, since it needs no model games and answers whether enclosure can pay on this map at all.
+If both hold (models can wall, and defend-then-attack beats rush), losses to rush become trainable gaps and 4 is
+next. If either fails, the next work is scenario and tooling design, not more rated matches. Do 3 and 5 as free
+analysis whenever there is a gap; they need no games until 5's first half says so.
