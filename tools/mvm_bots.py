@@ -782,8 +782,13 @@ class CastleAssaultBot(Castle2Bot, AssaultBot):
     Eight avoids sending a lone recruit forward while still leaving time to attack.
     Keep the inside post until eight archers have received tower moves, or until
     tick 4500, whichever comes first. Then replace it with an outside post.
-    If demolition fails, retain the inside post and still build outside; the
-    bridge chooses the active post, so first-seen swordsman positions matter.
+    If demolition fails, retain the inside post and still build outside. Smoke3
+    showed recruits at the campfire inside the ring despite an outside post;
+    post placement does not determine where recruits appear.
+    After peace, batches of eight inside swordsmen leave through the gate;
+    it is closed when they leave or after 800 ticks. Only outside troops attack.
+    Gate-open ticks measure elapsed time from accepted opening to accepted close;
+    they are not a measurement of the engine's physical gate animation.
     """
     ATTACK_ARMY = 8
 
@@ -802,8 +807,33 @@ class CastleAssaultBot(Castle2Bot, AssaultBot):
         self._demolish_failed = False
         self._fallback_build_requested = False
         self._inside_post_id = None
+        self.sorties = 0
+        self.gate_open_ticks = 0
+        self.swords_outside_max = 0
+        self.attack_orders_accepted = 0
+        self.attack_orders_executed = 0
+        self._sortie_ids = set()
+        self._sortie_open_tick = None
+        self._gate_command = None
+        self._closing_sortie = None
+        self._sortie_counted_tick = None
+
+    SORTIE_TICKS = 800
 
     def resolved(self, result):
+        for name, item in zip(self.pending, result.get("results", [])):
+            if name in ("attack", "attack_wall", "attack_building") and item.get("ok") is True:
+                self.attack_orders_executed += 1
+            if name == "set_gate" and self._gate_command:
+                if item.get("ok") is not True:
+                    if self._gate_command == "open":
+                        self._sortie_open_tick = None
+                        self._sortie_ids.clear()
+                        self.sorties -= 1
+                    elif self._closing_sortie:
+                        self._sortie_open_tick, self._sortie_ids = self._closing_sortie
+                self._closing_sortie = None
+                self._gate_command = None
         if self._demolish_pending:
             for name, item in zip(self.pending, result.get("results", [])):
                 if name == "demolish" and item.get("ok") is not True:
@@ -900,11 +930,63 @@ class CastleAssaultBot(Castle2Bot, AssaultBot):
                 self.order(game, "recruit", self.UNIT, count)
         peace = state.get("peace_ticks_left")
         peaceful = peace > 0 if peace is not None else state.get("tick", 0) < 4800
-        if not peaceful and (self.attack_started_tick is not None or len(swords) >= self.ATTACK_ARMY):
+        if not self._plan:
+            return
+        tick = state.get("tick", 0)
+        left, top, right, bottom = self._plan["bounds"]
+        def is_inside(unit):
+            return left <= unit["x"] <= right and top <= unit["y"] <= bottom
+        outside_swords = [unit for unit in swords if not is_inside(unit)]
+        inside_swords = [unit for unit in swords if is_inside(unit)]
+        self.swords_outside_max = max(self.swords_outside_max, len(outside_swords))
+        if peaceful:
+            return
+        gx, gy = self._plan["gate"]
+        gate = next((b for b in state.get("buildings", [])
+                     if b.get("type") in ("gatehouse", "gatehouse_turned")
+                     and (b.get("x"), b.get("y")) == (gx, gy)), None)
+        if self._sortie_open_tick is not None:
+            self.gate_open_ticks += max(0, tick - self._sortie_counted_tick)
+            self._sortie_counted_tick = tick
+            elapsed = tick - self._sortie_open_tick
+            remaining = self._sortie_ids.intersection(u["id"] for u in inside_swords)
+            if gate and (not remaining or elapsed >= self.SORTIE_TICKS):
+                before = len(self.pending)
+                self.order(game, "set_gate", gate["id"], False)
+                if len(self.pending) > before:
+                    self._closing_sortie = (self._sortie_open_tick, self._sortie_ids.copy())
+                    self._sortie_open_tick = None
+                    self._sortie_ids.clear()
+                    self._gate_command = "close"
+        elif gate and len(inside_swords) >= self.ATTACK_ARMY:
+            # Search outward from the gate's exterior, closest tiles first.
+            rx, ry = gx + 2, bottom + 4
+            rows = game.map().splitlines()
+            candidates = ((x, y) for d in range(799)
+                          for x in range(max(0, rx-d), min(399, rx+d)+1)
+                          for y in sorted({ry-(d-abs(x-rx)), ry+(d-abs(x-rx))})
+                          if 0 <= y <= 399 and (x < left or x > right or y < top or y > bottom))
+            rally = next(((x, y) for x, y in candidates if rows[y][x] in (".", ",")), None)
+            if rally:
+                before = len(self.pending)
+                self.order(game, "set_gate", gate["id"], True)
+                if len(self.pending) > before:
+                    self._gate_command = "open"
+                    self._sortie_open_tick = tick
+                    self._sortie_counted_tick = tick
+                    self._sortie_ids = {u["id"] for u in inside_swords}
+                    self.sorties += 1
+                    self.order(game, "move", [u["id"] for u in inside_swords], *rally)
+        if outside_swords:
             before = len(self.pending)
-            AssaultBot.attack(self, game, state)
-            if self.attack_started_tick is None and len(self.pending) > before:
-                self.attack_started_tick = state.get("tick", 0)
+            filtered = dict(state, units=[u for u in state.get("units", [])
+                                         if u.get("owner") != self.player or u.get("type") != self.UNIT
+                                         or not is_inside(u)])
+            AssaultBot.attack(self, game, filtered)
+            attacks = sum(name in ("attack", "attack_wall", "attack_building") for name in self.pending[before:])
+            self.attack_orders_accepted += attacks
+            if self.attack_started_tick is None and attacks:
+                self.attack_started_tick = tick
 
 
 POLICIES["castle_assault"] = CastleAssaultBot

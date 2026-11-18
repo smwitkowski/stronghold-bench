@@ -174,7 +174,10 @@ def play_match(row, launcher, key, env):
                            **({'gatehouses': bot.gatehouses, 'ring_closed': bot.ring_closed}
                               if hasattr(bot, 'ring_closed') else {}),
                            **({'attack_started_tick': bot.attack_started_tick, 'army_max': bot.army_max,
-                               'hybrid_error': bot.hybrid_error,
+                               'hybrid_error': bot.hybrid_error, 'sorties': bot.sorties,
+                               'gate_open_ticks': bot.gate_open_ticks, 'swords_outside_max': bot.swords_outside_max,
+                               'attack_orders_accepted': bot.attack_orders_accepted,
+                               'attack_orders_executed': bot.attack_orders_executed,
                                'post_outside': bot.post_outside, 'inside_post_demolished': bot.inside_post_demolished,
                                'inside_post_demolition_refused': bot._demolish_failed,
                                'spawn_inside': bot.spawn_inside, 'spawn_outside': bot.spawn_outside}

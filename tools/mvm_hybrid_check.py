@@ -20,6 +20,9 @@ class Fake:
     def recruit(self, *args): self.orders.append(("recruit", args))
     def demolish(self, *args): self.orders.append(("demolish", args))
     def build_wall(self, *args): self.orders.append(("build_wall", args))
+    def set_gate(self, *args): self.orders.append(("set_gate", args))
+    def move(self, *args): self.orders.append(("move", args))
+    def map(self, *args): return "\n".join(["." * 400] * 400)
 
 assert POLICIES["castle_assault"] is CastleAssaultBot
 assert issubclass(CastleAssaultBot, Castle2Bot) and issubclass(CastleAssaultBot, AssaultBot)
@@ -50,9 +53,7 @@ f.data["buildings"].append({"id": 43, "type": "mercenary_post", "x": 70, "y": 49
 b.error = "fixture pauses construction"; b.ring_done = False
 f.data["units"] = [{"id": i, "owner": 1, "type": "arabian_swordsman", "x": 70, "y": 50} for i in range(8)] + [{"id": 99, "owner": 2, "type": "lord", "x": 140, "y": 50, "health": 100}]
 b.step(f); assert not f.orders and b.attack_started_tick is None
-f.data.update(tick=4800, peace_ticks_left=0); f.data["units"] = f.data["units"][1:]
-b.step(f); assert not f.orders and b.attack_started_tick is None
-f.data["units"].insert(0, {"id": 0, "owner": 1, "type": "arabian_swordsman", "x": 70, "y": 50})
+f.data.update(tick=4800, peace_ticks_left=0)
 b.step(f); assert f.orders == [("attack", (list(range(8)), 99))] and b.attack_started_tick == 4800
 assert b.army_max == 8 and b.spawn_outside == 8 and b.spawn_inside == 0
 # Submission refusal retains the inside post and requests the outside post.
@@ -109,4 +110,52 @@ try:
     assert False, "invalid limit accepted"
 except CrusaderError as exc:
     assert str(exc) == "limit must be 1..50"
+# A batch starts only after peace; outside swordsmen alone attack.
+z = CastleAssaultBot(); v = Fake(); z._plan = b._plan; z.error = "castle2 halted"; z.ring_done = True
+v.data["buildings"] += [{"id": 55, "type": "mercenary_post", "x": 70, "y": 49},
+                        {"id": 56, "type": "gatehouse", "x": 48, "y": 58}]
+v.data.update(tick=4799, peace_ticks_left=1, idle_peasants=0)
+inside = [{"id": i, "owner": 1, "type": "arabian_swordsman", "x": 50, "y": 50} for i in range(8)]
+enemy = {"id": 99, "owner": 2, "type": "lord", "x": 140, "y": 50, "health": 100}
+v.data["units"] = inside + [enemy]
+z.step(v); assert not v.orders
+v.data.update(tick=4800, peace_ticks_left=0); z.step(v)
+assert ("set_gate", (56, True)) in v.orders
+move = next(args for name, args in v.orders if name == "move")
+assert move[0] == list(range(8)) and (move[1] < 40 or move[1] > 60 or move[2] < 40 or move[2] > 60)
+assert z.sorties == 1 and z.attack_started_tick is None and z.attack_orders_accepted == 0
+z.resolved({"results": [{"ok": True} for _ in z.pending]}); v.orders.clear()
+for unit in inside: unit.update(x=50, y=64)
+v.data["units"] = inside + [{"id": 40, "owner": 1, "type": "arabian_swordsman", "x": 50, "y": 50}, enemy]
+v.data["tick"] = 5000; z.step(v)
+assert ("set_gate", (56, False)) in v.orders
+assert ("attack", (list(range(8)), 99)) in v.orders
+assert z.gate_open_ticks == 200 and z.swords_outside_max == 8
+assert z.attack_started_tick == 5000 and z.attack_orders_accepted == 1
+z.resolved({"results": [{"ok": True} for _ in z.pending]}); assert z.attack_orders_executed == 1
+# A batch that does not get out is closed after the timeout.
+w = CastleAssaultBot(); u = Fake(); w._plan = b._plan; w.error = "castle2 halted"; w.ring_done = True
+u.data["buildings"] += [{"id": 55, "type": "mercenary_post", "x": 70, "y": 49},
+                        {"id": 56, "type": "gatehouse", "x": 48, "y": 58}]
+u.data.update(tick=4800, peace_ticks_left=0, idle_peasants=0,
+              units=[{"id": i, "owner": 1, "type": "arabian_swordsman", "x": 50, "y": 50} for i in range(8)])
+w.step(u); w.resolved({"results": [{"ok": True} for _ in w.pending]}); u.orders.clear()
+u.data["tick"] = 4800 + w.SORTIE_TICKS; w.step(u)
+assert ("set_gate", (56, False)) in u.orders and w.gate_open_ticks == w.SORTIE_TICKS
+w.resolved({"results": [{"ok": True} for _ in w.pending]}); u.orders.clear()
+u.data["tick"] += 200; w.step(u)
+assert ("set_gate", (56, True)) in u.orders and w.sorties == 2
+# A blocked preferred rally uses a nearest free outside tile.
+class Blocked(Fake):
+    def map(self, *args):
+        rows = ["." * 400 for _ in range(400)]
+        rows[64] = rows[64][:50] + "#" + rows[64][51:]
+        return "\n".join(rows)
+y = CastleAssaultBot(); k = Blocked(); y._plan = b._plan; y.error = "castle2 halted"; y.ring_done = True
+k.data["buildings"] += [{"id": 55, "type": "mercenary_post", "x": 70, "y": 49},
+                        {"id": 56, "type": "gatehouse", "x": 48, "y": 58}]
+k.data.update(tick=4800, peace_ticks_left=0, idle_peasants=0,
+              units=[{"id": i, "owner": 1, "type": "arabian_swordsman", "x": 50, "y": 50} for i in range(8)])
+y.step(k); rally = next(args[1:] for name, args in k.orders if name == "move")
+assert abs(rally[0]-50) + abs(rally[1]-64) == 1 and rally != (50, 64)
 print("HYBRID-OFFLINE PASS")
