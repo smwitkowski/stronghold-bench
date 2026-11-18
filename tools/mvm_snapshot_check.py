@@ -199,6 +199,27 @@ class QueuedFootprintChecks(unittest.TestCase):
         self.game._pending = [("mercenary_post", 235, 184, 1)]
         self.game._pending_walls = []
 
+    def test_v2_wall_blocker_ownership_and_queue(self):
+        self.game.view_version = 2
+        self.game.finished = self.game.rt_runout = False
+        self.game.game_over = None
+        self.game.wall_kinds = {"wall": 25}
+        self.game._check_budget = lambda: None
+        self.game._terrain_snapshot = self.terrain
+        self.game._wall_owner = lambda i: 1 if i == self.terrain.tile(20, 20) else 2
+        self.game._pending = []
+        for x, expected in ((20, "your own wall"), (21, "a wall")):
+            self.terrain.logic[self.terrain.tile(x, 20)] = rg.L_WALL
+            with self.assertRaisesRegex(rg.RealGameError, expected):
+                self.game.build_wall(x, 20, x, 20)
+        self.game._pending_walls = [("wall", [(22, 20)], 1)]
+        with self.assertRaisesRegex(rg.RealGameError, "a wall line queued this turn"):
+            self.game.build_wall(22, 20, 22, 20)
+        self.game._pending_walls = []
+        self.game._pending = [("hovel", 23, 20, 1)]
+        with self.assertRaisesRegex(rg.RealGameError, "a queued hovel"):
+            self.game.build_wall(23, 20, 23, 20)
+
     def test_post_and_hovels_have_no_provisional_clearance(self):
         taken = self.game._taken("hovel")
         for x in (235, 239):
