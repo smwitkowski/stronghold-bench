@@ -1425,6 +1425,206 @@ python3 tools/mvm_probe_report.py report --run r7-probe --telemetry logs/r7/tele
 python3 tools/mvm_probe_report.py usage logs/mvm-league/cdx-usage-r7-*.jsonl
 ```
 
+## R8: rush3 and the cap tiebreak analysis (runs `r8-smoke`, `r8-rush3`, crusader-bench-pml, 2026-11-18)
+
+### Part A: `rush3`, a rush that breaks walls on arrival and guards its lord
+
+`rush3` (in `tools/mvm_bots.py`; rush, rush2 and the other bots are unchanged, checked against 83dd1d2 by
+`tools/mvm_rush3_check.py`) is rush2 with two changes, declared in [mvm-r8-declaration.md](mvm-r8-declaration.md):
+
+1. **No stall wait.** When rush2's flood fill says the enemy keep cannot be reached and the marching army is within
+   four tiles of its staging tile (or within rush2's NEAR distance, 25 tiles, of the lord), rush3 orders `attack_wall` in that
+   same turn. Rush2 first waited 1,600 ticks without damage to the lord. The wait-until-fallen and give-up rules stay
+   rush2's.
+2. **A home guard of 8 swordsmen.** After peace it keeps the 8 swordsmen nearest its own lord (ties by id) as a
+   guard, topped back up to 8 from swordsmen within 15 tiles of the lord when guards die. Guards never march. Each
+   turn the guard attacks the nearest enemy unit within 20 tiles of the lord, or walks home if its median is more than
+   6 tiles away, or holds. All other swordsmen march with rush2's logic.
+
+One rule comes from the bridge, not from the brief. The bridge checks every queued unit attack against one final
+camera view per player (`bridge/server.py`, `_validate_target`), so a guard attack at home and a marching attack on
+the enemy lord cannot both be accepted in the same turn. rush3 defends first: in a turn with an enemy near its lord,
+the guard attacks, the last look stays on its own lord, and the marching army sends no lord attack that turn (its
+`move` and `attack_wall` orders are tile-targeted and still go out).
+
+**Smoke (`r8-smoke`, seed 4, not a test seed, image r6, commit 4978218): passed with no fixes.** In both games rush3
+ordered its first `attack_wall` in its arrival turn (tick 9,000 against the hybrid, 8,976 against castle2), and 11
+(tick 6,000) and 8 (tick 8,000) rush3 swordsmen were within 12 tiles of its lord in both games. Both games were
+verified and replayed `REPLAY-SAME`. The declaration's smoke paragraph was committed (993d13b) before the first
+declared game; rush3 was frozen from then.
+
+**Declared games (`r8-rush3`, 18 games, seeds 1-3 side-swapped, `mvm-ltn-std-v1`, image r6, commit 993d13b).** All 18
+verified (`LOGS VERIFIED 18`) and replayed strictly with telemetry (`REPLAY-SAME` 18, `REPLAY-DIFF` 0); at most 2 game
+containers ran at once. Every game ended with a lord dead; none reached the cap.
+
+| Pair | rush3 W-D-L | rush3 in seat 1 | rush3 in seat 2 | Game ends (ticks) |
+|---|---|---|---|---|
+| rush3 vs assault | **6-0-0** | 3-0-0 | 3-0-0 | 9,621-10,376 |
+| rush3 vs castle2 | **6-0-0** | 3-0-0 | 3-0-0 | 13,047-16,357 |
+| rush3 vs hybrid (castle_assault) | **3-0-3** | 3-0-0 | 0-0-3 | rush3 wins 13,386-13,657; hybrid wins 10,879-11,050 |
+
+So **hybrid vs rush3 3/6, castle2 vs rush3 0/6, rush3 vs assault 6/6** ("X vs Y n/6" counts X's wins; the table is
+from rush3's side).
+
+**The hybrid split follows the seat, in all three seeds** (one map, and seeds move bot play little, so this is
+nearer one observation per seat than three). With rush3 in seat 2, the hybrid's sortie arrives at
+rush3's lord as one mass (23-25 hybrid units within 12 tiles of the lord at tick 9,780-9,820), overruns the 8 guards
+and kills the lord at 10,879-11,050, while rush3's army is still outside the hybrid's ring. With rush3 in seat 1 the
+sortie arrives in smaller groups (at most 8-9 hybrid units near the lord at once, ticks 10,240-11,640). In seed 1 the
+guard went from 8 to 7, the lord from 150,000 to 63,000 hp, the sortie was gone by tick 12,800, and rush3's army walked
+through the broken ring and killed the hybrid's lord at 13,386. Seeds 2 and 3 end the same way (13,657, 13,503). In
+the seat-2 losses rush3 ordered its wall attack near tick 9,000 and a wall tile takes about 3,000 ticks to fall, so it
+lost that race by one to two thousand ticks. The breach on arrival and the guard were added together, so R8 cannot say
+which of them won the seat-1 games.
+
+**The hybrid's wall-tile count drops in 3 of 6 games: Y.** From `mvm_behaviour.py --at 4800` (wall tiles and enclosed,
+at tick 4,800 and at the end):
+
+| Seed | Hybrid seat | At 4,800 | End | Winner |
+|---|---|---|---|---|
+| 1 | 1 | 271, enclosed | 271, enclosed | hybrid |
+| 1 | 2 | 311, enclosed | 310, open | rush3 |
+| 2 | 1 | 271, enclosed | 271, enclosed | hybrid |
+| 2 | 2 | 311, enclosed | 292, open | rush3 |
+| 3 | 1 | 271, enclosed | 271, enclosed | hybrid |
+| 3 | 2 | 311, enclosed | 301, open | rush3 |
+
+castle2's ring was also open at the end of all 6 of its games (271 to 268/261/270 in seat 1; 311 to 310 in seat 2).
+
+**Ladder refit (118 games = R7's 100 + 18; castle2 = 1000; 0 error rows).**
+
+| Policy | Rating | 95% interval | Games | W-D-L |
+|---|---:|---|---:|---|
+| rush3 | 1408.5 | 1239.5-1712.7 | 18 | 15-0-3 |
+| hybrid (castle_assault) | 1247.8 | 1053.2-1531.2 | 30 | 15-6-9 |
+| rush | 1195.2 | 1033.7-1411.2 | 28 | 14-7-7 |
+| assault | 1150.8 | 955.0-1389.4 | 28 | 10-6-12 |
+| rush2 | 1124.1 | 750.1-1443.3 | 12 | 6-0-6 |
+| Sol (gpt-6.1-sol) | 1121.7 | 908.5-1326.1 | 30 | 17-9-4 |
+| Terra (gpt-6.1-terra) | 1061.7 | 866.9-1234.7 | 18 | 6-8-4 |
+| castle2 | 1000.0 | anchor | 40 | 0-24-16 |
+| Luna (gpt-6-luna) | 818.1 | 550.7-982.2 | 32 | 1-8-23 |
+
+Separated: castle2 below the hybrid, rush and rush3; Luna below castle2, the hybrid, rush and rush3; Terra below
+rush3. rush3 is separated from Terra but not from the hybrid, rush, assault, rush2 or Sol. rush3 never played rush,
+rush2 or any model. Bradley-Terry treats the near-identical bot games across seeds as independent, so rush3's
+interval is narrower than the evidence.
+
+**What this answers.** R7 asked whether the hybrid wins because it arrives first or because a ring beats any rush. A
+ring does not beat every rush: a rush that breaks a wall at once and keeps a guard broke the hybrid's ring and won 3
+times. But it won only from seat 1. From seat 2 the hybrid's sortie still arrives first and in one mass, so on this
+map and these seeds the result depends on seat geometry, and an 8-unit guard is not enough against a 23-25 unit sortie.
+
+### Part B: tiebreak at the 24,000-tick cap (analysis only; nothing in rated play changed)
+
+`tools/mvm_cap_report.py` reads the telemetry of every std-v1 game that reached the cap and gives, for each side at the
+last frame: lord health (fraction), military units (count and summed hp; every named unit other than the lord,
+engineers included), gold, and buildings alive, plus the leader on each with a 5% draw band (the result engine's draw band for the skirmish score, relative to the larger value). For
+each candidate rule it writes a counterfactual results file, and `mvm_league.py rate` refits the ladder on it. The
+"enemy near lord" field uses an approximate screen-grid distance and is not used below. The rules:
+
+- **lord_health**: higher lord health wins.
+- **military_hp**: more summed military hp wins.
+- **gold**, **buildings**: more wins.
+- **lexicographic**: lord health, then military hp if lord health is within the band.
+
+**34 of the 100 ladder games reached the cap** (logs/r7/ladder.jsonl: castle2's 24, Sol 9, Luna 8, Terra 8, rush 7,
+assault 6, hybrid 6 sides). The cap-state values of bot-vs-bot games are the same across seeds and across rush and assault, so the 18
+bot-vs-bot rows are four end states. A lord lost health in the last 4,800 ticks in 13 of the 34.
+
+| Cap games | Count | Side 1: lord / military (n/hp) / gold / buildings | Side 2: same | Leader: lord, military, gold, buildings, lexicographic |
+|---|---:|---|---|---|
+| rush or assault (seat 1) vs castle2 | 6 | 1.00 / 45/830k / 48 / 6 | 1.00 / 7/70k / 1968 / 21 | =, 1, 2, 2, 1 |
+| castle2 vs rush or assault (seat 2) | 6 | 1.00 / 7/70k / 2248 / 21 | 1.00 / 45/830k / 48 / 6 | =, 2, 1, 1, 2 |
+| hybrid vs castle2 | 3 | 1.00 / 35/630k / 8 / 22 | 1.00 / 7/70k / 1968 / 21 | =, 1, 2, =, 1 |
+| castle2 vs hybrid | 3 | 1.00 / 7/70k / 2248 / 21 | 1.00 / 31/550k / 48 / 22 | =, 2, 1, =, 2 |
+| Luna vs castle2 s1 | 1 | 1.00 / 24/220k / 1989 / 23 | 0.57 / 0/0 / 1968 / 20 | 1, 1, =, 1, 1 |
+| Luna vs castle2 s2 | 1 | 1.00 / 24/240k / 1938 / 25 | 0.65 / 0/0 / 1968 / 20 | 1, 1, =, 1, 1 |
+| castle2 vs Luna s2 | 1 | 0.86 / 0/0 / 2248 / 21 | 1.00 / 16/190k / 2438 / 22 | 2, 2, 2, =, 2 |
+| castle2 vs Terra s1 | 1 | 0.95 / 0/0 / 2248 / 20 | 1.00 / 59/556k / 80 / 23 | 2, 2, 1, 2, 2 |
+| Terra vs castle2 s1 | 1 | 1.00 / 117/996k / 130 / 35 | 0.99 / 3/19k / 1968 / 21 | =, 1, 2, 1, 1 |
+| Terra vs castle2 s2 | 1 | 1.00 / 42/409k / 8 / 19 | 0.48 / 0/0 / 1968 / 20 | 1, 1, 2, =, 1 |
+| rush vs Sol s2 | 1 | 0.99 / 6/60k / 48 / 6 | 0.02 / 8/92k / 58 / 40 | 1, 2, 2, 2, 1 |
+| Luna vs Sol s1 (cdx-std) | 1 | 0.46 / 0/0 / 1340 / 32 | 1.00 / 19/121k / 10 / 63 | 2, 2, 1, 2, 2 |
+| Luna vs Sol s3 (cdx-std) | 1 | 0.86 / 8/57k / 157 / 25 | 0.90 / 2/30k / 68 / 38 | =, 1, 1, 2, 1 |
+| Sol vs Luna s9 (cdx-std) | 1 | 1.00 / 5/44k / 11 / 44 | 0.95 / 0/0 / 61 / 18 | =, 1, 2, 1, 1 |
+| Luna vs Sol s9 (cdx-std) | 1 | 0.11 / 1/6k / 1026 / 20 | 0.38 / 2/20k / 94 / 49 | 2, 2, 1, 2, 2 |
+| Sol vs Terra s1 | 1 | 1.00 / 43/331k / 5 / 48 | 1.00 / 48/390k / 37 / 37 | =, 2, 2, 1, 2 |
+| Terra vs Sol s1 | 1 | 0.38 / 0/0 / 2 / 29 | 1.00 / 14/88k / 37 / 49 | 2, 2, 2, 2, 2 |
+| Luna vs Terra s1 | 1 | 1.00 / 12/62k / 3 / 32 | 0.76 / 17/131k / 8 / 39 | 1, 2, 2, 2, 1 |
+| Terra vs Sol s2 | 1 | 1.00 / 52/544k / 2 / 27 | 1.00 / 74/729k / 10 / 51 | =, 2, 2, 2, 2 |
+| Sol vs Terra s2 | 1 | 0.35 / 1/6k / 0 / 42 | 1.00 / 22/146k / 4 / 29 | 2, 2, 2, 1, 2 |
+
+(Health is a fraction of full; military hp in thousands; "=" is within the 5% band. castle2's gold differs by seat,
+2,248 in seat 1 and 1,968 in seat 2.)
+
+**What each rule would have changed**, as W-D-L in the 34 cap games and the refitted ladder (castle2 = 1000, 0 error
+rows each; base = R7's ladder, where all 34 are draws):
+
+| Rule | Decided | castle2 in cap games | Ladder top | Ladder bottom | Effect |
+|---|---:|---|---|---|---|
+| none (R7) | 0 | 0-24-0 | hybrid 1202 | Luna 813 | castle2's rating comes only from its 10 losses |
+| lord_health | 11 | 0-19-5 | rush 1255, hybrid 1242 | Luna 925 | decides only games where a lord was hurt; Luna gains (4 wins), castle2 loses 5 |
+| military_hp | 34 | 0-0-24 | assault 2113, hybrid 2107 | castle2 1000 | every attacker beats castle2; ratings stretch by ~1,000 points |
+| gold | 32 | 21-2-1 | castle2 1000 | Luna 697 | castle2 tops the ladder by hoarding gold |
+| buildings | 26 | 12-8-4 | Sol 1202 | Luna 748 | rewards building count, not fighting |
+| lexicographic | 34 | 0-0-24 | assault 2122, hybrid 2121 | castle2 1000 | same as military_hp in practice |
+
+The view-1 run (`cdx-std-view1`, std-v1 with a different view, not in the ladder) has one cap game, Sol vs Luna seed 2:
+Sol leads on lord health (1.00 vs 0.57), military, buildings and lexicographic; Luna leads on gold.
+
+**A longer cap.** In 21 of the 34 games no lord lost health in the last 4,800 ticks; most are standing states (a rush
+army parked outside castle2's ring, castle2 and the hybrid both walled), and a longer cap would not change them. In the
+other 13, extending each lord's loss over the last 4,800 ticks in a straight line (a rough projection, not a
+measurement) puts 3 lords dead by tick 30,000 (Luna in cdx-std s1 and s9, Terra in Terra vs Sol s1) and 5 by 36,000
+(adding Sol in Sol vs Terra s2 and castle2 in Terra vs castle2 s2). All 5 agree with the lord_health rule's winner. In rush vs Sol s2, Sol's lord is at 0.02 but lost nothing in the
+window (rush had 6 swordsmen left), so it is not projected. A cap of 36,000 would cost 50% more time on each game that
+reaches the cap, to decide at most 5 games.
+
+**The engine's skirmish score** (used when `draw_at_cap` is false) cannot be computed from telemetry. It could be
+measured by replaying the 34 games with a score readout at the cap; this was not done.
+
+**Recommendation: for std-v2, a lord-health tiebreak with the 5% band, draws otherwise; no longer cap.** It is the
+only rule that measures progress toward the win condition. It decides 11 of 34 games and keeps the other 23 as draws
+(20 with both lords at full health, 3 where the hurt lords are within 5% of each other), and it agrees with all 5
+games the straight-line projection decides. It does nothing for the 18 bot-vs-bot standoffs with castle2 that
+motivated the analysis; they stay draws, which is acceptable now that rush3 beats castle2 outright. Two refinements
+before adopting it: measure the engine's own skirmish score on the 34 games first, and state the band in absolute
+terms (5% of full health), so a near-dead lord is not compared relatively. Military hp and lexicographic would make
+castle2 lose every cap game and reward an army that never attacks. Gold would put the do-nothing castle2 at the top of
+the ladder. Buildings rewards building, not fighting. Neither (keep draws) is also defensible: the draws are honest
+results, and lord health moves only 11 rows. std-v1 stays as it is; adopting a tiebreak is a std-v2 declaration and
+the user's call.
+
+### What R8 does not show
+
+- Whether rush3's seat split is about the map or about these seeds: 3 seeds per seat, one map.
+- How rush3 does against rush, rush2 or the models: none of these were played.
+- Whether a larger guard would hold the seat-2 sortie: the guard size was fixed at 8 before play.
+- The skirmish-score tiebreak (not measurable from telemetry), and anything about the longer cap beyond a straight-line
+  projection.
+
+### Commands
+
+```
+# offline (local or pml)
+python3 tools/mvm_rush3_check.py; python3 tools/mvm_cap_report_check.py; sh scripts/offline-checks.sh
+# on pml, image crusader-base:r6
+BENCH_IMAGE=crusader-base:r6 MVM_BOT_DEBUG=1 python3 tools/mvm_league.py play --schedule tools/schedules/r8-smoke.json --run r8-smoke --jobs 2
+BENCH_IMAGE=crusader-base:r6 python3 tools/mvm_league.py play --schedule tools/schedules/r8-rush3.json --run r8-rush3 --jobs 2
+# per run R: verify, strict replay with telemetry
+python3 tools/mvm_league.py verify --run R
+python3 tools/mvm_league.py replay --run R --pair UNIT --match MATCH --telemetry logs/r8/telemetry/R
+# Part A results
+python3 tools/mvm_behaviour.py --run r8-rush3 --telemetry logs/r8/telemetry/r8-rush3 --at 4800
+cat logs/r7/ladder.jsonl logs/mvm-league/r8-rush3/results.jsonl > logs/r8/ladder.jsonl
+python3 tools/mvm_league.py rate --results logs/r8/ladder.jsonl --anchor castle2
+# Part B
+python3 tools/mvm_cap_report.py --results logs/r7/ladder.jsonl --telemetry logs/r5/telemetry --telemetry logs/r6/telemetry --out-dir logs/r8/cap-ladder
+python3 tools/mvm_cap_report.py --results logs/mvm-league/cdx-std-view1/results.jsonl --telemetry logs/r5/telemetry --out-dir logs/r8/cap-view1
+python3 tools/mvm_league.py rate --results logs/r8/cap-ladder/tiebreak-RULE.jsonl --anchor castle2
+```
+
 ## Testing the LLM seat with Codex (2026-11-13)
 
 When the OpenRouter key is at its monthly limit, the LLM seat can be tested through the user's ChatGPT subscription

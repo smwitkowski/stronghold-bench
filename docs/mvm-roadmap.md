@@ -762,3 +762,80 @@ anything is a later declaration and the user's call.
 read-only, never secrets) recorded as "Next steps after R8", nothing started.
 
 Not in this goal: model games, rated-scenario changes, OpenRouter spend.
+
+### R8 status (2026-11-18): done, pending sign-off
+
+Both parts done on crusader-bench-pml under [mvm-r8-declaration.md](mvm-r8-declaration.md), committed before the first
+declared game. All 18 declared games and 2 smoke games were verified and replayed strictly (`REPLAY-SAME` 20,
+`REPLAY-DIFF` 0). No model games, $0. Details: [mvm-ratings.md](mvm-ratings.md), section R8.
+
+1. **rush3: hybrid vs rush3 3/6, rush3 vs assault 6/6, castle2 vs rush3 0/6.** rush3 is rush2 with two changes: it
+   attacks a wall on arrival when the keep is unreachable, with no stall wait, and it keeps 8 swordsmen guarding its
+   lord. The smoke (seed 4) passed with no fixes. Against the hybrid the result follows the seat in all three seeds.
+   From seat 1, rush3's guard holds a sortie that arrives in groups of 8-9, and rush3 breaks the ring and wins at
+   13,386-13,657. From seat 2, the sortie arrives as 23-25 units at once and kills rush3's lord at 10,879-11,050,
+   before the wall falls. The hybrid's wall-tile count drops in 3 of 6 games (311 to 310, 292 and 301; ring open): Y.
+   So a ring does not beat every rush; on this map and these seeds, arrival order decides.
+   Ladder refit (118 games, castle2 = 1000): rush3 1409, hybrid 1248, rush 1195, assault 1151, rush2 1124, Sol 1122,
+   Terra 1062, castle2 1000, Luna 818. rush3 is separated from castle2, Luna and Terra only. Its interval is too
+   narrow because games repeated across seeds count as independent.
+2. **Tiebreak at the cap: recommend a lord-health tiebreak for std-v2 (5% band, draws otherwise), no longer cap.**
+   34 of the 100 ladder games reached the cap. Lord health decides 11 of them and leaves the 18 bot-vs-bot standoffs
+   with castle2 as draws. The other rules are worse:
+   - Military hp or lexicographic: castle2 loses all 24 of its cap games.
+   - Gold: castle2 tops the ladder.
+   - Buildings: rewards building, not fighting.
+
+   A straight-line projection says a 36,000-tick cap would decide at most 5 games, all as lord health already does.
+   The engine's skirmish score was not measured. std-v1 is unchanged.
+
+## Next steps after R8 (2026-11-18): not started
+
+Advisor consult: Fable (a subagent on the Agent model `fable`, read-only, no secrets) read "Next steps after R7", the
+R8 brief, the R8 and R7 sections of the ratings doc, the R8 declaration, `Rush3Bot` and `tools/mvm_cap_report.py`.
+It rebuilt the arithmetic, and all of it was consistent:
+- ladder totals: 236 game-sides = 2 x 118 games, wins = losses = 84, 68 draw sides = 34 cap games;
+- the per-rule decided counts: 11/34/32/26/34;
+- castle2's W-D-L under each rule;
+- the separations and the projection.
+
+It flagged eight wording problems, all fixed in the R8 section:
+- "24 bot rows" should be 18 bot-vs-bot rows.
+- The 23 lord-health draws are not all standing states: 3 have hurt lords within the band.
+- The longer cap costs time only on games that reach the cap.
+- "Plausibly decide" overstated a straight-line guess.
+- Three seeds per seat are nearer one observation, so rush3's interval is too narrow.
+- Rush vs Sol s2 is unprojected though Sol's lord is at 0.02.
+- NEAR and the band were undefined.
+- The "X vs Y n/6" convention was not stated.
+
+**Fable's read of R8.** Part A answers R7's question: the ring does not beat every rush, and arrival order decides.
+In the seat-2 losses rush3 lost by one to two thousand ticks, because the wall it attacked near 9,000 needs about
+3,000 ticks to fall. The guard and the breach-on-arrival were added together, so R8 cannot say which one won seat 1.
+The tiebreak recommendation is sound as a minimal change, and "no longer cap" is right. Lord health does nothing for
+the castle2 standoffs that motivated the analysis, which is acceptable now that rush3 beats castle2. Before std-v2
+fixes a hand-made rule, measure the engine's own skirmish score, and state the band in absolute terms (5% of full
+health).
+
+**Fable's ranked next steps.**
+1. **Engine skirmish score at the cap.** Replay the 34 cap games with a score readout. Free; no rated-play change.
+   Check: "engine score agrees with lord_health in n/11 decided games, sides with castle2 in n/18 standoffs".
+2. **rush3 ablation and guard sweep.** Play guard 0 and guard 16 against the hybrid, seeds 1-3 side-swapped. Free
+   and scripted; needs a declaration only if the rows enter the ladder. Check: "hybrid vs rush3-g16 X/6 (the three
+   hybrid-seat-1 games in particular)", "hybrid vs rush3-g0 X/6".
+3. **rush3 vs rush and rush2** (12 games). Free; needs a declaration (ladder rows). Tests whether the 8-unit guard
+   thins the army enough to lose an open-keep race. Check: "rush3 vs rush X/6", "rush3 vs rush2 X/6".
+4. **std-v2 declaration.** Walls mentioned neutrally, interface v2, and the tiebreak from step 1 or lord health.
+   About 12 Codex games; changes rated play. Check: "Sol vs rush3 X/6", "Sol vs assault X/6", enclosed Y/N per Sol
+   seat at 4,800.
+5. **Hybrid v2** (a bigger sortie, manned towers). Free; needs a declaration if it enters the ladder. Check: "hybrid2
+   vs rush3 X/6".
+
+**Fable's order.**
+- Step 1 first, so the std-v2 declaration picks a tiebreak knowing what the game's own score says.
+- Steps 2 and 3 alongside on the droplet: they are free and fix rush3's interval before it anchors anything.
+- Then step 4, the single rated-play change and the project's actual goal.
+- Step 5 only if the scripted ladder needs a defender that holds against rush3 from both seats.
+
+**My recommendation.** Agree: steps 1-3 are free and can run as one goal. Step 4 changes rated play and spends Codex
+games, so it needs your decision and a declaration.
