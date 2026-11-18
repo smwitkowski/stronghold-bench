@@ -1,0 +1,146 @@
+[
+  {
+    "match_id": "r6-hybrid-s1-castle_assault-vs-rush-p1",
+    "unit_id": "r6-hybrid-s1-castle_assault-rush",
+    "seed": 1,
+    "scenario": "mvm-ltn-std-v1",
+    "p1": "castle_assault",
+    "p2": "rush"
+  },
+  {
+    "match_id": "r6-hybrid-s1-rush-vs-castle_assault-p1",
+    "unit_id": "r6-hybrid-s1-castle_assault-rush",
+    "seed": 1,
+    "scenario": "mvm-ltn-std-v1",
+    "p1": "rush",
+    "p2": "castle_assault"
+  },
+  {
+    "match_id": "r6-hybrid-s1-castle_assault-vs-assault-p1",
+    "unit_id": "r6-hybrid-s1-castle_assault-assault",
+    "seed": 1,
+    "scenario": "mvm-ltn-std-v1",
+    "p1": "castle_assault",
+    "p2": "assault"
+  },
+  {
+    "match_id": "r6-hybrid-s1-assault-vs-castle_assault-p1",
+    "unit_id": "r6-hybrid-s1-castle_assault-assault",
+    "seed": 1,
+    "scenario": "mvm-ltn-std-v1",
+    "p1": "assault",
+    "p2": "castle_assault"
+  },
+  {
+    "match_id": "r6-hybrid-s1-castle_assault-vs-castle2-p1",
+    "unit_id": "r6-hybrid-s1-castle_assault-castle2",
+    "seed": 1,
+    "scenario": "mvm-ltn-std-v1",
+    "p1": "castle_assault",
+    "p2": "castle2"
+  },
+  {
+    "match_id": "r6-hybrid-s1-castle2-vs-castle_assault-p1",
+    "unit_id": "r6-hybrid-s1-castle_assault-castle2",
+    "seed": 1,
+    "scenario": "mvm-ltn-std-v1",
+    "p1": "castle2",
+    "p2": "castle_assault"
+  },
+  {
+    "match_id": "r6-hybrid-s2-castle_assault-vs-rush-p1",
+    "unit_id": "r6-hybrid-s2-castle_assault-rush",
+    "seed": 2,
+    "scenario": "mvm-ltn-std-v1",
+    "p1": "castle_assault",
+    "p2": "rush"
+  },
+  {
+    "match_id": "r6-hybrid-s2-rush-vs-castle_assault-p1",
+    "unit_id": "r6-hybrid-s2-castle_assault-rush",
+    "seed": 2,
+    "scenario": "mvm-ltn-std-v1",
+    "p1": "rush",
+    "p2": "castle_assault"
+  },
+  {
+    "match_id": "r6-hybrid-s2-castle_assault-vs-assault-p1",
+    "unit_id": "r6-hybrid-s2-castle_assault-assault",
+    "seed": 2,
+    "scenario": "mvm-ltn-std-v1",
+    "p1": "castle_assault",
+    "p2": "assault"
+  },
+  {
+    "match_id": "r6-hybrid-s2-assault-vs-castle_assault-p1",
+    "unit_id": "r6-hybrid-s2-castle_assault-assault",
+    "seed": 2,
+    "scenario": "mvm-ltn-std-v1",
+    "p1": "assault",
+    "p2": "castle_assault"
+  },
+  {
+    "match_id": "r6-hybrid-s2-castle_assault-vs-castle2-p1",
+    "unit_id": "r6-hybrid-s2-castle_assault-castle2",
+    "seed": 2,
+    "scenario": "mvm-ltn-std-v1",
+    "p1": "castle_assault",
+    "p2": "castle2"
+  },
+  {
+    "match_id": "r6-hybrid-s2-castle2-vs-castle_assault-p1",
+    "unit_id": "r6-hybrid-s2-castle_assault-castle2",
+    "seed": 2,
+    "scenario": "mvm-ltn-std-v1",
+    "p1": "castle2",
+    "p2": "castle_assault"
+  },
+  {
+    "match_id": "r6-hybrid-s3-castle_assault-vs-rush-p1",
+    "unit_id": "r6-hybrid-s3-castle_assault-rush",
+    "seed": 3,
+    "scenario": "mvm-ltn-std-v1",
+    "p1": "castle_assault",
+    "p2": "rush"
+  },
+  {
+    "match_id": "r6-hybrid-s3-rush-vs-castle_assault-p1",
+    "unit_id": "r6-hybrid-s3-castle_assault-rush",
+    "seed": 3,
+    "scenario": "mvm-ltn-std-v1",
+    "p1": "rush",
+    "p2": "castle_assault"
+  },
+  {
+    "match_id": "r6-hybrid-s3-castle_assault-vs-assault-p1",
+    "unit_id": "r6-hybrid-s3-castle_assault-assault",
+    "seed": 3,
+    "scenario": "mvm-ltn-std-v1",
+    "p1": "castle_assault",
+    "p2": "assault"
+  },
+  {
+    "match_id": "r6-hybrid-s3-assault-vs-castle_assault-p1",
+    "unit_id": "r6-hybrid-s3-castle_assault-assault",
+    "seed": 3,
+    "scenario": "mvm-ltn-std-v1",
+    "p1": "assault",
+    "p2": "castle_assault"
+  },
+  {
+    "match_id": "r6-hybrid-s3-castle_assault-vs-castle2-p1",
+    "unit_id": "r6-hybrid-s3-castle_assault-castle2",
+    "seed": 3,
+    "scenario": "mvm-ltn-std-v1",
+    "p1": "castle_assault",
+    "p2": "castle2"
+  },
+  {
+    "match_id": "r6-hybrid-s3-castle2-vs-castle_assault-p1",
+    "unit_id": "r6-hybrid-s3-castle_assault-castle2",
+    "seed": 3,
+    "scenario": "mvm-ltn-std-v1",
+    "p1": "castle2",
+    "p2": "castle_assault"
+  }
+]

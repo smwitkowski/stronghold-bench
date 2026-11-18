@@ -1,0 +1,10 @@
+[
+  {
+    "match_id": "r6-probe-smoke-s4-gpt-6.1-sol-vs-nop-p1",
+    "unit_id": "r6-probe-smoke-s4-gpt-6.1-sol-vs-nop-p1",
+    "seed": 4,
+    "scenario": "mvm-wall-probe-v1",
+    "p1": "llm:codex/gpt-6.1-sol",
+    "p2": "nop"
+  }
+]

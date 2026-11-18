@@ -35,6 +35,7 @@ run footprint_measurement_unittests python3 -m unittest discover -s tools -p 'te
 run frozen_scenarios sh -c 'git diff --quiet fb163e7 -- $(git ls-tree -r --name-only fb163e7 bridge/scenarios)'
 run frozen_peace_scenario python3 -c 'import hashlib; from pathlib import Path; assert hashlib.sha256(Path("bridge/scenarios/mvm-ltn-peace-v4.json").read_bytes()).hexdigest() == "349994e4a6ae7c6dd585a97bff5a43160d509a82b6b607a87cadf81064e97122"'
 run frozen_std_scenario python3 -c 'import hashlib; from pathlib import Path; assert hashlib.sha256(Path("bridge/scenarios/mvm-ltn-std-v1.json").read_bytes()).hexdigest() == "26471f8b0af69cf8f6bce6cd28602acf200a6f71a35be00abb58775b9ab58a84"'
+run frozen_probe_scenario python3 -c 'import hashlib; from pathlib import Path; assert hashlib.sha256(Path("bridge/scenarios/mvm-wall-probe-v1.json").read_bytes()).hexdigest() == "af0acb9f8ff27806db80717cdb54e962dce0481294e0198d5a4b1d25e1d5bcd6"'
 if [ "$passed" -eq "$total" ]; then
     printf 'OFFLINE-CHECKS PASS %s/%s\n' "$passed" "$total"
 else
