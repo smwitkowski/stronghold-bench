@@ -1,6 +1,7 @@
 import sys
 sys.path[:0] = ["tools", "sdk"]
 from mvm_bots import CastleAssaultBot, Castle2Bot, AssaultBot, POLICIES
+from crusader import CrusaderError
 
 class Fake:
     def __init__(self):
@@ -9,6 +10,8 @@ class Fake:
                      "buildings": [{"type": "keep", "x": 47, "y": 47}], "units": [], "minimap": []}
     def state(self): return self.data
     def find_sites(self, building, limit=1, near=None):
+        if not 1 <= limit <= 50:
+            raise CrusaderError("limit must be 1..50")
         return [{"x": 60, "y": 49}, {"x": 70, "y": 49}, {"x": 101, "y": 49}]
     def _call(self, name, **kw):
         return {"home": [50, 50], "enemy": [150, 50]}
@@ -53,7 +56,6 @@ f.data["units"].insert(0, {"id": 0, "owner": 1, "type": "arabian_swordsman", "x"
 b.step(f); assert f.orders == [("attack", (list(range(8)), 99))] and b.attack_started_tick == 4800
 assert b.army_max == 8 and b.spawn_outside == 8 and b.spawn_inside == 0
 # Submission refusal retains the inside post and requests the outside post.
-from crusader import CrusaderError
 class Refuse(Fake):
     def demolish(self, *args): raise CrusaderError("refused")
 r = Refuse(); c = CastleAssaultBot(); c._plan = b._plan; c._phase = "defend"
@@ -87,4 +89,24 @@ g.data["units"] = ([{"id": i, "owner": 1, "type": "arabian_swordsman", "x": 70, 
                    [{"id": 99, "owner": 2, "type": "lord", "x": 140, "y": 50, "health": 100}])
 h.step(g); assert g.orders == [("attack", (list(range(8)), 99))]
 assert h.attack_started_tick == 4800 and h.post_outside
+# A hybrid-only SDK error is retained, and later turns can recover.
+class Transient(Fake):
+    def __init__(self):
+        super().__init__()
+        self.failure = "placement unavailable"
+    def _call(self, name, **kw):
+        if self.failure:
+            raise CrusaderError(self.failure)
+        return super()._call(name, **kw)
+x = CastleAssaultBot(); q = Transient(); x._plan = b._plan
+x.error = "castle2 halted"; x.ring_done = True
+x.step(q); assert x.hybrid_error == "placement unavailable" and not q.orders
+q.failure = "another failure"; x.step(q); assert x.hybrid_error == "placement unavailable"
+q.failure = None; x.step(q)
+assert q.orders == [("build", ("mercenary_post", 70, 49))]
+try:
+    q.find_sites("mercenary_post", limit=100)
+    assert False, "invalid limit accepted"
+except CrusaderError as exc:
+    assert str(exc) == "limit must be 1..50"
 print("HYBRID-OFFLINE PASS")

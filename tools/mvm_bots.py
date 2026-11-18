@@ -790,6 +790,7 @@ class CastleAssaultBot(Castle2Bot, AssaultBot):
     def __init__(self, player=1):
         super().__init__(player)
         self.attack_started_tick = None
+        self.hybrid_error = None
         self.army_max = 0
         self.post_outside = False
         self.inside_post_demolished = False
@@ -822,7 +823,7 @@ class CastleAssaultBot(Castle2Bot, AssaultBot):
         protected.update((x, y) for x in range(gx, gx+5) for y in range(gy, gy+5))
         for tx, ty in self._plan["towers"]:
             protected.update((x, y) for x in range(tx, tx+3) for y in range(ty, ty+3))
-        for site in game.find_sites("mercenary_post", limit=100, near=near):
+        for site in game.find_sites("mercenary_post", limit=50, near=near):
             x, y = site["x"], site["y"]
             footprint = [(a, b) for a in range(x, x+4) for b in range(y, y+4)]
             if not (x+3 < left-1 or x > right+1 or y+3 < top-1 or y > bottom+1):
@@ -851,6 +852,13 @@ class CastleAssaultBot(Castle2Bot, AssaultBot):
 
     def step(self, game):
         super().step(game)
+        try:
+            self._hybrid_step(game)
+        except CrusaderError as exc:
+            if self.hybrid_error is None:
+                self.hybrid_error = str(exc)
+
+    def _hybrid_step(self, game):
         state = game.state()
         units = [u for u in state.get("units", []) if u.get("owner") == self.player]
         swords = [u for u in units if u.get("type") == self.UNIT]
