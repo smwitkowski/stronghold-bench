@@ -17,6 +17,8 @@ Before peace ends, behave like rush. After peace, while far from the enemy keep,
 
 The smoke passes if the army's median distance from the enemy ring at the end is within 15 tiles and the enemy wall tile count at the end is lower than at tick 4,800. The smoke (seed 4) is a debug run: defects it shows may be fixed before the 12 games start, and each fix is recorded with its commit. Once `r7-rush2` starts, rush2 is not changed.
 
+Smoke fixes, recorded before `r7-rush2`: `2e523ee` seeds the flood fill from every open tile within five tiles of the army when the army stands on a building (the first smoke staged in a one-tile pocket by its own keep); `1f6e873` counts the army as arrived within four tiles of the staging tile and then attacks a wall even when the lord is more than 25 tiles away (the second smoke re-staged forever 27 tiles from the lord). The third smoke, `r7-smoke3` at `01da0e0`, broke a castle2 wall tile and killed the lord. The 12 games run at the commit that adds this paragraph.
+
 Report hybrid vs rush2 X/6 and castle2 vs rush2 X/6, each with wins, draws and losses. Refit the std-v1 ladder with `mvm_league.py rate --anchor castle2` using the 88 rows in `logs/r6/ladder.jsonl` plus all 12 scheduled rows; castle2 remains anchored at 1000.
 
 ## Part B: enclosure probe
