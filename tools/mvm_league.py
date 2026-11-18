@@ -19,7 +19,7 @@ import mvm_replay
 from mvm_league_sampler import LeagueSampler, DEFAULT_WEIGHTS
 
 POLICY_NAMES = ("nop", "turtle", "economy", "rush")  # the M2 league's policies (schedule m2, the sampler's weights)
-EXTRA_POLICIES = ("castle", "castle2", "siege", "assault", "ranged_rush")  # additional policies; in schedule files only
+EXTRA_POLICIES = ("castle", "castle2", "siege", "assault", "ranged_rush", "castle_assault", "castle_assault2")  # additional policies; in schedule files only
 
 def known_policy(name):
     """A scripted policy, or llm:<model id> (tools/mvm_llm_bot.py)."""
@@ -140,7 +140,7 @@ def play_match(row, launcher, key, env):
     handle = None
     try:
         match_env = dict(env)
-        if 'castle2' in (row['p1'], row['p2']):
+        if any(name in ('castle2', 'castle_assault', 'castle_assault2') for name in (row['p1'], row['p2'])):
             match_env['BENCH_MVM_DIAGNOSTICS'] = '1'
         url, tokens, handle = launcher.start(row['scenario'], row['seed'], key, match_env)
         players = _players(url, tokens, ai)
@@ -173,10 +173,19 @@ def play_match(row, launcher, key, env):
                            **({'walls': bot.walls, 'towers': bot.towers} if hasattr(bot, 'walls') else {}),
                            **({'gatehouses': bot.gatehouses, 'ring_closed': bot.ring_closed}
                               if hasattr(bot, 'ring_closed') else {}),
+                           **({'attack_started_tick': bot.attack_started_tick, 'army_max': bot.army_max,
+                               'hybrid_error': bot.hybrid_error, 'sorties': bot.sorties,
+                               'gate_open_ticks': bot.gate_open_ticks, 'swords_outside_max': bot.swords_outside_max,
+                               'attack_orders_accepted': bot.attack_orders_accepted,
+                               'attack_orders_executed': bot.attack_orders_executed,
+                               'post_outside': bot.post_outside, 'inside_post_demolished': bot.inside_post_demolished,
+                               'inside_post_demolition_refused': bot._demolish_failed,
+                               'spawn_inside': bot.spawn_inside, 'spawn_outside': bot.spawn_outside}
+                              if hasattr(bot, 'attack_started_tick') else {}),
                            **({'engines': bot.engines, 'engines_fired': bot.engines_fired}
                               if hasattr(bot, 'engines') else {})}
                   for p, bot in bots.items()}
-        castle2_seats = [str(p) for p in (1, 2) if row[f'p{p}'] == 'castle2']
+        castle2_seats = [str(p) for p in (1, 2) if row[f'p{p}'] in ('castle2', 'castle_assault', 'castle_assault2')]
         ring_closed = all(orders[p]['ring_closed'] for p in castle2_seats) if castle2_seats else None
         # Siege seats' engines built, summed (None when no siege seat), like ring_closed.
         siege_seats = [p for p in orders if 'engines' in orders[p]]

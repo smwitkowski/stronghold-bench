@@ -563,3 +563,74 @@ started.
 
 Not in this goal: OpenRouter spend, changes to the rated scenarios or the LLM reference for rated play, interface
 fixes beyond listing them.
+
+### R6 status (2026-11-18): done, pending sign-off
+
+Both parts done on crusader-bench-pml under [mvm-r6-declaration.md](mvm-r6-declaration.md) (committed before the
+first game); all 27 games verified and replayed strictly, $0 OpenRouter (574 Codex calls). Details:
+[mvm-ratings.md](mvm-ratings.md), section R6.
+
+1. **Hybrid vs rush 6/6 (6 W, 0 D, 0 L).** `castle_assault` (castle2's ring, then gate sorties and assault's attack)
+   went 6-0-0 against rush, 0-0-6 against assault and 0-6-0 against castle2. Rush never fights it: in all 6 games rush's
+   army stayed near its own keep although its orders were accepted (cause not established), and the hybrid killed
+   rush's undefended lord. Assault wins the open fight and
+   breaks in. The tuning round did not fire. Ladder refit (castle2 = 1000): rush 1132, assault 1112, Sol 1081, hybrid
+   1079, Terra 1024, castle2 1000, Luna 782; only castle2 > Luna and rush > Luna separate.
+   Its keep was enclosed at 4,800 and 14,400 in all 18 games and at the end in all but the 6 assault losses.
+2. **Probe: Sol 3/3, Terra 3/3, Luna 0/3 enclosed at tick 4,800.** Sol and Terra each closed a rectangle of four lines
+   in their first turns. Luna's failures are mainly its own planning (lines over tiles its map showed taken), made harder by
+   three listed interface problems: no map legend, own walls drawn with the water glyph `~`, and whole-line wall
+   refusals that name one tile with no reason. Not fixed in R6.
+
+Found before the declared games (seed 4 smokes), handled in the hybrid only: castle2 never gets archers (its stairs
+order is always refused and it stops; castle2 itself is unchanged, so the ladder refit is valid); mercenary recruits appear at the campfire inside the ring, not at the post, so the hybrid needs gate
+sorties; `find_sites` limit is 1-50.
+
+## Next steps after R6 (2026-11-18): not started
+
+Advisor consult: Fable (a subagent on the Agent model `fable`, read-only, no secrets) read this roadmap's "Next steps
+after R5", the R6 brief and status, the R6 and R5 sections of the ratings doc, the R6 declaration and the bots in
+`tools/mvm_bots.py`. It rebuilt the ladder totals (176 game-sides = 2 x 88 games; wins = losses = 54; each policy moved
+from R5 by exactly its six hybrid games) and the probe counts (all consistent), and found seven wording problems in
+the first R6 draft (castle2 described as fixed though it is unchanged, Terra's map reads, which models hit the corner
+refusal, Luna's line counts, the 92 seats including Luna, rush's idle army claimed from four games and given a cause,
+and a dropped "mainly" for Luna). The R6 section and status above carry the fixes. Nothing below has been started.
+
+**Fable's read of R6.** A: "enclose, then attack" beats rush, but for a weak reason. Rush as written stays home against
+an enclosed keep and never defends its lord, while against assault the hybrid's army loses the open fight 6/6. So
+the top of the scripted ladder is a cycle (hybrid > rush > assault > hybrid), not an order, and nothing scripted yet
+rewards a full build, defend, then attack game: the signal is still "field the bigger army first". B: the interface does
+not stop Sol and Terra from walling (they close a ring in a turn or two when told to), so their zero enclosures in
+rated play are a choice under the rated task text. That is a real curriculum question (is enclosing ever worth it on
+std-v1?), not a tooling one. Luna's result is partly tooling.
+
+**Fable's ranked next steps.**
+1. **Fix the three probe interface problems** (interface fix, not rated play): a map legend in the seats' reference,
+   a wall glyph distinct from water, and wall refusals that say what blocks the tile. About a day of code, then the
+   probe again for Luna seeds 1-3 plus one Sol seed as a regression (4 Codex games). Check: a new reference version
+   (frozen tasks keep theirs) and a Luna probe row beside the R6 one.
+2. **Explain and fix rush's idle army** (scripted; a new rush version is a new ladder policy). Free first: from the
+   hybrid-vs-rush telemetry, what happens to rush's accepted attack and move orders, and whether rush also sat idle in
+   R5's six draws against castle2. Then a `rush2` that at least walks to the enemy keep and attacks walls or waits
+   outside the gate; hybrid vs rush2 and castle2 vs rush2, seeds 1-3 side-swapped (12 free games). Check: a
+   one-paragraph cause in the ratings doc and "hybrid vs rush2 X/6". Until then, R5's step 4 (models vs rush to 5
+   pairs) would measure a broken opponent and should wait.
+3. **Does enclosure pay for a model in rated play?** (rated-play change: a new scenario version). Free first: scan the
+   R5 Sol and Terra traces for any wall order or wall reasoning ("never considered" vs "considered and rejected").
+   Then Sol vs assault and Sol vs rush2 on a std-v2 whose task text mentions walls neutrally as one option, seeds 1-3
+   side-swapped (12 Codex games). Check: enclosed Y/N per Sol seat at 4,800, W-D-L beside R5's, and one sentence on
+   whether a model that walls survives assault.
+4. **A tiebreak at the cap** (free analysis, then a rated-play change if adopted). Castle2 drew 24 of 28; Terra-Sol drew
+   4/4 (R5's step 3, still not done); add the 6 hybrid-castle2 draws. Who was ahead in army, gold and lord hp at the
+   cap. Check: a table and a recommendation on a tiebreak or a longer cap, the rated scenario frozen until declared.
+5. **Hybrid v2 as a real defender** (scripted, free): towers manned (the hybrid has no archers because of castle2's
+   stairs refusal) and a larger sortie army, against assault only, seeds 1-3 side-swapped (6 free games). Check:
+   "hybrid2 vs assault X/6" and the end-state enclosure column. If a scripted defender cannot hold against assault,
+   the map rewards the open fight and the curriculum question moves to scenario design.
+
+**My recommendation.** Do 2's free analysis first: it takes no games, and rush is the current ladder leader and the
+planned opponent for model games, so if its army goes idle against any walled keep, every result against rush
+measures that bug. Do 1 alongside: it is small, and it makes the next probe and any future wall result a fair test of
+the models. Then 5 before 3: a free scripted answer to "can defence hold against assault on this map at all" should
+come before spending Codex games and a new rated scenario on whether models should wall. 4 is free analysis for any
+gap. Steps 3 and 4 change rated play and need your decision and a declaration.

@@ -776,6 +776,222 @@ class AssaultBot(RushBot):
 POLICIES["assault"] = AssaultBot
 
 
+class CastleAssaultBot(Castle2Bot, AssaultBot):
+    """Build castle2's enclosure, then attack with eight swordsmen.
+
+    Eight avoids sending a lone recruit forward while still leaving time to attack.
+    Keep the inside post until eight archers have received tower moves, or until
+    tick 4500, whichever comes first. Then replace it with an outside post.
+    If demolition fails, retain the inside post and still build outside. Smoke3
+    showed recruits at the campfire inside the ring despite an outside post;
+    post placement does not determine where recruits appear.
+    After peace, batches of eight inside swordsmen leave through the gate;
+    it is closed when they leave or after 800 ticks. Only outside troops attack.
+    Gate-open ticks measure elapsed time from accepted opening to accepted close;
+    they are not a measurement of the engine's physical gate animation.
+    """
+    ATTACK_ARMY = 8
+
+    def __init__(self, player=1):
+        super().__init__(player)
+        self.attack_started_tick = None
+        self.hybrid_error = None
+        self.army_max = 0
+        self.post_outside = False
+        self.inside_post_demolished = False
+        self.spawn_inside = 0
+        self.spawn_outside = 0
+        self._seen_swords = set()
+        self._post_transition = False
+        self._demolish_pending = False
+        self._demolish_failed = False
+        self._fallback_build_requested = False
+        self._inside_post_id = None
+        self.sorties = 0
+        self.gate_open_ticks = 0
+        self.swords_outside_max = 0
+        self.attack_orders_accepted = 0
+        self.attack_orders_executed = 0
+        self._sortie_ids = set()
+        self._sortie_open_tick = None
+        self._gate_command = None
+        self._closing_sortie = None
+        self._sortie_counted_tick = None
+
+    SORTIE_TICKS = 800
+
+    def resolved(self, result):
+        for name, item in zip(self.pending, result.get("results", [])):
+            if name in ("attack", "attack_wall", "attack_building") and item.get("ok") is True:
+                self.attack_orders_executed += 1
+            if name == "set_gate" and self._gate_command:
+                if item.get("ok") is not True:
+                    if self._gate_command == "open":
+                        self._sortie_open_tick = None
+                        self._sortie_ids.clear()
+                        self.sorties -= 1
+                    elif self._closing_sortie:
+                        self._sortie_open_tick, self._sortie_ids = self._closing_sortie
+                self._closing_sortie = None
+                self._gate_command = None
+        if self._demolish_pending:
+            for name, item in zip(self.pending, result.get("results", [])):
+                if name == "demolish" and item.get("ok") is not True:
+                    self._demolish_failed = True
+        self._demolish_pending = False
+        super().resolved(result)
+
+    def _outside_post(self, game):
+        placement = game._call("mvm_diagnostics", action="placement", building="mercenary_post")
+        home, enemy = placement["home"], placement["enemy"]
+        near = ((2*home[0]+enemy[0])//3, (2*home[1]+enemy[1])//3)
+        left, top, right, bottom = self._plan["bounds"]
+        protected = set()
+        for a, b in self._plan["lines"]:
+            protected.update(self._line(a, b))
+        gx, gy = self._plan["gate"]
+        protected.update((x, y) for x in range(gx, gx+5) for y in range(gy, gy+5))
+        for tx, ty in self._plan["towers"]:
+            protected.update((x, y) for x in range(tx, tx+3) for y in range(ty, ty+3))
+        for site in game.find_sites("mercenary_post", limit=50, near=near):
+            x, y = site["x"], site["y"]
+            footprint = [(a, b) for a in range(x, x+4) for b in range(y, y+4)]
+            if not (x+3 < left-1 or x > right+1 or y+3 < top-1 or y > bottom+1):
+                continue
+            if any((a+dx, b+dy) in protected for a, b in footprint
+                   for dx in (-1, 0, 1) for dy in (-1, 0, 1)):
+                continue
+            if not all((a-home[0])**2+(b-home[1])**2 <= (a-enemy[0])**2+(b-enemy[1])**2
+                       for a, b in footprint):
+                continue
+            # Select a front-facing site rather than one behind the keep.
+            if (x+1.5-home[0])*(enemy[0]-home[0]) + (y+1.5-home[1])*(enemy[1]-home[1]) <= 0:
+                continue
+            before = len(self.pending)
+            self.order(game, "build", "mercenary_post", x, y)
+            return len(self.pending) > before
+        self.error = "no outside mercenary post site in own half"
+        return False
+
+    def _build_near(self, game, building, near):
+        if building == "mercenary_post" and self._post_transition:
+            if self.inside_post_demolished:
+                return self._outside_post(game)
+            return False
+        return super()._build_near(game, building, near)
+
+    def step(self, game):
+        super().step(game)
+        try:
+            self._hybrid_step(game)
+        except CrusaderError as exc:
+            if self.hybrid_error is None:
+                self.hybrid_error = str(exc)
+
+    def _hybrid_step(self, game):
+        state = game.state()
+        units = [u for u in state.get("units", []) if u.get("owner") == self.player]
+        swords = [u for u in units if u.get("type") == self.UNIT]
+        self.army_max = max(self.army_max, len(swords))
+        if self._plan:
+            left, top, right, bottom = self._plan["bounds"]
+            posts = [b for b in state.get("buildings", []) if b.get("type") == "mercenary_post"]
+            outside = lambda b: (b["x"]+3 < left or b["x"] > right or
+                                 b["y"]+3 < top or b["y"] > bottom)
+            self.post_outside = any(outside(b) for b in posts)
+            for unit in swords:
+                if unit["id"] not in self._seen_swords:
+                    self._seen_swords.add(unit["id"])
+                    if left < unit["x"] < right and top < unit["y"] < bottom:
+                        self.spawn_inside += 1
+                    else:
+                        self.spawn_outside += 1
+            inside = next((b for b in posts if not outside(b)), None)
+            if self._inside_post_id is not None and not any(b.get("id") == self._inside_post_id for b in posts):
+                self.inside_post_demolished = True
+            if (self.ring_done and inside and not self._post_transition and not self._demolish_failed and
+                (len(self._moved_ids) >= 8 or state.get("tick", 0) >= 4500)):
+                self._inside_post_id = inside["id"]
+                before = len(self.pending)
+                self.order(game, "demolish", inside["id"])
+                if len(self.pending) > before:
+                    self._post_transition = True
+                    self._demolish_pending = True
+                else:
+                    self._demolish_failed = True
+                    self._post_transition = True
+            if self.ring_done and not posts and "build" not in self.pending:
+                self._outside_post(game)
+            elif self._demolish_failed and not self.post_outside and not self._fallback_build_requested:
+                self._fallback_build_requested = self._outside_post(game)
+        if self.ring_done and self.post_outside and "recruit" not in self.pending:
+            count = min(10, state.get("idle_peasants", 0), state.get("gold", 0)//self.COST)
+            if count:
+                self.order(game, "recruit", self.UNIT, count)
+        peace = state.get("peace_ticks_left")
+        peaceful = peace > 0 if peace is not None else state.get("tick", 0) < 4800
+        if not self._plan:
+            return
+        tick = state.get("tick", 0)
+        left, top, right, bottom = self._plan["bounds"]
+        def is_inside(unit):
+            return left <= unit["x"] <= right and top <= unit["y"] <= bottom
+        outside_swords = [unit for unit in swords if not is_inside(unit)]
+        inside_swords = [unit for unit in swords if is_inside(unit)]
+        self.swords_outside_max = max(self.swords_outside_max, len(outside_swords))
+        if peaceful:
+            return
+        gx, gy = self._plan["gate"]
+        gate = next((b for b in state.get("buildings", [])
+                     if b.get("type") in ("gatehouse", "gatehouse_turned")
+                     and (b.get("x"), b.get("y")) == (gx, gy)), None)
+        if self._sortie_open_tick is not None:
+            self.gate_open_ticks += max(0, tick - self._sortie_counted_tick)
+            self._sortie_counted_tick = tick
+            elapsed = tick - self._sortie_open_tick
+            remaining = self._sortie_ids.intersection(u["id"] for u in inside_swords)
+            if gate and (not remaining or elapsed >= self.SORTIE_TICKS):
+                before = len(self.pending)
+                self.order(game, "set_gate", gate["id"], False)
+                if len(self.pending) > before:
+                    self._closing_sortie = (self._sortie_open_tick, self._sortie_ids.copy())
+                    self._sortie_open_tick = None
+                    self._sortie_ids.clear()
+                    self._gate_command = "close"
+        elif gate and len(inside_swords) >= self.ATTACK_ARMY:
+            # Search outward from the gate's exterior, closest tiles first.
+            rx, ry = gx + 2, bottom + 4
+            rows = game.map().splitlines()
+            candidates = ((x, y) for d in range(799)
+                          for x in range(max(0, rx-d), min(399, rx+d)+1)
+                          for y in sorted({ry-(d-abs(x-rx)), ry+(d-abs(x-rx))})
+                          if 0 <= y <= 399 and (x < left or x > right or y < top or y > bottom))
+            rally = next(((x, y) for x, y in candidates if rows[y][x] in (".", ",")), None)
+            if rally:
+                before = len(self.pending)
+                self.order(game, "set_gate", gate["id"], True)
+                if len(self.pending) > before:
+                    self._gate_command = "open"
+                    self._sortie_open_tick = tick
+                    self._sortie_counted_tick = tick
+                    self._sortie_ids = {u["id"] for u in inside_swords}
+                    self.sorties += 1
+                    self.order(game, "move", [u["id"] for u in inside_swords], *rally)
+        if outside_swords:
+            before = len(self.pending)
+            filtered = dict(state, units=[u for u in state.get("units", [])
+                                         if u.get("owner") != self.player or u.get("type") != self.UNIT
+                                         or not is_inside(u)])
+            AssaultBot.attack(self, game, filtered)
+            attacks = sum(name in ("attack", "attack_wall", "attack_building") for name in self.pending[before:])
+            self.attack_orders_accepted += attacks
+            if self.attack_started_tick is None and attacks:
+                self.attack_started_tick = tick
+
+
+POLICIES["castle_assault"] = CastleAssaultBot
+
+
 class SoakBot(RushBot):
     """Exercise mixed queued orders without deliberately attacking enemy lords."""
     def step(self, game):
