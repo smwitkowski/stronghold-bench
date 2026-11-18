@@ -914,6 +914,113 @@ class Rush2Bot(AssaultBot):
 
 POLICIES["rush2"] = Rush2Bot
 
+class Rush3Bot(Rush2Bot):
+    """Breach on arrival while keeping a persistent guard at the home lord."""
+
+    def __init__(self, player=1):
+        super().__init__(player)
+        self.guard_ids = set()
+        self._guard_initialized = False
+        self._guard_median = None
+        self._army_count = 0
+        self._arrived = False
+        self._tick = 0
+        self._home_defense = False
+        self._marching = False
+
+    @staticmethod
+    def _median(units):
+        if not units:
+            return None
+        n = len(units) // 2
+        return (sorted(u["x"] for u in units)[n], sorted(u["y"] for u in units)[n])
+
+    def _decision(self, text, army, lord=None, tile=None):
+        if __import__("os").environ.get("MVM_BOT_DEBUG"):
+            print(f"rush3 p{self.player} t{self.turn} tick {self._tick} phase={text} army={army} "
+                  f"n={self._army_count} guard={len(self.guard_ids)} "
+                  f"guard_med={self._guard_median} lord={lord} tile={tile}", flush=True)
+
+    def order(self, game, name, *args):
+        if self._marching and self._home_defense and name == "attack":
+            return None
+        return super().order(game, name, *args)
+
+    def _guard(self, game, units, lord):
+        living = {u["id"] for u in units}
+        self.guard_ids.intersection_update(living)
+        if not lord:
+            self._guard_median = self._median([u for u in units if u["id"] in self.guard_ids])
+            return
+        home = (lord["x"], lord["y"])
+        distance = lambda u: abs(u["x"] - home[0]) + abs(u["y"] - home[1])
+        candidates = sorted((u for u in units if u["id"] not in self.guard_ids
+                             and (not self._guard_initialized or distance(u) <= 15)),
+                            key=lambda u: (distance(u), u["id"]))
+        self.guard_ids.update(u["id"] for u in candidates[:8-len(self.guard_ids)])
+        self._guard_initialized = True
+        guards = [u for u in units if u["id"] in self.guard_ids]
+        self._guard_median = self._median(guards)
+        game.look(*home)
+        view = game.state()
+        enemies = [u for u in view.get("units", []) if u.get("owner") not in (None, 0, self.player)
+                   and abs(u["x"] - home[0]) + abs(u["y"] - home[1]) <= 20]
+        if not guards:
+            return False
+        if enemies:
+            target = min(enemies, key=lambda u: (distance(u), u["id"]))
+            game.look(target["x"], target["y"])
+            self.order(game, "attack", [u["id"] for u in guards], target["id"])
+            return True
+        elif (abs(self._guard_median[0] - home[0]) + abs(self._guard_median[1] - home[1]) > 6):
+            self.order(game, "move", [u["id"] for u in guards], *home)
+
+    def _reachable(self, game, army, target, buildings):
+        reachable, staging = super()._reachable(game, army, target, buildings)
+        gap = abs(army[0] - target["x"]) + abs(army[1] - target["y"])
+        arrived = staging is not None and abs(army[0] - staging[0]) + abs(army[1] - staging[1]) <= 4
+        at_wall = not reachable and (gap <= self.NEAR or arrived)
+        if at_wall and not self._arrived:
+            self._decision("arrived", army, (target["x"], target["y"]), staging)
+        self._arrived = at_wall
+        return reachable, staging
+
+    def attack(self, game, state):
+        self._tick = state.get("tick", 0)
+        units = [u for u in state.get("units", [])
+                 if u.get("owner") == self.player and u.get("type") == self.UNIT]
+        peace = state.get("peace_ticks_left")
+        peaceful = peace > 0 if peace is not None else self._tick < 4800
+        self._home_defense = False
+        home_lord = None
+        if not peaceful:
+            home_lord = next((u for u in state.get("units", [])
+                              if u.get("owner") == self.player and u.get("type") == "lord"), None)
+            self._home_defense = self._guard(game, units, home_lord)
+            units = [u for u in units if u["id"] not in self.guard_ids]
+        self._army_count = len(units)
+        if not units:
+            self._decision("peace rush" if peaceful else "no army", None)
+            if self._home_defense:
+                game.look(home_lord["x"], home_lord["y"])
+            return
+        filtered = dict(state, units=[u for u in state.get("units", [])
+                                     if u.get("owner") != self.player or u.get("type") != self.UNIT
+                                     or u["id"] not in self.guard_ids or peaceful])
+        old_stall_ticks = self.STALL_TICKS
+        self.STALL_TICKS = 0
+        self._marching = True
+        try:
+            return Rush2Bot.attack(self, game, filtered)
+        finally:
+            self._marching = False
+            self.STALL_TICKS = old_stall_ticks
+            if self._home_defense:
+                game.look(home_lord["x"], home_lord["y"])
+
+
+POLICIES["rush3"] = Rush3Bot
+
 
 class CastleAssaultBot(Castle2Bot, AssaultBot):
     """Build castle2's enclosure, then attack with eight swordsmen.
