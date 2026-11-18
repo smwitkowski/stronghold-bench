@@ -1276,6 +1276,14 @@ python3 tools/mvm_probe_report.py report --run r6-probe --telemetry logs/r6/tele
 python3 tools/mvm_probe_report.py usage logs/mvm-league/cdx-usage-r6-*.jsonl
 ```
 
+## R7: rush2 and the wall interface v2 (runs `r7-smoke`, `r7-rush2`, `r7-probe-smoke`, `r7-probe`, crusader-bench-pml, 2026-11-18)
+
+### Why rush's army stays home
+
+Rush's army stays home against a walled keep because its only post-peace order is `attack` on the enemy lord, and an attack on a lord with no walkable path moves no unit at all. In r6-hybrid-s1-rush-vs-castle_assault-p1, rush sent 60 attacks, 11 recruits, 1 build, 1 look and 0 moves. Every attack named the hybrid's lord (id 5, at (270,254) inside its ring), re-issued every slice from slice 24. The bridge accepted and executed all 72 accepted orders; its 22 refusals were all peace refusals. Rush's 38 swordsmen stood at their median (114,111) from tick 2,400 to the end at tick 10,552, even while the hybrid's swordsmen sortied through its gate. In R5's std-anchors-s1-rush-vs-castle2-p1 the pattern is the same: 96 attacks on id 5, 0 moves, 108 accepted and executed, and the army at (114,111) from tick 2,400 to the 24,000-tick cap. With an open keep the same code walks to the lord: in std-anchors-s1-rush-vs-assault-p1 the army moved from (114,111) at 4,800 to (260,258) at 9,600. Rush never falls back to its `move` branch, because after `look` the lord is always visible, so it always has a target. This is a gap in the bot's design, not a bridge determinism bug: the order executes, and the game's own pathing finds no route, so nothing was fixed in the bridge. One interface gap is listed for later: the bridge reports such an attack as executed although no unit moves.
+
+The same analysis found that AssaultBot never fights castle2 on std-v1 either. In R5's six assault-vs-castle2 games (all cap draws) assault made no attack, move or attack_wall order; 96 attacks were refused with "target is not a visible enemy unit". A debug game (assault vs castle2, seed 4, image r6) shows why. Assault's army stood at home, (288,202), from tick 1,600 to 15,400, and an army standing still counts as stalled (14,000 ticks by tick 15,400). The stall branch looks at the army's own tile to find a wall, finds none at home, and then orders the attack on the lord with the camera still at home. The bridge refuses an attack on a unit outside the attacker's camera view. Against the hybrid (R6) assault did move, because the hybrid's sortie came into view. This is also a bot gap; AssaultBot stays unchanged, and rush2 looks at the lord just before every attack on him.
+
 ## Testing the LLM seat with Codex (2026-11-13)
 
 When the OpenRouter key is at its monthly limit, the LLM seat can be tested through the user's ChatGPT subscription

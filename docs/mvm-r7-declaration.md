@@ -12,10 +12,10 @@ Before peace ends, behave like rush. After peace, while far from the enemy keep,
 
 (a) Flood-fill reachable terrain to select a staging tile near the enemy ring and move the army there.
 (b) When stalled at a wall and the enemy lord is not losing health, attack the nearest visible non-compound enemy wall once, then wait until that tile falls or the give-up timeout expires.
-(c) Use the enemy lord's position for the attack camera.
+(c) Look at the enemy lord's tile right before every attack order on him, so the bridge never refuses it for visibility.
 (d) When the route is open, attack the enemy lord.
 
-The smoke passes if the army's median distance from the enemy ring at the end is within 15 tiles and the enemy wall tile count at the end is lower than at tick 4,800. Do not tune the policy based on the smoke or the scheduled games.
+The smoke passes if the army's median distance from the enemy ring at the end is within 15 tiles and the enemy wall tile count at the end is lower than at tick 4,800. The smoke (seed 4) is a debug run: defects it shows may be fixed before the 12 games start, and each fix is recorded with its commit. Once `r7-rush2` starts, rush2 is not changed.
 
 Report hybrid vs rush2 X/6 and castle2 vs rush2 X/6, each with wins, draws and losses. Refit the std-v1 ladder with `mvm_league.py rate --anchor castle2` using the 88 rows in `logs/r6/ladder.jsonl` plus all 12 scheduled rows; castle2 remains anchored at 1000.
 
