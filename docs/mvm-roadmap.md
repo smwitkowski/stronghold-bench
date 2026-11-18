@@ -739,3 +739,26 @@ three. 4 only if rush3 breaches the hybrid. 5 folds into 3.
 
 **My recommendation.** Agree with 1 and 2 first, both free. Steps 3 and 5 change rated play or spend Codex games and
 need your decision and a declaration.
+
+## R8 brief: mvm-rush3-tiebreak (steps 1 and 2 of "Next steps after R7")
+
+Adopted 2026-11-18: the user said yes to steps 1 and 2. Both are free (no model games) and change nothing in rated
+play. Declarations are committed before the games they cover. At most 5 games on the droplet.
+
+**A. rush3.** A new scripted policy (rush and rush2 stay as they are). It attacks walls as soon as it arrives when the
+enemy keep is already known to be unreachable (no stall wait), and keeps 8-10 swordsmen at its own lord as a home
+guard. Offline tests for the decision logic; a live smoke on a non-test seed showing it attacks a wall on arrival and
+that the guard stays home. Declared before play: rush3 vs hybrid, castle2 and assault on `mvm-ltn-std-v1`, seeds 1-3,
+side-swapped (18 games). Report "hybrid vs rush3 X/6", whether the hybrid's wall-tile count drops in at least one game,
+"rush3 vs assault X/6", and refit the std-v1 ladder (castle2 = 1000).
+
+**B. Tiebreak at the cap, analysis only.** From existing telemetry of every std-v1 game that reached the 24,000-tick
+cap (castle2's draws, hybrid-castle2's 6, Terra-Sol's 4, and any others): army size, gold, buildings and lord health
+for each side at the cap, and who was ahead on each. One table and a recommendation (a tiebreak rule, a longer cap,
+or neither), with what each option would have changed in past results. The rated scenario stays untouched; adopting
+anything is a later declaration and the user's call.
+
+**C. Write-up.** R8 sections in `docs/mvm-ratings.md`, R8 status here, and a Fable consult (Agent model fable,
+read-only, never secrets) recorded as "Next steps after R8", nothing started.
+
+Not in this goal: model games, rated-scenario changes, OpenRouter spend.
