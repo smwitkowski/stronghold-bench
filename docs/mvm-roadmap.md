@@ -839,3 +839,21 @@ health).
 
 **My recommendation.** Agree: steps 1-3 are free and can run as one goal. Step 4 changes rated play and spends Codex
 games, so it needs your decision and a declaration.
+
+## R9 brief: mvm-r8-followups (steps 1-3 of "Next steps after R8")
+
+Adopted 2026-11-18: the user said yes to the three free steps. No model games, no rated-play change. Declarations are
+committed before the games they cover. At most 5 games on the droplet.
+
+1. **The game's own skirmish score at the cap.** Replay the 34 std-v1 games that reached the 24,000-tick cap with a
+   readout of the game's skirmish score for both sides (find where the game keeps it; a replay-side read only, the
+   determinism guard must still pass 24/24 if any bridge code changes). Add the score column to R8's cap table, and
+   say how the skirmish-score tiebreak compares with the lord-health one game by game. If the score cannot be read,
+   say why and stop that part.
+2. **rush3 ablation and guard sweep.** rush3 with guard 0 and with guard 16 (a parameter, declared ladder rows)
+   against the hybrid, seeds 1-3 side-swapped (12 games). Report hybrid vs each X/6 beside R8's guard-8 result, per
+   seat, and whether the guard size changes the seat effect.
+3. **rush3 vs rush and rush2** (12 games, seeds 1-3 side-swapped, declared ladder rows). Refit the std-v1 ladder
+   (castle2 = 1000) with everything, and say plainly whether rush3's lead holds against its own family.
+4. Write-up: R9 sections in `docs/mvm-ratings.md`, R9 status here, a Fable consult (Agent model fable, read-only, never
+   secrets) recorded as "Next steps after R9", nothing started.
