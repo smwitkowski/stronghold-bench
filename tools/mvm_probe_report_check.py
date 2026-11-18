@@ -17,6 +17,11 @@ def call(cid, name, arguments):
 
 
 def main():
+    assert probe.refusal_reason("tile (1,2) is not free") == "not free (no reason)"
+    assert probe.refusal_reason("tile (3,4) is not free") == "not free (no reason)"
+    assert probe.refusal_reason("tile (1,2) is not free: own wall; nothing was placed") == "own wall"
+    assert probe.refusal_reason("tile (3,4) is not free: own wall; nothing was placed") == "own wall"
+    assert probe.refusal_reason("tile (3,4) is taken by a queued wall; nothing was placed") == "taken by a queued wall"
     calls = [call("a", "build_wall", {"kind": "stairs"}), call("b", "build", {"building": "gatehouse"}),
              call("c", "dig_moat", {}), call("d", "look", {}), call("e", "build_wall", {"kind": "crenels"})]
     exchange = [{"role": "assistant", "tool_calls": calls}]
@@ -39,10 +44,15 @@ def main():
         with contextlib.redirect_stdout(io.StringIO()):
             games = probe.report([row], trace, tmp)
             assert games[0]["enclosed"] is False and games[0]["wall_tiles"] == 0
+            assert games[0]["refusal_reasons"] == {"blocked": 1}
             digest = hashlib.sha256(scenario_reference("mvm-wall-probe-v1").encode()).hexdigest()
             usage = [{"match_id": "game", "player": 1, "reference_sha256": digest}]
             assert not probe.smoke([row], trace, [])
             assert probe.smoke([row], trace, usage)
+            from unittest.mock import patch
+            with patch("mvm_llm_bot.scenario_reference", return_value=scenario_reference("mvm-wall-probe-v1")) as render:
+                assert probe.smoke([row], trace, usage, "mvm-wall-probe-v2")
+                render.assert_called_with("mvm-wall-probe-v2")
             assert not probe.smoke([row], trace, [dict(usage[0], reference_sha256="wrong")])
             assert not probe.smoke([row], trace, usage + [dict(usage[0], match_id="other", reference_sha256="wrong")])
             assert not probe.smoke([dict(row, ticks=4799)], trace, usage)

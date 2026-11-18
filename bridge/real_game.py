@@ -666,11 +666,13 @@ class Terrain:
                 if not lg & L_LAND else "a wall" if lg & L_WALL else "farmland" if lg & L_FARMLAND else
                 "trees" if lg & L_TREES else "rock or another obstacle" if lg & L_BLOCKED else None)
 
-    def char(self, x, y, names):
+    def char(self, x, y, names, view_version=1):
         i = self.tile(x, y)
         if i is None:
             return " "
         lg = self.logic[i]
+        if view_version == 2 and lg & L_WALL:
+            return "#"
         if self.building[i]:
             return MAP_CHARS.get(names.get(self.building[i]), "B")
         if not lg & L_LAND:
@@ -1225,6 +1227,7 @@ class Game:
             fn(*args, **kwargs)
 
     def __init__(self, scenario, seed=0):
+        self.view_version = scenario.get("mvm", {}).get("view_version", 1)
         self.save = scenario["save"]
         if not 0 < seed < 2**31:
             raise RealGameError("seed must be in 1..2^31-1")
@@ -2190,7 +2193,17 @@ class Game:
         new = n
         for x, y in line:
             i = t.tile(x, y)
-            self._check(i is not None, f"({x},{y}) is off the map")
+            v2 = getattr(self, "view_version", 1) == 2
+            self._check(i is not None, f"({x},{y}) is off the map" + ("; nothing was placed" if v2 else ""))
+            if v2 and (x, y) in busy and not (kind == "crenel" and t.logic[i] & L_WALL):
+                queued_wall = any((x, y) in tiles for _, tiles, _ in self._pending_walls)
+                reason = "a wall line queued this turn" if queued_wall else self._taken()[(x, y)]
+                self._check(False, f"tile ({x},{y}) is taken by {reason}; nothing was placed")
+            if v2 and not (kind == "crenel" and t.logic[i] & L_WALL) and (not t.free(i) or t.logic[i] & L_WALL):
+                reason = t.blocker(i) or "an obstacle"
+                if t.logic[i] & L_WALL:
+                    reason = "your own wall" if self._wall_owner(i) == player else "a wall"
+                self._check(False, f"tile ({x},{y}) is not free: {reason}; nothing was placed")
             if kind == "crenel":
                 # G5b: a crenellated wall is a new wall line laid beside a wall. The UI's line check (0x5029D0, also the
                 # executor's) refuses the whole line unless every tile has a wall neighbour that is not a keep's (0x4F8640,
@@ -2200,7 +2213,7 @@ class Game:
                     continue
                 self._check(t.free(i) and (x, y) not in busy, f"tile ({x},{y}) is not free")
                 self._check(game_call(0x4F8640, TMS, i, y, pid=self.pid) != 0,
-                            f"({x},{y}): {place_reason(19)} (crenellations are laid beside a wall)")
+                            f"({x},{y}): {place_reason(19)} (crenellations are laid beside a wall)" + ("; nothing was placed" if v2 else ""))
                 continue
             self._check(t.free(i) and not t.logic[i] & L_WALL and (x, y) not in busy, f"tile ({x},{y}) is not free")
         if kind == "stairs":

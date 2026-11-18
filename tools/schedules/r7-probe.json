@@ -1,0 +1,34 @@
+[
+  {
+    "match_id": "r7-probe-s1-gpt-6.1-sol-vs-nop-p1",
+    "unit_id": "r7-probe-s1-gpt-6.1-sol-vs-nop-p1",
+    "seed": 1,
+    "scenario": "mvm-wall-probe-v2",
+    "p1": "llm:codex/gpt-6.1-sol",
+    "p2": "nop"
+  },
+  {
+    "match_id": "r7-probe-s1-gpt-6-luna-vs-nop-p1",
+    "unit_id": "r7-probe-s1-gpt-6-luna-vs-nop-p1",
+    "seed": 1,
+    "scenario": "mvm-wall-probe-v2",
+    "p1": "llm:codex/gpt-6-luna",
+    "p2": "nop"
+  },
+  {
+    "match_id": "r7-probe-s2-nop-vs-gpt-6-luna-p1",
+    "unit_id": "r7-probe-s2-nop-vs-gpt-6-luna-p1",
+    "seed": 2,
+    "scenario": "mvm-wall-probe-v2",
+    "p1": "nop",
+    "p2": "llm:codex/gpt-6-luna"
+  },
+  {
+    "match_id": "r7-probe-s3-gpt-6-luna-vs-nop-p1",
+    "unit_id": "r7-probe-s3-gpt-6-luna-vs-nop-p1",
+    "seed": 3,
+    "scenario": "mvm-wall-probe-v2",
+    "p1": "llm:codex/gpt-6-luna",
+    "p2": "nop"
+  }
+]

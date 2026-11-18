@@ -776,6 +776,145 @@ class AssaultBot(RushBot):
 POLICIES["assault"] = AssaultBot
 
 
+class Rush2Bot(AssaultBot):
+    """Rush toward a reachable staging tile, then breach a blocking wall."""
+
+    def _decision(self, text, army, lord=None, tile=None):
+        if __import__("os").environ.get("MVM_BOT_DEBUG"):
+            print(f"rush2 p{self.player} t{self.turn} phase={text} army={army} lord={lord} tile={tile}",
+                  flush=True)
+
+    @staticmethod
+    def _reachable(game, army, target, buildings):
+        from collections import deque
+
+        rows = game.map().splitlines()
+        free = {(x, y) for y, row in enumerate(rows) for x, cell in enumerate(row)
+                if cell in ".,"}
+        if not free:
+            return False, None
+        # A median on a building can be closest to an isolated pocket. Try
+        # nearby open ground only in that case; a walkable median stays on its
+        # own side of any wall.
+        if army in free:
+            seen = {army}
+        else:
+            seen = {(x, y) for x in range(army[0] - 5, army[0] + 6)
+                    for y in range(army[1] - 5, army[1] + 6) if (x, y) in free}
+            if not seen:
+                seen = {min(free, key=lambda p: ((p[0]-army[0])**2 + (p[1]-army[1])**2, p))}
+        queue = deque(sorted(seen))
+        while queue:
+            x, y = queue.popleft()
+            for point in ((x-1, y), (x+1, y), (x, y-1), (x, y+1)):
+                if point in free and point not in seen:
+                    seen.add(point)
+                    queue.append(point)
+        tx, ty = target["x"], target["y"]
+        keep = next((b for b in buildings if b.get("type") == "keep" and
+                     b["x"] <= tx < b["x"] + 7 and b["y"] <= ty < b["y"] + 7), None)
+        if keep:
+            x, y = keep["x"], keep["y"]
+            approach = {(a, b) for a in range(x-1, x+8) for b in range(y-1, y+8)
+                        if a in (x-1, x+7) or b in (y-1, y+7)}
+        else:
+            approach = {(tx+dx, ty+dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1)}
+        staging = min(seen, key=lambda p: ((p[0]-tx)**2 + (p[1]-ty)**2,
+                                          (p[0]-army[0])**2 + (p[1]-army[1])**2, p))
+        return bool(seen & approach), staging
+
+    def attack(self, game, state):
+        units = [u for u in state.get("units", [])
+                 if u.get("owner") == self.player and u.get("type") == self.UNIT]
+        if not units:
+            return
+        cx = sorted(u["x"] for u in units)[len(units)//2]
+        cy = sorted(u["y"] for u in units)[len(units)//2]
+        army = (cx, cy)
+        visible_lord = next((u for u in state.get("units", []) if u.get("owner") not in (None, 0, self.player)
+                             and u.get("type") == "lord"), None)
+        lord = (visible_lord["x"], visible_lord["y"]) if visible_lord else None
+        peace = state.get("peace_ticks_left")
+        if peace > 0 if peace is not None else state.get("tick", 0) < 4800:
+            self._decision("peace rush", army, lord)
+            return RushBot.attack(self, game, state)
+        ids = [u["id"] for u in units]
+        tick = state.get("tick", 0)
+        if self.wall:
+            game.look(*self.wall)
+            standing = any(tuple(w[:2]) == self.wall for w in game.state().get("enemy", {}).get("walls", []))
+            if standing and tick - self.since < self.GIVE_UP_TICKS:
+                self._decision("waiting for wall", army, lord, self.wall)
+                return
+            if standing:
+                self.tried.add(self.wall)
+            self.wall, self.stall_since, self.lord_hp, self.army_at = None, None, None, None
+        target = next ( (u for u in state.get("units", []) if u.get("owner") not in (None, 0, self.player)
+                         and u.get("type") == "lord"), None)
+        dots = [d for d in state.get("minimap", []) if d[2] not in (0, self.player)]
+        if target:
+            game.look(target["x"], target["y"])
+        elif dots:
+            game.look(*dots[self.turn % len(dots)][:2])
+        if target or dots:
+            view = game.state()
+            target = next((u for u in view.get("units", []) if u.get("owner") not in (None, 0, self.player)
+                           and u.get("type") == "lord"), None)
+        else:
+            view = state
+        if not target:
+            dest = dots[self.turn % len(dots)][:2] if dots else (cx, cy)
+            self._decision("search move", army, lord, dest)
+            self.order(game, "move", ids, *dest)
+            return
+        reachable, staging = self._reachable(game, (cx, cy), target, view.get("enemy", {}).get("buildings", []))
+        lord = (target["x"], target["y"])
+        gap = abs(cx-target["x"]) + abs(cy-target["y"])
+        held = self.army_at is not None and abs(cx-self.army_at[0]) + abs(cy-self.army_at[1]) <= 2
+        self.army_at = (cx, cy)
+        hp = target.get("health")
+        progress = self.lord_hp is None or hp is None or hp < self.lord_hp
+        self.lord_hp = hp
+        arrived = staging is not None and abs(cx-staging[0]) + abs(cy-staging[1]) <= 4
+        if reachable or progress or (not held and not arrived and gap > self.NEAR):
+            self.stall_since = None
+        elif self.stall_since is None:
+            self.stall_since = tick
+        self.stalled = 0 if self.stall_since is None else tick - self.stall_since
+        if not reachable and (gap <= self.NEAR or arrived) and self.stalled >= self.STALL_TICKS:
+            def visible_walls():
+                enemy = game.state().get("enemy", {})
+                boxes = [(b["x"], b["y"], self.COMPOUND[b["type"]]) for b in enemy.get("buildings", [])
+                         if b.get("type") in self.COMPOUND]
+                return [(w[0], w[1]) for w in enemy.get("walls", []) if len(w) >= 4 and w[3] == "wall"
+                        and (w[0], w[1]) not in self.tried
+                        and not any(bx <= w[0] < bx+n and by <= w[1] < by+n for bx, by, n in boxes)]
+
+            game.look(cx, cy)
+            walls = visible_walls()
+            if not walls:
+                game.look((cx + target["x"]) // 2, (cy + target["y"]) // 2)
+                walls = visible_walls()
+            if walls:
+                wall = min(walls, key=lambda p: (p[0]-cx)**2 + (p[1]-cy)**2)
+                before = len(self.pending)
+                self.order(game, "attack_wall", ids, *wall)
+                if len(self.pending) > before:
+                    self.wall, self.since, self.breaches = wall, tick, self.breaches + 1
+                self._decision("attack wall", army, lord, wall)
+                return
+        if not reachable and gap > self.NEAR and staging:
+            self._decision("stage", army, lord, staging)
+            self.order(game, "move", ids, *staging)
+            return
+        game.look(target["x"], target["y"])
+        self._decision("attack lord", army, lord, staging)
+        self.order(game, "attack", ids, target["id"])
+
+
+POLICIES["rush2"] = Rush2Bot
+
+
 class CastleAssaultBot(Castle2Bot, AssaultBot):
     """Build castle2's enclosure, then attack with eight swordsmen.
 

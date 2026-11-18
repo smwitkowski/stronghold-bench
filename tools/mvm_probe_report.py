@@ -4,6 +4,7 @@ from collections import Counter
 import gzip
 import hashlib
 import json
+import re
 from pathlib import Path
 
 import mvm_behaviour
@@ -99,9 +100,9 @@ def model_seat(row):
     return row[f"p{seat}"], seat
 
 
-def smoke(rows, trace, usage):
+def smoke(rows, trace, usage, scenario="mvm-wall-probe-v1"):
     from mvm_llm_bot import scenario_reference
-    rendered = scenario_reference("mvm-wall-probe-v1")
+    rendered = scenario_reference(scenario)
     digest = hashlib.sha256(rendered.encode("utf-8")).hexdigest()
     local_ok = GOAL in rendered and "The surviving lord wins" not in rendered
     matched = []
@@ -119,6 +120,16 @@ def smoke(rows, trace, usage):
     return passed
 
 
+def refusal_reason(detail):
+    """Group wall-line refusals by reason rather than blocked coordinates."""
+    detail = re.sub(r"; nothing was placed$", "", detail)
+    detail = re.sub(r"^tile \(-?\d+,\s*-?\d+\) is not free: ", "", detail)
+    if re.fullmatch(r"tile \(-?\d+,\s*-?\d+\) is not free", detail):
+        return "not free (no reason)"
+    detail = re.sub(r"^tile \(-?\d+,\s*-?\d+\) is taken by ", "taken by ", detail)
+    return re.sub(r"^\(-?\d+,\s*-?\d+\): ", "", detail)
+
+
 def report(rows, trace, telemetry):
     games = []
     for row in rows:
@@ -133,11 +144,13 @@ def report(rows, trace, telemetry):
             raise ValueError(f"missing trace for {row['match_id']}")
         orders, reads = analyse(relevant, tel, seat)
         games.append(dict(match=row["match_id"], model=model, seat=seat, enclosed=sample["enclosed"],
-                          wall_tiles=sample["wall_tiles"], sample_ticks=sample["sample_ticks"], orders=orders, reads=reads))
-    print("| Match | Model | Seat | Enclosed | Wall tiles |")
-    print("| --- | --- | --- | --- | --- |")
+                          wall_tiles=sample["wall_tiles"], sample_ticks=sample["sample_ticks"], orders=orders, reads=reads,
+                          refusal_reasons=dict(Counter(refusal_reason(o["detail"]) for o in orders
+                                                       if o["status"] == "accepted but not executed"))))
+    print("| Match | Model | Seat | Enclosed | Wall tiles | Refusal reasons |")
+    print("| --- | --- | --- | --- | --- | --- |")
     for game in games:
-        print(f"| {game['match']} | {game['model']} | {game['seat']} | {'Y' if game['enclosed'] else 'N'} | {game['wall_tiles']} |")
+        print(f"| {game['match']} | {game['model']} | {game['seat']} | {'Y' if game['enclosed'] else 'N'} | {game['wall_tiles']} | {json.dumps(game['refusal_reasons'], sort_keys=True)} |")
     for model in sorted({game["model"] for game in games}):
         group = [game for game in games if game["model"] == model]
         print(f"- {model}: {sum(game['enclosed'] for game in group)}/{len(group)} enclosed")
@@ -158,6 +171,7 @@ def main():
             command.add_argument("--telemetry", required=True)
         else:
             command.add_argument("--usage", help="usage ledger (default: RUN/usage.jsonl)")
+            command.add_argument("--scenario", default="mvm-wall-probe-v1", help="scenario used to render the reference")
     usage = sub.add_parser("usage")
     usage.add_argument("files", nargs="+")
     args = parser.parse_args()
@@ -170,7 +184,7 @@ def main():
     directory = Path(args.dir) / args.run
     rows, trace = lines(directory / "results.jsonl"), lines(directory / "trace.jsonl")
     if args.command == "smoke":
-        if not smoke(rows, trace, lines(args.usage or directory / "usage.jsonl")):
+        if not smoke(rows, trace, lines(args.usage or directory / "usage.jsonl"), args.scenario):
             raise SystemExit(1)
     else:
         report(rows, trace, args.telemetry)

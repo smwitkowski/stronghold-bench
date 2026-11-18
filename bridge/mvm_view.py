@@ -166,7 +166,8 @@ def game_map(game, player):
     terrain = Terrain(game.pid)
     names = {b["id"]: b["type"] for b in buildings(game.pid, terrain, game.bt_names)
              if b["owner"] == player}
-    return "\n".join("".join(terrain.char(x, y, names) for x in range(400))
+    char = (lambda x, y: terrain.char(x, y, names, view_version=2)) if getattr(game, "view_version", 1) == 2 else (lambda x, y: terrain.char(x, y, names))
+    return "\n".join("".join(char(x, y) for x in range(400))
                      for y in range(400))
 
 

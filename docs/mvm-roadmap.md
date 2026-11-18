@@ -667,3 +667,75 @@ Codex as in R6 (relay on the Mac with a fresh token, timeouts, retries, caffeina
 read-only, never secrets) recorded as "Next steps after R7", nothing started.
 
 Not in this goal: rated-scenario changes (walls in the task text, a tiebreak), OpenRouter spend, models vs rush2.
+
+### R7 status (2026-11-18): done, pending sign-off
+
+Both parts done on crusader-bench-pml under [mvm-r7-declaration.md](mvm-r7-declaration.md) (committed before the
+first declared game); all 16 declared games verified and replayed strictly, $0 OpenRouter (291 Codex calls). Details:
+[mvm-ratings.md](mvm-ratings.md), section R7.
+
+1. **Why rush idles.** Rush's only military order after peace is `attack` on the enemy lord. Against a walled keep there is no
+   path, the accepted attack moves no unit, and rush re-issues it every slice; it never falls back to `move`. A bot
+   gap, not a bridge bug (listed: the bridge reports such an attack as executed). Assault has a related gap: its
+   stall branch looks at its own army, so its attack on the lord is refused as out of view.
+2. **rush2: hybrid vs rush2 6/6 for the hybrid (6-0-0); castle2 vs rush2 0/6 (0-0-6).** rush2 marches to the reachable
+   tile nearest the lord and breaks a wall tile when stalled. It breaks into castle2 in all 6 games, but loses the race
+   to the hybrid, whose sortie kills rush2's unguarded lord before rush2 breaks the hybrid's ring (rush2's 1,600-tick
+   stall wait had not even run out, so it never attacked the hybrid's wall). Two smoke defects
+   (a one-tile staging pocket; re-staging forever 27 tiles out) were fixed before the declared games. Ladder refit
+   (castle2 = 1000): hybrid 1202, rush 1185, assault 1170, Sol 1116, rush2 1099, Terra 1055, castle2 1000, Luna 813;
+   separated: castle2 > Luna, rush > castle2, hybrid > Luna, rush > Luna.
+3. **Interface v2 (probe scenario only): Luna enclosed 1/3 (R6: 0/3), Sol 1/1 as before.** A map legend, `#` for
+   walls, and refusals that name the tile and reason. Image r8: guard 24/24, and three old games replayed `REPLAY-SAME`. Luna's refused
+   wall lines fell from 47/36/49 to 23/8/11; trees were its largest reason (16 of 42). Three games are not a measured
+   improvement.
+
+## Next steps after R7 (2026-11-18): not started
+
+Advisor consult: Fable (a subagent on the Agent model `fable`, read-only, no secrets) read "Next steps after R6", the
+R7 brief and status, the R7 and R6 sections of the ratings doc, the R7 declaration and the bots in
+`tools/mvm_bots.py`. It rebuilt the ladder totals (200 game-sides = 2 x 100 games; wins = losses = 66; only the hybrid
+(+6 W), castle2 (+6 L) and rush2 moved), the probe refusal counts (23/8/11 = 42; trees 16, own wall 12) and the Codex
+count (291), all consistent. It flagged eight wording problems in the first R7 draft: two seed 1 rush order counts
+that looked contradictory (they are the two seat orders, now said), a stall length (13,800, not 14,000), "the cycle"
+for results that are not one, "neither side defends its lord" (the hybrid's ring is its defence), an incomplete cause
+for rush2's loss to the hybrid (its 1,600-tick stall wait had not run out), Sol's row called "the same" (wall tiles
+differ), rush's "only order" (it also recruits), and "old logs replay the same" from three games. The R7 section and
+status above carry the fixes. Nothing below has been started.
+
+**Fable's read of R7.** A: rush2 fixes what it was built to fix, and the ladder puts it below rush with a wide
+interval, which is right. The hybrid result says little: a wall tile takes about 3,000 ticks to fall, rush2 arrives
+near 9,600 and its lord dies near 10,400, so even an immediate wall attack loses this race. The real variable is
+whether the attacker keeps a home guard. Rush2 vs assault is missing, so R6's cycle is neither confirmed nor broken.
+B: interface v2 removed the blind overlaps (own-wall refusals 58 to 12) and the guessing about why a line failed, and
+Luna behaved visibly differently (fewer map reads, one enclosure); three games cannot show a rate change. The "queued
+this turn" refusals (10 of Luna's 42, both of Sol's) are still an interface artefact: the bridge could drop tiles
+already queued that turn instead of refusing the line. The rest is the model drawing through trees it was shown.
+
+**Fable's ranked next steps.**
+1. **rush3: attack walls on arrival and keep a guard home** (scripted, free; a new ladder policy, needs a
+   declaration, no rated-scenario change). No stall wait when the keep is already known to be unreachable; 8-10
+   swordsmen stay at the lord. Play vs hybrid, castle2 and assault, seeds 1-3 side-swapped (18 free games), refit the
+   ladder. Check: "hybrid vs rush3 X/6", the hybrid's wall-tile count drops in at least one game, "rush3 vs assault
+   X/6".
+2. **Tiebreak at the cap, analysis only** (free). castle2's 24 draws, hybrid-castle2's 6 and Terra-Sol's 4: army, gold
+   and lord hp at the 24,000-tick cap from existing telemetry. Check: one table and a recommendation (a tiebreak or a
+   longer cap); rated scenario untouched until declared.
+3. **std-v2: walls mentioned neutrally, interface v2 on, the tiebreak if step 2 supports it** (rated-play change,
+   one declaration; Codex games). Free precheck: search the R5 Sol and Terra traces for wall reasoning. Then Sol vs
+   assault and Sol vs rush3, seeds 1-3 side-swapped (12 Codex games); fold the same-turn wall-tile fix into v2 here.
+   Check: enclosed Y/N per Sol seat at 4,800, W-D-L beside R5's, and one sentence on whether a walled Sol survives
+   assault.
+4. **Hybrid v2 defender** (scripted, free): towers manned and a bigger sortie, vs assault (6 games), and vs rush3 if
+   rush3 breaches the ring. Check: "hybrid2 vs assault X/6" and the end-state enclosure column.
+5. **Models vs rush2 to 5 pairs** (Codex, about 20 games). Low value until models wall: against an open keep rush2
+   plays as rush, which R5 already measured. Only after step 3.
+
+**Fable's order.** 1 first: it is free, fills the missing rush-vs-assault edge, and shows whether the hybrid wins
+because it arrives first or because a ring beats any pure rush, which decides whether 4 is needed. 2 alongside, since
+it is log analysis and a std-v2 declaration should settle the draw problem at the same time. Then 3 as one rated-play
+declaration carrying walls in the task text, interface v2 and the tiebreak, so there is one new scenario version, not
+three. 4 only if rush3 breaches the hybrid. 5 folds into 3.
+
+**My recommendation.** Agree with 1 and 2 first, both free. Steps 3 and 5 change rated play or spend Codex games and
+need your decision and a declaration.

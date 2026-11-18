@@ -64,6 +64,17 @@ def scenario_reference(scenario):
     if "start_gold" in mvm:
         rendered = rendered.replace("The scenario sets 2,000 starting gold per side.",
                                     f"The scenario sets {mvm['start_gold']:,} starting gold per side.")
+    if mvm.get("view_version", 1) == 2:
+        rendered += ("\n## ASCII map legend\n\n"
+                     "` ` off map; `#` wall (including walls on building tiles); `~` water or off-limits ground; "
+                     "`^` blocked ground; `f` farmland or wheat farm; `,` farmable grass; `.` other land; "
+                     "`B` anonymous or unlisted building. Own building glyphs: `h` hovel, `w` woodcutter, "
+                     "`m` market, `c` chapel or church, `a` apple orchard, `d` dairy farm, `p` hunters post, "
+                     "`n` mill, `k` bakery, `g` granary, `s` stockpile, `q` quarry, `b` brewery, `i` inn, "
+                     "`o` well, `j` hops farm, `K` keep. Walls take precedence over buildings; buildings take "
+                     "precedence over terrain.\n\n"
+                     "A wall line is refused before queuing if any tile is off-map or blocked, so nothing is placed; "
+                     "crenellations may include existing wall tiles. The game can still place only part of a queued line.\n")
     return rendered
 
 

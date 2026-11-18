@@ -21,7 +21,7 @@ def check():
     old.__file__ = mvm_llm_bot.__file__
     exec(compile(source, old.__file__, "exec"), old.__dict__)
     for path in SCENARIOS.glob("*.json"):
-        if path.stem == "mvm-wall-probe-v1":
+        if path.stem in {"mvm-wall-probe-v1", "mvm-wall-probe-v2"}:
             continue
         try:
             expected = old.scenario_reference(path.stem)
