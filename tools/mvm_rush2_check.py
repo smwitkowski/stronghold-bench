@@ -95,7 +95,8 @@ def step(bot, game):
     for i, (name, args) in enumerate(game.calls):
         if name == "attack" and args[1] == 9:
             prior = [call for call in game.calls[:i] if call[0] == "look"]
-            assert prior and prior[-1] == ("look", (100, 100)), game.calls
+            lord = next(u for u in game.data["units"] if u["id"] == 9)
+            assert prior and prior[-1] == ("look", (lord["x"], lord["y"])), game.calls
     return list(game.calls)
 
 
@@ -164,7 +165,54 @@ def pocket_regression():
     assert move[1] < 255, move
 
 
+def staging_arrival_regression():
+    game = Fake(army=(165, 207), ring=False)
+    game.data["units"][1].update(x=138, y=207)
+    game.data["minimap"] = [[138, 207, 2]]
+    game.data["enemy"]["buildings"] = [{"id": 8, "type": "keep", "x": 135, "y": 204}]
+    game.ring = {(x, y) for x in range(114, 162) for y in range(183, 232)
+                 if x in (114, 161) or y in (183, 231)}
+    for x, y in game.ring:
+        game.rows[y][x] = "~"
+    for y in range(204, 211):
+        for x in range(135, 142):
+            game.rows[y][x] = "B"
+    game.data["enemy"]["walls"] = [[x, y, 2, "wall"] for x, y in sorted(game.ring)]
+    bot = mvm_bots.Rush2Bot(1)
+    for tick in range(5000, 8001, 200):
+        game.data["tick"] = tick
+        calls = step(bot, game)
+        if any(name == "attack_wall" for name, _ in calls):
+            break
+    assert any(name == "attack_wall" and tuple(args[1:]) in game.ring for name, args in calls), calls
+
+    # With a camera that cannot see the ring from the army, retry toward the lord.
+    game = Fake(army=(165, 207), ring=False)
+    game.data["units"][1].update(x=138, y=207)
+    game.data["minimap"] = [[138, 207, 2]]
+    game.data["enemy"]["buildings"] = [{"id": 8, "type": "keep", "x": 135, "y": 204}]
+    game.ring = {(x, y) for x in range(114, 162) for y in range(183, 232)
+                 if x in (114, 161) or y in (183, 231)}
+    for x, y in game.ring:
+        game.rows[y][x] = "~"
+    for y in range(204, 211):
+        for x in range(135, 142):
+            game.rows[y][x] = "B"
+    game.data["enemy"]["walls"] = [[x, y, 2, "wall"] for x, y in sorted(game.ring)]
+    game.visible = lambda x, y: ((x, y) == (138, 207) or
+                                 game.camera != (165, 207) and abs(x - game.camera[0]) <= 12 and abs(y - game.camera[1]) <= 12)
+    bot = mvm_bots.Rush2Bot(1)
+    for tick in range(5000, 8001, 200):
+        game.data["tick"] = tick
+        calls = step(bot, game)
+        if any(name == "attack_wall" for name, _ in calls):
+            break
+    assert any(name == "attack_wall" for name, _ in calls), calls
+    assert ("look", (151, 207)) in calls, calls
+
+
 def main():
+    staging_arrival_regression()
     pocket_regression()
     compatibility()
     schedule()
