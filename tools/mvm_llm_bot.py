@@ -59,6 +59,7 @@ def scenario_reference(scenario):
         cap += f" The tick cap is {ticks} ticks ({ticks / 800:g} months); starting gold is {mvm['start_gold']}."
     rendered = REFERENCE_TEMPLATE.replace(
         "{{SCENARIO_CAP_RULE}} The bot replaces this marker with the scenario cap rule: a draw when `draw_at_cap` is true, or the skirmish score rule otherwise.",
+        mvm["probe_goal"] if isinstance(mvm.get("probe_goal"), str) and mvm["probe_goal"] else
         "The surviving lord wins when the opposing lord dies. " + cap)
     if "start_gold" in mvm:
         rendered = rendered.replace("The scenario sets 2,000 starting gold per side.",
