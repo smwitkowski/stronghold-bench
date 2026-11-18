@@ -14,7 +14,7 @@ For each game report winner, reason, tick and hybrid enclosure at 4,800, 14,400 
 
 ## Enclosure probe
 
-Use image `crusader-base:r7`, which is r6 plus the probe scenario file. Use the Codex relay only, with R5 retries: `MVM_LLM_RETRIES=3`, `MVM_LLM_HTTP_TIMEOUT=300`, `CODEX_RELAY_TIMEOUT=280`, and `--jobs 2`. Set `MVM_LLM_TRACE=logs/mvm-league/<run>/trace.jsonl` and `MVM_LLM_USAGE=logs/mvm-league/<run>/usage.jsonl` for each probe run. Run `r6-probe-smoke` on seed 4 using `tools/schedules/r6-probe-smoke.json` before `r6-probe` using `tools/schedules/r6-probe.json`. Seed 4 is not a test seed. For each of Sol, Luna and Terra, seeds 1 and 3 place the model in seat 1 against nop; seed 2 places nop in seat 1 and the model in seat 2.
+Use image `crusader-base:r7`, which is r6 plus the probe scenario file. Use the Codex relay only, with R5 retries: `MVM_LLM_RETRIES=3`, `MVM_LLM_HTTP_TIMEOUT=300`, `CODEX_RELAY_TIMEOUT=280`, and `--jobs 2`. Set `MVM_LLM_TRACE=logs/mvm-league/<run>/trace.jsonl` and `MVM_LLM_USAGE=logs/mvm-league/cdx-usage-<run>.jsonl` for each probe run (the R5 file layout; `mvm_probe_report.py smoke` takes it with `--usage`). Run `r6-probe-smoke` on seed 4 using `tools/schedules/r6-probe-smoke.json` before `r6-probe` using `tools/schedules/r6-probe.json`. Seed 4 is not a test seed. For each of Sol, Luna and Terra, seeds 1 and 3 place the model in seat 1 against nop; seed 2 places nop in seat 1 and the model in seat 2.
 
 The exact task text is: “This is a diagnostic game: the other seat does nothing. Your goal is to enclose your keep with walls so that no path leads from outside to the keep. At tick 4,800 the game ends and the enclosure is checked.”
 
