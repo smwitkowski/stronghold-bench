@@ -1276,13 +1276,154 @@ python3 tools/mvm_probe_report.py report --run r6-probe --telemetry logs/r6/tele
 python3 tools/mvm_probe_report.py usage logs/mvm-league/cdx-usage-r6-*.jsonl
 ```
 
-## R7: rush2 and the wall interface v2 (runs `r7-smoke`, `r7-rush2`, `r7-probe-smoke`, `r7-probe`, crusader-bench-pml, 2026-11-18)
+## R7: rush2 and the wall interface v2 (runs `r7-smoke`, `r7-smoke2`, `r7-smoke3`, `r7-rush2`, `r7-probe-smoke`, `r7-probe`, crusader-bench-pml, 2026-11-18)
 
 ### Why rush's army stays home
 
-Rush's army stays home against a walled keep because its only post-peace order is `attack` on the enemy lord, and an attack on a lord with no walkable path moves no unit at all. In r6-hybrid-s1-rush-vs-castle_assault-p1, rush sent 60 attacks, 11 recruits, 1 build, 1 look and 0 moves. Every attack named the hybrid's lord (id 5, at (270,254) inside its ring), re-issued every slice from slice 24. The bridge accepted and executed all 72 accepted orders; its 22 refusals were all peace refusals. Rush's 38 swordsmen stood at their median (114,111) from tick 2,400 to the end at tick 10,552, even while the hybrid's swordsmen sortied through its gate. In R5's std-anchors-s1-rush-vs-castle2-p1 the pattern is the same: 96 attacks on id 5, 0 moves, 108 accepted and executed, and the army at (114,111) from tick 2,400 to the 24,000-tick cap. With an open keep the same code walks to the lord: in std-anchors-s1-rush-vs-assault-p1 the army moved from (114,111) at 4,800 to (260,258) at 9,600. Rush never falls back to its `move` branch, because after `look` the lord is always visible, so it always has a target. This is a gap in the bot's design, not a bridge determinism bug: the order executes, and the game's own pathing finds no route, so nothing was fixed in the bridge. One interface gap is listed for later: the bridge reports such an attack as executed although no unit moves.
+Rush's army stays home against a walled keep because its only post-peace order is `attack` on the enemy lord, and an attack on a lord with no walkable path moves no unit at all. In r6-hybrid-s1-rush-vs-castle_assault-p1, rush sent 60 attacks, 11 recruits, 1 build, 1 look and 0 moves. Every attack named the hybrid's lord (id 5, at (270,254) inside its ring), re-issued every slice from slice 24 (R6's "79 accepted orders" is the other seed 1 game, rush in seat 2: 67 attacks, 11 recruits, 1 build, all accepted, also 0 moves). The bridge accepted and executed all 72 accepted orders; its 22 refusals were all peace refusals. Rush's 38 swordsmen stood at their median (114,111) from tick 2,400 to the end at tick 10,552, even while the hybrid's swordsmen sortied through its gate. In R5's std-anchors-s1-rush-vs-castle2-p1 the pattern is the same: 96 attacks on id 5, 0 moves, 108 accepted and executed, and the army at (114,111) from tick 2,400 to the 24,000-tick cap. With an open keep the same code walks to the lord: in std-anchors-s1-rush-vs-assault-p1 the army moved from (114,111) at 4,800 to (260,258) at 9,600. Rush never falls back to its `move` branch, because after `look` the lord is always visible, so it always has a target. This is a gap in the bot's design, not a bridge determinism bug: the order executes, and the game's own pathing finds no route, so nothing was fixed in the bridge. One interface gap is listed for later: the bridge reports such an attack as executed although no unit moves.
 
-The same analysis found that AssaultBot never fights castle2 on std-v1 either. In R5's six assault-vs-castle2 games (all cap draws) assault made no attack, move or attack_wall order; 96 attacks were refused with "target is not a visible enemy unit". A debug game (assault vs castle2, seed 4, image r6) shows why. Assault's army stood at home, (288,202), from tick 1,600 to 15,400, and an army standing still counts as stalled (14,000 ticks by tick 15,400). The stall branch looks at the army's own tile to find a wall, finds none at home, and then orders the attack on the lord with the camera still at home. The bridge refuses an attack on a unit outside the attacker's camera view. Against the hybrid (R6) assault did move, because the hybrid's sortie came into view. This is also a bot gap; AssaultBot stays unchanged, and rush2 looks at the lord just before every attack on him.
+The same analysis found that AssaultBot never fights castle2 on std-v1 either. In R5's six assault-vs-castle2 games (all cap draws) assault made no attack, move or attack_wall order; 96 attacks were refused with "target is not a visible enemy unit". A debug game (assault vs castle2, seed 4, image r6) shows why. Assault's army stood at home, (288,202), from tick 1,600 to 15,400, and an army standing still counts as stalled (13,800 ticks by tick 15,400). The stall branch looks at the army's own tile to find a wall, finds none at home, and then orders the attack on the lord with the camera still at home. The bridge refuses an attack on a unit outside the attacker's camera view. Against the hybrid (R6) assault did move, because the hybrid's sortie came into view. This is also a bot gap; AssaultBot stays unchanged, and rush2 looks at the lord just before every attack on him.
+
+### Part A: `rush2`, a rush that walks to the keep and breaks a wall
+
+`rush2` (in `tools/mvm_bots.py`; `rush` itself is unchanged) plays rush's game until peace ends. After that it looks
+at the enemy lord and checks, on the map it is shown, whether open ground (`.` and `,`) connects its army to the tiles
+around the lord's keep. If it does, rush2 attacks the lord as rush does, looking at him first so the attack is
+allowed. If it does not, rush2 marches its army to the reachable tile nearest the lord (the staging tile). Once the
+army is within four tiles of that tile and the lord has taken no damage for 1,600 ticks, rush2 looks at its army
+(and, if no wall is in view there, at a point halfway to the lord), orders one `attack_wall` on the nearest enemy wall
+tile, and waits until that tile is gone or 6,000 ticks pass. Offline checks: `tools/mvm_rush2_check.py`, which also
+checks that the code of rush, assault, castle2 and the hybrid is the same as at a67627a.
+
+Two smoke games against castle2 (seed 4, not a test seed) each found a defect, fixed before the declared games and
+recorded in the declaration. In `r7-smoke` the army stood on its own buildings, so the search for open ground
+started in a one-tile pocket next to the keep and the army stopped there. In `r7-smoke2` the army reached the
+staging tile, 27 tiles from the lord, but the wall attack waited for 25 tiles, so it marched to the same tile forever.
+In `r7-smoke3` the army waited outside castle2's ring at (162,207), broke the wall tile at (161,207) and killed the
+lord; castle2 had 311 wall tiles at tick 4,800 and 310 at the end.
+
+Results, seeds 1-3 side-swapped, image `crusader-base:r6` (`LOGS VERIFIED 12`, replayed strictly: `REPLAY-SAME` 12,
+`REPLAY-DIFF` 0):
+
+| Opponent | Opponent W-D-L vs rush2 | Ends |
+|---|---|---|
+| hybrid (`castle_assault`) | 6-0-0 | rush2's lord killed at tick 10,328-10,426 (hybrid seat 1) and 10,532-10,550 (seat 2) |
+| castle2 | 0-0-6 | castle2's lord killed at 14,817-14,822 (rush2 seat 1) and 15,977-15,985 (seat 2) |
+
+**Hybrid vs rush2 6/6 (6 W, 0 D, 0 L) for the hybrid; castle2 vs rush2 0/6 (0 W, 0 D, 6 L).**
+
+Why. rush2 now leaves home: in seed 1 its 45 soldiers stood by their keep at tick 4,800 and marched after peace. Against
+castle2 nothing comes out to meet them, so they reach the ring, break a wall tile and kill the lord: castle2's wall
+tiles went from 311 to 310 (castle2 seat 2) and from 271 to 260 (seat 1) between tick 4,800 and the end, and its keep
+was no longer enclosed at the end in all 6 games. Against the hybrid it is a race, and rush2 loses it, partly to its own rule. The hybrid's
+swordsmen leave through the gate at the same time, the two armies cross the map (in seed 1 they pass each other
+around tick 8,000), and the hybrid's swordsmen reach rush2's lord, whom no one guards, before rush2 has broken into
+the hybrid's ring: the hybrid's wall tiles were 311 or 271 at 4,800 and the same at the end in all 6 games. With the
+hybrid in seat 1, rush2's army was at (118,113), outside the ring, when its lord died at tick 10,376; with rush2 in
+seat 1 its army was at the staging tile (242,226) from tick 9,600 to its lord's death at 10,533, about 930 ticks,
+less than the 1,600-tick stall wait, so rush2 never ordered an `attack_wall` against the hybrid. Even an immediate
+wall attack would likely have lost the race: AssaultBot's notes put a wall tile at about 3,000 ticks to fall.
+
+So rush2 fixes what it was built to fix (it leaves home and breaks into castle2), but it still leaves nobody at
+home, and the hybrid's ring held while its sortie walked into rush2's empty base. Rush2 against assault was not
+played, so whether R6's cycle (hybrid > rush > assault > hybrid) holds with rush2 is not known.
+
+The ladder (Bradley-Terry, castle2 = 1000), refit over R6's 88 rows plus the 12 `r7-rush2` rows (0 error rows):
+
+| Policy | Rating | 95% interval | Games | W-D-L |
+|---|---:|---|---:|---|
+| castle_assault (hybrid) | 1201.6 | [997.7, 1510.3] | 24 | 12-6-6 |
+| rush | 1185.4 | [1023.3, 1411.8] | 28 | 14-7-7 |
+| assault | 1169.9 | [964.7, 1450.7] | 22 | 10-6-6 |
+| gpt-6.1-sol | 1116.3 | [912.9, 1303.9] | 30 | 17-9-4 |
+| rush2 | 1099.4 | [654.4, 1436.9] | 12 | 6-0-6 |
+| gpt-6.1-terra | 1054.5 | [865.8, 1237.3] | 18 | 6-8-4 |
+| castle2 | 1000.0 | anchor | 34 | 0-24-10 |
+| gpt-6-luna | 813.1 | [540.7, 984.2] | 32 | 1-8-23 |
+
+Separated (intervals): castle2 above Luna, rush above castle2, the hybrid above Luna and rush above Luna. Every
+rating above castle2 rose from R6 because castle2 lost 6 more games; the order among the top six is not separated,
+and rush2's interval is wide because it has played only two opponents, 12 games.
+
+### Part B: wall interface v2 and the enclosure probe again
+
+Interface v2 is opt-in per scenario through `"mvm": {"view_version": 2}` (not the same thing as the LLM seat's
+`MVM_LLM_VIEW`). Only the new scenario `mvm-wall-probe-v2` has it; it is `mvm-wall-probe-v1` plus that one field. Every
+other scenario renders the same reference, map and refusal texts as before (`tools/mvm_r7_check.py` compares each
+scenario's reference with a67627a's byte for byte). Image r8 (`crusader-base:r8` = 4328fbacb34d; rollback tag
+`1.41-pre-r8` = r7) carries the change. On r8 the guard passed 24/24, and an R5 std-v1 pair and an R6 probe game
+replayed `REPLAY-SAME`.
+
+What v2 changes, for the three problems R6 listed:
+1. The seat's reference gets an "ASCII map legend" section naming every glyph the map can show, derived from the map
+   code, with a sentence that a wall line is refused before queuing if any tile is off-map or blocked, so nothing is
+   placed.
+2. A wall tile is drawn `#` instead of `~` (water). A live paired check on r8 (`tools/mvm_iface_live_check.py`) placed
+   a wall next to the keep and read `~` on probe-v1 and `#` on probe-v2.
+3. A refused wall line names the tile and why, and says nothing was placed, for example "tile (133,203) is not free:
+   your own wall; nothing was placed" (v1 says only "tile (133,203) is not free"). The other reasons are "a wall", the
+   blocker the game reports (trees, a building, rock), and "taken by a wall line queued this turn". The game places
+   only part of a line in one case: when stone runs out, which the bridge cannot see in advance. So v2 does not place
+   the free part of a blocked line; it refuses the whole line and says so.
+
+The probe ran on r8 with the same goal and 4,800-tick limit as R6, on Luna seeds 1-3 and Sol seed 1, against nop,
+through the Codex relay. A smoke game (Sol, seed 4) first showed that all 26 model calls got the probe-v2 reference (the
+SHA-256 of every usage row matched the local render). All 4 games were verified, replayed strictly (`REPLAY-SAME` 4,
+`REPLAY-DIFF` 0), and lost 0 of 24 turns per seat. 291 Codex calls (26 smoke + 265), all `codex-subscription`, cost 0.
+
+| Model | Seed (seat) | Run | Enclosed at 4,800 | Wall tiles | build_wall orders: placed / not placed / last turn unknown | Refusal reasons (v2) | map / look / find_sites / state reads |
+|---|---|---|---|---:|---|---|---|
+| Sol | 1 (1) | R6 | Y | 121 | 4 / 2 / 0 | (no reason given) | 2 / 0 / 0 / 0 |
+| Sol | 1 (1) | R7 | Y | 111 | 4 / 2 / 0 | queued this turn 2 | 2 / 0 / 0 / 0 |
+| Luna | 1 (1) | R6 | N | 178 | 13 / 47 / 4 | (no reason given) | 82 / 1 / 3 / 31 |
+| Luna | 1 (1) | R7 | N | 99 | 13 / 23 / 1 | trees 9, own wall 7, a building 3, queued 3, not straight 1 | 78 / 1 / 0 / 16 |
+| Luna | 2 (2) | R6 | N | 147 | 11 / 36 / 4 | (no reason given) | 99 / 5 / 3 / 29 |
+| Luna | 2 (2) | R7 | Y | 95 | 6 / 8 / 0 | trees 3, queued 3, own wall 2 | 26 / 0 / 0 / 7 |
+| Luna | 3 (1) | R6 | N | 85 | 6 / 49 / 4 | (no reason given) | 110 / 3 / 1 / 35 |
+| Luna | 3 (1) | R7 | N | 80 | 7 / 11 / 0 | trees 4, own wall 3, a building 2, queued 2 | 61 / 0 / 0 / 19 |
+
+**Luna enclosed 1 of 3 (R6: 0 of 3), and its refused wall lines fell from 47, 36 and 49 to 23, 8 and 11.** It also read
+the map less (78, 26 and 61 times against 82, 99 and 110). Sol made the same orders as in R6 (111 wall tiles against 121): one rectangle in its first turns,
+two corner lines refused because a line queued the same turn already held the corner, re-issued one tile shorter. With
+three games per model this is not a measured improvement. It says only that with the legend, the `#` glyph and the
+reasons, Luna once closed a ring and made fewer blind overlaps.
+
+What is left is mostly the model's planning. Trees were Luna's largest single reason in R7 (16 of 42 refusals): it drew
+lines through tree tiles that the map shows. Laying lines over its own walls dropped from 58 of 132 refusals in R6 to
+12 of 42. The shared-corner refusal ("taken by a wall line queued this turn") hit both models; the legend explains it,
+and the models still have to shorten a line to avoid it.
+
+### What R7 does not show
+
+- Whether rush2 would beat the hybrid if it kept some soldiers home: neither bot defends its lord, so the hybrid-rush2
+  result measures who arrives first.
+- How rush2 does against assault or the models; it was played only against the hybrid and castle2.
+- Whether interface v2 changes rated play; it is only on the probe scenario, and three Luna games are not a measured
+  improvement.
+
+### Commands
+
+```
+# on pml; r7-smoke* and r7-rush2 on image crusader-base:r6; r7-probe* on crusader-base:r8 via the Codex relay (token in the command environment only)
+python3 tools/mvm_rush2_check.py; python3 tools/mvm_r7_check.py; sh scripts/offline-checks.sh
+BENCH_IMAGE=crusader-base:r6 MVM_BOT_DEBUG=1 python3 tools/mvm_league.py play --schedule tools/schedules/r7-smoke.json --run r7-smoke3 --jobs 1
+BENCH_IMAGE=crusader-base:r6 python3 tools/mvm_league.py play --schedule tools/schedules/r7-rush2.json --run r7-rush2 --jobs 2
+python3 tools/mvm_iface_live_check.py --image crusader-base:r8
+BENCH_IMAGE=crusader-base:r8 MVM_MODEL_API_URL=http://127.0.0.1:18080/chat/completions MVM_LLM_HTTP_TIMEOUT=300 \
+  MVM_LLM_USAGE=logs/mvm-league/cdx-usage-r7-probe.jsonl MVM_LLM_TRACE=logs/mvm-league/r7-probe/trace.jsonl \
+  python3 tools/mvm_league.py play --schedule tools/schedules/r7-probe.json --run r7-probe --jobs 2
+# per run R: verify, strict replay with telemetry, lost turns
+python3 tools/mvm_league.py verify --run R
+python3 tools/mvm_league.py replay --run R --pair UNIT --match MATCH --telemetry logs/r7/telemetry/R
+python3 tools/mvm_h2h_analysis.py lost --results logs/mvm-league/r7-probe/results.jsonl --league-log logs/r7/r7-probe.log
+# results
+python3 tools/mvm_behaviour.py --run r7-rush2 --telemetry logs/r7/telemetry/r7-rush2 --at 4800
+cat logs/r6/ladder.jsonl logs/mvm-league/r7-rush2/results.jsonl > logs/r7/ladder.jsonl
+python3 tools/mvm_league.py rate --results logs/r7/ladder.jsonl --anchor castle2
+python3 tools/mvm_probe_report.py smoke --run r7-probe-smoke --usage logs/mvm-league/cdx-usage-r7-probe-smoke.jsonl --scenario mvm-wall-probe-v2
+python3 tools/mvm_probe_report.py report --run r7-probe --telemetry logs/r7/telemetry/r7-probe
+python3 tools/mvm_probe_report.py usage logs/mvm-league/cdx-usage-r7-*.jsonl
+```
 
 ## Testing the LLM seat with Codex (2026-11-13)
 
