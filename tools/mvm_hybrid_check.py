@@ -16,6 +16,7 @@ class Fake:
     def attack(self, *args): self.orders.append(("attack", args))
     def recruit(self, *args): self.orders.append(("recruit", args))
     def demolish(self, *args): self.orders.append(("demolish", args))
+    def build_wall(self, *args): self.orders.append(("build_wall", args))
 
 assert POLICIES["castle_assault"] is CastleAssaultBot
 assert issubclass(CastleAssaultBot, Castle2Bot) and issubclass(CastleAssaultBot, AssaultBot)
@@ -38,8 +39,7 @@ f.data["units"] = [{"id": i, "owner": 1, "type": "arabian_archer", "x": 50, "y":
 b.step(f); assert f.orders == [("demolish", (42,))]
 b.resolved({"results": [{"ok": True}]}); f.orders.clear()
 f.data["buildings"].pop(); b.step(f)
-assert b.inside_post_demolished and not f.orders
-b.resolved({"results": []}); b.step(f)
+assert b.inside_post_demolished
 assert f.orders == [("build", ("mercenary_post", 70, 49))]
 b.resolved({"results": [{"ok": True}]}); f.orders.clear()
 f.data["buildings"].append({"id": 43, "type": "mercenary_post", "x": 70, "y": 49})
@@ -66,4 +66,25 @@ assert r.orders == [("build", ("mercenary_post", 70, 49))]
 c.resolved({"results": [{"ok": True}]}); r.orders.clear()
 r.data["buildings"].append({"id": 43, "type": "mercenary_post", "x": 70, "y": 49})
 c.step(r); assert not any(name == "build" for name, _ in r.orders)
+# A refused stairs execution halts castle2 but must not halt the hybrid.
+h = CastleAssaultBot(); g = Fake(); h._plan = b._plan
+h._phase = "defend"; h._stairs = True; h.ring_done = True
+g.data.update(tick=2400, peace_ticks_left=2400)
+h._wall(g, (45, 40), (45, 42), "stairs")
+h.resolved({"results": [{"ok": False, "error": "the game did not place it"}]})
+assert h.error and not h.pending
+g.orders.clear(); h.step(g)
+assert g.orders == [("build", ("mercenary_post", 70, 49))]
+h.resolved({"results": [{"ok": True}]}); g.orders.clear()
+# Even a later outside-site failure must not stop hybrid recruiting or attacking.
+g.find_sites = lambda *args, **kwargs: []
+assert not h._outside_post(g) and h.error == "no outside mercenary post site in own half"
+g.data["buildings"].append({"id": 55, "type": "mercenary_post", "x": 70, "y": 49})
+h.step(g); assert g.orders == [("recruit", ("arabian_swordsman", 3))]
+h.resolved({"results": [{"ok": True}]}); g.orders.clear()
+g.data.update(tick=4800, peace_ticks_left=0, idle_peasants=0)
+g.data["units"] = ([{"id": i, "owner": 1, "type": "arabian_swordsman", "x": 70, "y": 50} for i in range(8)] +
+                   [{"id": 99, "owner": 2, "type": "lord", "x": 140, "y": 50, "health": 100}])
+h.step(g); assert g.orders == [("attack", (list(range(8)), 99))]
+assert h.attack_started_tick == 4800 and h.post_outside
 print("HYBRID-OFFLINE PASS")

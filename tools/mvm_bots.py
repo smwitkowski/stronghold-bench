@@ -882,7 +882,9 @@ class CastleAssaultBot(Castle2Bot, AssaultBot):
                 else:
                     self._demolish_failed = True
                     self._post_transition = True
-            if self._demolish_failed and not self.post_outside and not self._fallback_build_requested:
+            if self.ring_done and not posts and "build" not in self.pending:
+                self._outside_post(game)
+            elif self._demolish_failed and not self.post_outside and not self._fallback_build_requested:
                 self._fallback_build_requested = self._outside_post(game)
         if self.ring_done and self.post_outside and "recruit" not in self.pending:
             count = min(10, state.get("idle_peasants", 0), state.get("gold", 0)//self.COST)
