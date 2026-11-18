@@ -521,3 +521,45 @@ curriculum. Do 1 alongside, since it needs no model games and answers whether en
 If both hold (models can wall, and defend-then-attack beats rush), losses to rush become trainable gaps and 4 is
 next. If either fails, the next work is scenario and tooling design, not more rated matches. Do 3 and 5 as free
 analysis whenever there is a gap; they need no games until 5's first half says so.
+
+## R6 brief: mvm-beat-rush (does anything beat rush, and can the models wall in?)
+
+Adopted 2026-11-17: the user chose steps 1 and 2 of "Next steps after R5". One goal, two parts that can run side by
+side (part A is scripted only; part B is short Codex games). Declarations are committed before the games they cover.
+At most 5 games on the droplet; Codex as in R5 (relay on the Mac with a fresh token, timeouts, retries, caffeinate;
+watch for HTTP 429 rate limits per model and back off rather than losing turns).
+
+**A. Does anything beat rush on `mvm-ltn-std-v1`?**
+1. A scripted hybrid bot in `tools/mvm_bots.py` (e.g. `castle_assault`): during peace it builds and encloses its keep
+   the way castle2 does (reuse castle2's code), keeps an economy and recruits; after peace it attacks the way the
+   assault bot does (reuse assault's code), while its keep stays enclosed. Offline tests for the bot's decision logic;
+   a live smoke that shows its keep reads as enclosed by the existing enclosure check at tick 4,800 and that it sends
+   an attack after peace.
+2. Declared before play: the hybrid against rush, assault and castle2, seeds 1-3, side-swapped (18 games, no model).
+   Report "hybrid vs rush X/6" (wins/draws/losses), its place on the std-v1 ladder (castle2 = 1000, refit with the R5
+   games), and whether its keep stayed enclosed through each game.
+3. If the first hybrid loses to rush, one tuning round is allowed (declared change, e.g. army size or attack timing,
+   written before replaying), then report both versions. Do not tune against the test seeds beyond that one round.
+4. Plain sentence for the doc: can "defend, then attack" beat rush on this map, yes or no, with the numbers.
+
+**B. Can the models wall in? An enclosure probe (diagnostic, not rated).**
+1. A diagnostic scenario (new, frozen, e.g. `mvm-wall-probe-v1`): one model seat on the std-v1 map, no opponent
+   (the other seat idle or absent), 4,800 ticks, same starting gold, scored only by the existing enclosure check. The
+   task text the model sees states the goal neutrally ("enclose your keep with walls so no path leads from outside
+   to the keep") — this is a capability probe, so the goal is stated, but no method or layout advice is given.
+2. Sol, Luna and Terra, 3 seeds each (9 Codex games). Report per model: enclosed Y/3 at tick 4,800, wall tiles, and
+   from the traces every wall-related order with its result (accepted, refused with reason, accepted but not placed),
+   plus whether the model used the map/look tools to plan the ring.
+3. Diagnose: if models fail, classify why from the traces — interface or bridge problems (refusals the model could
+   not avoid, placement silently dropped, a reference gap about wall placement) versus model choices (never tried,
+   gave up, left gaps). Interface problems found here are fixed only in a follow-up with its own check, not in this
+   goal; list them.
+4. Plain sentence for the doc: can these models enclose a keep through our interface when asked, yes or no, and if
+   not, whose fault.
+
+**C. Write-up and advice.** An R6 section in `docs/mvm-ratings.md`; R6 status here; a Fable consult (Agent model
+fable, read-only, never secrets) on what A and B mean for the curriculum, recorded as "Next steps after R6", nothing
+started.
+
+Not in this goal: OpenRouter spend, changes to the rated scenarios or the LLM reference for rated play, interface
+fixes beyond listing them.
