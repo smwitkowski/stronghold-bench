@@ -793,9 +793,17 @@ class Rush2Bot(AssaultBot):
                 if cell in ".,"}
         if not free:
             return False, None
-        start = min(free, key=lambda p: ((p[0]-army[0])**2 + (p[1]-army[1])**2, p))
-        seen = {start}
-        queue = deque([start])
+        # A median on a building can be closest to an isolated pocket. Try
+        # nearby open ground only in that case; a walkable median stays on its
+        # own side of any wall.
+        if army in free:
+            seen = {army}
+        else:
+            seen = {(x, y) for x in range(army[0] - 5, army[0] + 6)
+                    for y in range(army[1] - 5, army[1] + 6) if (x, y) in free}
+            if not seen:
+                seen = {min(free, key=lambda p: ((p[0]-army[0])**2 + (p[1]-army[1])**2, p))}
+        queue = deque(sorted(seen))
         while queue:
             x, y = queue.popleft()
             for point in ((x-1, y), (x+1, y), (x, y-1), (x, y+1)):
