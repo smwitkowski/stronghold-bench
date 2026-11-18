@@ -1,0 +1,34 @@
+[
+  {
+    "match_id": "cdx-terra-s3-terra-vs-sol-p1",
+    "unit_id": "cdx-terra-s3-terra-sol",
+    "seed": 3,
+    "scenario": "mvm-ltn-std-v1",
+    "p1": "llm:codex/gpt-6.1-terra",
+    "p2": "llm:codex/gpt-6.1-sol"
+  },
+  {
+    "match_id": "cdx-terra-s3-sol-vs-terra-p1",
+    "unit_id": "cdx-terra-s3-terra-sol",
+    "seed": 3,
+    "scenario": "mvm-ltn-std-v1",
+    "p1": "llm:codex/gpt-6.1-sol",
+    "p2": "llm:codex/gpt-6.1-terra"
+  },
+  {
+    "match_id": "cdx-terra-s3-terra-vs-luna-p1",
+    "unit_id": "cdx-terra-s3-terra-luna",
+    "seed": 3,
+    "scenario": "mvm-ltn-std-v1",
+    "p1": "llm:codex/gpt-6.1-terra",
+    "p2": "llm:codex/gpt-6-luna"
+  },
+  {
+    "match_id": "cdx-terra-s3-luna-vs-terra-p1",
+    "unit_id": "cdx-terra-s3-terra-luna",
+    "seed": 3,
+    "scenario": "mvm-ltn-std-v1",
+    "p1": "llm:codex/gpt-6-luna",
+    "p2": "llm:codex/gpt-6.1-terra"
+  }
+]

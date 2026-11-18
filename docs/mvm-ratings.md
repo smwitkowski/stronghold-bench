@@ -965,6 +965,148 @@ python3 tools/mvm_behaviour.py --run cdx-std --telemetry logs/std/telemetry/cdx-
 python3 tools/mvm_std_check.py r2c-same --run cdx-peace --telemetry logs/peace/telemetry/cdx-peace --saved logs/peace/behaviour-cdx-peace.jsonl
 ```
 
+## R5: the std-v1 ladder, nine pairs, the view control and Terra (runs `std-anchors`, `cdx-std-bots`, `cdx-std`, `cdx-std-view1`, `cdx-terra`, `cdx-terra-bots`, crusader-bench-pml, 2026-11-16 to 2026-11-18)
+
+All runs follow [mvm-r5-declaration.md](mvm-r5-declaration.md), committed before the first R5 game. Every game is on
+`mvm-ltn-std-v1`, image `crusader-base:r6`; model games went through the Codex relay (20,233 model calls, all provider
+`codex-subscription`, cost 0, so $0 OpenRouter). Every game was verified (`mvm_league.py verify`) and replayed strictly
+with telemetry (`REPLAY-SAME` for every R5 game, no `REPLAY-DIFF`).
+
+**Standing rule (from R5): no sign test is declared at fewer than 8 pairs.** Smaller head-to-heads report wins and
+pair signs only.
+
+### The ladder (Bradley-Terry, castle2 = 1000)
+
+Over 70 std-v1 view-2 games: `std-anchors` 18, `cdx-std-bots` 16, `cdx-std` 18, `cdx-terra` 10, `cdx-terra-bots` 8.
+View-1 games are excluded, as declared.
+
+| Policy | Rating | 95% interval | Games | W-D-L |
+|---|---:|---|---:|---|
+| rush | 1259.1 | [1095.5, 1543.4] | 22 | 14-7-1 |
+| gpt-6.1-sol | 1115.5 | [888.7, 1336.8] | 30 | 17-9-4 |
+| gpt-6.1-terra | 1066.3 | [875.1, 1238.9] | 18 | 6-8-4 |
+| assault | 1038.9 | [860.3, 1245.0] | 16 | 4-6-6 |
+| castle2 | 1000.0 | anchor | 22 | 0-18-4 |
+| gpt-6-luna | 808.9 | [518.2, 986.3] | 32 | 1-8-23 |
+
+Separated (intervals): rush above castle2, rush above Luna, castle2 above Luna. The last one is the model's
+inference from Luna's losses to everyone else, with castle2 pinned at zero uncertainty: head-to-head, Luna went 1-3-0
+against castle2. Nothing else is separated; Sol, Terra and assault overlap each other and castle2, so the table is not
+an order among them. On v4 the scripted order was assault 1260, rush 1130, castle2 1000;
+on std-v1 rush leads and assault sits near castle2.
+
+**Does the enclosed bot beat the open ones under peace? No: the one enclosed bot, castle2, won none of its 22 games;
+it drew all 12 against rush and assault (6 each, seeds 1-3, at the 24,000 cap) and lost 4 to models.** Rush beat assault in
+all 6 of their games. castle2's 4 losses all came against models: Sol killed its lord twice, Luna and Terra once each.
+No enclosed-and-passive policy wins here; whether enclosing and then attacking wins is not measured (no such policy
+has been played).
+
+Models against the bots (`cdx-std-bots`, `cdx-terra-bots`; seed 2 skipped where the declared rule fired):
+
+| | rush | castle2 | assault |
+|---|---|---|---|
+| Sol | 1W 1D 2L | 2W (seed 2 skipped) | 0W 0D 2L (seed 2 skipped) |
+| Luna | 0W 0D 2L (seed 2 skipped) | 1W 3D | 0W 0D 2L (seed 2 skipped) |
+| Terra | 0W 0D 4L | 1W 3D | not played |
+
+Every scripted win over a model is a lord kill. Rush beat Luna 2/2 (one seed), Terra 4/4, and went 2-1-1 against
+Sol; assault beat both models it played (2/2 each, one seed), although rush beat assault 6/6.
+
+### Sol vs Luna at nine pairs (`cdx-std`)
+
+Seeds 6-9 (8 games) were added to R4's seeds 1-5. Over 9 side-swapped pairs: Sol 14 wins, 4 draws, 0 losses; 8 pairs
+Sol-positive, 0 Luna-positive, 1 zero (seed 9, both games drawn at the cap). The declared two-sided sign test gives
+**p = 0.0078, so Sol is separated from Luna on std-v1** by the declared test. Mean pair score 1.56, 95% pair bootstrap
+[1.11, 2.00]; Bradley-Terry (Luna = 1000) Sol 1340 [1210, 1670]. As in R4 the interval is optimistic: with 8
+same-sign pairs and one zero, no pair resample can favour Luna. Lord kills: Sol 14, Luna 0. Seat 1 won 8, seat 2 won
+6 (p = 0.79). 0 lost turns in all 36 seat rows.
+
+### The view control (`cdx-std-view1`)
+
+Sol vs Luna, seeds 1-3, with `MVM_LLM_VIEW=1` (no economy facts in the turn view; the setting is recorded as
+`view_version` in each row's `model_settings`). Checks: all 2,131 LLM turn records carry no economy object and every
+row says view `"1"` (`mvm_std_check.py view --expect-view 1`: `VIEW-LIVE PASS`); with view 2 the user message is
+byte-identical to the pre-switch code (`mvm_view_check.py`: `MVM-VIEW-COMPAT PASS`).
+
+Declared endpoint, Luna's unspent gold at tick 4,800 (`mvm_behaviour.py --at 4800`): 2,700, 1,343, 1,488, 1,575,
+2,595 and 773; **median 1,531.5**. That is above the declared midpoint 1,043 (between std-v1 view 2's 2,028 and
+peace-v4's 57.5), so by the declared rule **the format explains it**: without the economy facts Luna still sits on
+about half of its 3,000 starting gold at the end of peace (range 773-2,700). This is a description of six games, not a test. The median is
+about 25% below view 2's 2,028, and one game (773) is below the midpoint, so the view may still move it somewhat. The
+comparison is unmatched: view-1 seeds 1-3 against view 2's 2,028, which is R4's 10 games (seeds 1-5). Sol won 5
+(all lord kills) and drew 1, as with view 2.
+
+Lost turns: Luna lost 6 of 435 turns in `cdx-std-view1-s1-luna-vs-sol-p1` (1.38%, turns 373-427, long after tick
+4,800) and 3 of 492 in `cdx-std-view1-s2-sol-vs-luna-p1` (0.61%, turns 5, 9 and 20, before 4,800). Every other seat 0.
+The cause was Codex answering `429 Too Many Requests` for gpt-6-luna for about three hours on 2026-11-17 (a single
+direct `codex exec -m gpt-6-luna` failed the same way; Sol and Terra were unaffected); the relay passed these on as
+502 and the seat's 3 retries absorbed most of them. No seat crossed the declared 5%, so no game was re-played.
+
+### What the Sol wins look like: three numbers (`cdx-std`, 18 games)
+
+From `tools/mvm_std_why.py` over the match-report facts and telemetry (no change to the why-page generator). Sol's
+soldiers reached Luna's keep at a median tick of **6,840** (17 games; in `cdx-std-s9-sol-p1` they never arrived), about
+2,000 ticks after peace ends. When Luna's lord died, it was a median **28.6 cells** from its own keep (14 kills): 10 in
+the facts' "field" zone, 4 in "home" (zones from the facts' radius, not a wall test). The position is the lord's last telemetry frame, which is the game's final tick
+in all 14 kills. Luna's population when Sol arrived was a median **29** (17 games; telemetry economy samples at or
+before the arrival tick); in R4 Luna's own median at tick 4,800 was 34. These numbers describe what happened in the
+games, not why: Sol's army arrives about 2,000 ticks after peace ends, Luna's town is smaller by then, and in most
+kills Luna's lord is in the field zone, away from its keep.
+
+### Terra (`cdx-terra`, `cdx-terra-bots`)
+
+gpt-6.1-terra through Codex. The seat records the requested model (`codex/gpt-6.1-terra` in `model_settings` and every
+usage row), not the served one; Codex rejects a model the account cannot use (`400 model_not_found`), and a direct
+`codex exec -m gpt-6.1-terra` on 2026-11-17 reported `model: gpt-6.1-terra`.
+
+- **Terra vs Sol: 4 draws** at the cap over seeds 1-2, so the declared stop rule fired and seed 3 was not played.
+- **Terra vs Luna: Terra 5 wins, 1 draw, 0 losses** over seeds 1-3 (all 3 pairs Terra-positive; all wins lord kills).
+  Three pairs: no sign test is declared (standing rule).
+- Against the bots: rush beat Terra 4/4; Terra beat castle2 once and drew 3.
+
+Lost turns: Luna lost 6 of 253 (2.37%) in `cdx-terra-s1-terra-vs-luna-p1` and 1 of 429 in `cdx-terra-s1-luna-vs-terra-p1`
+(the same Luna rate limit); every other seat 0, none excluded.
+
+### What R5 does not show
+
+- That any model can enclose its keep: still none did, in any R5 game (`mvm_behaviour.py --at 4800 --at 14400` over the
+  five model runs: 92 model seat rows, enclosed false at every sample; castle2 is enclosed in 9 of its 10 model games).
+- Why rush beats assault on std-v1 when assault led on v4.
+- A Terra-Sol order: four draws say only that neither killed the other's lord within 24,000 ticks.
+- As in all Codex runs, each model played inside Codex's own agent prompt, so these are results for the models as
+  Codex runs them.
+
+### Commands
+
+```
+# on pml, image crusader-base:r6; model runs via the Codex relay (BENCH token in the command environment only)
+python3 tools/mvm_league.py play --schedule tools/schedules/std-anchors.json --run std-anchors --jobs 1
+python3 tools/mvm_league.py play --schedule tools/schedules/cdx-std-bots-s1.json --run cdx-std-bots --jobs 2
+python3 tools/mvm_r5_rules.py skip-bots --results logs/mvm-league/cdx-std-bots/results.jsonl \
+  --schedule-in tools/schedules/cdx-std-bots-s2.json --schedule-out logs/r5/cdx-std-bots-s2-filtered.json
+python3 tools/mvm_league.py play --schedule logs/r5/cdx-std-bots-s2-filtered.json --run cdx-std-bots --jobs 2
+python3 tools/mvm_league.py play --schedule tools/schedules/codex-std-more.json --run cdx-std --jobs 2
+MVM_LLM_VIEW=1 python3 tools/mvm_league.py play --schedule tools/schedules/cdx-std-view1.json --run cdx-std-view1 --jobs 2
+python3 tools/mvm_league.py play --schedule tools/schedules/cdx-terra-first.json --run cdx-terra --jobs 2
+python3 tools/mvm_r5_rules.py terra-draws --results logs/mvm-league/cdx-terra/results.jsonl \
+  --schedule-in tools/schedules/cdx-terra-s3.json --schedule-out logs/r5/cdx-terra-s3-filtered.json
+python3 tools/mvm_league.py play --schedule logs/r5/cdx-terra-s3-filtered.json --run cdx-terra --jobs 2
+python3 tools/mvm_league.py play --schedule tools/schedules/cdx-terra-bots.json --run cdx-terra-bots --jobs 2
+# per run R: verify, strict replay with telemetry, lost turns
+python3 tools/mvm_league.py verify --run R
+python3 tools/mvm_league.py replay --run R --pair UNIT --match MATCH --telemetry logs/r5/telemetry/R
+python3 tools/mvm_h2h_analysis.py lost --results logs/mvm-league/R/results.jsonl --league-log logs/r5/R.log
+# results
+python3 tools/mvm_h2h_analysis.py report --results logs/mvm-league/cdx-std/results.jsonl --league-log logs/r5/cdx-std-all.log \
+  --a llm:codex/gpt-6.1-sol --b llm:codex/gpt-6-luna
+python3 tools/mvm_std_check.py view --run cdx-std-view1 --expect-view 1
+python3 tools/mvm_behaviour.py --run cdx-std-view1 --telemetry logs/r5/telemetry/cdx-std-view1 --at 4800
+python3 tools/mvm_std_why.py --run cdx-std --telemetry logs/r5/telemetry/cdx-std \
+  --a llm:codex/gpt-6.1-sol --b llm:codex/gpt-6-luna
+cat logs/mvm-league/{std-anchors,cdx-std-bots,cdx-std,cdx-terra,cdx-terra-bots}/results.jsonl > logs/r5/ladder.jsonl
+python3 tools/mvm_league.py rate --results logs/r5/ladder.jsonl --anchor castle2
+```
+
 ## Testing the LLM seat with Codex (2026-11-13)
 
 When the OpenRouter key is at its monthly limit, the LLM seat can be tested through the user's ChatGPT subscription
