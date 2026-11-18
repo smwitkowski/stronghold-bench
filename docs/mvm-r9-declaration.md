@@ -4,7 +4,7 @@ Draft before play. The supervisor runs all games and replays. Run at most five g
 
 ## Part 1: Skirmish score at the cap
 
-Replay the 34 std-v1 games that reached the 24,000-tick cap with strict comparison, telemetry and the read-only skirmish-score readout for both players. The readout must not issue a game command. Add the score to the R8 cap table and compare the score-rule winner with the lord-health winner game by game. If the score cannot be read, say why and stop this part. This is analysis only: rated play does not change, and adopting a tiebreak requires a later declaration.
+Replay the 34 std-v1 games that reached the 24,000-tick cap (the `tick cap` rows of `logs/r7/ladder.jsonl`, all image r6) with strict comparison and the read-only skirmish-score readout for both players (`mvm_league.py replay --score`: memory reads after the compare, no telemetry). The score rule compared is the result engine's own (`mvm_result_engine.decide` with `draw_at_cap` false: market sales out, 5% band); the game's score with market sales in is reported beside it. A first check (castle2 vs rush, seed 1, replayed twice) printed REPLAY-SAME and the same SCORE line both times, 31 months per side and every input 0 (a standoff with no tax, kills or buildings destroyed). The readout must not issue a game command. Add the score to the R8 cap table and compare the score-rule winner with the lord-health winner game by game. If the score cannot be read, say why and stop this part. This is analysis only: rated play does not change, and adopting a tiebreak requires a later declaration.
 
 ## Part 2: Guard sweep and family matches
 
@@ -25,4 +25,9 @@ Combine the 118 rows in `logs/r8/ladder.jsonl` with both 12-game results into `l
 
 ## Smoke result
 
-To be recorded by the supervisor before `r9-guard` starts, including the result and any fixes with their commits.
+`r9-smoke` (seed 4, image r6, commit db6102c, `MVM_BOT_DEBUG=1`) passed with no fixes; both games verified and replayed REPLAY-SAME with telemetry.
+
+- `rush3_g0` vs hybrid: all 81 post-peace debug lines (t24-t103) show `guard=0`; it arrived with the keep unreachable at t64 (tick 8,951) and ordered `attack wall` in the same turn. The hybrid won (lord dead, tick 10,532).
+- `rush3_g16` vs hybrid: 20 (tick 6,000) and 16 (tick 8,000) of its 38 swordsmen were within 12 Manhattan tiles of its lord in telemetry (guard 0 in the same seat: 2 and 0). It arrived and attacked a wall in the same turn (t61, tick 8,977) and won (lord dead, tick 13,358).
+
+From this commit on, `rush3`, `rush3_g0` and `rush3_g16` are frozen until `r9-guard` and `r9-family` finish.
