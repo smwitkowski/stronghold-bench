@@ -141,7 +141,31 @@ def behavior():
         assert any(name in ("attack", "attack_wall", "move") for name, _ in calls), (army, calls)
 
 
+def pocket_regression():
+    game = Fake(army=(263, 204))
+    window = ["......KKKKKKKss^s", "......KKKKKKK~^^^", "...^..KKKKKKKss^s",
+              "..^^..KKKKKKKss~s", "...^.^^.BBB......", "......BBBBBBB....",
+              "......BBBBBBB....", "......BBBBBBB...."]
+    for y, row in enumerate(window, 198):
+        game.rows[y][255:272] = row
+    game.rows[206][261:268] = "BBBBBBB"
+    game.data["units"][1].update(x=138, y=207)
+    game.data["minimap"] = [[138, 207, 2]]
+    game.data["enemy"]["buildings"] = [{"id": 8, "type": "keep", "x": 135, "y": 204}]
+    for y in range(204, 211):
+        for x in range(135, 142):
+            game.rows[y][x] = "B"
+    for x in range(126, 151):
+        game.rows[195][x] = game.rows[219][x] = "~"
+    for y in range(195, 220):
+        game.rows[y][126] = game.rows[y][150] = "~"
+    calls = step(mvm_bots.Rush2Bot(1), game)
+    move = next(args for name, args in calls if name == "move")
+    assert move[1] < 255, move
+
+
 def main():
+    pocket_regression()
     compatibility()
     schedule()
     behavior()
