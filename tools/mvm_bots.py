@@ -875,19 +875,26 @@ class Rush2Bot(AssaultBot):
         hp = target.get("health")
         progress = self.lord_hp is None or hp is None or hp < self.lord_hp
         self.lord_hp = hp
-        if reachable or progress or (not held and gap > self.NEAR):
+        arrived = staging is not None and abs(cx-staging[0]) + abs(cy-staging[1]) <= 4
+        if reachable or progress or (not held and not arrived and gap > self.NEAR):
             self.stall_since = None
         elif self.stall_since is None:
             self.stall_since = tick
         self.stalled = 0 if self.stall_since is None else tick - self.stall_since
-        if not reachable and gap <= self.NEAR and self.stalled >= self.STALL_TICKS:
+        if not reachable and (gap <= self.NEAR or arrived) and self.stalled >= self.STALL_TICKS:
+            def visible_walls():
+                enemy = game.state().get("enemy", {})
+                boxes = [(b["x"], b["y"], self.COMPOUND[b["type"]]) for b in enemy.get("buildings", [])
+                         if b.get("type") in self.COMPOUND]
+                return [(w[0], w[1]) for w in enemy.get("walls", []) if len(w) >= 4 and w[3] == "wall"
+                        and (w[0], w[1]) not in self.tried
+                        and not any(bx <= w[0] < bx+n and by <= w[1] < by+n for bx, by, n in boxes)]
+
             game.look(cx, cy)
-            enemy = game.state().get("enemy", {})
-            boxes = [(b["x"], b["y"], self.COMPOUND[b["type"]]) for b in enemy.get("buildings", [])
-                     if b.get("type") in self.COMPOUND]
-            walls = [(w[0], w[1]) for w in enemy.get("walls", []) if len(w) >= 4 and w[3] == "wall"
-                     and (w[0], w[1]) not in self.tried
-                     and not any(bx <= w[0] < bx+n and by <= w[1] < by+n for bx, by, n in boxes)]
+            walls = visible_walls()
+            if not walls:
+                game.look((cx + target["x"]) // 2, (cy + target["y"]) // 2)
+                walls = visible_walls()
             if walls:
                 wall = min(walls, key=lambda p: (p[0]-cx)**2 + (p[1]-cy)**2)
                 before = len(self.pending)
