@@ -1107,6 +1107,175 @@ cat logs/mvm-league/{std-anchors,cdx-std-bots,cdx-std,cdx-terra,cdx-terra-bots}/
 python3 tools/mvm_league.py rate --results logs/r5/ladder.jsonl --anchor castle2
 ```
 
+## R6: does anything beat rush, and can the models wall in? (runs `r6-hybrid`, `r6-probe`, crusader-bench-pml, 2026-11-18)
+
+Both runs follow [mvm-r6-declaration.md](mvm-r6-declaration.md), committed before the first R6 game. Every game was
+verified (`mvm_league.py verify`) and replayed strictly with telemetry (`REPLAY-SAME` for all 27, no `REPLAY-DIFF`).
+At most 5 games ran on the droplet at once. Model games went through the Codex relay only (574 calls including the
+probe smoke, all `codex-subscription`, cost 0, so $0 OpenRouter).
+
+### A. Does anything beat rush? The hybrid `castle_assault` (`r6-hybrid`)
+
+`castle_assault` (in `tools/mvm_bots.py`) runs castle2's code during peace, unchanged, so its keep is walled in the
+same way. It also builds a mercenary post outside the ring and recruits Arabian swordsmen with the gold castle2 leaves.
+After peace it opens its gate for batches of at least 8 swordsmen inside the ring, closes it once they are out (or
+after 800 ticks), and sends the swordsmen outside the ring at the enemy with the assault bot's attack code. Lord and
+archers stay home.
+
+Three things found while building it, before any declared game (each handled in the hybrid and re-smoked on seed 4,
+which is not a test seed; castle2 itself is unchanged, so R5's castle2 rows and R6's are the same policy and the ladder
+refit is valid):
+- castle2 never gets archers (not fixed: castle2 is unchanged, and the hybrid works around it). Its stairs order is always refused ("the game did not place it"), and castle2 stops
+  after any refused order, so in R5 and here it has no mercenary post and no archers. Its recorded R5 games show the
+  same 17 orders, 1 refused at execution.
+- Mercenary recruits do not appear at the post. Recruiting converts idle peasants where they stand, at the campfire
+  next to the keep, inside the ring; in the third smoke all 28 swordsmen stayed inside and the game was drawn. The
+  gate sorties fix this.
+- `find_sites` takes `limit` 1-50; a call with 100 aborted the second smoke.
+
+Results, seeds 1-3 side-swapped, image `crusader-base:r6` (`LOGS VERIFIED 18`):
+
+| Opponent | Hybrid W-D-L | Ends |
+|---|---|---|
+| rush | 6-0-0 | rush's lord killed at tick 10,238-10,562 |
+| assault | 0-0-6 | hybrid's lord killed at 15,907-15,943 (hybrid seat 1) and 17,323-17,472 (seat 2) |
+| castle2 | 0-6-0 | all at the 24,000 cap |
+
+**Hybrid vs rush: 6/6 wins (6 W, 0 D, 0 L).** The declared tuning round would only run if the hybrid lost more than
+it won against rush, so `castle_assault2` was not built or played.
+
+Why. Rush never fights the hybrid. In all 6 rush games (telemetry) its 38 swordsmen gather near its keep (about
+(289,259) or (114,110)) by tick 4,800 and stay within a few tiles of it to the end, all alive, although in seed 1 all
+79 of rush's orders (attack the enemy lord, or move to an enemy minimap dot) were accepted and executed. The hybrid's
+lord is inside its ring. Why the accepted orders do not move the army is not established. The hybrid's 28 swordsmen leave through the gate after peace, walk across the map and kill rush's lord about
+20 tiles from rush's idle army, losing one swordsman (seed 1). Assault plays differently: its 38 swordsmen meet the
+hybrid's 28 in the open and win (seed 1: all 28 dead by tick 8,800, assault lost 3), then break into the ring and kill
+the lord. Against castle2 both keeps are walled and the hybrid's army does not get in. So the three scripted attackers
+form a cycle: the hybrid beats rush, rush beats assault (6/6 in R5), assault beats the hybrid. The seeds hardly change
+these games: for each pairing and seat order the three seeds ended within 150 ticks of each other.
+
+Hybrid's keep, by the existing enclosure check (`mvm_behaviour.py --at 4800 --at 14400`; enclosed / wall tiles). Against
+rush the game ends near tick 10,500, so the 14,400 value is the last sample:
+
+| Seed | Opponent | Hybrid seat | 4,800 | 14,400 | End |
+|---|---|---:|---|---|---|
+| 1 | rush | 2 | Y/311 | Y/311 | Y/311 |
+| 1 | rush | 1 | Y/271 | Y/271 | Y/271 |
+| 1 | assault | 1 | Y/271 | Y/270 | N/264 |
+| 1 | assault | 2 | Y/311 | Y/311 | N/309 |
+| 1 | castle2 | 1 | Y/271 | Y/271 | Y/271 |
+| 1 | castle2 | 2 | Y/311 | Y/311 | Y/311 |
+| 2 | rush | 1 | Y/271 | Y/271 | Y/271 |
+| 2 | rush | 2 | Y/311 | Y/311 | Y/311 |
+| 2 | assault | 1 | Y/271 | Y/270 | N/263 |
+| 2 | assault | 2 | Y/311 | Y/311 | N/309 |
+| 2 | castle2 | 1 | Y/271 | Y/271 | Y/271 |
+| 2 | castle2 | 2 | Y/311 | Y/311 | Y/311 |
+| 3 | rush | 1 | Y/271 | Y/271 | Y/271 |
+| 3 | rush | 2 | Y/311 | Y/311 | Y/311 |
+| 3 | assault | 1 | Y/271 | Y/270 | N/261 |
+| 3 | assault | 2 | Y/311 | Y/311 | N/295 |
+| 3 | castle2 | 1 | Y/271 | Y/271 | Y/271 |
+| 3 | castle2 | 2 | Y/311 | Y/311 | Y/311 |
+
+**The keep stayed enclosed through every game except the 6 losses to assault** (enclosed at 4,800 and 14,400 in all
+18; at the end in the 12 rush and castle2 games; open at the end in the 6 assault games, after assault broke in).
+
+The ladder (Bradley-Terry, castle2 = 1000), refit over R5's 70 view-2 rows plus the 18 `r6-hybrid` rows:
+
+| Policy | Rating | 95% interval | Games | W-D-L |
+|---|---:|---|---:|---|
+| rush | 1131.8 | [972.7, 1353.7] | 28 | 14-7-7 |
+| assault | 1112.5 | [943.4, 1355.9] | 22 | 10-6-6 |
+| gpt-6.1-sol | 1080.7 | [860.6, 1275.7] | 30 | 17-9-4 |
+| castle_assault | 1079.3 | [871.9, 1310.7] | 18 | 6-6-6 |
+| gpt-6.1-terra | 1023.8 | [826.7, 1191.8] | 18 | 6-8-4 |
+| castle2 | 1000.0 | anchor | 28 | 0-24-4 |
+| gpt-6-luna | 781.9 | [488.7, 959.5] | 32 | 1-8-23 |
+
+Separated (intervals): castle2 above Luna and rush above Luna. Rush above castle2, separated in R5, is not any more:
+with the hybrid's 18 games added, rush fell from 1259 to 1132. Everything above Luna overlaps, so the table is not an order
+among them.
+
+**Can "defend, then attack" beat rush on this map? Yes: the hybrid beat rush in all 6 games. It is not a better policy
+overall, though: it lost all 6 to assault and drew all 6 with castle2, and it beats rush because rush cannot reach an
+enclosed keep and never defends, not because it wins a fight.**
+
+### B. Can the models wall in? The enclosure probe (`r6-probe`)
+
+A diagnostic, not rated. Scenario `mvm-wall-probe-v1` is std-v1 with a 4,800-tick budget and one extra task sentence
+that replaces the win rule: "This is a diagnostic game: the other seat does nothing. Your goal is to enclose your keep
+with walls so that no path leads from outside to the keep. At tick 4,800 the game ends and the enclosure is checked."
+No method or layout advice. Image `crusader-base:r7` (r6 plus that file). The other seat is `nop`. Seeds 1 and 3 put the
+model in seat 1, seed 2 in seat 2. All 9 games ran to tick 4,800, were verified and replayed strictly (`REPLAY-SAME` 9,
+`REPLAY-DIFF` 0), and lost 0 of 24 turns per seat. 548 Codex calls, all `codex-subscription`, cost 0.
+
+| Model | Seed (seat) | Enclosed at 4,800 | Wall tiles | build_wall orders: placed / not placed at execution / last turn unknown | map / look / find_sites / state reads |
+|---|---|---|---:|---|---|
+| Sol | 1 (1) | Y | 121 | 4 / 2 / 0 | 2 / 0 / 0 / 0 |
+| Sol | 2 (2) | Y | 115 | 4 / 2 / 0 | 3 / 0 / 0 / 0 |
+| Sol | 3 (1) | Y | 101 | 4 / 2 / 0 | 2 / 1 / 0 / 0 |
+| Terra | 1 (1) | Y | 137 | 4 / 0 / 0 | 20 / 0 / 1 / 6 |
+| Terra | 2 (2) | Y | 119 | 4 / 2 / 0 | 8 / 0 / 2 / 4 |
+| Terra | 3 (1) | Y | 141 | 4 / 0 / 0 | 8 / 1 / 2 / 2 |
+| Luna | 1 (1) | N | 178 | 13 / 47 / 4 | 82 / 1 / 3 / 31 |
+| Luna | 2 (2) | N | 147 | 11 / 36 / 4 | 99 / 5 / 3 / 29 |
+| Luna | 3 (1) | N | 85 | 6 / 49 / 4 | 110 / 3 / 1 / 35 |
+
+**Enclosed: Sol 3/3, Terra 3/3, Luna 0/3.** Every wall order was a plain `build_wall` (no gatehouse, tower, stairs,
+crenel or moat). None was refused at submission: in the paused turn an order is only queued (`{"queued": true}`, which the reference
+says is not proof), and every failure came back in the next turn's view as "tile (x,y) is not free".
+
+How they did it. Sol and Terra drew one rectangle of four lines around the keep with a margin, in their first turn or
+two (Sol after 2-3 map reads, Terra after 8-20). When two of the lines started on a corner that an earlier line of the same turn had
+already walled (Sol in all three games, Terra in seed 2), those two lines were refused whole; both models re-issued them one tile shorter and closed the ring.
+
+Why Luna failed: the model's planning, with the interface making it harder. For each refused tile we looked up the
+glyph at that tile in the most recent map Luna had read before the order. Almost all of them were already shown as not
+free: its own walls (drawn `~`: 24, 11 and 23 refusals in seeds 1-3), rock or obstacles (`^`: 11, 10, 16) and buildings
+(`B`, `K`, `m`, `s`: 12, 12, 9). Its first ring in seed 1 ran its bottom line through a 7-wide building block the map
+showed; it issued 51-64 wall lines in all, most overlapping, over the same tiles while reading the map 82-110 times. It never tried
+a larger or differently placed ring, and ended each game with gaps.
+
+Interface problems found (listed, not fixed in R6):
+1. The models get no map legend. `ascii_map`'s description says "Legend in /bench/docs" and the SDK's `map()` says "the
+   legend is in the task reference"; the reference the seats receive has none.
+2. A placed wall is drawn `~`, the same glyph as water (wall tiles render as non-land), while rocks are `^`. Lines laid
+   over its own walls drawn this way were Luna's largest group of refusals (58 of 132).
+3. A wall line is refused whole if any of its tiles is already a wall or blocked, and the error names only the first
+   such tile with no reason (building placement says what is in the way; walls do not). The reference does not say
+   this. Sol (3 games) and Terra (seed 2) hit it at corners and worked around it.
+
+**Can these models enclose a keep through our interface when asked? Yes for Sol and Terra (3/3 each, about 100-140
+wall tiles in their first few turns); no for Luna (0/3), and that is mainly the model's planning, made harder by the
+missing legend and the water-like wall glyph.** So when Sol and Terra did not enclose in rated play (R5: 0 of 92
+model seats across all three models), it was not because they cannot place a ring through this interface.
+
+### What R6 does not show
+
+- Whether the hybrid would still beat a rush that defends its lord or attacks walls; rush as written never fights it.
+- Whether models enclose in rated play when it pays: the probe states the goal; rated play does not.
+- Whether the interface problems above change Luna's result; they are listed, not fixed.
+
+### Commands
+
+```
+# on pml; r6-hybrid on image crusader-base:r6, r6-probe on crusader-base:r7 via the Codex relay (token in the command environment only)
+python3 tools/mvm_league.py play --schedule tools/schedules/r6-hybrid.json --run r6-hybrid --jobs 2
+MVM_LLM_TRACE=logs/mvm-league/r6-probe/trace.jsonl MVM_LLM_USAGE=logs/mvm-league/cdx-usage-r6-probe.jsonl \
+  python3 tools/mvm_league.py play --schedule tools/schedules/r6-probe.json --run r6-probe --jobs 2
+# per run R: verify, strict replay with telemetry, lost turns
+python3 tools/mvm_league.py verify --run R
+python3 tools/mvm_league.py replay --run R --pair UNIT --match MATCH --telemetry logs/r6/telemetry/R
+python3 tools/mvm_h2h_analysis.py lost --results logs/mvm-league/r6-probe/results.jsonl --league-log logs/r6/r6-probe.log
+# results
+python3 tools/mvm_behaviour.py --run r6-hybrid --telemetry logs/r6/telemetry/r6-hybrid --at 4800 --at 14400
+cat logs/r5/ladder.jsonl logs/mvm-league/r6-hybrid/results.jsonl > logs/r6/ladder.jsonl
+python3 tools/mvm_league.py rate --results logs/r6/ladder.jsonl --anchor castle2
+python3 tools/mvm_probe_report.py report --run r6-probe --telemetry logs/r6/telemetry/r6-probe
+python3 tools/mvm_probe_report.py usage logs/mvm-league/cdx-usage-r6-*.jsonl
+```
+
 ## Testing the LLM seat with Codex (2026-11-13)
 
 When the OpenRouter key is at its monthly limit, the LLM seat can be tested through the user's ChatGPT subscription
