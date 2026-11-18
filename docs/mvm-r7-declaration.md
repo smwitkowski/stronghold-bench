@@ -4,7 +4,20 @@ Draft before play. The supervisor runs all games, builds and replays. Run at mos
 
 ## Part A: rush2
 
-The rush2 policy, smoke, and 12-game schedule are to be declared here before those games are played. The planned comparison is hybrid and castle2 against rush2, seeds 1–3, side-swapped, on `mvm-ltn-std-v1`. Report each policy's result out of six and refit the std-v1 ladder with rush2, anchored at castle2 = 1000.
+Use `crusader-base:r6` and run `r7-smoke` with `tools/schedules/r7-smoke.json` before `r7-rush2` with `tools/schedules/r7-rush2.json`. The smoke is rush2 vs castle2 on seed 4, which is not a test seed. The 12-game schedule is hybrid (`castle_assault`) and castle2 vs rush2 on seeds 1–3, side-swapped, on `mvm-ltn-std-v1`.
+
+Declare rush2's decisions before play:
+
+Before peace ends, behave like rush. After peace, while far from the enemy keep, move the army toward it.
+
+(a) Flood-fill reachable terrain to select a staging tile near the enemy ring and move the army there.
+(b) When stalled at a wall and the enemy lord is not losing health, attack the nearest visible non-compound enemy wall once, then wait until that tile falls or the give-up timeout expires.
+(c) Use the enemy lord's position for the attack camera.
+(d) When the route is open, attack the enemy lord.
+
+The smoke passes if the army's median distance from the enemy ring at the end is within 15 tiles and the enemy wall tile count at the end is lower than at tick 4,800. Do not tune the policy based on the smoke or the scheduled games.
+
+Report hybrid vs rush2 X/6 and castle2 vs rush2 X/6, each with wins, draws and losses. Refit the std-v1 ladder with `mvm_league.py rate --anchor castle2` using the 88 rows in `logs/r6/ladder.jsonl` plus all 12 scheduled rows; castle2 remains anchored at 1000.
 
 ## Part B: enclosure probe
 

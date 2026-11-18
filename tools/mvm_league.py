@@ -19,7 +19,7 @@ import mvm_replay
 from mvm_league_sampler import LeagueSampler, DEFAULT_WEIGHTS
 
 POLICY_NAMES = ("nop", "turtle", "economy", "rush")  # the M2 league's policies (schedule m2, the sampler's weights)
-EXTRA_POLICIES = ("castle", "castle2", "siege", "assault", "ranged_rush", "castle_assault", "castle_assault2")  # additional policies; in schedule files only
+EXTRA_POLICIES = ("castle", "castle2", "siege", "assault", "ranged_rush", "castle_assault", "castle_assault2", "rush2")  # additional policies; in schedule files only
 
 def known_policy(name):
     """A scripted policy, or llm:<model id> (tools/mvm_llm_bot.py)."""
