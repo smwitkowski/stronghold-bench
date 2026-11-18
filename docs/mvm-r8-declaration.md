@@ -19,3 +19,9 @@ Report hybrid vs rush3 X/6, castle2 vs rush3 X/6, and rush3 vs assault X/6, each
 ## Part B: Tiebreak analysis at the cap
 
 Tiebreak analysis at the cap: analysis only from existing telemetry; nothing in rated play changes; adopting a rule is a later declaration.
+
+Smoke result, recorded before `r8-rush3`: `r8-smoke` at `4978218` passed with no fixes. In both games rush3 ordered its
+first `attack_wall` in its `arrived` turn (tick 9,000 against the hybrid, 8,976 against castle2), and 11 and 8 rush3
+swordsmen were within 12 telemetry tiles of its lord at ticks 6,000 and 8,000 in both games. Both games were verified
+and replayed `REPLAY-SAME`; rush3 won both (seed 4 is not a test seed and does not count). The 18 games run at the
+commit that adds this paragraph.
