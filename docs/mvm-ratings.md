@@ -1625,6 +1625,245 @@ python3 tools/mvm_cap_report.py --results logs/mvm-league/cdx-std-view1/results.
 python3 tools/mvm_league.py rate --results logs/r8/cap-ladder/tiebreak-RULE.jsonl --anchor castle2
 ```
 
+## R9: the game's own score at the cap, rush3's guard sweep, rush3 vs its family (runs `r9-smoke`, `r9-guard`, `r9-family`, crusader-bench-pml, 2026-11-18)
+
+Declared in [mvm-r9-declaration.md](mvm-r9-declaration.md) (84da06e), committed before the first declared game. No
+model games, $0, std-v1 and rated play unchanged. All declared games ran on image r6 at commit 84da06e, at most 4 game
+containers at once.
+
+### Part 1: the game's skirmish score at the 24,000-tick cap
+
+**Where the score lives.** `real_game.skirmish_score(pid, player)` reads the game's own per-player score inputs
+from memory (no writes): gold earned, market sales, building points, kill points, enemy lords killed, and months
+played. The game's formula is
+
+    score = (gold earned excluding market sales / 10 + 100 x building points + kill points)
+            x (1 + lord kills / 4) x 200 / (200 + months)
+
+`score` is that value; `game_score` is the same with market sales left in gold earned. `mvm_league.py replay --score`
+replays a logged game strictly (no model calls), and after the `REPLAY-SAME` compare prints one `SCORE` line with both
+sides' inputs and scores at the final tick. `tools/mvm_score_report.py` turns those lines into the score-rule winner,
+using the result engine's own rule (`mvm_result_engine.decide`, `draw_at_cap` false: the larger score wins unless the
+two are within 5% of the larger; 0-0 is a draw), sets it beside R8's lord-health winner, and writes a counterfactual
+results file for `rate`. No bridge code changed.
+
+**Slice first.** castle2 vs rush, seed 1, replayed twice: `REPLAY-SAME` both times, identical `SCORE` lines, months 31
+(24,851 game ticks including the save's start offset, at 800 ticks per month), every input 0.
+
+**All 34 cap games replayed with the score: `REPLAY-SAME` 34, `REPLAY-DIFF` 0, 34 `SCORE` lines.** Every game ended
+at tick 24,851, month 31.
+
+**All 18 bot-vs-bot cap games score 0-0.** That covers the 12 rush and assault standoffs with castle2 and the 6
+hybrid-vs-castle2 games. In these 18 games the bots have taxed, killed and destroyed nothing by the cap, so every
+score input is 0 on both sides. Under the score rule all 18 are draws, the same as under lord health. The score rule sides with castle2
+in 0 of the 18 standoffs.
+
+**The 16 model cap games** (the score column for R8's cap table; "=" is within the 5% band):
+
+| Cap game | Score 1 / 2 | Score winner | Lord-health winner | game_score 1 / 2 (market sales in) | game_score winner |
+|---|---|---|---|---|---|
+| Luna vs castle2 s1 | 334 / 45 | 1 | 1 | 334 / 45 | 1 |
+| Luna vs castle2 s2 | 333 / 24 | 1 | 1 | 333 / 24 | 1 |
+| castle2 vs Luna s2 | 32 / 78 | 2 | 2 | 32 / 78 | 2 |
+| castle2 vs Terra s1 | 0 / 492 | 2 | 2 | 0 / 562 | 2 |
+| Terra vs castle2 s1 | 71 / 0 | **1** | = | 134 / 0 | 1 |
+| Terra vs castle2 s2 | 310 / 24 | 1 | 1 | 376 / 24 | 1 |
+| rush vs Sol s2 | 235 / 718 | **2** | 1 | 235 / 776 | 2 |
+| Luna vs Sol s1 (cdx-std) | 305 / 265 | **1** | 2 | 305 / 469 | 2 |
+| Luna vs Sol s3 (cdx-std) | 286 / 283 | = | = | 286 / 441 | 2 |
+| Sol vs Luna s9 (cdx-std) | 388 / 350 | **1** | = | 473 / 350 | 1 |
+| Luna vs Sol s9 (cdx-std) | 250 / 288 | 2 | 2 | 250 / 344 | 2 |
+| Sol vs Terra s1 | 188 / 48 | **1** | = | 255 / 83 | 1 |
+| Terra vs Sol s1 | 301 / 365 | 2 | 2 | 316 / 420 | 2 |
+| Luna vs Terra s1 | 339 / 301 | 1 | 1 | 342 / 389 | 2 |
+| Terra vs Sol s2 | 23 / 52 | **2** | = | 38 / 119 | 2 |
+| Sol vs Terra s2 | 361 / 299 | **1** | 2 | 391 / 324 | 1 |
+
+(Bold: the score rule differs from lord health.)
+
+**Score against lord health, game by game.**
+- **The score decides 15 of the 34 games:** every model game except Luna vs Sol s3, where the scores are 286 and 283.
+  Lord health decides 11.
+- **It agrees with lord health in 8 of the 11 games lord health decides.** The 3 disagreements:
+  - rush vs Sol s2: rush took Sol's lord to 0.02 of full health, but Sol killed more (kill points 764 against 272), so the score
+    gives Sol the win.
+  - Luna vs Sol s1 (cdx-std): Luna's lord is at 0.46 and Sol's at 1.00, but Luna scores more (kill points 290 against
+    208; Sol's gold mostly came from market sales, which `score` leaves out).
+  - Sol vs Terra s2: Sol's lord is at 0.35, but Sol scores 361 against 299.
+- **It decides 4 games that lord health leaves drawn:** Sol vs Luna s9 (Sol), Sol vs Terra s1 (Sol), Terra vs Sol s2
+  (Sol), Terra vs castle2 s1 (Terra).
+- **Counting market sales changes 3 winners:** game_score gives Sol both Luna vs Sol s1 and s3, and gives Terra
+  Luna vs Terra s1. game_score also agrees with lord health in 8 of 11, a different 8.
+
+What the score measures: it is mostly kills and income. Lord damage counts only through the units killed on the
+way, which is how rush vs Sol s2 goes to the side whose lord is nearly dead. It never moves a game where nobody
+fights or taxes, which is every bot-vs-bot standoff.
+
+**Score-rule W-D-L in the 34 cap games:** Sol 7-1-1, Luna 5-1-2, Terra 3-0-5, rush 0-6-1, castle2 0-18-6, assault
+0-6-0, hybrid 0-6-0.
+
+**Ladder under the score rule** (R7's 100 games with the 34 cap games re-decided, as R8's Part B did for each rule;
+castle2 = 1000; 0 error rows):
+
+| Policy | Rating | 95% interval | Games | W-D-L |
+|---|---:|---|---:|---|
+| Sol | 1325.9 | 1066.8-1622.7 | 30 | 24-1-5 |
+| rush | 1247.9 | 1053.9-1542.6 | 28 | 14-6-8 |
+| hybrid | 1244.9 | 1021.9-1583.7 | 24 | 12-6-6 |
+| assault | 1233.7 | 1004.1-1587.3 | 22 | 10-6-6 |
+| rush2 | 1125.8 | 695.3-1452.0 | 12 | 6-0-6 |
+| Terra | 1122.1 | 808.6-1369.6 | 18 | 9-0-9 |
+| castle2 | 1000.0 | anchor | 34 | 0-18-16 |
+| Luna | 984.4 | 620.8-1212.3 | 32 | 6-1-25 |
+
+Separated: castle2 below assault, the hybrid, Sol and rush. Sol moves to the top: it wins 7 of its 9 cap games on
+score, against 3 under lord health.
+
+**What this means for std-v2's tiebreak.** The score and lord health agree on most games that either one decides,
+and both leave the bot standoffs as draws. They differ on what they reward. Lord health rewards damage to the win
+condition. The score rewards kills and taxed income, so a side can win on score while its own lord is nearly dead
+(rush vs Sol s2, Sol vs Terra s2). R8 recommended lord health; R9 does not change that recommendation. It adds that
+the game's own score is readable, deterministic under replay, (identical `SCORE` lines on the one game replayed twice, `REPLAY-SAME` on all 34), and decides 4 more games, but by a
+measure unrelated to the win condition. Each side's score inputs per game are in the `SCORE` lines of
+logs/r9/score-replays.log (not committed); the kill points quoted above come from there. Choosing the rule is part of the std-v2 declaration and is the user's call.
+
+### Part 2: rush3's guard sweep (guard 0 and guard 16 against the hybrid)
+
+`rush3_g0` and `rush3_g16` are rush3 with `GUARD = 0` and `GUARD = 16` (one class attribute; rush3 itself keeps 8 and
+is byte-for-byte R8's behaviour, checked by `tools/mvm_r9_check.py` against 993d13b). The smoke (`r9-smoke`, seed 4) passed with no
+fixes:
+- g0 showed guard=0 in all 81 post-peace debug lines (turns 24-103), and attacked a wall in its arrival turn (tick 8,951).
+- g16 had 20 and 16 swordsmen within 12 tiles of its lord at ticks 6,000 and 8,000.
+
+The 12 declared games (`r9-guard`, seeds 1-3 side-swapped) were all verified (`LOGS VERIFIED 12`) and strictly
+replayed with telemetry (`REPLAY-SAME` 12). Every game ended with a lord dead.
+
+| Guard | rush3 in seat 1 | rush3 in seat 2 | hybrid vs it | Game ends (ticks) |
+|---|---|---|---|---|
+| 0 (`r9-guard`) | 0-0-3 | 0-0-3 | **6/6** | lost 10,532-10,550 (seat 1), 10,328-10,426 (seat 2) |
+| 8 (R8 `r8-rush3`) | 3-0-0 | 0-0-3 | 3/6 | won 13,386-13,657 (seat 1), lost 10,879-11,050 (seat 2) |
+| 16 (`r9-guard`) | 3-0-0 | 3-0-0 | **0/6** | won 13,452-13,539 (seat 1), 13,340-16,567 (seat 2) |
+
+**The guard size decides the seat effect.** With no guard, rush3 loses from both seats. With 8 the result follows the
+seat. With 16 it wins from both seats. From telemetry (units within 12 tiles of rush3's lord, peak hybrid count during the sortie):
+
+| | Hybrid units near rush3's lord at the sortie's peak, rush3 in seat 2 / seat 1 | rush3 swordsmen near its lord then | rush3 lord's lowest hp (of 150,000) |
+|---|---|---|---|
+| guard 0 | 25, 26, 26 / 12, 12, 11 | 0 | 0 in all 6 |
+| guard 8 (R8) | 24, 25, 23 / 9, 8, 9 | 6-8 | 0 (seat 2); 63,000-111,100 (seat 1) |
+| guard 16 | 22, 23, 22 / 9, 8, 10 | 10, 12, 16 (seat 2) / 16 (seat 1) | 147,600-149,900 (seat 2); 149,900-150,000 (seat 1) |
+
+The seat-2 sortie is the same size whatever the guard (22-26 units). Sixteen guards hold it, and the lord barely
+loses health; eight do not. A bigger guard means a smaller march: at tick 9,000 rush3 had 27-29 swordsmen from seat 2
+and 38 from seat 1, so g16 marched 11-13 from seat 2 and 22 from seat 1. That smaller army still broke the hybrid's ring in all
+6 games. `mvm_behaviour.py --at 4800` gives the hybrid's wall tiles going from 311 to 295/294/293 (hybrid in seat 2) and from 271
+to 270/270/242 (seat 1), with the ring open at the end in every g16 game. Against g0 the ring stayed enclosed and
+unchanged in all 6. So R8's open question, whether the guard or the breach won seat 1, has a partial answer:
+the guard is necessary. With no guard the breach never matters because the lord dies first, and rush2 (no breach, no
+guard) also lost in R7. Whether the breach on arrival also matters is untested (rush2 with a guard would test it).
+
+### Part 3: rush3 vs rush and rush2
+
+The 12 declared games (`r9-family`, seeds 1-3 side-swapped) were all verified (`LOGS VERIFIED 12`) and strictly replayed
+with telemetry (`REPLAY-SAME` 12). Every game ended with rush3's lord dead.
+
+| Pair | rush3 W-D-L | rush3 in seat 1 (rush3's lord dies at tick) | rush3 in seat 2 (same) |
+|---|---|---|---|
+| rush3 vs rush | **0-0-6** | 0-0-3 (9,832-9,877) | 0-0-3 (10,366-10,368) |
+| rush3 vs rush2 | **0-0-6** | 0-0-3 (9,832-9,877) | 0-0-3 (10,366-10,368) |
+
+So **rush3 vs rush 0/6, rush3 vs rush2 0/6.** The rush and rush2 games end on identical ticks. rush2 differs from rush only
+when the enemy keep is walled off, and rush3 builds no walls.
+
+**Why rush3 loses: its home defence turns its own march around.** In seed 1 both armies leave at the same time and
+march past each other on mirror-image paths, and rush's whole army (29-32 units) reaches rush3's lord. rush3's army
+never comes within 12 tiles of rush's lord. One undeclared diagnostic re-play of seed 1 (rush3 in seat 1, `MVM_BOT_DEBUG=1`,
+run `r9-diag`, `LOGS VERIFIED 1`, not replayed, not in the ladder) ended exactly as the declared game did (lord dead at tick 9,837), and its decision
+log shows the mechanism:
+
+1. Until tick 8,913 rush3's 30 marching swordsmen head for rush's lord (army x from 206 to 165, the lord at 138).
+2. At tick 8,938 rush's army comes within 20 tiles of rush3's lord. The guard attacks it, rush3's `order` drops the
+   marching army's lord `attack` for that turn (R8's one-camera rule), and the turn ends with the camera on rush3's
+   own lord.
+3. On the next turn the enemy lord is not in view, so rush2's march logic falls back to a "search move" toward an
+   enemy minimap dot, picked round-robin by turn number. Most enemy dots are now rush's army's cells at rush3's base,
+   so the 30-man army turns home (x 164 to 188).
+4. From tick 9,263 it finds rush's lord again and logs "attack lord" on 21 of the next 23 turns ("search move" on
+   2). Every one of those attacks is dropped
+   while home defence lasts, so the army keeps walking home. It never reaches rush's lord. The 8 guards (3 left by
+   tick 9,763) cannot stop about 30 attackers, and rush3's lord dies at 9,837.
+
+This was seen in one game; the other 11 end with the same winner and the same few ticks per seat. castle2 never
+attacks, so in R8 it could not trigger this. R9 did not check why assault's attack did not turn rush3's march around
+in R8 (rush3 won all 6). Against rush, whose whole army arrives while rush3's is still marching, the dropped attacks
+last until rush3's lord dies. The camera left at home is the part that matters: without it the turn would start
+with rush's lord in view, no search move would fire, and the dropped attack would leave the earlier attack order
+standing.
+
+A further doubt, not checked here: rush and assault share RushBot's march code against an open keep, yet rush3 beat
+assault 6/6 in R8 and loses to rush 6/6 at similar ticks. R7 found that assault's army can stay home, because its
+stall branch attacks the lord with the camera on its own tile and the attack is refused. If assault's army left late or
+not at all in R8, then R8's "rush3 vs assault 6/6" says less than it reads. R8's telemetry can answer this without
+new games.
+
+**Does rush3's lead hold against its own family? No.** rush3 loses all 12 games to rush and rush2, from both seats,
+and the home-defence flaw above is enough to explain the losses. Whether rush3 would win the mirrored race without
+it is untested.
+
+### Ladder refit (142 games = R8's 118 + `r9-guard` 12 + `r9-family` 12; castle2 = 1000; 0 error rows)
+
+| Policy | Rating | 95% interval | Games | W-D-L |
+|---|---:|---|---:|---|
+| rush3_g16 | 1666.1 | 1109.6-1951.8 | 6 | 6-0-0 |
+| rush2 | 1257.7 | 1033.4-1685.7 | 18 | 12-0-6 |
+| rush | 1255.6 | 1094.9-1493.6 | 34 | 20-7-7 |
+| hybrid (castle_assault) | 1232.2 | 1044.5-1503.8 | 42 | 21-6-15 |
+| rush3 | 1173.1 | 995.5-1383.1 | 30 | 15-0-15 |
+| Sol (gpt-6.1-sol) | 1138.5 | 938.7-1339.6 | 30 | 17-9-4 |
+| assault | 1117.3 | 929.8-1348.5 | 28 | 10-6-12 |
+| Terra (gpt-6.1-terra) | 1081.9 | 910.5-1259.2 | 18 | 6-8-4 |
+| castle2 | 1000.0 | anchor | 40 | 0-24-16 |
+| Luna (gpt-6-luna) | 831.2 | 557.2-994.8 | 32 | 1-8-23 |
+| rush3_g0 | 768.9 | 552.2-1158.4 | 6 | 0-0-6 |
+
+Separated: castle2 below the hybrid, rush, rush2 and rush3_g16; Luna below castle2, the hybrid, rush, rush2, rush3
+and rush3_g16. rush3 falls from 1408.5 (R8) to 1173.1 and is now separated only from Luna, by 0.7 points (rush3's lower bound 995.5,
+Luna's upper 994.8). rush3_g16 tops the table
+on 6 games against one opponent. Its interval is 842 points wide, and it never played rush or rush2, against which
+it has the same march logic that loses to them. Bradley-Terry treats repeated bot games across seeds as independent,
+so every bot's interval is narrower than the evidence.
+
+### What R9 does not show
+
+- **The score in bot-vs-bot games.** The bots never tax, kill or raze at the cap, so R9 says nothing about how the score
+  weighs those inputs in a bot game. Every bot standoff is 0-0.
+- **Whether rush3_g16 beats rush or rush2.** It was not played against them. It keeps the march logic that loses to them, so
+  nothing here suggests it would.
+- **The family mechanism in every game.** The diagnostic re-play covers one game, seed 1 with rush3 in seat 1. The other 11
+  are inferred from identical outcomes and telemetry.
+- **Anything about other maps, the models against rush3, or std-v2.**
+
+### Commands
+
+```
+# offline (local or pml)
+python3 tools/mvm_r9_check.py; python3 tools/mvm_rush3_check.py; sh scripts/offline-checks.sh
+# on pml, image crusader-base:r6
+# Part 1: one strict replay with the score readout per cap game (logs/r9/capgames.tsv lists the 34)
+python3 tools/mvm_league.py replay --run RUN --pair UNIT --match MATCH --score
+python3 tools/mvm_score_report.py --replays logs/r9/score-replays.log --cap-dir logs/r8/cap-ladder --results logs/r7/ladder.jsonl --out-dir logs/r9/score
+python3 tools/mvm_league.py rate --results logs/r9/score/tiebreak-score.jsonl --anchor castle2
+# Parts 2 and 3
+BENCH_IMAGE=crusader-base:r6 MVM_BOT_DEBUG=1 python3 tools/mvm_league.py play --schedule tools/schedules/r9-smoke.json --run r9-smoke --jobs 2
+BENCH_IMAGE=crusader-base:r6 python3 tools/mvm_league.py play --schedule tools/schedules/r9-guard.json --run r9-guard --jobs 2
+BENCH_IMAGE=crusader-base:r6 python3 tools/mvm_league.py play --schedule tools/schedules/r9-family.json --run r9-family --jobs 2
+python3 tools/mvm_league.py verify --run R
+python3 tools/mvm_league.py replay --run R --pair UNIT --match MATCH --telemetry logs/r9/telemetry/R
+python3 tools/mvm_behaviour.py --run r9-guard --telemetry logs/r9/telemetry/r9-guard --at 4800
+cat logs/r8/ladder.jsonl logs/mvm-league/r9-guard/results.jsonl logs/mvm-league/r9-family/results.jsonl > logs/r9/ladder.jsonl
+python3 tools/mvm_league.py rate --results logs/r9/ladder.jsonl --anchor castle2
+```
+
 ## Testing the LLM seat with Codex (2026-11-13)
 
 When the OpenRouter key is at its monthly limit, the LLM seat can be tested through the user's ChatGPT subscription

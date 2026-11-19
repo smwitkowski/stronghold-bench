@@ -857,3 +857,105 @@ committed before the games they cover. At most 5 games on the droplet.
    (castle2 = 1000) with everything, and say plainly whether rush3's lead holds against its own family.
 4. Write-up: R9 sections in `docs/mvm-ratings.md`, R9 status here, a Fable consult (Agent model fable, read-only, never
    secrets) recorded as "Next steps after R9", nothing started.
+
+### R9 status (2026-11-18): done, pending sign-off
+
+All three parts were done on crusader-bench-pml under [mvm-r9-declaration.md](mvm-r9-declaration.md), committed before
+the first declared game. The 24 declared games and 2 smoke games were verified and strictly replayed (`REPLAY-SAME` 26,
+`REPLAY-DIFF` 0), and so were the 34 cap replays with the score readout (`REPLAY-SAME` 34). No model games, $0, std-v1
+unchanged. One undeclared debug re-play of a declared game (`r9-diag`, verified, not replayed, not in the ladder) was
+used to diagnose part 3. Details: [mvm-ratings.md](mvm-ratings.md), section R9.
+
+1. **The game's skirmish score at the cap is readable** (`REPLAY-SAME` on all 34; identical on the one game replayed twice).
+   All 18 bot-vs-bot cap games score 0-0 (by the cap those bots have taxed, killed and razed nothing), so the score leaves them drawn, siding with castle2 in 0 of 18. The score
+   decides 15 of 34 games, agrees with lord health in 8 of the 11 games lord health decides, and decides 4 games
+   lord health leaves drawn. It rewards kills and taxed income, not damage to the lord, so in rush vs Sol s2 it gives
+   the game to the side whose lord is at 0.02. Score-rule ladder: Sol 1326 at the top. R8's lord-health
+   recommendation for std-v2 stands; which rule std-v2 uses is the user's call.
+2. **Guard size decides rush3's seat effect: hybrid vs rush3_g0 6/6, vs rush3 (guard 8, R8) 3/6, vs rush3_g16
+   0/6.** With no guard, rush3 loses from both seats. Sixteen guards hold the hybrid's 22-26-unit seat-2 sortie
+   (the lowest lord hp is 147,600 of 150,000), and the smaller march still breaks the ring in all 6 games. So the
+   guard is necessary; whether the breach on arrival also matters is untested.
+3. **rush3's lead does not hold against its own family: rush3 vs rush 0/6, rush3 vs rush2 0/6.** When an enemy
+   army reaches rush3's lord, the guard's home defence drops the marching army's lord attack. It also leaves the
+   camera at home, so the march's search move heads for the enemy army at rush3's own base. rush3's army turns
+   around and never reaches the enemy lord. This was seen in one debug re-play; that the other 11 games go the same way
+   is inferred from their winners and ticks. Whether rush3 wins the mirrored race without this flaw is untested.
+   Ladder refit (142 games, castle2 = 1000):
+
+   | Bot | Rating |
+   |---|---:|
+   | rush3_g16 | 1666 |
+   | rush2 | 1258 |
+   | rush | 1256 |
+   | hybrid | 1232 |
+   | rush3 | 1173 |
+   | Sol | 1139 |
+   | assault | 1117 |
+   | Terra | 1082 |
+   | castle2 | 1000 |
+   | Luna | 831 |
+   | rush3_g0 | 769 |
+
+   rush3_g16's rating rests on 6 games against one opponent. rush3 is now separated only from Luna, by 0.7 points.
+
+## Next steps after R9 (2026-11-18): not started
+
+Advisor consult: Fable (a subagent on the Agent model `fable`, read-only, no secrets) read "Next steps after R8", the
+R9 brief and status, the R8 and R9 sections of the ratings doc, the R9 declaration, `Rush2Bot`/`Rush3Bot` and
+`tools/mvm_score_report.py`. It rebuilt the arithmetic, and all of it held:
+- ladder totals: 284 game-sides = 2 x 142 games, wins = losses = 108, 68 draw sides = 34 cap games;
+- the score-rule counts against the per-game table: 15 decided = 8 agree + 3 flips + 4 extra; game_score's 3 flips;
+- the score-rule W-D-L and ladder rows;
+- the guard and family tables.
+
+It found these errors and wording problems, all fixed in the R9 section and the status:
+- Sol wins 3 of its cap games under lord health, not 2.
+- g16 marched 11-13 from seat 2, not "about 13".
+- The search move goes to a round-robin dot, not the nearest one.
+- "attack lord every turn" was really 21 of 23 turns (checked in the debug log).
+- "A flaw, not geometry" overclaimed: the flaw is enough to explain the losses, and the race without it is untested.
+- "The guard, not the breach, won seat 1": the guard is necessary, and the breach is untested.
+- The `r9-diag` re-play is now named in the status.
+- Smaller fixes: the empty table columns, the score's replay evidence, where the score inputs live, scoping "bots
+  never tax", and the 0.7-point separation of rush3 from Luna.
+
+It also raised a doubt about R8. rush and assault share the open-keep march, yet rush3 beat assault 6/6 and loses to
+rush 6/6. R7 found that assault's army can stay home, so R8's assault result may say less than it reads.
+
+**Fable's read of R9.** Part 1 settles the tiebreak question. The game's score is readable and agrees with lord health
+where both decide, but it rewards kills and tax rather than progress against the lord, so the lord-health
+recommendation stands. Part 2 is the clean result: guard size alone flips the seat effect (6/6, 3/6, 0/6). Part 3 is
+the important negative: rush3's home defence sabotages its own march through the one-camera rule. Its R8 lead was
+partly an artefact of opponents that never came to its lord. The scripted ladder is in flux, and the engineered-bot
+line has reached diminishing returns. The project goal (model vs model under std-v2) does not depend on it.
+
+**Fable's ranked next steps.**
+1. **Explain rush3 vs assault from R8's telemetry.** No games. Check: "assault units within 20 tiles of rush3's lord
+   at 9,000 / 10,000: n, and the first tick assault's median leaves home". If assault parked, say so in the R8 and R9
+   text.
+2. **rush3b: keep home defence from re-ordering the march.** Smallest change: in a home-defence turn, skip the march
+   logic so the last accepted order stands. An offline differential check, a smoke run, a declaration, then 12 games
+   against rush and rush2, plus 6 against the hybrid as a regression. Free. Check: "rush3b vs rush n/6, rush3b vs rush2
+   n/6, hybrid vs rush3b n/6 (3/6 or better)". Expect a mirror race decided by seat, not a sweep.
+3. **The guard sweep against the family** (g16 vs rush and rush2, 12 games, declaration). Only after step 2, and only
+   with the fix. Check: "rush3b_g16 vs rush n/6".
+4. **std-v2 declaration.** It would bring in:
+   - a lord-health tiebreak with an absolute 5% band;
+   - walls mentioned neutrally;
+   - interface v2;
+   - rush, the hybrid and castle2 as the bot anchors, not rush3.
+
+   About 12 Codex games (roughly $13 at R2b's cost per game). This changes rated play and needs your decision.
+   Check: "Sol vs rush n/6, Sol vs hybrid n/6, enclosed Y/N per Sol seat at 4,800".
+5. **Hybrid v2** (a bigger sortie, manned towers). Free; only if the ladder needs a defender that holds rush3b from
+   both seats. Check: "hybrid2 vs rush3b n/6".
+
+**Fable's order.**
+- Step 1 first: hours of work, no games, and it may change the R8 and R9 text.
+- Then step 2, with step 3 folded in only if step 2 wins from either seat.
+- Step 4 does not depend on steps 1-3. It can be declared once you choose the tiebreak rule and the bot anchors.
+- Step 5 last, if ever.
+
+**My recommendation.** Agree. Steps 1-3 are free and fit one goal. Step 4 is the project's actual next milestone and
+waits on your choice of tiebreak (lord health, as R8 and R9 recommend) and anchors.

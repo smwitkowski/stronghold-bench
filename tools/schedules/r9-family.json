@@ -1,0 +1,98 @@
+[
+  {
+    "match_id": "r9-family-s1-rush-vs-rush3-p1",
+    "unit_id": "r9-family-s1-rush-rush3",
+    "seed": 1,
+    "scenario": "mvm-ltn-std-v1",
+    "p1": "rush",
+    "p2": "rush3"
+  },
+  {
+    "match_id": "r9-family-s1-rush3-vs-rush-p1",
+    "unit_id": "r9-family-s1-rush-rush3",
+    "seed": 1,
+    "scenario": "mvm-ltn-std-v1",
+    "p1": "rush3",
+    "p2": "rush"
+  },
+  {
+    "match_id": "r9-family-s1-rush2-vs-rush3-p1",
+    "unit_id": "r9-family-s1-rush2-rush3",
+    "seed": 1,
+    "scenario": "mvm-ltn-std-v1",
+    "p1": "rush2",
+    "p2": "rush3"
+  },
+  {
+    "match_id": "r9-family-s1-rush3-vs-rush2-p1",
+    "unit_id": "r9-family-s1-rush2-rush3",
+    "seed": 1,
+    "scenario": "mvm-ltn-std-v1",
+    "p1": "rush3",
+    "p2": "rush2"
+  },
+  {
+    "match_id": "r9-family-s2-rush-vs-rush3-p1",
+    "unit_id": "r9-family-s2-rush-rush3",
+    "seed": 2,
+    "scenario": "mvm-ltn-std-v1",
+    "p1": "rush",
+    "p2": "rush3"
+  },
+  {
+    "match_id": "r9-family-s2-rush3-vs-rush-p1",
+    "unit_id": "r9-family-s2-rush-rush3",
+    "seed": 2,
+    "scenario": "mvm-ltn-std-v1",
+    "p1": "rush3",
+    "p2": "rush"
+  },
+  {
+    "match_id": "r9-family-s2-rush2-vs-rush3-p1",
+    "unit_id": "r9-family-s2-rush2-rush3",
+    "seed": 2,
+    "scenario": "mvm-ltn-std-v1",
+    "p1": "rush2",
+    "p2": "rush3"
+  },
+  {
+    "match_id": "r9-family-s2-rush3-vs-rush2-p1",
+    "unit_id": "r9-family-s2-rush2-rush3",
+    "seed": 2,
+    "scenario": "mvm-ltn-std-v1",
+    "p1": "rush3",
+    "p2": "rush2"
+  },
+  {
+    "match_id": "r9-family-s3-rush-vs-rush3-p1",
+    "unit_id": "r9-family-s3-rush-rush3",
+    "seed": 3,
+    "scenario": "mvm-ltn-std-v1",
+    "p1": "rush",
+    "p2": "rush3"
+  },
+  {
+    "match_id": "r9-family-s3-rush3-vs-rush-p1",
+    "unit_id": "r9-family-s3-rush-rush3",
+    "seed": 3,
+    "scenario": "mvm-ltn-std-v1",
+    "p1": "rush3",
+    "p2": "rush"
+  },
+  {
+    "match_id": "r9-family-s3-rush2-vs-rush3-p1",
+    "unit_id": "r9-family-s3-rush2-rush3",
+    "seed": 3,
+    "scenario": "mvm-ltn-std-v1",
+    "p1": "rush2",
+    "p2": "rush3"
+  },
+  {
+    "match_id": "r9-family-s3-rush3-vs-rush2-p1",
+    "unit_id": "r9-family-s3-rush2-rush3",
+    "seed": 3,
+    "scenario": "mvm-ltn-std-v1",
+    "p1": "rush3",
+    "p2": "rush2"
+  }
+]
