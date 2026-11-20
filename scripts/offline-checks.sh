@@ -37,6 +37,8 @@ run frozen_peace_scenario python3 -c 'import hashlib; from pathlib import Path; 
 run frozen_std_scenario python3 -c 'import hashlib; from pathlib import Path; assert hashlib.sha256(Path("bridge/scenarios/mvm-ltn-std-v1.json").read_bytes()).hexdigest() == "26471f8b0af69cf8f6bce6cd28602acf200a6f71a35be00abb58775b9ab58a84"'
 run frozen_probe_scenario python3 -c 'import hashlib; from pathlib import Path; assert hashlib.sha256(Path("bridge/scenarios/mvm-wall-probe-v1.json").read_bytes()).hexdigest() == "af0acb9f8ff27806db80717cdb54e962dce0481294e0198d5a4b1d25e1d5bcd6"'
 run frozen_probe_v2_scenario python3 -c 'import hashlib; from pathlib import Path; assert hashlib.sha256(Path("bridge/scenarios/mvm-wall-probe-v2.json").read_bytes()).hexdigest() == "55f278f95f9fcb1099443fc3ec50c4f356b0a53facacb71b1d230d2febda18d7"'
+run frozen_r10_1_scenario python3 -c 'import hashlib; from pathlib import Path; assert hashlib.sha256(Path("bridge/scenarios/mvm-ltn-std-v2.json").read_bytes()).hexdigest() == "e4157f3ed7a584d9e3892f14032412f66e16cd20b671144f548db2f835f9dda6"'
+run frozen_r10_2_scenario python3 -c 'import hashlib; from pathlib import Path; assert hashlib.sha256(Path("bridge/scenarios/mvm-ltn-std-v2-smoke.json").read_bytes()).hexdigest() == "b209d0daab0ddbdfb15db9fa0e4fd4e3dfc7d9d9174d8ccb84c9b86108dedb7a"'
 if [ "$passed" -eq "$total" ]; then
     printf 'OFFLINE-CHECKS PASS %s/%s\n' "$passed" "$total"
 else

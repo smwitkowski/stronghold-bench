@@ -23,6 +23,7 @@ import secrets
 import subprocess
 import tempfile
 import threading
+import tomllib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 SCHEMA = {"type": "object", "additionalProperties": False, "required": ["calls"], "properties": {"calls": {
@@ -65,6 +66,36 @@ def message(calls):
         for i, c in enumerate(calls)]}
 
 
+def codex_startup_metadata():
+    """Read local CLI and config metadata once when the relay starts."""
+    try:
+        result = subprocess.run(["codex", "--version"], capture_output=True, text=True, timeout=10)
+        version = result.stdout.strip() if result.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError):
+        version = None
+    try:
+        with open(os.path.expanduser("~/.codex/config.toml"), "rb") as source:
+            config = tomllib.load(source)
+        reasoning = config.get("model_reasoning_effort")
+        if not isinstance(reasoning, str):
+            reasoning = None
+    except (OSError, tomllib.TOMLDecodeError):
+        reasoning = None
+    return version or None, reasoning
+
+
+def codex_metadata(requested_model, output, cli_version, config_reasoning):
+    """Extract only the served model and reasoning from the CLI header."""
+    served = re.search(r"^model:[ \t]*(\S+)", output, re.M)
+    reasoning = re.search(r"^reasoning effort:[ \t]*(\S+)", output, re.M)
+    return {"cli_version": cli_version, "requested_model": requested_model, "requested_reasoning": None,
+            "config_reasoning": config_reasoning, "served_model": served.group(1) if served else None,
+            "served_reasoning": reasoning.group(1) if reasoning else None}
+
+
+CLI_VERSION, CONFIG_REASONING = None, None
+
+
 def run_codex(payload):
     model = payload.get("model", "codex")
     model = model.split("/", 1)[1] if "/" in model else None  # "codex/<model>"; bare "codex" = Codex's default
@@ -79,9 +110,9 @@ def run_codex(payload):
             raise RuntimeError(f"codex exit {r.returncode}: {(r.stderr or r.stdout)[-300:]}")
         calls = json.load(open(out)).get("calls", [])
         used = re.search(r"tokens used\s*\n\s*([\d,]+)", r.stdout + r.stderr)
-        served = re.search(r"^model:\s*(\S+)", r.stdout + r.stderr, re.M)
-    return {"choices": [{"message": message(calls)}], "provider": "codex-subscription",
-            "model": served.group(1) if served else model,
+        codex = codex_metadata(model, r.stdout + r.stderr, CLI_VERSION, CONFIG_REASONING)
+    return {"choices": [{"message": message(calls)}], "provider": "codex-subscription", "codex": codex,
+            "model": codex["served_model"] or model,
             "usage": {"cost": 0, "prompt_tokens": int(used.group(1).replace(",", "")) if used else None,
                       "completion_tokens": None}}
 
@@ -138,6 +169,10 @@ def self_test():
     assert message([])["content"] and "tool_calls" not in message([])
     assert authorized("Bearer t0k", "t0k") and not authorized("Bearer x", "t0k") and not authorized("", "")
     assert not authorized("Bearer \u00e9", "t0k")
+    metadata = codex_metadata("requested", "model: served-model\nreasoning effort: high\n", "codex 1.0", "medium")
+    assert metadata == {"cli_version": "codex 1.0", "requested_model": "requested", "requested_reasoning": None,
+                        "config_reasoning": "medium", "served_model": "served-model", "served_reasoning": "high"}
+    assert codex_metadata(None, "", None, None)["served_reasoning"] is None
     print("CODEX-RELAY-OFFLINE PASS")
 
 
@@ -150,6 +185,7 @@ if __name__ == "__main__":
     if a.self_test:
         self_test()
     else:
+        CLI_VERSION, CONFIG_REASONING = codex_startup_metadata()
         Handler.gate = threading.Semaphore(a.jobs)
         Handler.token = os.environ.get("CODEX_RELAY_TOKEN") or secrets.token_urlsafe(24)
         print(f"codex relay on http://127.0.0.1:{a.port}/chat/completions, {a.jobs} at a time", flush=True)

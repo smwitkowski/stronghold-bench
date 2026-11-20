@@ -48,7 +48,10 @@ def scenario_reference(scenario):
     mvm = config.get("mvm")
     if not isinstance(mvm, dict) or not isinstance(mvm.get("draw_at_cap", False), bool):
         raise ValueError("scenario does not define a valid MVM cap rule")
-    if mvm.get("draw_at_cap", False):
+    if mvm.get("cap_rule") == "lord_health":
+        cap = ("At the tick cap, the side whose lord has more health left, as a share of its starting health, wins "
+               "if the difference is more than 5 percentage points of full health; otherwise the match is a draw.")
+    elif mvm.get("draw_at_cap", False):
         cap = "At the tick cap, the match is a draw."
     else:
         cap = ("At the tick cap, skirmish scores excluding market sales decide the winner; scores within 5% are a draw. "
@@ -57,10 +60,12 @@ def scenario_reference(scenario):
     if "start_gold" in mvm:
         ticks = config["tick_budget"]
         cap += f" The tick cap is {ticks} ticks ({ticks / 800:g} months); starting gold is {mvm['start_gold']}."
+    objective = (mvm["probe_goal"] if isinstance(mvm.get("probe_goal"), str) and mvm["probe_goal"] else
+                 "The surviving lord wins when the opposing lord dies. " + cap)
+    if mvm.get("task_line"):
+        objective += " " + mvm["task_line"]
     rendered = REFERENCE_TEMPLATE.replace(
-        "{{SCENARIO_CAP_RULE}} The bot replaces this marker with the scenario cap rule: a draw when `draw_at_cap` is true, or the skirmish score rule otherwise.",
-        mvm["probe_goal"] if isinstance(mvm.get("probe_goal"), str) and mvm["probe_goal"] else
-        "The surviving lord wins when the opposing lord dies. " + cap)
+        "{{SCENARIO_CAP_RULE}} The bot replaces this marker with the scenario cap rule: a draw when `draw_at_cap` is true, or the skirmish score rule otherwise.", objective)
     if "start_gold" in mvm:
         rendered = rendered.replace("The scenario sets 2,000 starting gold per side.",
                                     f"The scenario sets {mvm['start_gold']:,} starting gold per side.")
@@ -75,6 +80,10 @@ def scenario_reference(scenario):
                      "precedence over terrain.\n\n"
                      "A wall line is refused before queuing if any tile is off-map or blocked, so nothing is placed; "
                      "crenellations may include existing wall tiles. The game can still place only part of a queued line.\n")
+    if mvm.get("cap_rule") == "lord_health":
+        rendered += ("\nAttack and attack_building orders are checked against your camera view captured at the start "
+                     "of turn resolution, after your look calls and before either side's orders are dispatched. "
+                     "The named target must be a visible enemy unit or building; other targets are refused.\n")
     return rendered
 
 
@@ -273,11 +282,14 @@ class LLMBot(RushBot):
         if "cost" not in usage:
             raise RuntimeError("provider response has no usage.cost; refusing to spend unmetered")
         provider = body.get("provider")
-        charge({"match_id": getattr(self, "match_id", None), "model": self.model, "player": self.player,
-                "turn": self.turn, "cost": usage["cost"], "temperature": TEMPERATURE, "provider": provider,
-                "reference_sha256": self.reference_sha256, "reference_version": self.reference_version,
-                "in": usage.get("prompt_tokens"), "out": usage.get("completion_tokens"),
-                "max_tokens": payload["max_tokens"], "finish_reason": body["choices"][0].get("finish_reason")})
+        record = {"match_id": getattr(self, "match_id", None), "model": self.model, "player": self.player,
+                  "turn": self.turn, "cost": usage["cost"], "temperature": TEMPERATURE, "provider": provider,
+                  "reference_sha256": self.reference_sha256, "reference_version": self.reference_version,
+                  "in": usage.get("prompt_tokens"), "out": usage.get("completion_tokens"),
+                  "max_tokens": payload["max_tokens"], "finish_reason": body["choices"][0].get("finish_reason")}
+        if "codex" in body:
+            record["codex"] = body["codex"]
+        charge(record)
         if provider is not None:
             self.providers.add(provider)
         self.requests += 1
@@ -462,7 +474,7 @@ def demo():
         request_bot.set_scenario("mvm-rush-v1")
         request_bot.match_id = "offline"
         request_bot.tools = []
-        body = {"provider": "test-provider", "usage": {"cost": 0.01},
+        body = {"provider": "test-provider", "codex": {"served_model": "synthetic"}, "usage": {"cost": 0.01},
                 "choices": [{"message": {"role": "assistant", "content": "ok"}}]}
         def urlopen(request, timeout):
             payload = json.loads(request.data)
@@ -492,7 +504,7 @@ def demo():
         with open(os.environ["MVM_LLM_USAGE"]) as ledger:
             record = json.loads(ledger.readline())
         assert record["model"] == "test/model" and record["temperature"] == 0
-        assert record["provider"] == "test-provider"
+        assert record["provider"] == "test-provider" and record["codex"] == body["codex"]
         assert record["reference_sha256"] == hashlib.sha256(request_bot.system.encode("utf-8")).hexdigest()
         assert record["reference_version"] == record["reference_sha256"][:12]
         assert request_bot.model_settings() == {
