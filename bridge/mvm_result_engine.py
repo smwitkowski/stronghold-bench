@@ -39,6 +39,8 @@ def decide(alive, tick, cap, scores=None, *, draw_at_cap=False, cap_rule=None,
 def from_game(game, real, *, draw_at_cap=False, cap_rule=None, full_health=None):
     """Read both lords independently and scores only if needed at the cap."""
     live = real.units(game.pid)
+    # Game records the original lord identities at startup. Reading LORD_UID
+    # here would incorrectly treat a respawned lord as the original survivor.
     original_uids = {1: game.lord_uid, 2: game.enemy_lords[2]}
     alive = {p: real.lord_alive(game.pid, original_uids[p], live=live, player=p)
              for p in (1, 2)}
