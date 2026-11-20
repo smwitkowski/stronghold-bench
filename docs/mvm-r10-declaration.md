@@ -1,10 +1,20 @@
 # R10 declaration: std-v2 model pilot
 
-Draft before play. Code SHA: **[pending]**. Codex CLI version: **[pending]**. Smoke results: **[pending]**. Smoke fixes and their commits: **[pending]**. The supervisor runs preflight, smokes, games and replays; record smoke results and any fixes.
+Declared before play on 2026-11-20. Code SHA: **cc6b071** (image `crusader-base:r9` = 5ee7a03fa2ac, rollback tag `1.41-pre-r9` = r8 = 4328fbacb34d). Codex CLI version: **codex-cli 0.160.0** on the supervisor's Mac; no reasoning effort is requested, so Codex uses its config default (`medium`); the relay runs `--jobs 4` with `CODEX_RELAY_TIMEOUT=280`, behind a reverse ssh tunnel.
+
+Preflight results on r9: `scripts/reproduce.sh` GUARD PASS 24/24 identical; old games replay the same on r9 (one std-v1 bot game, one cdx-std model game, one r9-guard game); `verify --run cdx-std` LOGS VERIFIED 18.
+
+Smoke results (seed 4, all logs verified, all strictly replayed REPLAY-SAME with telemetry):
+
+- rush3_g0 vs castle_assault on `mvm-ltn-std-v2-smoke`: castle_assault wins on lord health at tick 10,200 (lords 77.5% vs 100% of starting health). rush3_g0 had 22 attack submissions refused for peace time before tick 4,800.
+- castle2 vs rush on `mvm-ltn-std-v2`: draw at tick 24,000 under the lord-health rule (both lords 100%). rush had 22 peace-time attack refusals.
+- Sol (seat 1) vs Luna on `mvm-ltn-std-v2-smoke`: draw at tick 10,200 (Sol's lord 99.96%, Luna's 100%: inside the 5-point band). 0 lost turns in either seat (0/177). Both seats used reference version 1d19064f6366, which contains the neutral line, the cap sentence and the camera note. Every one of 284 Codex responses recorded cli `codex-cli 0.160.0`, requested = served model, requested reasoning null, config and served reasoning `medium`.
+
+Smoke fixes: **cc6b071** (`tools/mvm_r10_report.py`): the smoke showed the report's refused-orders count held only execution refusals; submission refusals (for example peace time) never reach the per-match log. The column is now execution refusals so far, plus each seat's submission and execution refusal totals from results.jsonl. No game code or scenario changed after the smokes.
 
 ## Rules and reference
 
-`mvm-ltn-std-v2` retains std-v1's 3,000 starting gold, 4,800 peace ticks, 24,000-tick cap and wall interface. It adds the opt-in lord-health cap rule, sets `draw_at_cap` false, and adds economy view version 2 and the neutral task line below. A lord death decides before the cap rule: one dead loses, both dead draw. At or after the cap with both alive, compare each lord's current health divided by its own starting health. A difference **strictly greater** than 5 percentage points of full health wins; equality, including exactly 5 points, is a draw. Comparisons use integer arithmetic. Older scenarios retain their existing rules.
+`mvm-ltn-std-v2` retains std-v1's 3,000 starting gold, 4,800 peace ticks and 24,000-tick cap. It adds the opt-in lord-health cap rule, sets `draw_at_cap` false, switches on wall interface v2 (`mvm.view_version: 2`), and adds the neutral task line below. Model seats use economy view 2 (the seat's `MVM_LLM_VIEW`, default 2). A lord death decides before the cap rule: one dead loses, both dead draw. At or after the cap with both alive, compare each lord's current health divided by its own starting health. A difference **strictly greater** than 5 percentage points of full health wins; equality, including exactly 5 points, is a draw. Comparisons use integer arithmetic. Older scenarios retain their existing rules.
 
 The new reference explains: “At the tick cap, the side whose lord has more health left, as a share of its starting health, wins if the difference is more than 5 percentage points of full health; otherwise the match is a draw.” Immediately after the win and cap sentences it adds verbatim:
 
