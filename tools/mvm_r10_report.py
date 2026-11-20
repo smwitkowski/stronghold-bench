@@ -78,10 +78,13 @@ def build_report(results, telemetry, logs, key=None):
                 frame = behaviour.at(tel["frames"], tick)
                 snap["military_units"] = sum(isinstance(u[1], str) and u[1] != "lord" and u[2] == seat for u in frame)
                 snap["sample_ticks"]["frames"] = max(t for t, _ in tel["frames"] if t <= tick)
-                snap["refused_orders"] = sum(e.get("result", {}).get("ok") is False and starts[e["slice"]] <= tick for e in orders)
+                snap["execution_refused_so_far"] = sum(e.get("result", {}).get("ok") is False and starts[e["slice"]] <= tick for e in orders)
                 return snap
             attack = next((starts[e["slice"]] for e in orders if e.get("cmd") in behaviour.ATTACKS and e.get("result", {}).get("ok") is True), None)
+            seat_orders = result.get("orders", {}).get(str(seat), {})
             records.append({"type": "SIDE", "match": match, "seat": seat, "policy": policy,
+                            "submission_refused_total": seat_orders.get("refused"),
+                            "execution_refused_total": seat_orders.get("execution_refused"),
                             "at_4800": at(4800), "at_14400": at(14400), "end": at(end),
                             "first_accepted_attack_tick": attack,
                             "first_damage_taken_tick": behaviour.first_damage(tel, seat)})

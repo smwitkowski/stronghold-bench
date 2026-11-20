@@ -139,12 +139,16 @@ def report():
      data={"buildings":[[0,buildings]],"terrain_layers":[[0,rows]],"economy":[[0,{"1":{"population":10,"gold":20},"2":{"population":11,"gold":21}}]],"frames":[[0,units],[20,[[1,"lord",1,0,0,90],units[1],units[2]]]],"building_hp":[[0,[[1,100,100],[2,100,100]]]]}
      results=[]
      for i,(reason,winner) in enumerate([("lord dead",1),("lord health",2),("lord health",None)]):
-      mid=str(i); results.append(dict(match_id=mid,p1="a",p2="b",winner=winner,reason=reason,ticks=100))
+      mid=str(i); results.append(dict(match_id=mid,p1="a",p2="b",winner=winner,reason=reason,ticks=100,
+                                      **({"orders": {"1": {"refused": 22, "execution_refused": 1}}} if i == 0 else {})))
       entries=[dict(kind="command",player=1,slice=0,cmd="attack",result={"ok":True}),dict(kind="command",player=1,slice=0,cmd="attack",result={"ok":False}),dict(kind="slice",slice=0,ticks_run=100,fingerprint="x",match_over=dict(reason=reason,winner=winner))]
       (logs/(mid+".jsonl")).write_text("".join(json.dumps(e)+"\n" for e in entries))
       with gzip.open(tel/(mid+".telemetry.json.gz"),"wt") as f: json.dump(data,f)
      out=r.build_report(results,tel,logs); assert [x["outcome"] for x in out if x["type"]=="GAME"]==["lord kill","lord-health decision","draw"]
-     s=out[1]; assert s["at_4800"] is None and s["at_14400"] is None and s["end"]["refused_orders"]==1 and s["end"]["military_units"]==1 and s["first_damage_taken_tick"]==20
+     s=out[1]; assert s["at_4800"] is None and s["at_14400"] is None and s["end"]["execution_refused_so_far"]==1 and s["end"]["military_units"]==1 and s["first_damage_taken_tick"]==20
+     assert s["submission_refused_total"] == 22 and s["execution_refused_total"] == 1
+     assert out[2]["submission_refused_total"] is None and out[2]["execution_refused_total"] is None
+     assert out[4]["submission_refused_total"] is None and out[4]["execution_refused_total"] is None
      for x in out:
       if x["type"]=="TOTALS": assert (x["lord_kills"],x["lord_health_decisions"],x["draws"])==(1,1,1)
      print("R10 REPORT SYNTHETIC PASS")
