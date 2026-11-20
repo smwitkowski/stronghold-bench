@@ -959,3 +959,45 @@ line has reached diminishing returns. The project goal (model vs model under std
 
 **My recommendation.** Agree. Steps 1-3 are free and fit one goal. Step 4 is the project's actual next milestone and
 waits on your choice of tiebreak (lord health, as R8 and R9 recommend) and anchors.
+
+## R10 brief: mvm-std-v2 (Astra's plan: integrity preflight, then a std-v2 model pilot)
+
+Adopted 2026-11-20. The user chose the independent review by gpt-6-astra
+([docs/reviews/2026-11-19-astra-next-steps.md](reviews/2026-11-19-astra-next-steps.md)) over the Fable consult's
+two-arm design. Bot work is not a prerequisite; no bot repair in this goal. All model games through the Codex relay
+($0 OpenRouter; relay token, timeouts, retries, caffeinate, 429 back-off as in R5-R7). At most 5 games on the droplet.
+
+**A. Integrity preflight (free).**
+1. Lord-health tiebreak in the result engine (`bridge/mvm_result_engine.py`), opt-in per scenario: a lord death decides
+   first; otherwise at the cap the side with the higher remaining lord-health fraction wins only if the difference is
+   more than 5% of full health (an absolute band); within the band it is a draw. Offline tests for the edges (equal,
+   exactly 5%, just over, one lord missing). Old scenarios keep their rule; the determinism guard passes 24/24; old logs
+   still verify and replay.
+2. Recompute R8's cap table with the absolute band (the analysis used a relative band, `tools/mvm_cap_report.py`), and
+   say which past results change.
+3. Record per run: Codex CLI version, model and reasoning setting requested, the served-model identity where Codex
+   reports it, and the relay's known limits (roles flattened into text, temperature not forwarded). Document the
+   Codex-wrapper caveat on every results table ("models as Codex runs them").
+4. Document the camera-based attack-target check (`bridge/server.py`: targets validated against the attacker's camera
+   view) in the reference and the ratings doc as a known interface constraint on multi-front play. No behaviour change
+   in this goal.
+
+**B. std-v2 (new frozen scenario `mvm-ltn-std-v2`).** std-v1's 3,000 gold, 4,800 peace ticks and 24,000-tick cap;
+the lord-health tiebreak from A1; wall interface v2; economy view 2. Task text gains exactly this neutral line: "You
+may build an economy, fortifications including walls, and armies. Choose how to win under the stated rules." No build
+order, no enclosure objective. The reference generated for it states the tiebreak. A scripted smoke shows the
+tiebreak firing at the cap and peace refusals working.
+
+**C. Model pilot on std-v2, declared before play.** Sol vs Luna and Sol vs Terra, seeds 1-3, side-swapped (12 Codex
+games). Declared: outcomes reported separately as lord kills, lord-health decisions and draws; at ticks 4,800, 14,400
+and the end, each side's economy, army, wall tiles and enclosure, refused orders, first attack and first damage. Verified
+logs and strict replay for every game. Stop after the declared 12 regardless of winners or walling; pause for any
+integrity failure or more than 5% lost turns in a seat. This is pilot evidence: no significance claim (the standing rule
+needs 8 or more pairs) and no anchor-calibrated rating. rush2, the hybrid and castle2 stay frozen diagnostic opponents;
+rush, assault and rush3 are not used for calibration because of their documented bugs.
+
+**D. Write-up.** An R10 section in `docs/mvm-ratings.md` (with the Codex caveat and the camera constraint), R10 status
+here, and "Next steps after R10" from a read-only consult of gpt-6-astra through Codex (`codex exec -m gpt-6-astra`,
+read-only sandbox, anchored: every claim cites a file), nothing started.
+
+Not in this goal: bot repair, OpenRouter spend, strategy advice, changes to older scenarios.
