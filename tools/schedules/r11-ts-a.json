@@ -1,0 +1,66 @@
+[
+  {
+    "match_id": "r11-ts-s4-sol-terra-a",
+    "unit_id": "r11-ts-s4-sol-terra",
+    "seed": 4,
+    "scenario": "mvm-ltn-std-v2",
+    "p1": "llm:codex/gpt-6.1-sol",
+    "p2": "llm:codex/gpt-6.1-terra"
+  },
+  {
+    "match_id": "r11-ts-s4-sol-terra-b",
+    "unit_id": "r11-ts-s4-sol-terra",
+    "seed": 4,
+    "scenario": "mvm-ltn-std-v2",
+    "p1": "llm:codex/gpt-6.1-terra",
+    "p2": "llm:codex/gpt-6.1-sol"
+  },
+  {
+    "match_id": "r11-ts-s5-sol-terra-a",
+    "unit_id": "r11-ts-s5-sol-terra",
+    "seed": 5,
+    "scenario": "mvm-ltn-std-v2",
+    "p1": "llm:codex/gpt-6.1-sol",
+    "p2": "llm:codex/gpt-6.1-terra"
+  },
+  {
+    "match_id": "r11-ts-s5-sol-terra-b",
+    "unit_id": "r11-ts-s5-sol-terra",
+    "seed": 5,
+    "scenario": "mvm-ltn-std-v2",
+    "p1": "llm:codex/gpt-6.1-terra",
+    "p2": "llm:codex/gpt-6.1-sol"
+  },
+  {
+    "match_id": "r11-ts-s6-sol-terra-a",
+    "unit_id": "r11-ts-s6-sol-terra",
+    "seed": 6,
+    "scenario": "mvm-ltn-std-v2",
+    "p1": "llm:codex/gpt-6.1-sol",
+    "p2": "llm:codex/gpt-6.1-terra"
+  },
+  {
+    "match_id": "r11-ts-s6-sol-terra-b",
+    "unit_id": "r11-ts-s6-sol-terra",
+    "seed": 6,
+    "scenario": "mvm-ltn-std-v2",
+    "p1": "llm:codex/gpt-6.1-terra",
+    "p2": "llm:codex/gpt-6.1-sol"
+  },
+  {
+    "match_id": "r11-ts-s7-sol-terra-a",
+    "unit_id": "r11-ts-s7-sol-terra",
+    "seed": 7,
+    "scenario": "mvm-ltn-std-v2",
+    "p1": "llm:codex/gpt-6.1-sol",
+    "p2": "llm:codex/gpt-6.1-terra"
+  },
+  {
+    "match_id": "r11-ts-s7-sol-terra-b",
+    "unit_id": "r11-ts-s7-sol-terra",
+    "seed": 7,
+    "scenario": "mvm-ltn-std-v2",
+    "p1": "llm:codex/gpt-6.1-terra",
+    "p2": "llm:codex/gpt-6.1-sol"
+  }
+]

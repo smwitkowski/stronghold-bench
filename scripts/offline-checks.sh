@@ -23,6 +23,7 @@ for check in tools/*_check.py; do
     esac
     run "$check" python3 "$check"
 done
+# R11 is included automatically in the tools/*_check.py loop.
 run mvm_std_check python3 tools/mvm_std_check.py self-test
 run mvm_peace_check_test python3 tools/mvm_peace_check_test.py
 run mvm_llm_bot python3 tools/mvm_llm_bot.py
