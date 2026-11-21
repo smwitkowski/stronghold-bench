@@ -1871,7 +1871,9 @@ python3 tools/mvm_league.py rate --results logs/r9/ladder.jsonl --anchor castle2
 R10 follows the Astra review (docs/reviews/2026-11-19-astra-next-steps.md) and the roadmap's R10 brief. It adds an
 opt-in lord-health tiebreak at the cap, freezes a new scenario `mvm-ltn-std-v2`, and plays a declared 12-game Codex
 pilot. Declaration: docs/mvm-r10-declaration.md (committed ff7d9ec before the first game; code cc6b071; image
-`crusader-base:r9` = 5ee7a03fa2ac, rollback tag `1.41-pre-r9` = r8).
+`crusader-base:r9` = 5ee7a03fa2ac, rollback tag `1.41-pre-r9` = r8). One exception to "declared before play": commit
+3521b98, made after the pilot had started, changed one line of the declaration ("hybrid" to "the hybrid
+`castle_assault`"), a wording clarification that changed no check, game or measure.
 
 ### A. Integrity preflight
 
