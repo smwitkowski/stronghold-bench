@@ -26,7 +26,7 @@ Before play recompute the R8 cap table using the absolute lord-health band and i
 
 ## Preflight and schedule
 
-Use image `crusader-base:r9`. Run `r10-smoke.json` (seed 4: rush3_g0 vs hybrid on smoke, castle2 vs rush on std-v2) and `r10-msmoke.json` (seed 4: Sol vs Luna on smoke) first. Check peace refusals and the cap tiebreak in scripted smoke. Verify and strictly replay every smoke with telemetry. List fixes before declared games above with their commits.
+Use image `crusader-base:r9`. Run `r10-smoke.json` (seed 4: rush3_g0 vs the hybrid `castle_assault` on smoke, castle2 vs rush on std-v2) and `r10-msmoke.json` (seed 4: Sol vs Luna on smoke) first. Check peace refusals and the cap tiebreak in scripted smoke. Verify and strictly replay every smoke with telemetry. List fixes before declared games above with their commits.
 
 The declared `tools/schedules/r10-pilot.json` has exactly 12 games: Sol (`llm:codex/gpt-6.1-sol`) vs Luna (`llm:codex/gpt-6-luna`) and Sol vs Terra (`llm:codex/gpt-6.1-terra`), seeds 1, 2 and 3, each in both seat orders. `r10-pilot-a.json` and `r10-pilot-b.json` split those games into two six-game lanes. Run two league lanes with `--jobs 2` each and the relay with `--jobs 4`; set `CODEX_RELAY_TIMEOUT=280`, `MVM_LLM_HTTP_TIMEOUT=300`, `MVM_LLM_RETRIES=3`. Stop after the declared 12 regardless of results. Pause on any integrity failure or more than 5% lost turns in a seat. Verify every game log and strictly replay every game with telemetry before counting it.
 
