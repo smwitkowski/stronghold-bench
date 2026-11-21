@@ -1001,3 +1001,27 @@ here, and "Next steps after R10" from a read-only consult of gpt-6-astra through
 read-only sandbox, anchored: every claim cites a file), nothing started.
 
 Not in this goal: bot repair, OpenRouter spend, strategy advice, changes to older scenarios.
+
+### R10 status (2026-11-21): done, pending sign-off
+
+All four parts were done on crusader-bench-pml under [mvm-r10-declaration.md](mvm-r10-declaration.md), committed
+(ff7d9ec) before the first pilot game. Code cc6b071, image `crusader-base:r9` (rollback `1.41-pre-r9` = r8). All model
+games went through the Codex relay ($0 OpenRouter). Details: [mvm-ratings.md](mvm-ratings.md), section R10. Every model
+result is the model as Codex runs it.
+
+1. **Integrity preflight.** The lord-health tiebreak is in the result engine, opt-in per scenario, with an absolute 5%
+   band (exactly 5 points is a draw); old scenarios keep their rule (offline equivalence with 44119c8), the guard
+   passes 24/24 on r9, the R5 Codex logs verify (18) and one game from each of std-anchors, cdx-std and r9-guard replays
+   the same on r9. A2: the absolute band decides the same 11 of R8's 34 cap games as the relative band; no past result
+   changes. A3: every Codex call now records the CLI version and the requested and served model and reasoning (R10:
+   codex-cli 0.160.0, served = requested, `medium`); the caveat heads `mvm-ratings.md`. A4: the camera check on attack
+   targets is in std-v2's reference and the ratings doc.
+2. **std-v2 frozen** (`mvm-ltn-std-v2`, plus `-smoke` with a 10,200 cap). Scripted smoke: castle_assault beats rush3_g0
+   on lord health at the cap (100% vs 77.5%), castle2 vs rush is a draw at 24,000, and both rush bots get 22 peace-time
+   refusals. Model smoke: Sol vs Luna, 0 lost turns. The smoke found one report bug (refusal counts), fixed in cc6b071
+   before the declaration.
+3. **Pilot, 12 games, all verified and replayed REPLAY-SAME, 0 lost turns.** 6 lord kills, 6 lord-health decisions,
+   0 draws. Sol beats Luna 4-2 (Sol: 2 kills, 2 decisions; Luna: 2 decisions). Terra beats Sol 4-2, all four by killing
+   Sol's lord; Sol's 2 wins are decisions. The winner sat in seat 2 in 8 of 12. No keep was enclosed at any checkpoint.
+   Pilot evidence only: no significance claim and no rating.
+4. **Next steps** come from a read-only gpt-6-astra consult, below; none started.
