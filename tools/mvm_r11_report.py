@@ -25,16 +25,23 @@ def analyze(results, schedule=None):
             if match in expected:
                 raise ValueError(f"duplicate scheduled match: {match}")
             expected[match] = row
+    grouped = defaultdict(list)
+    for row in results:
+        grouped[row["match_id"]].append(row)
+    successes = []
+    error_count = 0
+    for match, rows in grouped.items():
+        successful = [row for row in rows if "error" not in row]
+        error_count += len(rows) - len(successful)
+        if len(successful) != 1:
+            raise ValueError(f"match {match}: expected exactly one successful result")
+        successes.append(successful[0])
     seen = set()
     pairs = defaultdict(list)
     categories, seats, models = Counter(), Counter(), Counter()
-    for row in results:
+    for row in successes:
         match = row["match_id"]
-        if match in seen:
-            raise ValueError(f"duplicate match: {match}")
         seen.add(match)
-        if "error" in row:
-            raise ValueError(f"failed match: {match}: {row['error']}")
         if expected is not None:
             if match not in expected or any(row.get(k) != v for k, v in expected[match].items()):
                 raise ValueError(f"schedule mismatch: {match}")
@@ -54,15 +61,16 @@ def analyze(results, schedule=None):
         pairs[seed].append(row)
     if expected is not None and seen != set(expected):
         raise ValueError(f"missing scheduled matches: {sorted(set(expected) - seen)}")
-    records = []
+    records = [{"type": "ERRORS", "count": error_count,
+                "rows": [row for row in results if "error" in row]}]
     for seed, pair in sorted(pairs.items()):
         if len(pair) != 2 or {(r["p1"], r["p2"]) for r in pair} != {(TERRA, SOL), (SOL, TERRA)}:
             raise ValueError(f"seed {seed}: expected two side-swapped games")
         score = sum(0.5 if r["winner"] is None else
                     1.0 if r[f"p{r['winner']}"] == TERRA else 0.0 for r in pair)
         records.append({"type": "PAIR", "seed": seed, "terra_score": score})
-    positives = sum(r["terra_score"] > 1 for r in records)
-    negatives = sum(r["terra_score"] < 1 for r in records)
+    positives = sum(r["terra_score"] > 1 for r in records if r["type"] == "PAIR")
+    negatives = sum(r["terra_score"] < 1 for r in records if r["type"] == "PAIR")
     p = sign_test(positives, negatives)
     conclusion = ("separated: Terra" if positives > negatives else "separated: Sol") if p is not None and p < 0.05 else "not separated"
     records.append({"type": "SIGN_TEST", "non_tied": positives + negatives,
@@ -78,7 +86,8 @@ def analyze(results, schedule=None):
 
 def build_report(results, telemetry, logs, schedule=None, key=None):
     records = analyze(results, schedule)
-    records.extend(r for r in mvm_r10_report.build_report(results, telemetry, logs, key)
+    successes = [row for row in results if "error" not in row]
+    records.extend(r for r in mvm_r10_report.build_report(successes, telemetry, logs, key)
                    if r["type"] == "SIDE")
     return records
 

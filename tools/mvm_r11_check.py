@@ -71,9 +71,19 @@ def report_checks():
             (logs / (match + ".jsonl")).write_text(json.dumps(entry) + "\n")
             with gzip.open(tel / (match + ".telemetry.json.gz"), "wt") as f:
                 json.dump(telemetry, f)
-        output = report.build_report(rows, tel, logs)
+        failure = dict(rows[0], error="lost game")
+        output = report.build_report([failure] + rows, tel, logs)
         sides = [r for r in output if r["type"] == "SIDE"]
         assert len(sides) == 12 and all(s["at_4800"] is None and s["end"] is not None for s in sides)
+        errors = next(r for r in output if r["type"] == "ERRORS")
+        assert errors["count"] == 1
+        assert rows[0]["match_id"] in json.dumps(errors)
+        try:
+            report.build_report([failure] + rows[1:], tel, logs)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("unrecovered error accepted")
 
 
 def audit_checks():
@@ -86,6 +96,8 @@ def audit_checks():
         with gzip.open(tel / (match + ".telemetry.json.gz"), "wt") as f:
             json.dump({"frames": frames}, f)
         entries = [dict(kind="start", tick_budget=100),
+                   dict(kind="end_turn", player=1), dict(kind="end_turn", player=1),
+                   dict(kind="end_turn", player=1), dict(kind="end_turn", player=2),
                    dict(kind="command", player=1, cmd="attack", tick=5, result={"ok": True}),
                    dict(kind="command", player=1, cmd="attack_building", tick=5,
                         result={"ok": False, "error": "target is not a visible enemy unit"})]
@@ -103,7 +115,20 @@ def audit_checks():
         assert sides[1]["wall"]["reasons"] == {"not enough stone": 1}
         assert (sides[1]["attack"]["sent"], sides[1]["attack"]["accepted"], sides[1]["attack"]["refused"]) == (2, 1, 1)
         assert sides[1]["camera_refusals"] == 1 and sides[2]["camera_refusals"] == 0
-        assert sides[1]["turns"] == 2 and sides[2]["turns"] == 1
+        assert sides[1]["model_turns"] == 2 and sides[2]["model_turns"] == 1
+        assert sides[1]["slices"] == 3 and sides[2]["slices"] == 1
+        seat = next(r for r in records if r["type"] == "SEAT" and r["seat"] == 1)
+        assert seat["median_model_turns"] == 2
+        parse_error = 'Expecting property name enclosed in double quotes: line 1 column 2 (char 1)'
+        bad_call = call("attack", 5)
+        parse_trace = dict(match_id=match, player=2, turn=1, saw={}, exchange=[
+            dict(role="assistant", tool_calls=[bad_call]),
+            dict(role="tool", tool_call_id="5", content=json.dumps({"error": parse_error}))])
+        parsed = audit.build_report([result], traces + [parse_trace], tel, logs)
+        parsed_side = next(r for r in parsed if r["type"] == "SIDE" and r["seat"] == 2)
+        assert parsed_side["argument_parse_errors"] == {parse_error: 1}
+        assert parse_error not in next(r for r in parsed if r["type"] == "INTEGRITY")["unknown_refusals"]
+        assert not audit.is_argument_parse_error('unexpected: line 1 column 2 (char 1)')
         assert next(r for r in records if r["type"] == "INTEGRITY")["ok"]
         broken = audit.build_report([dict(result, winner=2)], traces, tel, logs)
         integrity = next(r for r in broken if r["type"] == "INTEGRITY")

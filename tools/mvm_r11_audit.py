@@ -4,7 +4,8 @@
 Wall-building calls are exactly build_wall (including wall, stairs and
 crenellations kinds). attack and attack_building are counted separately from
 other attacks. Accepted/refused describe execution, not just queue submission;
-unobserved outcomes are reported as pending. Signed logs are not verified here.
+unobserved outcomes are reported as pending. model_turns counts trace rows;
+slices counts logged end_turn records for the seat. Signed logs are not verified here.
 """
 import argparse
 from collections import Counter, defaultdict
@@ -40,6 +41,16 @@ KNOWN_PATTERNS = (
     r"a (?:wall|low_wall|stairs|crenel) line is at most \d+ tiles",
     r"kind must be one of \[.*\]",
 )
+
+
+def is_argument_parse_error(reason):
+    return re.fullmatch(
+        r'(?:Expecting value|Expecting property name enclosed in double quotes|'
+        r"Expecting ':' delimiter|Expecting ',' delimiter|Extra data|"
+        r'Unterminated string starting at|Invalid control character at|'
+        r'Invalid \\escape|Invalid \\u[0-9A-Fa-f]{4} escape): line \d+ column \d+ \(char \d+\)',
+        reason,
+    ) is not None
 
 
 def calls(row):
@@ -102,6 +113,7 @@ def build_report(results, traces, telemetry, logs):
         for seat in (1, 2):
             rows = sorted((r for r in by_match[match] if r["player"] == seat), key=lambda r: r["turn"])
             orders = {"wall": empty_orders(), "attack": empty_orders()}
+            argument_parse_errors = Counter()
             for row in rows:
                 for name, error in calls(row):
                     d = orders["wall" if name in WALL else "attack"]
@@ -110,6 +122,8 @@ def build_report(results, traces, telemetry, logs):
                     else:
                         d["refused"] += 1
                         d["reasons"][error] = d["reasons"].get(error, 0) + 1
+                        if is_argument_parse_error(error):
+                            argument_parse_errors[error] += 1
                 for line in row.get("saw", {}).get("last_turn_results", []):
                     name = line.split(" ", 1)[0]
                     if name not in WALL | ATTACK:
@@ -138,11 +152,13 @@ def build_report(results, traces, telemetry, logs):
                 d["pending"] = max(0, d["sent"] - d["accepted"] - d["refused"])
                 for reason, n in d["reasons"].items():
                     if not any(re.fullmatch(pattern, reason) for pattern in KNOWN_PATTERNS):
-                        unknown[reason] += n
+                        remaining = n - sum(count for error, count in submission.items() if error == reason and is_argument_parse_error(error))
+                        if remaining > 0:
+                            unknown[reason] += remaining
             attacks = [e["tick"] for e in entries if e.get("kind") == "command" and e.get("player") == seat and e.get("cmd") in ATTACK and e.get("result", {}).get("ok") is True]
             zero = next((r for r in rows if r["turn"] == 0), None)
             state = zero.get("saw", {}).get("state", {}) if zero else {}
-            side = {"type": "SIDE", "match": match, "seat": seat, "model": result[f"p{seat}"], "wall": orders["wall"], "attack": orders["attack"], "camera_refusals": sum(n for reason, n in orders["attack"]["reasons"].items() if reason in CAMERA), "turns": len(rows), "first_accepted_attack_tick": min(attacks) if attacks else None, "keep_start": state.get("my_buildings", {}).get("keep"), "lord_start": state.get("my_units", {}).get("lord", {}).get("at", original[seat][3:5])}
+            side = {"type": "SIDE", "match": match, "seat": seat, "model": result[f"p{seat}"], "wall": orders["wall"], "attack": orders["attack"], "camera_refusals": sum(n for reason, n in orders["attack"]["reasons"].items() if reason in CAMERA), "model_turns": len(rows), "slices": sum(e.get("kind") == "end_turn" and e.get("player") == seat for e in entries), "argument_parse_errors": dict(argument_parse_errors), "first_accepted_attack_tick": min(attacks) if attacks else None, "keep_start": state.get("my_buildings", {}).get("keep"), "lord_start": state.get("my_units", {}).get("lord", {}).get("at", original[seat][3:5])}
             records.append(side)
             seat_rows[seat].append(side)
     for seat in (1, 2):
@@ -150,7 +166,7 @@ def build_report(results, traces, telemetry, logs):
         def median(values):
             values = [v for v in values if v is not None]
             return statistics.median(values) if values else None
-        records.append({"type": "SEAT", "seat": seat, "wins_by_outcome": dict(wins[seat]), "median_first_accepted_attack_tick": median([s["first_accepted_attack_tick"] for s in sides]), "median_wall_orders": median([s["wall"]["sent"] for s in sides]), "median_camera_refusals": median([s["camera_refusals"] for s in sides]), "median_turns": median([s["turns"] for s in sides])})
+        records.append({"type": "SEAT", "seat": seat, "wins_by_outcome": dict(wins[seat]), "median_first_accepted_attack_tick": median([s["first_accepted_attack_tick"] for s in sides]), "median_wall_orders": median([s["wall"]["sent"] for s in sides]), "median_camera_refusals": median([s["camera_refusals"] for s in sides]), "median_model_turns": median([s["model_turns"] for s in sides])})
     records.append({"type": "INTEGRITY", "ok": not mismatches, "checked": len(results), "mismatches": mismatches, "unknown_refusals": dict(unknown)})
     return records
 
