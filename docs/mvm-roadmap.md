@@ -1051,3 +1051,36 @@ pairing"; R10 had 3), since fixed. Nothing below is started; the order and scope
 
 Not next, per the review: rush3 repair, a wider ladder, longer games, or enclosure instructions (each would change or
 divert the confirmation question).
+
+## R11 brief: mvm-terra-sol (step 1 of "Next steps after R10": audit the pilot, then a declared Terra-Sol test)
+
+Adopted 2026-11-21. Scope is step 1 only; steps 2-4 of "Next steps after R10" are not in this goal. Frozen std-v2
+(`mvm-ltn-std-v2`), image `crusader-base:r9`, no code change to the scenario, bots or result engine. All model games
+through the Codex relay with R10's wrapper settings (codex-cli as recorded in R10, reasoning `medium`, served model
+recorded per call); $0 OpenRouter. At most 5 games on the droplet.
+
+**A. Audit R10's 12 pilot games (free, from existing logs and traces only).** Per game: winner, winner's seat, how it
+was decided (kill or lord health), each side's wall orders sent, accepted and refused (with refusal reasons), and attack
+orders refused by the camera check. Report observed actions, not inferred intent. Say whether the seat-2 skew (8 of 12)
+has a visible mechanical cause (map position, camera, order timing) or not. If the audit finds an integrity defect
+(a mis-scored game, a log that does not verify, a refusal that should not happen), stop and report before any new game.
+
+**B. Declaration, committed before the first new game.** A file `docs/mvm-r11-declaration.md` fixes:
+- Games: Terra vs Sol on std-v2, seeds 4-11 (new; R10 used 1-3), each seed played twice with seats swapped: 16 games,
+  8 pairs.
+- Primary endpoint: Terra's pair score per seed (win 1, draw 0.5, loss 0, summed over the seed's two games, 0-2).
+  Pairs above 1 favour Terra, below 1 favour Sol, equal to 1 are ties and drop out. Exact two-sided sign test on the
+  non-tied pairs at alpha 0.05. R10's games are exploratory and are not pooled into the test.
+- Reported separately: lord kills, lord-health decisions, draws, wins by seat, and the R10 checkpoint measures
+  (economy, army, wall tiles, enclosure, refusals, first attack and first damage at 4,800, 14,400 and the end).
+- Stop rule: exactly 8 pairs, whatever the running result. Pause (not stop) for an integrity failure or more than 5%
+  lost turns in a seat; a lost game is re-run on the same seed and seats, and the re-run is disclosed.
+- Every game: verified signed log and strict replay (REPLAY-SAME).
+
+**C. Write-up.** An R11 section in `docs/mvm-ratings.md` (audit findings, the declared test and its result, with the
+Codex caveat), R11 status here, and "Next steps after R11" from a read-only gpt-6-astra consult through Codex
+(anchored: every claim cites a file), nothing started. Any change to the declaration after the first game is a
+deviation and is disclosed in the ratings doc.
+
+Not in this goal: the held-out map, bot games, the draw-at-cap twin, bot repair, OpenRouter spend, strategy advice,
+changes to std-v2 or older scenarios.
