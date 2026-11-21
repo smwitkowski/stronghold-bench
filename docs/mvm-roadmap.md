@@ -1025,3 +1025,29 @@ result is the model as Codex runs it.
    Sol's lord; Sol's 2 wins are decisions. The winner sat in seat 2 in 8 of 12. No keep was enclosed at any checkpoint.
    Pilot evidence only: no significance claim and no rating.
 4. **Next steps** come from a read-only gpt-6-astra consult, below; none started.
+
+## Next steps after R10 (2026-11-21): not started
+
+From a read-only consult of gpt-6-astra through Codex, given the R10 write-up and asked for at most 5 ranked steps,
+each claim citing a file: [reviews/2026-11-21-astra-next-steps-r10.md](reviews/2026-11-21-astra-next-steps-r10.md)
+(verbatim; links made relative). Six citations were spot-checked: five point where they say; the R8 "longer games"
+citation (`mvm-ratings.md:1576`) lands two lines above R8's "A longer cap" paragraph. Its cost figures are its own
+extrapolations from R10's 7,869 calls in 12 games. The review also caught an error in the R10 write-up ("6 pairs per
+pairing"; R10 had 3), since fixed. Nothing below is started; the order and scope are the user's call.
+
+1. **R11: does Terra's edge over Sol hold across both seats?** First audit R10's 12 games from their existing traces
+   (winner seats, wall attempts and refusals, camera-check attack refusals; observed actions, not inferred intent). Then
+   declare 16 new Terra-Sol games (8 new seeds, side-swapped) on frozen std-v2 with the same wrapper settings, as the
+   primary analysis with R10 kept exploratory: one primary endpoint (pair score under the std-v2 rule) and an exact
+   two-sided sign test, with kills, decisions, tied pairs and seat results reported separately. About 10,500 calls.
+   Stop at exactly 8 pairs whatever the result; pause before play if the audit finds an integrity defect.
+2. **Then one held-out map:** freeze a map before seeing model results, validate it with 2 scripted games, then 6
+   Terra-Sol games (3 seeds, side-swapped). Stop at 6 even if the direction reverses.
+3. **Then Sol and Terra against the frozen diagnostic bots** (rush2, hybrid, castle2), one side-swapped seed each:
+   12 games, descriptive, kept out of ratings; no bot tuning.
+4. **Only if scoring behaviour stays a priority:** a diagnostic twin of std-v2 with draw-at-cap (and its reference
+   sentence) interleaved with std-v2 for Terra-Sol over 3 side-swapped seeds, 12 games, to see whether the tiebreak
+   changes play rather than only rescoring it.
+
+Not next, per the review: rush3 repair, a wider ladder, longer games, or enclosure instructions (each would change or
+divert the confirmation question).

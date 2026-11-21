@@ -1994,7 +1994,7 @@ What the pilot shows, and does not:
   came only on lord health at the cap. In R5 (std-v1) Terra drew Sol.
 - **Sol beat Luna 4-2.** Luna's two wins are lord-health decisions; in one (s3 a) Sol's lord ended at 59.5%.
 - **No keep was enclosed** at any checkpoint in any game, by any model, even with the neutral line that names walls.
-- **Pilot evidence only**: 6 pairs per pairing, below the 8-pair rule for a sign test; no significance claim and no
+- **Pilot evidence only**: 3 side-swapped pairs (6 games) per pairing, below the 8-pair rule for a sign test; no significance claim and no
   anchor-calibrated rating. These are models as Codex runs them (A3), not API results.
 
 **Each side at 4,800, 14,400 and the end** (Codex-run results). Cell = population / economy buildings / military
@@ -2035,7 +2035,7 @@ check, including the camera check (A4). Sol never had an attack accepted in s1 S
 
 ### What R10 does not show
 
-- Whether Terra is stronger than Sol, or Sol than Luna: 6 games per pairing is pilot evidence (no sign test below 8
+- Whether Terra is stronger than Sol, or Sol than Luna: 3 pairs (6 games) per pairing is pilot evidence (no sign test below 8
   pairs, no anchor rating).
 - How these models play outside Codex: every call carried Codex's agent prompt, flattened roles, no temperature and
   Codex's default reasoning (`medium`).
