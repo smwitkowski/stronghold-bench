@@ -13,8 +13,10 @@ from pathlib import Path
 RULES = ("lord_health", "military_hp", "gold", "buildings", "lexicographic")
 
 
-def leader(a, b, band=0.05):
-    if abs(a-b) <= band * max(abs(a), abs(b)):
+def leader(a, b, band=0.05, mode="relative"):
+    if mode not in ("relative", "absolute"):
+        raise ValueError(f"unknown band mode: {mode}")
+    if abs(a-b) <= band * (max(abs(a), abs(b)) if mode == "relative" else 1):
         return None
     return 1 if a > b else 2
 
@@ -139,6 +141,7 @@ def main():
     parser.add_argument('--telemetry', action='append', required=True)
     parser.add_argument('--out-dir', default='cap-counterfactuals')
     parser.add_argument('--band', type=float, default=0.05)
+    parser.add_argument('--band-mode', choices=('relative', 'absolute'), default='relative')
     args = parser.parse_args()
     if not math.isfinite(args.band) or not 0 <= args.band < 1: parser.error('--band must be in [0, 1)')
     index = defaultdict(list)
@@ -156,6 +159,7 @@ def main():
     total = 0
     loss_total = 0
     combined = {rule: [] for rule in RULES}
+    print(f'BAND MODE {args.band_mode} (lord health; other rules relative)')
     print('Military includes every named unit except lord, including engineer.')
     print('Distance: Euclidean screen-grid proxy (u/2,v), not exact map distance; threshold 20; trend window: last 4800 ticks.')
     for source in sources:
@@ -178,6 +182,7 @@ def main():
                     raise ValueError(f'telemetry {key} mismatch')
             measures = analyze_telemetry(data)
             leaders = {r: leader(measures[1][r], measures[2][r], args.band) for r in ('lord_health', 'military_count', 'military_hp', 'gold', 'buildings', 'lord_hp_lost', 'military_hp_change', 'gold_change')}
+            leaders['lord_health'] = leader(measures[1]['lord_health'], measures[2]['lord_health'], args.band, args.band_mode)
             leaders['lexicographic'] = leaders['lord_health'] or leaders['military_hp']
             total += 1
             lost = any(measures[side]['lord_lost_health'] for side in (1, 2))

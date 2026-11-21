@@ -547,6 +547,11 @@ class MatchReferee:
         live = real.units(game.pid)
         if not all(real.lord_alive(game.pid, self.lord_uids[p], live=live, player=p) for p in (1, 2)):
             raise RuntimeError("referee requires both original lords alive at start")
+        if scenario["mvm"].get("cap_rule") == "lord_health":
+            self.lord_start_health = {
+                p: next(u["hp"] for u in live if u["uid"] == self.lord_uids[p] and u["owner"] == p)
+                for p in (1, 2)
+            }
         self.cameras = {p: Camera.from_game(game, keeps[p]) for p in (1, 2)}
         self.full_hp = {1: {}, 2: {}}
         self.selections = {1: [], 2: []}
@@ -739,9 +744,15 @@ class MatchReferee:
         live = real.units(game.pid)
         alive = {p: real.lord_alive(game.pid, self.lord_uids[p], live=live, player=p) for p in (1, 2)}
         draw_at_cap = scenario["mvm"].get("draw_at_cap", False)
+        cap_rule = scenario["mvm"].get("cap_rule")
+        at_cap = all(alive.values()) and game.tick >= game.budget
         scores = ({p: real.skirmish_score(game.pid, player=p)["score"] for p in (1, 2)}
-                  if not draw_at_cap and all(alive.values()) and game.tick >= game.budget else None)
-        return decide(alive, game.tick, game.budget, scores, draw_at_cap=draw_at_cap)
+                  if cap_rule is None and not draw_at_cap and at_cap else None)
+        health = ({p: next(u["hp"] for u in live if u["uid"] == self.lord_uids[p] and u["owner"] == p)
+                   for p in (1, 2)} if cap_rule == "lord_health" and at_cap else None)
+        return decide(alive, game.tick, game.budget, scores, draw_at_cap=draw_at_cap,
+                      cap_rule=cap_rule, health=health,
+                      full_health=self.lord_start_health if cap_rule == "lord_health" else None)
 
     def _resolve(self):
         current = self.slice

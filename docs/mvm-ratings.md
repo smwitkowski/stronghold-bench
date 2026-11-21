@@ -4,6 +4,8 @@ The league compares SDK policies in side-swapped pairs and also plays policies a
 
 R2 uses `mvm-ltn-v4`: if both lords survive to the tick cap, the match is a draw. Older scenarios retain their score-based cap rule.
 
+**Models as Codex runs them.** Every `llm:codex/...` result in this document was played through the Codex relay: each call carries Codex's own agent prompt, message roles are flattened into text, temperature is not forwarded, and reasoning is Codex's configured default. Read every model table as "the model as Codex runs it", not as the model's API behaviour. R10 records the Codex CLI version and the requested and served model and reasoning per call (see R10, A3).
+
 ## Rating method
 
 Ratings use Bradley–Terry win probabilities. A draw contributes half a win to each player. A weak prior keeps estimates finite even for undefeated players. The default anchor is `lord:rat`, fixed at 1000 Elo; a log-odds difference of ln(10) corresponds to 400 Elo. Bootstrap confidence intervals resample **units**, not individual games: a side-swapped pair is one unit, while a lord game is one unit. The reported 95% interval uses the 2.5th and 97.5th percentiles. Two players are reported as separated when their intervals do not overlap. Error rows are excluded and counted.
@@ -1864,6 +1866,205 @@ cat logs/r8/ladder.jsonl logs/mvm-league/r9-guard/results.jsonl logs/mvm-league/
 python3 tools/mvm_league.py rate --results logs/r9/ladder.jsonl --anchor castle2
 ```
 
+## R10: std-v2 with the lord-health tiebreak, and a Codex pilot (runs `r10-smoke`, `r10-msmoke`, `r10-pilot`, crusader-bench-pml, 2026-11-20)
+
+R10 follows the Astra review (docs/reviews/2026-11-19-astra-next-steps.md) and the roadmap's R10 brief. It adds an
+opt-in lord-health tiebreak at the cap, freezes a new scenario `mvm-ltn-std-v2`, and plays a declared 12-game Codex
+pilot. Declaration: docs/mvm-r10-declaration.md (committed ff7d9ec before the first game; code cc6b071; image
+`crusader-base:r9` = 5ee7a03fa2ac, rollback tag `1.41-pre-r9` = r8).
+
+### A. Integrity preflight
+
+**A1: the tiebreak** (`bridge/mvm_result_engine.py`, `decide(..., cap_rule="lord_health", health, full_health)`). Only a
+scenario with `mvm.cap_rule: "lord_health"` uses it; every older scenario keeps its rule (the offline check
+`tools/mvm_r10_check.py` compares `decide`, `from_game` and the server's `_match_result` with 44119c8 on the old rule
+fixtures, including which game reads they make). A lord death decides first (one dead loses, both dead draw). At the
+cap with both lords alive, each lord's health is divided by its own starting health (read from the live units when the
+referee starts). A difference of more than 5 percentage points of full health wins; 5 points exactly is a draw. The
+comparison is integer: draw when `20*|h1*f2 - h2*f1| <= f1*f2` (150,000 vs 142,500 is a draw, 150,000 vs 142,499 a win).
+On r9 the guard passes (`scripts/reproduce.sh` GUARD PASS 24/24 identical), the R5 Codex logs verify with the new
+tools (`verify --run cdx-std` LOGS VERIFIED 18), and one std-v1 bot game, one cdx-std model game and one r9-guard game
+replay REPLAY-SAME on r9.
+
+**A2: R8's cap table with the absolute band.** R8 compared lord health with a 5% band relative to the larger value
+and recommended stating it in absolute terms. `tools/mvm_cap_report.py --band-mode absolute` does that (relative stays
+the default and reproduces R8's file byte for byte). On the same 34 cap games of the R7 ladder:
+
+| Band | Games decided by lord health | Games whose result differs from R8 |
+|---|---:|---:|
+| relative (R8) | 11 | - |
+| absolute (std-v2) | 11 | 0 |
+
+No past result changes. The two bands can only differ when the healthier lord is itself hurt; the closest such game,
+Luna vs Sol s3 in `cdx-std` (0.86 vs 0.90), is a draw under both. The refitted ladder is R8's lord_health ladder:
+
+| Policy | Rating | 95% interval | Games | W-D-L |
+|---|---:|---|---:|---|
+| rush | 1254.7 | 1054.7-1552.2 | 28 | 15-6-7 |
+| castle_assault (hybrid) | 1241.5 | 1018.2-1582.6 | 24 | 12-6-6 |
+| assault | 1219.8 | 994.8-1552.3 | 22 | 10-6-6 |
+| Sol (`llm:codex/gpt-6.1-sol`) | 1216.8 | 939.9-1484.7 | 30 | 20-4-6 |
+| Terra (`llm:codex/gpt-6.1-terra`) | 1147.0 | 879.1-1408.8 | 18 | 9-3-6 |
+| rush2 | 1122.7 | 695.7-1446.7 | 12 | 6-0-6 |
+| castle2 | 1000 (anchor) | - | 34 | 0-19-15 |
+| Luna (`llm:codex/gpt-6-luna`) | 925.0 | 523.6-1152.4 | 32 | 5-2-25 |
+
+(0 error rows. Counterfactual: these are std-v1 games re-scored, not games played under std-v2. Model rows are models
+as Codex runs them; see A3.)
+
+**A3: what a "Codex model" is.** The relay now returns, and the seat's usage rows record, for every call:
+`cli_version`, `requested_model`, `requested_reasoning`, `config_reasoning`, `served_model`, `served_reasoning`
+(missing values null; served values come from the header Codex prints). In R10 every call recorded codex-cli 0.160.0,
+the requested model served, no reasoning requested and `medium` from the Mac's Codex config and served. The relay's
+limits: it flattens the message roles into one prompt, does not pass temperature, adds Codex's own agent prompt
+(about 25,000 tokens a call), runs at most `--jobs` calls at once (4 in R10) with `CODEX_RELAY_TIMEOUT` 280 s, and caps
+a request body at 2 MB. The seat rebuilds its context every turn and carries a memory note of at most 600 characters.
+**Every `llm:codex/...` result in these docs is "the model as Codex runs it", not the model's API behaviour.**
+
+**A4: attack targets are checked against the camera.** At the start of turn resolution, after both players' look
+calls and before either side's orders are dispatched, the referee captures each player's camera view
+(`bridge/server.py`, `MatchReferee._resolve`: "Capture target visibility before either player's orders are dispatched"). An
+`attack` or `attack_building` order whose named target is not a visible enemy unit or building in that view is refused.
+A seat that wants to attack on two fronts must therefore name targets it can see from its one camera. std-v2's
+reference states this (std-v1's reference is frozen and does not); it is an interface constraint, not strategy advice.
+
+### B. The frozen scenario `mvm-ltn-std-v2`
+
+std-v1 (3,000 gold, 4,800 peace ticks, 24,000-tick cap) plus: `draw_at_cap` false and `cap_rule` `lord_health`; wall
+interface v2 (`view_version` 2); and the task line "You may build an economy, fortifications including walls, and
+armies. Choose how to win under the stated rules." The reference adds the cap sentence and the camera note. Model
+seats use economy view 2. `mvm-ltn-std-v2-smoke` is the same with a 10,200-tick cap, for smokes only. Both have
+frozen hash checks in `scripts/offline-checks.sh`.
+
+Smokes (seed 4, all logs verified and replayed REPLAY-SAME with telemetry):
+
+| Run | Game | Result | Lords at the end | Peace-time refusals |
+|---|---|---|---|---|
+| r10-smoke | rush3_g0 vs castle_assault (smoke cap) | castle_assault wins on lord health, tick 10,200 | 77.5% vs 100% | rush3_g0: 22 |
+| r10-smoke | castle2 vs rush (std-v2) | draw, tick 24,000 | 100% vs 100% | rush: 22 |
+| r10-msmoke | Sol vs Luna (smoke cap) | draw, tick 10,200 | 99.96% vs 100% | - |
+
+The model smoke lost 0 of 177 turns per seat; both seats used reference version 1d19064f6366. The smoke found one
+report bug (the refusal column counted only execution refusals), fixed in cc6b071 before the declaration.
+
+### C. The declared pilot (`r10-pilot`, 12 games, models as Codex runs them)
+
+Sol (`llm:codex/gpt-6.1-sol`) vs Luna (`llm:codex/gpt-6-luna`) and Sol vs Terra (`llm:codex/gpt-6.1-terra`), seeds 1-3,
+each in both seat orders, on `mvm-ltn-std-v2`, image r9, code cc6b071. Two lanes of `--jobs 2` (2026-11-20 15:10Z to
+2026-11-21 00:03Z). All 12 logs verify (`LOGS VERIFIED 12`), all 12 replay strictly with telemetry (12 REPLAY-SAME,
+0 REPLAY-DIFF), 0 lost turns in all 24 seats (2 relay errors, both recovered on retry), 7,869 Codex calls, every one
+recording codex-cli 0.160.0, served model = requested model, reasoning `medium` (config default; nothing requested).
+Both seats used reference version 138ccee83610. At most 4 game containers ran at once. $0 OpenRouter.
+
+**Every game** (Codex-run results; "a" has Sol in seat 1, "b" has Sol in seat 2; lord health is the share of
+starting health at the last frame):
+
+| Game | Seat 1 | Seat 2 | Outcome | Tick | Winner | Lords at the end (seat 1 / seat 2) |
+|---|---|---|---|---:|---|---|
+| s1 Sol-Luna a | Sol | Luna | lord kill | 11,453 | Sol | 100% / dead |
+| s1 Sol-Luna b | Luna | Sol | lord-health decision | 24,000 | Sol | 76.1% / 100% |
+| s2 Sol-Luna a | Sol | Luna | lord-health decision | 24,000 | Sol | 100% / 29.8% |
+| s2 Sol-Luna b | Luna | Sol | lord-health decision | 24,000 | Luna | 99.0% / 91.2% |
+| s3 Sol-Luna a | Sol | Luna | lord-health decision | 24,000 | Luna | 59.5% / 100% |
+| s3 Sol-Luna b | Luna | Sol | lord kill | 7,367 | Sol | dead / 100% |
+| s1 Sol-Terra a | Sol | Terra | lord kill | 10,817 | Terra | dead / 100% |
+| s1 Sol-Terra b | Terra | Sol | lord-health decision | 24,000 | Sol | 77.1% / 96.1% |
+| s2 Sol-Terra a | Sol | Terra | lord kill | 11,327 | Terra | dead / 100% |
+| s2 Sol-Terra b | Terra | Sol | lord kill | 10,456 | Terra | 100% / dead |
+| s3 Sol-Terra a | Sol | Terra | lord kill | 13,853 | Terra | dead / 100% |
+| s3 Sol-Terra b | Terra | Sol | lord-health decision | 24,000 | Sol | 44.9% / 100% |
+
+**Totals** (Codex-run results):
+
+| Pairing | Games | Lord kills | Lord-health decisions | Draws | Wins |
+|---|---:|---|---|---:|---|
+| Sol vs Luna | 6 | 2 (Sol 2) | 4 (Sol 2, Luna 2) | 0 | Sol 4, Luna 2 |
+| Sol vs Terra | 6 | 4 (Terra 4) | 2 (Sol 2) | 0 | Terra 4, Sol 2 |
+| By winner's seat | 12 | seat 1: 2, seat 2: 4 | seat 1: 2, seat 2: 4 | 0 | seat 1: 4, seat 2: 8 |
+
+(`mvm_r10_report.py`'s own seat totals count every game once for each seat, 6 kills / 6 decisions / 0 draws for both;
+the winner's-seat row above is counted from its game rows.) By seed pair: Sol-Luna s1 Sol 2-0, s2 1-1, s3 1-1;
+Sol-Terra s1 1-1, s2 Terra 2-0, s3 1-1.
+
+What the pilot shows, and does not:
+
+- **The tiebreak mattered.** Under std-v1's rule the 6 lord-health decisions would have been draws. 5 of the 6 were
+  wide (15 or more points); one was close (s2 Sol-Luna b, Luna 99.0% vs Sol 91.2%, 7.8 points, Luna wins).
+- **Terra beat Sol 4-2, all four by killing Sol's lord** between ticks 10,456 and 13,853. Sol's two wins over Terra
+  came only on lord health at the cap. In R5 (std-v1) Terra drew Sol.
+- **Sol beat Luna 4-2.** Luna's two wins are lord-health decisions; in one (s3 a) Sol's lord ended at 59.5%.
+- **No keep was enclosed** at any checkpoint in any game, by any model, even with the neutral line that names walls.
+- **Pilot evidence only**: 3 side-swapped pairs (6 games) per pairing, below the 8-pair rule for a sign test; no significance claim and no
+  anchor-calibrated rating. These are models as Codex runs them (A3), not API results.
+
+**Each side at 4,800, 14,400 and the end** (Codex-run results). Cell = population / economy buildings / military
+buildings / military units / gold / wall tiles / keep enclosed / execution refusals so far; "-" where the game ended
+before 14,400. Refusal totals are submission / execution from results.jsonl (submission refusals carry no tick).
+
+| Game | Seat | Model | 4,800 | 14,400 | End | Refused (sub/exec) | First accepted attack | First damage taken |
+|---|---:|---|---|---|---|---|---:|---:|
+| s1 Sol-Terra a | 1 | Sol | 40/27/7/39/152/37/no/13 | - | 7/26/7/0/13/46/no/39 | 0/39 | - | 1,320 |
+| s1 Sol-Terra a | 2 | Terra | 33/19/2/48/41/25/no/3 | - | 31/19/2/45/47/25/no/3 | 2/3 | 7,007 | 5,500 |
+| s1 Sol-Luna a | 1 | Sol | 47/28/8/47/2/25/no/0 | - | 47/28/8/49/89/25/no/0 | 0/0 | 5,543 | 5,860 |
+| s1 Sol-Luna a | 2 | Luna | 33/16/4/8/2684/25/no/3 | - | 6/16/4/0/2822/25/no/8 | 0/8 | 5,174 | 5,680 |
+| s1 Sol-Terra b | 1 | Terra | 36/22/6/52/138/27/no/3 | 36/22/6/6/30/27/no/6 | 13/22/6/0/1/27/no/12 | 0/12 | 5,463 | 5,100 |
+| s1 Sol-Terra b | 2 | Sol | 57/52/8/17/359/103/no/12 | 54/52/9/13/9/110/no/61 | 49/52/9/7/74/110/no/63 | 0/63 | 5,463 | 3,420 |
+| s1 Sol-Luna b | 1 | Luna | 21/14/5/57/2107/25/no/9 | 5/14/5/7/77/25/no/9 | 4/14/5/0/217/25/no/9 | 1/9 | 4,854 | 2,600 |
+| s1 Sol-Luna b | 2 | Sol | 45/35/9/36/7/81/no/7 | 36/37/9/25/2/81/no/15 | 44/37/9/23/108/81/no/24 | 0/24 | 5,495 | 5,020 |
+| s2 Sol-Terra a | 1 | Sol | 50/29/8/38/217/35/no/5 | - | 18/32/8/0/7/42/no/22 | 0/22 | 8,342 | 4,980 |
+| s2 Sol-Terra a | 2 | Terra | 31/17/1/47/31/25/no/4 | - | 31/17/1/46/33/25/no/4 | 0/4 | 7,333 | 6,680 |
+| s2 Sol-Terra b | 1 | Terra | 32/18/2/43/3/25/no/1 | - | 32/18/2/42/128/25/no/1 | 0/1 | 5,983 | 2,880 |
+| s2 Sol-Terra b | 2 | Sol | 47/35/8/12/15/36/no/12 | - | 9/33/7/2/6/33/no/25 | 0/25 | 5,733 | 1,600 |
+| s2 Sol-Luna a | 1 | Sol | 47/38/7/43/29/82/no/6 | 47/38/7/30/14/82/no/22 | 28/38/7/18/48/82/no/26 | 0/26 | 5,140 | 4,580 |
+| s2 Sol-Luna a | 2 | Luna | 42/29/5/37/1026/33/no/10 | 17/26/5/0/332/33/no/13 | 4/26/5/0/407/33/no/14 | 0/14 | 5,312 | 5,312 |
+| s2 Sol-Luna b | 1 | Luna | 30/15/4/52/708/25/no/5 | 28/15/4/15/203/25/no/5 | 4/15/4/26/238/25/no/13 | 2/13 | 5,222 | 4,680 |
+| s2 Sol-Luna b | 2 | Sol | 50/31/8/39/38/37/no/6 | 47/30/7/9/24/37/no/21 | 38/31/7/0/34/37/no/26 | 0/26 | 5,051 | 4,660 |
+| s3 Sol-Luna b | 1 | Luna | 33/19/2/7/3045/43/no/5 | - | 17/19/2/0/3087/43/no/5 | 0/5 | 5,000 | 2,540 |
+| s3 Sol-Luna b | 2 | Sol | 49/40/4/48/136/75/no/4 | - | 49/40/4/48/132/75/no/4 | 2/4 | 4,800 | 5,900 |
+| s3 Sol-Terra a | 1 | Sol | 53/34/7/18/35/35/no/6 | - | 14/33/7/0/32/39/no/33 | 0/33 | 6,321 | 1,825 |
+| s3 Sol-Terra a | 2 | Terra | 30/17/5/43/25/25/no/1 | - | 31/18/5/40/18/25/no/1 | 0/1 | 5,846 | 2,400 |
+| s3 Sol-Terra b | 1 | Terra | 35/20/6/58/62/25/no/4 | 33/22/6/9/0/25/no/5 | 13/22/6/15/4/25/no/11 | 0/11 | 5,582 | 5,160 |
+| s3 Sol-Terra b | 2 | Sol | 52/51/7/34/143/112/no/8 | 52/51/7/43/87/112/no/13 | 52/51/7/32/2/112/no/16 | 0/16 | 11,092 | 1,980 |
+| s3 Sol-Luna a | 1 | Sol | 53/41/11/12/67/80/no/9 | 28/41/9/0/45/100/no/17 | 14/42/9/0/20/100/no/20 | 0/20 | 5,726 | 4,680 |
+| s3 Sol-Luna a | 2 | Luna | 19/19/6/45/267/25/no/16 | 26/19/6/30/625/25/no/16 | 30/19/6/30/844/25/no/16 | 1/16 | 5,219 | 5,900 |
+
+"First damage taken" is the first tick at which any of the side's units or buildings lost hp
+(`tools/mvm_behaviour.py`, `first_damage`), so it can precede the end of peace (for example animals or fire); it is not
+the first enemy attack. "First accepted attack" is the first `attack` or `attack_building` order that passed every
+check, including the camera check (A4). Sol never had an attack accepted in s1 Sol-Terra a.
+
+### What R10 does not show
+
+- Whether Terra is stronger than Sol, or Sol than Luna: 3 pairs (6 games) per pairing is pilot evidence (no sign test below 8
+  pairs, no anchor rating).
+- How these models play outside Codex: every call carried Codex's agent prompt, flattened roles, no temperature and
+  Codex's default reasoning (`medium`).
+- Why no model enclosed its keep: R6 showed Sol and Terra can enclose when asked; std-v2's neutral line names walls but
+  does not ask for them. Reading the traces for that is not part of R10.
+- Whether std-v2's tiebreak changes how models play (no std-v1 control was run with the same models in R10).
+
+### Commands
+
+```
+# offline
+python3 tools/mvm_r10_check.py; sh scripts/offline-checks.sh
+# A2 (pml)
+python3 tools/mvm_cap_report.py --results logs/r7/ladder.jsonl --telemetry logs/r5/telemetry --telemetry logs/r6/telemetry --out-dir logs/r10/cap-absolute --band-mode absolute
+python3 tools/mvm_league.py rate --results logs/r10/cap-absolute/tiebreak-lord_health.jsonl --anchor castle2
+# image and guard (pml)
+docker tag crusader-base:r8 crusader-base:1.41-pre-r9; sh scripts/build-real-image.sh; docker tag crusader-base:1.41 crusader-base:r9
+sh scripts/reproduce.sh r9-guard
+# smokes and pilot (pml; model seats through the Codex relay, see "Testing the LLM seat with Codex")
+BENCH_IMAGE=crusader-base:r9 python3 tools/mvm_league.py play --schedule tools/schedules/r10-smoke.json --run r10-smoke --jobs 2
+BENCH_IMAGE=crusader-base:r9 python3 tools/mvm_league.py play --schedule tools/schedules/r10-msmoke.json --run r10-msmoke --jobs 1
+BENCH_IMAGE=crusader-base:r9 python3 tools/mvm_league.py play --schedule tools/schedules/r10-pilot-a.json --run r10-pilot --jobs 2   # lane a
+BENCH_IMAGE=crusader-base:r9 python3 tools/mvm_league.py play --schedule tools/schedules/r10-pilot-b.json --run r10-pilot --jobs 2   # lane b
+python3 tools/mvm_league.py verify --run R
+python3 tools/mvm_league.py replay --run R --pair UNIT --match MATCH --telemetry logs/r10/telemetry/R
+python3 tools/mvm_h2h_analysis.py lost --results logs/mvm-league/R/results.jsonl --league-log logs/r10/R.log
+python3 tools/mvm_r10_report.py --run R --telemetry logs/r10/telemetry/R
+```
+
 ## Testing the LLM seat with Codex (2026-11-13)
 
 When the OpenRouter key is at its monthly limit, the LLM seat can be tested through the user's ChatGPT subscription
@@ -1894,6 +2095,15 @@ turns in all. The seat now retries 5xx, 429 and network errors `MVM_LLM_RETRIES`
 attempts fail. Timeouts are settable: `MVM_LLM_HTTP_TIMEOUT` on the seat (default 90 s) and `CODEX_RELAY_TIMEOUT`
 on the relay (default 85 s; keep it below the seat's). Codex runs use 300 and 280. Count `LOST TURN` lines per
 match before trusting a result.
+
+Recorded per call (2026-11-20, R10). The relay adds a `codex` block to every response and the seat copies it into its
+usage row: `cli_version` (from `codex --version`), `requested_model`, `requested_reasoning` (the relay requests none, so
+null), `config_reasoning` (`model_reasoning_effort` read from `~/.codex/config.toml`; nothing else is read from that
+file), and `served_model` / `served_reasoning` (parsed from the header Codex prints for the run); missing values are
+null. The relay's known limits: message roles are flattened into one prompt, temperature is not forwarded, Codex adds
+its own agent prompt, at most `--jobs` calls run at once, each call times out after `CODEX_RELAY_TIMEOUT` seconds, and
+a request body is capped at 2 MB. The seat rebuilds its context every turn and keeps a memory note of at most 600
+characters.
 
 Results (run `codex2`, `mvm-ltn-v4`, seed 1, Codex `gpt-6.1-sol` against the scripted closed castle `castle2`):
 
