@@ -1084,3 +1084,48 @@ deviation and is disclosed in the ratings doc.
 
 Not in this goal: the held-out map, bot games, the draw-at-cap twin, bot repair, OpenRouter spend, strategy advice,
 changes to std-v2 or older scenarios.
+
+### R11 status (2026-11-22): done, pending sign-off
+
+Done on crusader-bench-pml under [mvm-r11-declaration.md](mvm-r11-declaration.md), committed (262c428) before the
+first game and not edited since. Code aad4cb9 (audit and report tools only), image `crusader-base:r9`, frozen
+`mvm-ltn-std-v2`. All model games went through the Codex relay ($0 OpenRouter). Details:
+[mvm-ratings.md](mvm-ratings.md), section R11. Every model result is the model as Codex runs it.
+
+1. **Audit of R10's pilot.** 12 logs verify, all 12 results recompute the same from replay telemetry, no unknown
+   refusal. The seat-2 skew (8 of 12) has no visible seat-tied cause beyond the fixed start positions, which the side
+   swap balances; p 0.39 under chance.
+2. **Declared test, 16 games (seeds 4-11, side-swapped), all verified and replayed REPLAY-SAME, 0 lost turns, no
+   re-run.** Terra's pair scores 0, 0, 2, 1.5, 2, 0.5, 2, 2: Terra 5 pairs, Sol 3, two-sided sign test p 0.727,
+   **not separated**. Separately: Terra won 9 games, Sol 5, 2 draws; 7 lord kills (Terra 6), 7 lord-health decisions
+   (Sol 4), winner in seat 2 in 8 of 14. Sol sent wall orders in 15 games (69 of 274 accepted), Terra in 4; no keep
+   was enclosed.
+3. **Disclosures:** two pre-play commits of the declaration (2db370f draft, 262c428 final); a first launch that
+   started nothing; the worker branch `prime/mvm-terra-sol` was pushed to origin unasked and then deleted.
+4. **Next steps** come from a read-only gpt-6-astra consult, below; none started.
+
+## Next steps after R11 (2026-11-22): not started
+
+From a read-only consult of gpt-6-astra through Codex, given the R11 write-up and asked for at most 5 ranked steps,
+each claim citing a file: [reviews/2026-11-22-astra-next-steps-r11.md](reviews/2026-11-22-astra-next-steps-r11.md)
+(verbatim; links made relative). Twelve citations were spot-checked and all point where they say. Its call budgets are
+its own extrapolations from R11's 10,735 calls in 16 games. The review caught two errors in the R11 write-up (the
+wall-order seat medians attributed to the model alone; "6 of 6" where 8 non-tied pairs needed 8 of 8), both since
+fixed. Nothing below is started; the order and scope are the user's call.
+
+1. **Reconcile the reporting counters and look at the failed wall orders (no new games).** Make one table that
+   reconciles results.jsonl's submission refusals, the trace's camera refusals and the two "first accepted attack"
+   definitions (R10's report counts every attack kind, the audit only `attack` and `attack_building`), and review the
+   main wall-refusal categories (stairs placement, units on the tile, "the game did not place it") as observed order
+   sequences, not intent. Stop at one table and a bounded review; report missing evidence rather than play games.
+2. **Then one held-out map:** freeze it before seeing model results, validate with 2 scripted games, then 6 Terra-Sol
+   games (3 side-swapped seeds), about 4,000 calls. Reject the map on a validation failure; otherwise stop at exactly
+   6 games and do not pick another map from model results.
+3. **Then Sol and Terra against the frozen diagnostic bots** (rush2, the hybrid `castle_assault`, castle2), one
+   side-swapped seed each: 12 games, about 4,000 calls, descriptive, no bot tuning, no extra seeds.
+4. **Only if scoring behaviour stays a priority:** a draw-at-cap twin of std-v2 (with its reference sentence)
+   interleaved with std-v2 for Terra-Sol over 3 side-swapped seeds, 12 games, about 8,100 calls, with one behavioural
+   endpoint declared first. Stop at exactly 12, null result included.
+
+Not next, per the review: extending R11 until it separates, pooling R10 into the primary test, promoting kill counts
+to a replacement endpoint, more models, a wider ladder, rush3 repair, longer games, or enclosure coaching.

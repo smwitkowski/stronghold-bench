@@ -2067,6 +2067,231 @@ python3 tools/mvm_h2h_analysis.py lost --results logs/mvm-league/R/results.jsonl
 python3 tools/mvm_r10_report.py --run R --telemetry logs/r10/telemetry/R
 ```
 
+## R11: Terra vs Sol on std-v2, declared test (runs `r11-ts`, audit of `r10-pilot`, crusader-bench-pml, 2026-11-21)
+
+R11 is step 1 of "Next steps after R10" (roadmap, "R11 brief: mvm-terra-sol"): audit R10's pilot from its logs and
+traces, then a declared 16-game Terra-Sol test on the frozen `mvm-ltn-std-v2`. Declaration:
+[mvm-r11-declaration.md](mvm-r11-declaration.md), committed 262c428 (2026-11-21 13:57:58Z) before the first game
+(the run directory was created 13:59:44Z) and not edited since. Code aad4cb9 (R10's cc6b071 plus the audit and report
+tools; `tools/mvm_r11_check.py` asserts no game-path file differs), image `crusader-base:r9` (5ee7a03fa2ac). **Every
+result below is the model as Codex runs it** (codex-cli 0.160.0, reasoning `medium` from the Codex config, served
+model = requested model on every call; see the caveat at the top and R10 A3), not API behaviour. $0 OpenRouter.
+
+### A. Audit of R10's pilot (before the declaration)
+
+`tools/mvm_r11_audit.py --run r10-pilot` reads R10's results, seat traces, signed logs and replay telemetry. Per game
+it gives the winner and winner's seat, kill or lord-health decision, each side's `build_wall` orders sent, accepted
+and refused (with reasons), and `attack`/`attack_building` orders refused by the camera check (R10 A4). It also
+recomputes every result with the result engine (`decide(..., cap_rule="lord_health")`) from the replay's last frame.
+
+- **Integrity:** `verify --run r10-pilot` LOGS VERIFIED 12; `INTEGRITY OK 12/12` (every recomputed result matches
+  results.jsonl); every refusal reason is one the server is known to give. The only other errors were 3 of the seat's
+  own JSON argument-parse errors (the model's tool arguments did not parse), classified as such. No integrity defect,
+  so play went ahead.
+- **Seat skew (winner in seat 2 in 8 of 12):** no seat-tied mechanical cause is visible. Seat 1 always starts east
+  (keep 261,195) and seat 2 west (keep 134,204). Seat medians: first accepted attack 5,543 vs 5,614, camera-check
+  refusals 0 vs 0 (3 in all, all Luna's), wall orders 2.5 vs 2, model turns 175 vs 129, and both seats get the same
+  number of turn slices in every game. 8 of 12 is consistent with chance (two-sided binomial p 0.39). The fixed start
+  positions are the only seat-tied factor, and the side swap balances them by design.
+
+### B. The declared test (`r11-ts`, 16 games)
+
+Sol (`llm:codex/gpt-6.1-sol`) vs Terra (`llm:codex/gpt-6.1-terra`), seeds 4-11, each seed in both seat orders ("a" has
+Sol in seat 1, "b" has Terra in seat 1). Two lanes of `--jobs 2` (2026-11-21 13:59:44Z to 2026-11-22 00:18:57Z), at
+most 4 game containers at once. All 16 logs verify (`LOGS VERIFIED 16`), all 16 replay strictly with telemetry
+(16 REPLAY-SAME, 0 REPLAY-DIFF), 0 lost turns in all 32 seats (one relay HTTP 502, recovered on the first retry),
+0 error rows, no re-run. 10,735 Codex calls (Sol 6,519, Terra 4,216), every one recording codex-cli 0.160.0, the
+requested model served and reasoning `medium`. Both seats used reference version 138ccee83610. The audit tool's
+integrity check on these games: `INTEGRITY OK 16/16`, no unknown refusal reason.
+
+**Primary endpoint** (declared): Terra's pair score per seed, exact two-sided sign test on the non-tied pairs.
+
+| Seed | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Terra pair score (0-2) | 0 | 0 | 2 | 1.5 | 2 | 0.5 | 2 | 2 |
+
+Non-tied pairs 8: Terra 5, Sol 3. Two-sided p = 0.727. **Not separated** at 0.05 (Codex-run result). The pair scores
+were recounted by hand from results.jsonl and match `tools/mvm_r11_report.py`.
+
+**Every game** (lord health is the share of starting health at the last frame; the pair score is on the seed's "a" row):
+
+| Game | Seat 1 | Seat 2 | Outcome | Tick | Winner | Lords at the end (seat 1 / seat 2) | Terra pair score |
+|---|---|---|---|---:|---|---|---:|
+| s4 a | Sol | Terra | lord-health decision | 24,000 | Sol | 100.0% / 67.5% | 0 |
+| s4 b | Terra | Sol | lord-health decision | 24,000 | Sol | 83.9% / 95.1% |  |
+| s5 a | Sol | Terra | lord-health decision | 24,000 | Sol | 100.0% / 30.2% | 0 |
+| s5 b | Terra | Sol | lord-health decision | 24,000 | Sol | 90.3% / 99.8% |  |
+| s6 a | Sol | Terra | lord kill | 8,716 | Terra | dead / 100.0% | 2 |
+| s6 b | Terra | Sol | lord-health decision | 24,000 | Terra | 99.5% / 72.5% |  |
+| s7 a | Sol | Terra | lord kill | 17,172 | Terra | dead / 100.0% | 1.5 |
+| s7 b | Terra | Sol | draw | 24,000 | draw | 100.0% / 100.0% |  |
+| s8 a | Sol | Terra | lord kill | 13,264 | Terra | dead / 100.0% | 2 |
+| s8 b | Terra | Sol | lord kill | 20,548 | Terra | 99.9% / dead |  |
+| s9 a | Sol | Terra | draw | 24,000 | draw | 96.1% / 100.0% | 0.5 |
+| s9 b | Terra | Sol | lord kill | 10,690 | Sol | dead / 100.0% |  |
+| s10 a | Sol | Terra | lord kill | 14,915 | Terra | dead / 100.0% | 2 |
+| s10 b | Terra | Sol | lord-health decision | 24,000 | Terra | 100.0% / 50.8% |  |
+| s11 a | Sol | Terra | lord-health decision | 24,000 | Terra | 59.4% / 83.4% | 2 |
+| s11 b | Terra | Sol | lord kill | 11,782 | Terra | 100.0% / dead |  |
+
+**Reported separately (no test):**
+
+| Measure | Count |
+|---|---|
+| Lord kills | 7: Terra 6 (s6 a, s7 a, s8 a, s8 b, s10 a, s11 b), Sol 1 (s9 b) |
+| Lord-health decisions | 7: Sol 4 (s4 a, s4 b, s5 a, s5 b), Terra 3 (s6 b, s10 b, s11 a) |
+| Draws | 2: s7 b (both lords at 100%), s9 a (Sol 96.1% vs Terra 100%, within the 5-point band) |
+| Wins by model | Terra 9, Sol 5 (draws 2) |
+| Wins by winner's seat | seat 1: 6, seat 2: 8 |
+| Terra by seat | seat 2 ("a"): 5 wins, 2 losses, 1 draw; seat 1 ("b"): 4 wins, 3 losses, 1 draw |
+
+What the test shows, and does not:
+
+- **Not separated.** Terra won more games (9 to 5) and more pairs (5 to 3), the same direction as R10's pilot
+  (Terra 4-2). With 8 non-tied pairs, separation needed all 8 in one direction (7 of 8 gives p 0.070); 5 of 8 is
+  far from that.
+- **How each side won differed.** 6 of Terra's 9 wins were lord kills; 4 of Sol's 5 were lord-health decisions at the
+  cap. Sol swept seeds 4 and 5 (all four games on lord health); Terra swept seeds 6, 8, 10 and 11.
+- **Seat:** the winner sat in seat 2 in 8 of 14 decided games (R10: 8 of 12); Terra won 5 of 8 games in seat 2 and 4
+  of 8 in seat 1.
+- **No keep was enclosed** at any checkpoint in any game.
+
+**Orders and refusals** (audit tool, from the seat traces; "refused" includes orders accepted at submission that the
+game did not place):
+
+| Model | Games with wall orders | Wall orders sent / accepted / refused | Attack orders sent / accepted / refused | Camera-check refusals | Model turns |
+|---|---:|---|---|---:|---:|
+| Sol | 15 of 16 | 274 / 69 / 205 | 750 / 749 / 1 | 1 | 2,706 |
+| Terra | 4 of 16 | 14 / 4 / 10 | 507 / 505 / 2 | 2 | 2,013 |
+
+Sol's commonest wall refusals were stairs not next to one of its walls (99), a unit on the tile (45), the game not
+placing the order (34), its own wall already on the tile (14) and too little stone (6); Terra's were the stairs rule
+(6), the game not placing it (3) and a unit on the tile (1). The audit's seat medians (wall orders 6.5 in seat 1 vs 0
+in seat 2) come from a model-by-seat pattern: Sol sent wall orders in both seats (8 of 8 games in seat 1, 7 of 8 in
+seat 2), while Terra sent them only from seat 1 (4 of 8) and never from seat 2. With one map and fixed start
+positions, R11 cannot say whether that is Terra's response to the west start or chance.
+All 3 camera-check refusals were "target is not a visible enemy unit" (s4 b
+Terra, s5 b Sol, s8 b Terra). The `refused` counts in results.jsonl (the seat's count of orders the server refused at
+submission, all order kinds) do not line up one for one with the trace's camera refusals: s5 b's camera refusal is not
+in Sol's count, and s6 b Sol (1) and s11 a Terra (3) have results refusals that are not camera refusals. R11 did not
+trace that difference further. The checkpoint table's "first accepted attack" (`tools/mvm_r10_report.py`)
+counts every attack kind in `tools/mvm_behaviour.py` `ATTACKS` (including `attack_wall`, `attack_ground` and
+`dig_tunnel`), while the audit counts only `attack` and `attack_building`; so s7 b Terra has a first accepted attack
+at 5,652 there and no `attack` order here.
+
+Per game:
+
+| Game | Seat | Model | Wall orders sent/accepted/refused | Attack orders sent/accepted/refused | Camera-check refusals | Model turns / slices |
+|---|---:|---|---|---|---:|---|
+| s4 a | 1 | Sol | 13/5/8 | 80/80/0 | 0 | 128/372 |
+| s4 a | 2 | Terra | 0/0/0 | 29/29/0 | 0 | 165/372 |
+| s4 b | 1 | Terra | 2/0/2 | 68/67/1 | 1 | 154/515 |
+| s4 b | 2 | Sol | 14/7/7 | 68/68/0 | 0 | 150/515 |
+| s5 a | 1 | Sol | 5/1/4 | 44/44/0 | 0 | 129/468 |
+| s5 a | 2 | Terra | 0/0/0 | 8/8/0 | 0 | 233/468 |
+| s5 b | 1 | Terra | 3/2/1 | 39/39/0 | 0 | 147/409 |
+| s5 b | 2 | Sol | 12/5/7 | 51/50/1 | 1 | 129/409 |
+| s6 a | 1 | Sol | 31/7/24 | 22/22/0 | 0 | 137/184 |
+| s6 a | 2 | Terra | 0/0/0 | 14/14/0 | 0 | 49/184 |
+| s6 b | 1 | Terra | 0/0/0 | 26/26/0 | 0 | 137/509 |
+| s6 b | 2 | Sol | 4/3/1 | 145/145/0 | 0 | 198/509 |
+| s7 a | 1 | Sol | 48/10/38 | 4/4/0 | 0 | 211/288 |
+| s7 a | 2 | Terra | 0/0/0 | 19/19/0 | 0 | 95/288 |
+| s7 b | 1 | Terra | 1/0/1 | 0/0/0 | 0 | 124/224 |
+| s7 b | 2 | Sol | 25/6/19 | 0/0/0 | 0 | 124/224 |
+| s8 a | 1 | Sol | 28/3/25 | 25/25/0 | 0 | 150/336 |
+| s8 a | 2 | Terra | 0/0/0 | 27/27/0 | 0 | 78/336 |
+| s8 b | 1 | Terra | 0/0/0 | 72/71/1 | 1 | 117/495 |
+| s8 b | 2 | Sol | 10/3/7 | 33/33/0 | 0 | 295/495 |
+| s9 a | 1 | Sol | 25/3/22 | 72/72/0 | 0 | 132/362 |
+| s9 a | 2 | Terra | 0/0/0 | 16/16/0 | 0 | 125/362 |
+| s9 b | 1 | Terra | 8/2/6 | 15/15/0 | 0 | 162/240 |
+| s9 b | 2 | Sol | 0/0/0 | 20/20/0 | 0 | 62/240 |
+| s10 a | 1 | Sol | 17/5/12 | 17/17/0 | 0 | 240/404 |
+| s10 a | 2 | Terra | 0/0/0 | 58/58/0 | 0 | 89/404 |
+| s10 b | 1 | Terra | 0/0/0 | 46/46/0 | 0 | 133/479 |
+| s10 b | 2 | Sol | 19/6/13 | 157/157/0 | 0 | 235/479 |
+| s11 a | 1 | Sol | 15/5/10 | 11/11/0 | 0 | 187/340 |
+| s11 a | 2 | Terra | 0/0/0 | 33/33/0 | 0 | 135/340 |
+| s11 b | 1 | Terra | 0/0/0 | 37/37/0 | 0 | 70/316 |
+| s11 b | 2 | Sol | 8/0/8 | 1/1/0 | 0 | 199/316 |
+
+**Each side at 4,800, 14,400 and the end** (as R10: population / economy buildings / military buildings / military
+units / gold / wall tiles / keep enclosed / execution refusals so far; "-" where the game ended before 14,400).
+At 4,800 Terra had 44 to 103 military units in every game and a population of 9 to 39; Sol had 11 to 42 units and a
+population of 30 to 56.
+
+| Game | Seat | Model | 4,800 | 14,400 | End | Refused (sub/exec) | First accepted attack | First damage taken |
+|---|---:|---|---|---|---|---|---:|---:|
+| s4 a | 1 | Sol | 53/42/6/18/169/98/no/12 | 53/45/6/15/32/98/no/17 | 53/45/6/21/183/98/no/18 | 0/18 | 5,312 | 2,680 |
+| s4 a | 2 | Terra | 31/17/2/51/1/25/no/2 | 29/18/2/7/9/25/no/9 | 17/18/2/1/11/25/no/28 | 0/28 | 5,618 | 5,360 |
+| s4 b | 1 | Terra | 32/16/6/47/88/25/no/3 | 30/17/6/7/32/25/no/7 | 13/17/6/0/4/25/no/8 | 1/8 | 6,909 | 3,840 |
+| s4 b | 2 | Sol | 48/31/6/37/41/67/no/8 | 48/36/6/28/33/72/no/13 | 52/36/6/7/3/72/no/13 | 0/13 | 6,909 | 2,060 |
+| s5 a | 1 | Sol | 49/28/7/42/86/25/no/3 | 48/31/7/57/12/26/no/9 | 51/31/7/52/16/26/no/9 | 0/9 | 9,801 | 4,800 |
+| s5 a | 2 | Terra | 38/22/7/61/88/25/no/1 | 7/22/7/17/36/25/no/5 | 20/22/7/5/19/25/no/7 | 0/7 | 5,735 | 4,920 |
+| s5 b | 1 | Terra | 17/22/4/64/30/34/no/3 | 32/22/4/20/4/34/no/3 | 34/22/4/1/25/34/no/8 | 0/8 | 5,548 | 4,140 |
+| s5 b | 2 | Sol | 56/58/9/19/127/185/no/7 | 50/85/9/25/2/289/no/21 | 41/85/9/5/2/289/no/23 | 0/23 | 5,733 | 3,480 |
+| s6 a | 1 | Sol | 45/29/7/40/34/69/no/15 | - | 10/32/8/0/6/71/no/28 | 0/28 | 6,038 | 1,480 |
+| s6 a | 2 | Terra | 31/16/1/47/18/25/no/1 | - | 32/17/1/47/28/25/no/1 | 0/1 | 5,738 | 1,580 |
+| s6 b | 1 | Terra | 31/17/1/45/62/25/no/2 | 31/17/1/11/20/25/no/2 | 6/19/1/7/9/25/no/7 | 0/7 | 6,133 | 3,060 |
+| s6 b | 2 | Sol | 54/33/9/16/48/34/no/3 | 34/33/9/24/8/34/no/5 | 54/33/9/32/33/34/no/8 | 1/8 | 6,748 | 1,420 |
+| s7 a | 1 | Sol | 44/31/6/26/14/36/no/11 | 11/37/6/0/88/47/no/35 | 14/37/6/0/3/82/no/46 | 0/46 | 12,369 | 3,140 |
+| s7 a | 2 | Terra | 32/19/2/49/58/25/no/1 | 31/19/2/50/31/25/no/3 | 32/19/2/50/31/25/no/3 | 0/3 | 12,219 | 6,260 |
+| s7 b | 1 | Terra | 33/17/5/56/3/25/no/2 | 33/18/5/55/23/25/no/8 | 23/21/5/35/12/25/no/14 | 0/14 | 5,652 | 3,100 |
+| s7 b | 2 | Sol | 54/48/6/32/3/116/no/5 | 56/55/6/61/98/121/no/23 | 56/55/6/53/17/121/no/25 | 0/25 | - | 2,480 |
+| s8 a | 1 | Sol | 50/28/8/29/92/10/no/10 | - | 27/30/8/1/54/10/no/39 | 0/39 | 5,558 | 5,400 |
+| s8 a | 2 | Terra | 15/16/2/103/1102/25/no/1 | - | 30/16/2/140/35/25/no/2 | 0/2 | 5,406 | 4,100 |
+| s8 b | 1 | Terra | 32/17/6/61/108/25/no/3 | 32/17/6/0/260/25/no/4 | 29/17/6/41/351/25/no/5 | 1/5 | 6,922 | 3,580 |
+| s8 b | 2 | Sol | 51/37/7/18/8/59/no/6 | 53/44/7/2/13/59/no/9 | 49/44/7/31/64/59/no/10 | 0/10 | 7,072 | 2,020 |
+| s9 a | 1 | Sol | 46/27/8/23/120/30/no/21 | 24/32/8/24/26/35/no/27 | 30/26/8/12/13/35/no/29 | 0/29 | 5,706 | 3,560 |
+| s9 a | 2 | Terra | 29/15/2/44/22/25/no/3 | 30/16/2/30/28/25/no/10 | 25/16/2/2/2/25/no/21 | 0/21 | 5,706 | 3,620 |
+| s9 b | 1 | Terra | 39/21/6/48/112/33/no/6 | - | 18/21/6/3/3/33/no/9 | 0/9 | 6,754 | 4,060 |
+| s9 b | 2 | Sol | 30/25/1/42/2/25/no/4 | - | 42/25/1/39/66/25/no/4 | 0/4 | 6,979 | 2,540 |
+| s10 a | 1 | Sol | 54/37/9/25/29/60/no/10 | 21/46/9/1/10/60/no/21 | 20/46/9/1/10/60/no/21 | 0/21 | 7,298 | 1,720 |
+| s10 a | 2 | Terra | 19/21/7/87/4/25/no/3 | 32/21/7/84/102/25/no/3 | 31/21/7/84/134/25/no/3 | 0/3 | 5,673 | 4,900 |
+| s10 b | 1 | Terra | 34/19/4/46/15/25/no/2 | 32/19/4/22/105/25/no/3 | 8/21/4/7/24/25/no/12 | 0/12 | 5,691 | 5,360 |
+| s10 b | 2 | Sol | 50/33/8/18/41/63/no/5 | 43/33/9/21/7/69/no/14 | 50/33/9/29/131/69/no/15 | 0/15 | 9,152 | 2,320 |
+| s11 a | 1 | Sol | 42/28/9/40/8/35/no/7 | 49/32/8/38/42/60/no/12 | 29/35/8/9/24/60/no/19 | 0/19 | 18,036 | 4,980 |
+| s11 a | 2 | Terra | 28/14/2/47/39/25/no/5 | 32/18/2/37/42/25/no/21 | 30/21/2/37/8/25/no/24 | 3/24 | 5,723 | 5,420 |
+| s11 b | 1 | Terra | 9/14/3/93/85/25/no/1 | - | 28/14/3/86/44/25/no/2 | 0/2 | 6,031 | 3,320 |
+| s11 b | 2 | Sol | 56/46/8/11/73/50/no/4 | - | 58/46/8/17/41/50/no/15 | 0/15 | 5,731 | 2,480 |
+
+### Deviations and disclosures
+
+- The declaration file has two commits, both before play: the worker's draft (2db370f) and the final text (262c428).
+  Nothing was changed after 262c428, and no `tools/`, `bridge/` or `scripts/` commit follows it.
+- The first launch of the run script did nothing: the backgrounded shell could not read the seat's environment from
+  stdin, so no game, container or run directory was created. It was relaunched at 13:59:44Z with the same script and
+  schedules.
+- A process slip, not a result change: the worker branch `prime/mvm-terra-sol` (at aad4cb9, already merged into
+  `mvm-terra-sol`) was pushed to origin without being asked for, then deleted from origin.
+
+### What R11 does not show
+
+- That Terra and Sol differ: the declared test did not separate them. Pooling R10's pilot was declared out.
+- How these models play outside Codex (Codex's agent prompt, flattened roles, no temperature, `medium` reasoning).
+- Why Sol's walls mostly failed or why Terra rarely built walls: the audit counts orders and server reasons, not
+  intent.
+- Whether the results hold on another map (only `mvm-ltn-std-v2`'s one map was played).
+
+### Commands
+
+```
+# offline
+python3 tools/mvm_r11_check.py; sh scripts/offline-checks.sh
+# A (pml)
+python3 tools/mvm_league.py verify --run r10-pilot
+python3 tools/mvm_r11_audit.py --run r10-pilot --telemetry logs/r10/telemetry/r10-pilot --out logs/r11/audit-r10-pilot.jsonl
+# B (pml; model seats through the Codex relay, see "Testing the LLM seat with Codex")
+BENCH_IMAGE=crusader-base:r9 python3 tools/mvm_league.py play --schedule tools/schedules/r11-ts-a.json --run r11-ts --jobs 2   # lane a
+BENCH_IMAGE=crusader-base:r9 python3 tools/mvm_league.py play --schedule tools/schedules/r11-ts-b.json --run r11-ts --jobs 2   # lane b
+python3 tools/mvm_league.py verify --run r11-ts
+python3 tools/mvm_league.py replay --run r11-ts --pair UNIT --match MATCH --telemetry logs/r11/telemetry/r11-ts
+python3 tools/mvm_h2h_analysis.py lost --results logs/mvm-league/r11-ts/results.jsonl --league-log logs/r11/r11-ts.log
+python3 tools/mvm_r11_report.py --run r11-ts --telemetry logs/r11/telemetry/r11-ts --schedule tools/schedules/r11-ts.json
+python3 tools/mvm_r11_audit.py --run r11-ts --telemetry logs/r11/telemetry/r11-ts --out logs/r11/audit-r11-ts.jsonl
+```
+
 ## Testing the LLM seat with Codex (2026-11-13)
 
 When the OpenRouter key is at its monthly limit, the LLM seat can be tested through the user's ChatGPT subscription
