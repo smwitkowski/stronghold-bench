@@ -1,3 +1,12 @@
+## How work runs here
+
+- Implementation goes to a Prime worker (`/prime-agent:prime-worker`), one per goal, in its own worktree. Do not write "no Prime workers" into a goal unless the owner says so for that goal.
+- Workers run offline checks only: `sh scripts/offline-checks.sh`. Only the supervising Claude session runs live games on the droplet (`scripts/on-droplet.sh`).
+- A worker's pins (action SHAs, image digests, versions) are unverified until you resolve them yourself.
+- Before sending the owner a film, screenshot or link, open it and look at one frame from the middle.
+- Astra advisor: `codex exec -m gpt-6-astra -s read-only --skip-git-repo-check -C <repo> -o <file> "$(cat prompt.md)"`. The final message is the deliverable. Never ask a read-only run to write a file.
+- Asked to review something: review what exists. Do not rerun first.
+
 <!-- ultragoal:start — managed block; edit knobs via /ultragoal:setup or by hand -->
 ## Memory & goals (ultragoal)
 
