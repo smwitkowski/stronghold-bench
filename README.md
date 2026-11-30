@@ -65,6 +65,7 @@ Live checks require the private image and Docker. They use scripted policies, no
 
 ```sh
 python -m eval.live_smoke --mode all
+python -m eval.cpu_baseline  # full RushBot vs Rat SDK game, cpu-rat seed 1
 python -m eval.league --players rush nop --seeds 1 2 --output ./league-results --jobs 1
 ```
 
