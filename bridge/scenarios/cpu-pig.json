@@ -1,0 +1,12 @@
+{
+  "availability": true,
+  "view_version": 2,
+  "cap_rule": "lord_health",
+  "slice_ticks": 200,
+  "save": "bench-skirmish-pig-v1",
+  "tick_budget": 14400,
+  "ai_seat": 2,
+  "equal_start": false,
+  "peace_ticks": 0,
+  "alert_min_ticks": 100
+}

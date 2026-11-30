@@ -1,8 +1,0 @@
-[
- {"match_id": "cas-pair-mvm-ltn-v2-castle-p1", "unit_id": "cas-pair-mvm-ltn-v2", "seed": 1, "scenario": "mvm-ltn-v2", "p1": "castle", "p2": "rush"},
- {"match_id": "cas-pair-mvm-ltn-v2-rush-p1", "unit_id": "cas-pair-mvm-ltn-v2", "seed": 1, "scenario": "mvm-ltn-v2", "p1": "rush", "p2": "castle"},
- {"match_id": "cas-pair-mvm-ltn-peace-v2-castle-p1", "unit_id": "cas-pair-mvm-ltn-peace-v2", "seed": 1, "scenario": "mvm-ltn-peace-v2", "p1": "castle", "p2": "rush"},
- {"match_id": "cas-pair-mvm-ltn-peace-v2-rush-p1", "unit_id": "cas-pair-mvm-ltn-peace-v2", "seed": 1, "scenario": "mvm-ltn-peace-v2", "p1": "rush", "p2": "castle"},
- {"match_id": "cas-pair-mvm-rush-v3-castle-p1", "unit_id": "cas-pair-mvm-rush-v3", "seed": 1, "scenario": "mvm-rush-v3", "p1": "castle", "p2": "rush"},
- {"match_id": "cas-pair-mvm-rush-v3-rush-p1", "unit_id": "cas-pair-mvm-rush-v3", "seed": 1, "scenario": "mvm-rush-v3", "p1": "rush", "p2": "castle"}
-]

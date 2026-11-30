@@ -1,0 +1,12 @@
+{
+  "availability": true,
+  "view_version": 2,
+  "cap_rule": "lord_health",
+  "slice_ticks": 200,
+  "save": "bench-skirmish-v1",
+  "tick_budget": 18000,
+  "start_gold": 3000,
+  "equal_start": true,
+  "peace_ticks": 2400,
+  "alert_min_ticks": 100
+}

@@ -1,8 +1,0 @@
-[
- {"match_id": "cas-turtle-castle-rush-s1-castle-p1", "unit_id": "cas-turtle-castle-rush-s1", "seed": 1, "scenario": "mvm-ltn-v2", "p1": "castle", "p2": "rush"},
- {"match_id": "cas-turtle-castle-rush-s1-rush-p1", "unit_id": "cas-turtle-castle-rush-s1", "seed": 1, "scenario": "mvm-ltn-v2", "p1": "rush", "p2": "castle"},
- {"match_id": "cas-turtle-castle-rush-s2-castle-p1", "unit_id": "cas-turtle-castle-rush-s2", "seed": 2, "scenario": "mvm-ltn-v2", "p1": "castle", "p2": "rush"},
- {"match_id": "cas-turtle-castle-rush-s2-rush-p1", "unit_id": "cas-turtle-castle-rush-s2", "seed": 2, "scenario": "mvm-ltn-v2", "p1": "rush", "p2": "castle"},
- {"match_id": "cas-turtle-castle-rush-s3-castle-p1", "unit_id": "cas-turtle-castle-rush-s3", "seed": 3, "scenario": "mvm-ltn-v2", "p1": "castle", "p2": "rush"},
- {"match_id": "cas-turtle-castle-rush-s3-rush-p1", "unit_id": "cas-turtle-castle-rush-s3", "seed": 3, "scenario": "mvm-ltn-v2", "p1": "rush", "p2": "castle"}
-]

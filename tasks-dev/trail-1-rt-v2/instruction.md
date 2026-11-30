@@ -1,7 +1,0 @@
-A Stronghold Crusader game is waiting for you. Control it with the `crusader` Python package (`from crusader import Game`) or the `crusader` MCP server; the reference is in /bench/docs.
-
-This game runs in REAL TIME. It waits until your first call to it (any call, even `state()`), then runs on its own at the game's normal speed: about 38 ticks a second, so one game month (800 ticks) takes about 21 seconds and the whole budget of 172 months (137600 ticks) about 60 minutes. The clock keeps running while you read, think and write code. `advance(ticks)` does not move time; it only waits until the clock has moved that far.
-
-This is the game's own Crusader Trail mission 1, "Arrival": you (Lord Crusader) against one computer lord, Sultan Abdul. The mission card lists 4000 gold for you and 2000 for him; at the start your treasury holds 3330 gold and 63 wood. Like every Crusader Trail mission it is won when the enemy lord is dead, and lost if yours dies; the game itself decides and ends the match.
-
-Win this mission as fast as you can. Your score is the number of game months left when the game ends the mission as won: (137600 - the tick of the win) / 800. A win at tick 8000 (about 3.5 minutes in) scores 162.0; a win at tick 48000 (about 21 minutes in) scores 112.0. A loss, or no win by the end of month 172, scores 0. When you stop, the rest of the 172 months is played out quickly with no new commands; soldiers you already sent keep fighting, and a win the game declares then still counts at its tick.

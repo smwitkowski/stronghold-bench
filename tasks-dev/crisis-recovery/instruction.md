@@ -1,3 +1,0 @@
-A Stronghold Crusader game is paused and waiting for you. Control it with the `crusader` Python package (`from crusader import Game`) or the `crusader` MCP server; the reference is in /bench/docs. Game time moves only when you advance it. You have inherited a failing town: 40 peasants, popularity 22, almost no food, high taxes and 400 gold.
-
-You have 18 in-game months. The town counts as stable once, at three consecutive month ends, popularity is at least 50 and the stores hold at least a month of food at the current rations. Your score is how early that happens. If it never happens, or the town is abandoned, you score zero.

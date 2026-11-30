@@ -1,0 +1,57 @@
+"""Audit canonical referee HMAC-chained JSONL logs."""
+import hashlib
+import hmac
+import json
+from collections import Counter
+from pathlib import Path
+
+
+def read_log(path):
+    with Path(path).open(encoding="utf-8") as stream:
+        return [json.loads(line) for line in stream if line.strip()]
+
+
+def verify(entries, key):
+    """Return an audit summary; a valid prefix cannot prove log completeness."""
+    if isinstance(entries, (str, Path)):
+        entries = read_log(entries)
+    if isinstance(key, str):
+        key = key.encode()
+    errors = []
+    refusals = Counter()
+    previous = ""
+    for seq, entry in enumerate(entries):
+        payload = dict(entry)
+        mac = payload.pop("mac", None)
+        if payload.get("seq") != seq or payload.get("prev") != previous or not isinstance(mac, str):
+            errors.append(f"broken chain at entry {seq}")
+        elif not hmac.compare_digest(mac, hmac.new(key, json.dumps(payload, sort_keys=True).encode(), hashlib.sha256).hexdigest()):
+            errors.append(f"invalid MAC at entry {seq}")
+        previous = mac
+        if entry.get("kind") in ("submission", "command") and entry.get("ok") is False:
+            refusals[(entry.get("stage"), entry.get("player"))] += 1
+    starts = [e for e in entries if e.get("kind") == "start"]
+    if len(starts) != 1 or not entries or entries[0].get("kind") != "start":
+        errors.append("expected one initial start record")
+    elif any(k not in starts[0] for k in ("scenario", "seed", "tick", "scenario_name", "scenario_sha256")):
+        errors.append("start record missing pins")
+    slices = [e for e in entries if e.get("kind") == "slice"]
+    for i, entry in enumerate(slices):
+        if entry.get("slice") != i or not entry.get("fingerprint") or any(k not in entry for k in ("tick", "match_over")):
+            errors.append(f"invalid slice {i}")
+    ends = [e for e in entries if e.get("kind") == "match_end"]
+    if len(ends) > 1 or (ends and entries[-1] is not ends[-1]):
+        errors.append("inconsistent match_end")
+    if ends and slices and ends[-1].get("outcome") != slices[-1].get("match_over"):
+        # Execution errors produce match_end without a corresponding slice.
+        if not (isinstance(ends[-1].get("outcome"), dict) and "error" in ends[-1]["outcome"] and slices[-1].get("match_over") is None):
+            errors.append("inconsistent match_end")
+    if slices and slices[-1].get("match_over") is not None and not ends:
+        errors.append("terminal slice missing match_end")
+    return {"valid": not errors, "errors": errors, "start": starts[0] if starts else None,
+            "refusals": {stage: {seat: refusals[(stage, seat)] for seat in (1, 2) if refusals[(stage, seat)]} for stage in ("parse", "submit", "exec")},
+            "slices": slices, "outcome": ends[-1].get("outcome") if ends else None}
+
+
+def verify_file(path, key):
+    return verify(path, key)["valid"]

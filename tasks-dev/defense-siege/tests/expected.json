@@ -1,8 +1,0 @@
-{
- "scenario": "defense-siege",
- "scenario_sha256": "784c3e897bd1b19f63ab85bffbfe1a0a40537248ab36414098b03256bf803535",
- "log_key": "a54a6154312b4e7f6683ea37f33a966c",
- "baseline": 0.0,
- "oracle": 0.5733,
- "metric": "defense"
-}
