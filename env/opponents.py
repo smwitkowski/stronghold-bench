@@ -318,6 +318,23 @@ class LLMOpponent:
             body = body[cutoff:]
         self.messages = prefix + body
 
+    def _input_bound(self, tools):
+        import json
+        payload = json.dumps({"messages": self.messages, "tools": tools}, ensure_ascii=False).encode("utf-8")
+        return len(payload) + 4096 + 32 * (len(self.messages) + len(tools))
+
+    def _trim_to_budget(self, tools):
+        has_system = bool(self.messages) and self.messages[0].get("role") == "system"
+        start = 1 if has_system else 0
+        while self._input_bound(tools) > self.max_input_tokens:
+            next_user = next(
+                (i for i in range(start + 1, len(self.messages)) if self.messages[i]["role"] == "user"),
+                None,
+            )
+            if next_user is None:
+                break
+            self.messages = self.messages[:start] + self.messages[next_user:]
+
     def step(self, game):
         import json
         from bridge.commands import openai_tools
@@ -336,11 +353,10 @@ class LLMOpponent:
         turn_had_calls = False
         turn_any_valid = False
         for _ in range(self.max_requests):
+            self._trim_to_budget(tools)
             # Count UTF-8 bytes plus a generous framing allowance. This requires a
             # provider whose tokenization and tool framing fit within this bound.
-            payload = json.dumps({"messages": self.messages, "tools": tools}, ensure_ascii=False).encode("utf-8")
-            input_bound = len(payload) + 4096 + 32 * (len(self.messages) + len(tools))
-            if input_bound > self.max_input_tokens:
+            if self._input_bound(tools) > self.max_input_tokens:
                 raise ValueError("LLM request exceeds input token bound")
             if self.meter is not None:
                 self.meter.reserve(self.model, self.max_input_tokens, self.max_output_tokens)
