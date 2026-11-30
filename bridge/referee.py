@@ -64,6 +64,20 @@ def match_own_half(keeps, player, x, y):
     return (x-a[0])**2 + (y-a[1])**2 <= (x-b[0])**2 + (y-b[1])**2
 
 
+def disable_pvp_ai(game, scenario):
+    """Disable the built-in second-seat AI before PvP setup or play."""
+    if not hasattr(game, "pid") or scenario.get("mvm", scenario).get("ai_seat") is not None:
+        return
+    try:
+        from . import memory
+    except ImportError:
+        import memory
+    for address, value in ((0x0191DE7C + 8, 0),
+                           (0x0115BDF8 + 2 * memory.STRIDE + 0x2300, 0),
+                           (0x0191DE10 + 8, 2)):
+        memory.ui_write(address, value, pid=game.pid)
+
+
 class MatchReferee:
     """Serialize both players' submissions and advance only once both are ready."""
     READS = frozenset({"state", "events", "look", "ascii_map", "find_sites", "report", "building_info", "commands"})
@@ -100,6 +114,7 @@ class MatchReferee:
         self.keeps = getattr(self.game, "keeps", {})
         self.start_health = None
         if hasattr(self.game, "pid"):
+            disable_pvp_ai(self.game, self.scenario)
             try:
                 from . import memory, view
             except ImportError:
@@ -112,7 +127,12 @@ class MatchReferee:
             self.cameras = {p: view.Camera.from_game(self.game, self.keeps[p]) for p in (1, 2)}
             self._result()
         self.log = Log(self.data_dir / f"episode-{uuid.uuid4().hex}.jsonl", self.key)
-        self.log.write("start", scenario=self.scenario, seed=self.seed, tick=self.game.tick)
+        scenario_name = self.scenario.get("scenario_name")
+        scenario_sha256 = self.scenario.get("scenario_sha256") or hashlib.sha256(
+            json.dumps(self.scenario, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        self.log.write("start", scenario=self.scenario, seed=self.seed, tick=self.game.tick,
+                       tick_budget=self.game.budget, scenario_name=scenario_name, scenario_sha256=scenario_sha256,
+                       **(self.game.pins() if hasattr(self.game, "pins") else {}))
 
     def player(self, request):
         auth = request.headers.get("authorization", "")
@@ -386,6 +406,16 @@ class MatchReferee:
                     raise GameError("near_x and near_y must be supplied together")
                 if near_x is not None:
                     args["near"] = (near_x, near_y)
+                elif player in self.keeps:
+                    args["near"] = self.keeps[player]
+                if set(self.keeps) == {1, 2}:
+                    region = {}
+                    for y in range(400):
+                        xs = [x for x in range(400) if match_own_half(self.keeps, player, x, y)]
+                        if xs:
+                            region[y] = (xs[0], xs[-1])
+                    args["region"] = region
+                    args["probe_limit"] = None
             method = getattr(self.game, "attack" if cmd == "attack_building" else cmd, None)
             if method is None or cmd.startswith("_") or cmd in {"advance", "advance_observed"}:
                 raise GameError(f"unsupported command: {cmd}")

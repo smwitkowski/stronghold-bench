@@ -178,11 +178,58 @@ def test_execution_is_logged_after_effects_are_flushed(match):
     assert [row for row in entries(match) if row["kind"] == "command" and row.get("stage") == "exec"]
 
 
+def test_referee_disables_pvp_ai_but_preserves_cpu(monkeypatch, tmp_path):
+    import bridge.memory as memory
+    import bridge.view as view
+    game = FakeGame()
+    game.pid, game.bt_names = 42, {}
+    writes = []
+    monkeypatch.setattr(memory, "ui_write", lambda addr, value, *, pid: writes.append((addr, value, pid)))
+    monkeypatch.setattr(memory, "Terrain", lambda pid: object())
+    monkeypatch.setattr(memory, "buildings", lambda *args: [
+        {"owner": 1, "type": "keep", "x": 10, "y": 10},
+        {"owner": 2, "type": "keep", "x": 90, "y": 90}])
+    monkeypatch.setattr(memory, "i32", lambda *args: 1)
+    monkeypatch.setattr(view.Camera, "from_game", lambda *args: object())
+    ref = MatchReferee(game, {}, 1, b"test", tmp_path)
+    assert writes == [(0x0191DE7C + 8, 0, 42), (0x0115BDF8 + 2 * memory.STRIDE + 0x2300, 0, 42),
+                      (0x0191DE10 + 8, 2, 42)]
+    ref.log.close()
+    writes.clear()
+    ref = MatchReferee(game, {"ai_seat": 2}, 1, b"test", tmp_path)
+    assert not writes
+    ref.log.close()
+
+
+def test_start_log_has_scenario_provenance_and_pins(tmp_path):
+    game = FakeGame()
+    game.pins = lambda: {"exe_sha256": "exe", "save_sha256": "save"}
+    scenario = {"scenario_name": "pvp", "scenario_sha256": "abc"}
+    ref = MatchReferee(game, scenario, 3, b"test", tmp_path)
+    row = entries(ref)[0]
+    assert (row["scenario_name"], row["scenario_sha256"], row["tick_budget"]) == ("pvp", "abc", 1000)
+    assert (row["exe_sha256"], row["save_sha256"]) == ("exe", "save")
+    ref.log.close()
+
+
+def test_find_sites_uses_home_half_and_default_keep(match):
+    def sites(building, limit=5, near=None, player=1, region=None, probe_limit="legacy"):
+        return {"near": near, "region": region, "probe_limit": probe_limit}
+    match.game.find_sites = sites
+    out = match.call(1, "find_sites", {"building": "hovel"})
+    assert out["near"] == (10, 10) and out["probe_limit"] is None
+    assert out["region"][10][0] <= 10 <= out["region"][10][1]
+    assert not (out["region"][90][0] <= 90 <= out["region"][90][1])
+    out = match.call(2, "find_sites", {"building": "hovel", "near_x": 80, "near_y": 90})
+    assert out["near"] == (80, 90) and out["region"][90][0] <= 90 <= out["region"][90][1]
+
+
 def test_runtime_warm_factory_reloads_and_preserves_saved_tick(monkeypatch, tmp_path):
     import bridge.server as server_module
     import bridge.game as game_module
     calls = []
-    config = {"save": "test-save", "tick_budget": 100}
+    setup = []
+    config = {"save": "test-save", "tick_budget": 100, "start_gold": 3000}
     (tmp_path / "test.json").write_text(json.dumps(config))
     monkeypatch.setenv("SCENARIO_DIR", str(tmp_path))
     monkeypatch.setenv("SCENARIO", "test")
@@ -190,17 +237,26 @@ def test_runtime_warm_factory_reloads_and_preserves_saved_tick(monkeypatch, tmp_
     class RuntimeGame:
         def __init__(self, scenario, seed, *, pid=None):
             self.save, self.saved_tick, self.pid = scenario["save"], 23, pid
+        def _snapshot_stock(self):
+            setup.append("snapshot")
     class RuntimeRef:
         def __init__(self, game, scenario, seed, key, data_dir, *, game_factory, scenario_loader):
-            self.game, self.game_factory, self.tokens = game, game_factory, {1: "one", 2: "two"}
+            self.game, self.scenario, self.game_factory, self.tokens = game, scenario, game_factory, {1: "one", 2: "two"}
     monkeypatch.setattr(game_module, "Game", RuntimeGame)
     monkeypatch.setattr(server_module, "MatchReferee", RuntimeRef)
+    monkeypatch.setattr(server_module, "disable_pvp_ai", lambda game, scenario: setup.append("ai_off"))
+    monkeypatch.setattr(loader, "set_starting_gold", lambda game, memory, amount: setup.append(("gold", amount)))
     def reload(name, **kwargs):
         calls.append((name, kwargs))
         return 42
     monkeypatch.setattr(loader, "reload_save", reload)
     ref, _ = server_module.create_runtime()
+    assert setup == ["ai_off", "snapshot", ("gold", 3000), "snapshot"]
+    assert ref.scenario["scenario_name"] == "test"
+    assert ref.scenario["scenario_sha256"] == hashlib.sha256((tmp_path / "test.json").read_bytes()).hexdigest()
+    setup.clear()
     fresh = ref.game_factory(ref.game, config, 7)
+    assert setup == ["ai_off", "snapshot", ("gold", 3000), "snapshot"]
     assert fresh.pid == 42
     assert calls[0][0] == "test-save" and calls[0][1]["start_tick"] == 23 and calls[0][1]["seed"] == 7
 
@@ -585,3 +641,111 @@ def test_unreachable_stationary_attack_emits_warning(monkeypatch):
     assert game.events == [{"type": "order_stalled", "tick": 1, "player": 1,
                             "reason": "unreachable_target", "target_id": 2, "units": [1]}]
     assert game._slice_attacks == []
+
+
+"""Offline regression checks for reload fallback process handling."""
+import signal
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from bridge import loader
+
+
+class WaitError(Exception):
+    pass
+
+
+@pytest.mark.parametrize("timeout,menu_wait", [(180, 5), (2, 2)])
+@pytest.mark.parametrize("term_exits", [True, False])
+def test_reload_fallback_waits_for_exit_before_restart(monkeypatch, timeout, menu_wait, term_exits):
+    events = []
+    cached = SimpleNamespace(close=lambda: events.append("close"))
+    waits = 0
+
+    def wait_for(predicate, duration, description):
+        nonlocal waits
+        waits += 1
+        events.append(("wait", duration, description))
+        if waits == 1 or (waits == 2 and not term_exits):
+            raise WaitError(description)
+        assert predicate()
+
+    real = SimpleNamespace(
+        RealGameError=WaitError, game_pid=lambda: 42, target_address=lambda pid: 0,
+        write_i32=lambda *args: None, i32=lambda pid, address: 12,
+        MENU=1, MENU_IN_GAME=2, MODAL=3, MODAL_OPTIONS=4, TICK=5,
+        wait_for=wait_for, _proc=lambda *args: None,
+        _process_memories={"42": cached},
+    )
+    monkeypatch.setattr(loader, "real", real)
+    monkeypatch.setattr(loader.os, "kill", lambda pid, sig: events.append(("kill", pid, sig)))
+    monkeypatch.setattr(loader.subprocess, "Popen", lambda *args, **kwargs: events.append("spawn"))
+    monkeypatch.setattr(loader, "load_save", lambda *args, **kwargs: 43)
+    assert loader.reload_save("save", timeout=timeout) == 43
+    assert events[0] == ("wait", menu_wait, "Game Options dialog")
+    assert events[1:3] == [("kill", 42, signal.SIGTERM), ("wait", 5, "game process to exit")]
+    if not term_exits:
+        assert events[3:5] == [("kill", 42, signal.SIGKILL), ("wait", 5, "game process to exit")]
+    assert events[-2:] == ["close", "spawn"]
+
+
+def test_reload_does_not_restart_if_kill_is_not_confirmed(monkeypatch):
+    real = SimpleNamespace(
+        RealGameError=WaitError, game_pid=lambda: 42, target_address=lambda pid: 0,
+        write_i32=lambda *args: None, i32=lambda *args: 0,
+        MENU=1, MENU_IN_GAME=2, MODAL=3, MODAL_OPTIONS=4,
+        wait_for=Mock(side_effect=WaitError("timeout")), _process_memories={},
+    )
+    kill = Mock()
+    spawn = Mock()
+    monkeypatch.setattr(loader, "real", real)
+    monkeypatch.setattr(loader.os, "kill", kill)
+    monkeypatch.setattr(loader.subprocess, "Popen", spawn)
+    with pytest.raises(WaitError):
+        loader.reload_save("save")
+    assert [call.args[1] for call in kill.call_args_list] == [signal.SIGTERM, signal.SIGKILL]
+    spawn.assert_not_called()
+
+
+from starlette.testclient import TestClient
+
+from bridge.server import create_app, reset_token
+
+
+class Referee:
+    def __init__(self):
+        self.scenario = {"scenario_name": "first"}
+        self.calls = []
+
+    def player(self, request):
+        return 1
+
+    def call(self, player, cmd, args):
+        self.calls.append((player, cmd, args))
+        return {"args": args}
+
+    def reset(self, **args):
+        self.calls.append(args)
+        self.scenario = {"scenario_name": "second"}
+        return {"args": args}
+
+
+def test_empty_bodies_and_scenario_health():
+    ref = Referee()
+    with TestClient(create_app(ref, b"key")) as client:
+        assert client.get("/health").json() == {"ok": True, "scenario": "first"}
+        assert client.post("/api/state", content=b"").json() == {"args": {}}
+        admin = {"Authorization": "Bearer " + reset_token(b"key")}
+        assert client.post("/reset", headers=admin, content=b"").json() == {"args": {}}
+        assert client.get("/health").json()["scenario"] == "second"
+        assert client.post("/api/state", content=b" ").status_code == 400
+        assert client.post("/reset", headers=admin, content=b" ").status_code == 400
+        assert ref.calls == [(1, "state", {}), {}]
+
+
+def test_health_unavailable():
+    with TestClient(create_app(Referee(), b"key")) as client:
+        client.app.state.referee = None
+        assert client.get("/health").json() == {"ok": False}

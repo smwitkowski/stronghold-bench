@@ -89,10 +89,14 @@ def reload_save(name, speed=1000, timeout=180, seed=None, *, start_tick=None):
         if real.i32(pid, real.MENU) == real.MENU_IN_GAME:
             real._xdo("key", "Escape")
         real.wait_for(lambda: real.i32(pid, real.MODAL) == real.MODAL_OPTIONS,
-                      timeout, "Game Options dialog")
+                      min(timeout, 5), "Game Options dialog")
     except (real.RealGameError, subprocess.CalledProcessError):
         os.kill(int(pid), signal.SIGTERM)
-        real.wait_for(lambda: not real._proc(pid, "statm"), timeout, "game process to exit")
+        try:
+            real.wait_for(lambda: not real._proc(pid, "statm"), 5, "game process to exit")
+        except real.RealGameError:
+            os.kill(int(pid), signal.SIGKILL)
+            real.wait_for(lambda: not real._proc(pid, "statm"), 5, "game process to exit")
         cached = real._process_memories.pop(str(pid), None)
         if cached is not None:
             cached.close()

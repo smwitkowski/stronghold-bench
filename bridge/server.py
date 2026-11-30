@@ -14,10 +14,10 @@ from starlette.routing import Route
 
 try:
     from .errors import GameError
-    from .referee import MatchReferee
+    from .referee import MatchReferee, disable_pvp_ai
 except ImportError:
     from errors import GameError
-    from referee import MatchReferee
+    from referee import MatchReferee, disable_pvp_ai
 
 
 def reset_token(key):
@@ -37,7 +37,11 @@ def create_app(referee=None, key=None):
     app.state.key = key
 
     async def health(request):
-        return JSONResponse({"ok": app.state.referee is not None})
+        ref = app.state.referee
+        result = {"ok": ref is not None}
+        if ref is not None:
+            result["scenario"] = ref.scenario.get("scenario_name")
+        return JSONResponse(result)
 
     async def stream_call(fn, *args):
         async def stream():
@@ -61,7 +65,8 @@ def create_app(referee=None, key=None):
         if player is None:
             return JSONResponse({"error": "unauthorized"}, status_code=401)
         try:
-            args = await request.json()
+            body = await request.body()
+            args = json.loads(body) if body else {}
             if not isinstance(args, dict):
                 raise ValueError("body must be an object")
         except (ValueError, json.JSONDecodeError):
@@ -82,7 +87,8 @@ def create_app(referee=None, key=None):
         if not hmac.compare_digest(token, reset_token(app.state.key)):
             return JSONResponse({"error": "unauthorized"}, status_code=401)
         try:
-            args = await request.json()
+            body = await request.body()
+            args = json.loads(body) if body else {}
             if not isinstance(args, dict) or set(args) - {"scenario", "seed"}:
                 raise ValueError("invalid reset arguments")
         except (ValueError, json.JSONDecodeError) as exc:
@@ -104,12 +110,18 @@ def create_runtime():
     def load(name):
         if not isinstance(name, str) or not name or Path(name).name != name:
             raise ValueError("invalid scenario name")
-        return json.loads((scenario_dir / (name + ".json")).read_text())
+        raw = (scenario_dir / (name + ".json")).read_bytes()
+        scenario = json.loads(raw)
+        scenario["scenario_name"] = name
+        scenario["scenario_sha256"] = hashlib.sha256(raw).hexdigest()
+        return scenario
     name = os.environ["SCENARIO"]
     scenario = load(name)
     seed = int(os.environ.get("SEED", scenario.get("seed", 1)))
     key = (os.environ.get("BENCH_LOG_KEY") or (Path(__file__).parent / "log.key").read_text().strip()).encode()
     def prepare(game, config):
+        disable_pvp_ai(game, config)
+        game._snapshot_stock()
         if "start_gold" in config:
             loader.set_starting_gold(game, memory, config["start_gold"])
             game._snapshot_stock()
