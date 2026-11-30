@@ -197,22 +197,41 @@ def test_concurrent_durable_reservations(tmp_path):
         BudgetMeter(path, 1, {"m": [1, 1]}).reserve("m", 1, 1)
 
 
-def test_meter_before_each_retry_and_limit(tmp_path):
+def test_malformed_tool_calls_drop_per_call_and_forfeit_after_three(tmp_path):
     meter = BudgetMeter(tmp_path / "spend.jsonl", 1, {"m": [1, 1]})
+    executed = []
     class Completions:
         def __init__(self): self.requests = []
         def create(self, **kwargs):
             self.requests.append(kwargs)
-            call = SimpleNamespace(function=SimpleNamespace(name="x", arguments="bad"))
-            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(tool_calls=[call]))])
+            if len(self.requests) == 1:
+                # Mixed turn: 1 valid + 1 malformed -> valid executes, malformed gets parse feedback, 0 retries
+                calls = [
+                    SimpleNamespace(id="c1", function=SimpleNamespace(name="set_tax", arguments='{"level": 0}')),
+                    SimpleNamespace(id="c2", function=SimpleNamespace(name="build", arguments="{bad")),
+                ]
+            else:
+                calls = [SimpleNamespace(id=f"b{len(self.requests)}", function=SimpleNamespace(name="x", arguments="bad"))]
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=None, tool_calls=calls))])
     completions = Completions()
     client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
+    game = SimpleNamespace(state=lambda: {}, _call=lambda name, **kw: executed.append((name, kw)) or {"ok": True})
     bot = LLMOpponent("m", client=client, meter=meter)
-    with pytest.raises(ValueError, match="malformed"):
-        bot.step(SimpleNamespace(state=lambda: {}))
-    assert len(completions.requests) == 3
+    # Turn 1: mixed valid + malformed -> 1 request, valid call ran, consecutive_malformed stays 0
+    bot.step(game)
+    assert len(completions.requests) == 1
+    assert executed == [("set_tax", {"level": 0})]
+    assert bot.parse_refusals == 1 and bot.consecutive_malformed == 0
+    # Turns 2 & 3: all-malformed -> do not raise yet (0 retries per turn)
+    bot.step(game)
+    bot.step(game)
+    assert len(completions.requests) == 3 and bot.consecutive_malformed == 2
+    # Turn 4: 3rd consecutive all-malformed turn -> forfeits
+    with pytest.raises(ValueError, match="forfeit: 3 consecutive malformed"):
+        bot.step(game)
+    assert len(completions.requests) == 4
     assert all(r["max_completion_tokens"] == 1024 for r in completions.requests)
-    assert len((tmp_path / "spend.jsonl").read_text().splitlines()) == 3
+    assert len((tmp_path / "spend.jsonl").read_text().splitlines()) == 4
 
 
 def test_budget_and_missing_price_stop_before_request(tmp_path):

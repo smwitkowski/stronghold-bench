@@ -223,18 +223,24 @@ def make_opponent(spec, player=2, **kwargs):
 
 class LLMOpponent:
     def __init__(self, model, player=2, client=None, max_messages=12, meter=None,
-                 max_input_tokens=32768, max_output_tokens=1024):
+                 max_input_tokens=32768, max_output_tokens=1024, max_consecutive_malformed=3):
         if not model or max_messages < 2:
             raise ValueError("model and at least two context messages are required")
         if max_input_tokens <= 0 or max_output_tokens <= 0:
             raise ValueError("token limits must be positive")
+        if max_consecutive_malformed < 1:
+            raise ValueError("max_consecutive_malformed must be positive")
         if client is None:
             from openai import OpenAI
             client = OpenAI(max_retries=0)
         self.model, self.player, self.client, self.max_messages = model, player, client, max_messages
         self.meter = meter
         self.max_input_tokens, self.max_output_tokens = max_input_tokens, max_output_tokens
+        self.max_consecutive_malformed = max_consecutive_malformed
+        self.consecutive_malformed = 0
+        self.parse_refusals = 0
         self.messages = []
+
     def step(self, game):
         import json
         from bridge.commands import openai_tools
@@ -244,30 +250,44 @@ class LLMOpponent:
             cutoff = next((i for i in range(cutoff, len(self.messages))
                            if self.messages[i]["role"] == "user"), len(self.messages) - 1)
             self.messages = self.messages[cutoff:]
-        for attempt in range(3):
-            tools = openai_tools()
-            # Count UTF-8 bytes plus a generous framing allowance. This requires a
-            # provider whose tokenization and tool framing fit within this bound.
-            payload = json.dumps({"messages": self.messages, "tools": tools}, ensure_ascii=False).encode("utf-8")
-            input_bound = len(payload) + 4096 + 32 * (len(self.messages) + len(tools))
-            if input_bound > self.max_input_tokens:
-                raise ValueError("LLM request exceeds input token bound")
-            if self.meter is not None:
-                self.meter.reserve(self.model, self.max_input_tokens, self.max_output_tokens)
-            response = self.client.chat.completions.create(
-                model=self.model, messages=self.messages, tools=tools,
-                max_completion_tokens=self.max_output_tokens)
-            message = response.choices[0].message
-            calls = message.tool_calls or []
+        tools = openai_tools()
+        # Count UTF-8 bytes plus a generous framing allowance. This requires a
+        # provider whose tokenization and tool framing fit within this bound.
+        payload = json.dumps({"messages": self.messages, "tools": tools}, ensure_ascii=False).encode("utf-8")
+        input_bound = len(payload) + 4096 + 32 * (len(self.messages) + len(tools))
+        if input_bound > self.max_input_tokens:
+            raise ValueError("LLM request exceeds input token bound")
+        if self.meter is not None:
+            self.meter.reserve(self.model, self.max_input_tokens, self.max_output_tokens)
+        response = self.client.chat.completions.create(
+            model=self.model, messages=self.messages, tools=tools,
+            max_completion_tokens=self.max_output_tokens)
+        message = response.choices[0].message
+        calls = message.tool_calls or []
+        assistant_msg = {"role": "assistant", "content": getattr(message, "content", None)}
+        if calls:
+            assistant_msg["tool_calls"] = [
+                call.model_dump() if hasattr(call, "model_dump") else {
+                    "id": getattr(call, "id", f"call_{i}"),
+                    "type": "function",
+                    "function": {"name": call.function.name, "arguments": call.function.arguments},
+                }
+                for i, call in enumerate(calls)
+            ]
+        self.messages.append(assistant_msg)
+        any_valid = False
+        for i, call in enumerate(calls):
+            call_id = getattr(call, "id", f"call_{i}")
+            name = call.function.name
             try:
-                parsed = [(call.function.name, json.loads(call.function.arguments)) for call in calls]
-                if not all(isinstance(args, dict) for _, args in parsed): raise ValueError("arguments must be objects")
+                args = json.loads(call.function.arguments)
+                if not isinstance(args, dict):
+                    raise ValueError("arguments must be a JSON object")
             except (ValueError, TypeError):
-                self.messages.append({"role": "user", "content": "Invalid tool arguments; use a JSON object."})
-                continue
-            self.messages.append({"role": "assistant", "content": message.content,
-                                  "tool_calls": [call.model_dump() for call in calls]})
-            for call, (name, args) in zip(calls, parsed):
+                self.parse_refusals += 1
+                result = {"error": "invalid JSON arguments; expected a JSON object", "stage": "parse"}
+            else:
+                any_valid = True
                 try:
                     if name == "end_turn":
                         result = {"ok": True, "message": "Turn ends after tool calls."}
@@ -275,8 +295,13 @@ class LLMOpponent:
                         result = game._call(name, **args)
                 except CrusaderError as exc:
                     result = {"error": str(exc), "status": exc.status}
-                self.messages.append({"role": "tool", "tool_call_id": call.id,
-                                      "content": json.dumps(result, default=str)})
-            return
-        raise ValueError("malformed tool call after retries")
+            self.messages.append({"role": "tool", "tool_call_id": call_id,
+                                  "content": json.dumps(result, default=str)})
+        if calls and not any_valid:
+            self.consecutive_malformed += 1
+            if self.consecutive_malformed >= self.max_consecutive_malformed:
+                raise ValueError(f"forfeit: {self.consecutive_malformed} consecutive malformed tool turns")
+        else:
+            self.consecutive_malformed = 0
+
     def resolved(self, result): pass
