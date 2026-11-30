@@ -1,5 +1,0 @@
-A Stronghold Crusader game is paused and waiting for you. Control it with the `crusader` Python package (`from crusader import Game`) or the `crusader` MCP server; the reference is in /bench/docs. Game time moves only when you advance it.
-
-This is the game's own Crusader Trail mission 8, "Sands of Time". You (Lord Crusader, player 1) fight four Rats: Duc de Puce, "The Stoat", "The Weasel" and "The Ferret" (players 2 to 5). Your lord's death loses the mission. Your treasury starts at 3330 gold (the mission card lists 4000 gold for you). It is won when every enemy lord is dead; the game itself decides and ends the match.
-
-Win this mission as fast as you can. You have at most 24 in-game months (800 ticks each, 19200 ticks); whatever you leave unplayed is run out with no commands. Your score is the number of game months left when the game ends the mission as won: (19200 - the tick of the win) / 800. A win at tick 8000 scores 14.0; a win at tick 16000 scores 4.0. A loss, or no win by the end of month 24, scores 0: losing scores the same as never winning.

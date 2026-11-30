@@ -1,5 +1,0 @@
-A Stronghold Crusader game is paused and waiting for you. Control it with the `crusader` Python package (`from crusader import Game`) or the `crusader` MCP server; the reference is in /bench/docs. Game time moves only when you advance it.
-
-This is the game's own Crusader Trail mission 2, "Setting Out": you (Lord Crusader; the mission card lists 2000 gold, and the game showed 100 wood, 50 stone, 60 bread and 2000 gold as starting goods) against one computer lord, Caliph "The Scorpion" (2000 gold). Like every Crusader Trail mission it is won when the enemy lord is dead, and lost if yours dies; the game itself decides and ends the match.
-
-Win this mission as fast as you can. You have at most 24 in-game months (800 ticks each, 19200 ticks); whatever you leave unplayed is run out with no commands. Your score is the number of game months left when the game ends the mission as won: (19200 - the tick of the win) / 800. A win at tick 8000 scores 14.0; a win at tick 16000 scores 4.0. A loss, or no win by the end of month 24, scores 0: losing scores the same as never winning.

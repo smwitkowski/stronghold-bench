@@ -1,28 +1,10 @@
-"""Play Stronghold Crusader through bench-bridge.
-
-`crusader-sdk` is a thin, standard-library-only client for the bench-bridge REST API (`POST /api/<cmd>`). Every
-method sends one command and returns the bridge's `result` as plain JSON data (dicts, lists, strings, numbers).
-The same commands are also served as MCP tools at `/mcp`.
-
-Which commands a task offers depends on its `sdk_level` and command allowlist: a command the task does not offer,
-or one the game would not allow, raises `CrusaderError` with the reason. The task's own reference (installed at
-`/bench/docs` in the agent image) lists what it offers and every argument's legal values.
-
-Typical usage:
-
-    from crusader import Game, CrusaderError
-
-    g = Game.connect()                 # $CRUSADER_URL or http://game:8000
-    s = g.state()
-    g.build("wheat_farm", x=218, y=231)
-    g.advance(800)                     # single-player tasks; referee matches use g.end_turn()
-"""
+"""Standard-library client for the lockstep Crusader bridge."""
 from __future__ import annotations
 
 import json
 import os
-import urllib.error
-import urllib.request
+import http.client
+from urllib.parse import urlsplit
 from typing import Any, Iterable, Sequence
 
 __all__ = ["Game", "CrusaderError"]
@@ -34,71 +16,89 @@ Point = Sequence[int]
 
 
 class CrusaderError(Exception):
-    """The game or the bridge rejected a command; the message says why."""
+    """A structured bridge or HTTP error."""
+
+    def __init__(self, message: str, *, status: int | None = None,
+                 stage: str | None = None, raw_body: str | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+        self.stage = stage
+        self.raw_body = raw_body
 
 
 class Game:
-    """A connection to one game's bench-bridge.
-
-    In a referee (model-vs-model) match each seat has its own token and sees only its own view.
-
-    Attributes:
-        url: Base URL of the bridge, without a trailing slash.
-        token: Bearer token sent with every command, or None for tasks that need none.
-    """
+    """Persistent connection to a bridge for one player."""
 
     def __init__(self, url: str, token: str | None = None) -> None:
-        """Creates a client; no request is sent until the first command.
-
-        Args:
-            url: Base URL of the bridge, e.g. "http://game:8000".
-            token: Bearer token for referee matches; None sends no Authorization header.
-        """
         self.url = url.rstrip("/")
         self.token = token
+        parsed = urlsplit(self.url)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            raise ValueError("url must be an http or https URL")
+        self._parsed = parsed
+        self._connection = None
 
     @classmethod
     def connect(cls, url: str | None = None, token: str | None = None) -> Game:
-        """Creates a client from arguments or the environment.
-
-        Args:
-            url: Bridge URL; defaults to $CRUSADER_URL, else "http://game:8000".
-            token: Bearer token; defaults to $CRUSADER_TOKEN (unset means no token).
-
-        Returns:
-            A `Game` client.
-        """
         return cls(url or os.environ.get("CRUSADER_URL", "http://game:8000"),
                    token if token is not None else os.environ.get("CRUSADER_TOKEN"))
 
-    def _call(self, cmd: str, **args: Any) -> Any:
-        """Sends one command and returns its result.
+    def close(self) -> None:
+        if self._connection is not None:
+            self._connection.close()
+            self._connection = None
 
-        Args:
-            cmd: Command name, the last part of `/api/<cmd>`.
-            **args: The command's JSON arguments.
-
-        Returns:
-            The `result` field of the bridge's reply.
-
-        Raises:
-            CrusaderError: The bridge refused the command (HTTP error), or a slow command failed after its 200
-                status was sent.
-            urllib.error.URLError: The bridge could not be reached.
-        """
+    def _request(self, method: str, path: str, args: dict | None = None,
+                 token: str | None = None) -> Any:
         headers = {"Content-Type": "application/json"}
-        if self.token is not None:
-            headers["Authorization"] = f"Bearer {self.token}"
-        req = urllib.request.Request(f"{self.url}/api/{cmd}", data=json.dumps(args).encode(),
-                                     headers=headers, method="POST")
+        auth = token if token is not None else self.token
+        if auth is not None:
+            headers["Authorization"] = f"Bearer {auth}"
+        body = None if args is None else json.dumps(args).encode()
+        for attempt in range(2):
+            if self._connection is None:
+                cls = http.client.HTTPSConnection if self._parsed.scheme == "https" else http.client.HTTPConnection
+                self._connection = cls(self._parsed.hostname, self._parsed.port, timeout=600)
+            try:
+                self._connection.request(method, self._parsed.path.rstrip("/") + path, body, headers)
+                response = self._connection.getresponse()
+                raw = response.read().decode("utf-8", errors="replace")
+                break
+            except http.client.RemoteDisconnected:
+                self.close()
+                if attempt:
+                    raise
         try:
-            with urllib.request.urlopen(req, timeout=600) as r:
-                out = json.load(r)  # slow commands stream keepalive spaces, then the JSON
-        except urllib.error.HTTPError as e:
-            raise CrusaderError(json.load(e).get("error", str(e))) from None
-        if "error" in out:  # a slow command that failed after the 200 was sent
-            raise CrusaderError(out["error"])
-        return out["result"]
+            out = json.loads(raw)
+            valid_json = True
+        except (ValueError, TypeError):
+            out = None
+            valid_json = False
+        if response.status >= 400 or (isinstance(out, dict) and "error" in out):
+            error = out.get("error") if isinstance(out, dict) else None
+            stage = out.get("stage") if isinstance(out, dict) else None
+            if isinstance(error, dict):
+                stage = error.get("stage", stage)
+                error = error.get("message", str(error))
+            raise CrusaderError(str(error or raw or response.reason), status=response.status,
+                                stage=stage, raw_body=raw)
+        if not valid_json:
+            raise CrusaderError("Invalid bridge response", status=response.status, raw_body=raw)
+        return out.get("result", out) if isinstance(out, dict) else out
+
+    def _call(self, cmd: str, **args: Any) -> Any:
+        return self._request("POST", f"/api/{cmd}", args)
+
+    def health(self) -> Any:
+        return self._request("GET", "/health")
+
+    def commands(self, format: str = "compact") -> Any:
+        return self._call("commands", format=format)
+
+    def reset(self, scenario: str | None = None, seed: int | None = None,
+              admin_token: str | None = None) -> Any:
+        args = {k: v for k, v in (("scenario", scenario), ("seed", seed)) if v is not None}
+        return self._request("POST", "/reset", args, token=admin_token)
 
     # Reading the game.
 
@@ -112,33 +112,20 @@ class Game:
         """
         return self._call("state")
 
-    def map(self, x0: int = 0, y0: int = 0, x1: int = 399, y1: int = 399) -> str:
-        """Returns the tile map as text, one character per tile.
+    def ascii_map(self, x0: int | None = None, y0: int | None = None,
+                  x1: int | None = None, y1: int | None = None) -> str:
+        args = {k: v for k, v in (("x0", x0), ("y0", y0), ("x1", x1), ("y1", y1)) if v is not None}
+        return self._call("ascii_map", **args)
 
-        Args:
-            x0: First column. Rows of the result start at x0.
-            y0: First row.
-            x1: Last column (inclusive).
-            y1: Last row (inclusive).
+    map = ascii_map
 
-        Returns:
-            Newline-separated rows; `rows[y - y0][x - x0]` is tile (x, y). The legend is in the task reference.
-        """
-        return self._call("ascii_map", x0=x0, y0=y0, x1=x1, y1=y1)
-
-    def find_sites(self, building: str, limit: int = 5, near: Point | None = None) -> list:
-        """Finds spots where the game accepts a building now.
-
-        Args:
-            building: Building type, e.g. "wheat_farm".
-            limit: Maximum number of sites.
-            near: Tile (x, y) to sort by distance from; None leaves the order to the bridge.
-
-        Returns:
-            Top-left tiles `[{x, y}]`, nearest first, none overlapping each other or a build already queued.
-        """
-        near = near or (None, None)
-        return self._call("find_sites", building=building, limit=limit, near_x=near[0], near_y=near[1])
+    def find_sites(self, building: str, limit: int = 5, near_x: int | None = None,
+                   near_y: int | None = None, *, near: Point | None = None) -> list:
+        if near is not None:
+            if near_x is not None or near_y is not None:
+                raise ValueError("use near or near_x/near_y, not both")
+            near_x, near_y = near
+        return self._call("find_sites", building=building, limit=limit, near_x=near_x, near_y=near_y)
 
     def look(self, x: int, y: int) -> Any:
         """Centres the camera on a tile (parity tasks).
@@ -165,17 +152,8 @@ class Game:
         """
         return self._call("select", unit_ids=list(unit_ids))
 
-    def events(self, since: int = 0) -> Any:
-        """Returns events from the game log.
-
-        Args:
-            since: First event sequence number to return. Sequence numbers count log entries, not ticks;
-                `advance()` and `end_turn()` return the next one as next_since.
-
-        Returns:
-            The events whose seq >= since (month_end, lord_died, match_end, ...).
-        """
-        return self._call("events", since=since)
+    def events(self, since: int = 0, limit: int = 50) -> Any:
+        return self._call("events", since=since, limit=limit)
 
     def report(self, page: str) -> Any:
         """Reads one page of the scribe's book (sdk_level 6).
@@ -637,22 +615,6 @@ class Game:
         """
         return self._call("oil_duty", engineer_ids=None if engineer_ids is None else list(engineer_ids), smelter_id=smelter_id)
 
-    def pour_oil(self, engineer_ids: UnitIds, x: int, y: int) -> Any:
-        """Pours boiling oil at a tile. Not available yet: the bridge always refuses it.
-
-        Args:
-            engineer_ids: Your engineers' ids, or None for the on-screen selection.
-            x: Target column.
-            y: Target row.
-
-        Returns:
-            The bridge's result.
-
-        Raises:
-            CrusaderError: Always, for now.
-        """
-        return self._call("pour_oil", engineer_ids=None if engineer_ids is None else list(engineer_ids), x=x, y=y)
-
     # Allies (sdk_level 6).
 
     def ally_order(self, ally: int, order: str, target: int | None = None) -> Any:
@@ -707,20 +669,6 @@ class Game:
         return self._call("ally_answer", ally=ally, accept=accept)
 
     # Game time.
-
-    def advance(self, ticks: int) -> dict:
-        """Runs a single-player game forward; referee matches must use `end_turn()`.
-
-        Args:
-            ticks: 1..3000 game ticks.
-
-        Returns:
-            The bridge's result, including the events of those ticks and next_since for `events()`.
-
-        Raises:
-            CrusaderError: In a referee match, or when the task's tick budget is spent.
-        """
-        return self._call("advance", ticks=ticks)
 
     def end_turn(self, max_ticks: int = 200) -> dict:
         """Submits this player's turn in a referee match and waits for the next one.

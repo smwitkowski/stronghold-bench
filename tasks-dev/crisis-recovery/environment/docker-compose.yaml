@@ -1,7 +1,0 @@
-# The game runs in its own container; the agent reaches it only through port 8000.
-services:
-  game:
-    image: crusader-bench/game:latest
-    environment:
-      SCENARIO: crisis-recovery
-      BENCH_LOG_KEY: "b6b3b18e7b080c198527770f47a97a13"

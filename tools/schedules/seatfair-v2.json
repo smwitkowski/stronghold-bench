@@ -1,4 +1,0 @@
-[
- {"match_id": "v2-rush-vs-economy-s1-a", "unit_id": "v2-rush-economy-s1", "seed": 1, "scenario": "mvm-rush-v2", "p1": "rush", "p2": "economy"},
- {"match_id": "v2-rush-vs-economy-s1-b", "unit_id": "v2-rush-economy-s1", "seed": 1, "scenario": "mvm-rush-v2", "p1": "economy", "p2": "rush"}
-]
