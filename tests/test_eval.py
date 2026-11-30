@@ -215,8 +215,11 @@ def test_malformed_tool_calls_drop_per_call_and_forfeit_after_three(tmp_path):
             return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=None, tool_calls=calls))])
     completions = Completions()
     client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
-    game = SimpleNamespace(state=lambda: {}, _call=lambda name, **kw: executed.append((name, kw)) or {"ok": True})
-    bot = LLMOpponent("m", client=client, meter=meter)
+    game = SimpleNamespace(
+        state=lambda: {},
+        _call=lambda name, **kw: [] if name == "events" else (executed.append((name, kw)) or {"ok": True}),
+    )
+    bot = LLMOpponent("m", client=client, meter=meter, max_requests=1)
     # Turn 1: mixed valid + malformed -> 1 request, valid call ran, consecutive_malformed stays 0
     bot.step(game)
     assert len(completions.requests) == 1
@@ -303,3 +306,123 @@ def test_verified_replay(change):
     else:
         assert replay_verified(replay_episode(original_key), original_key, container_factory=Container) == "REPLAY-SAME"
     assert calls == [("cpu", 3), ("end_turn", {}), "closed", "container closed"]
+
+
+def _make_call(call_id, name, args):
+    return SimpleNamespace(id=call_id, function=SimpleNamespace(name=name, arguments=json.dumps(args)))
+
+
+def _scripted_client(script):
+    requests = []
+    idx = 0
+    class Completions:
+        def create(self, **kwargs):
+            nonlocal idx
+            # Snapshot messages at request time so later mutations don't obscure history
+            requests.append({**kwargs, "messages": list(kwargs["messages"])})
+            calls = script[idx] if idx < len(script) else []
+            idx += 1
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=None, tool_calls=calls))])
+    return SimpleNamespace(chat=SimpleNamespace(completions=Completions())), requests
+
+
+def test_llm_multistep_read_then_act_stops_on_end_turn():
+    script = [
+        [_make_call("c1", "find_sites", {"building": "mercenary_post", "limit": 1})],
+        [
+            _make_call("c2", "build", {"building": "mercenary_post", "x": 12, "y": 34}),
+            _make_call("c3", "end_turn", {}),
+        ],
+        [_make_call("c4", "set_tax", {"level": 5})],  # must not be reached
+    ]
+    client, requests = _scripted_client(script)
+    executed = []
+    def _call(name, **kw):
+        if name == "events":
+            return [{"seq": 3, "kind": "spawn"}]
+        executed.append((name, kw))
+        if name == "find_sites":
+            return [{"x": 12, "y": 34}]
+        return {"ok": True}
+    game = SimpleNamespace(state=lambda: {"gold": 500}, _call=_call)
+    bot = LLMOpponent("m", player=1, client=client, max_requests=6)
+    bot.step(game)
+
+    assert len(requests) == 2
+    assert executed == [
+        ("find_sites", {"building": "mercenary_post", "limit": 1}),
+        ("build", {"building": "mercenary_post", "x": 12, "y": 34}),
+    ]
+    assert bot._last_event_seq == 3
+    assert requests[0]["messages"][0]["role"] == "system"
+    assert "Player 1" in requests[0]["messages"][0]["content"]
+
+
+def test_llm_stops_at_max_requests_without_end_turn():
+    script = [[_make_call(f"c{i}", "find_sites", {"building": "woodcutter"})] for i in range(10)]
+    client, requests = _scripted_client(script)
+    game = SimpleNamespace(state=lambda: {}, _call=lambda name, **kw: [] if name == "events" else [{"x": 1, "y": 2}])
+    bot = LLMOpponent("m", client=client, max_requests=3)
+    bot.step(game)
+    assert len(requests) == 3
+
+    with pytest.raises(ValueError, match="max_requests"):
+        LLMOpponent("m", client=client, max_requests=0)
+
+
+def test_llm_note_tool_persists_across_turns():
+    long_note = "enemy at (200, 150); " + ("x" * 1200)
+    script = [
+        [_make_call("n1", "note", {"text": long_note}), _make_call("e1", "end_turn", {})],
+        [],
+    ]
+    client, requests = _scripted_client(script)
+    game_calls = []
+    game = SimpleNamespace(
+        state=lambda: {"gold": 100},
+        _call=lambda name, **kw: [] if name == "events" else game_calls.append((name, kw)),
+    )
+    bot = LLMOpponent("m", client=client)
+    bot.step(game)
+    assert game_calls == []  # note and end_turn are handled client-side
+    assert len(bot.note) == 1000
+    assert bot.note.startswith("enemy at (200, 150); ")
+
+    bot.step(game)
+    turn2_user = json.loads(requests[1]["messages"][-1]["content"])
+    assert turn2_user["note"] == bot.note
+
+
+def test_llm_resolved_surfaces_last_turn_results():
+    script = [[], []]
+    client, requests = _scripted_client(script)
+    game = SimpleNamespace(state=lambda: {"tick": 10}, _call=lambda name, **kw: [])
+    bot = LLMOpponent("m", client=client)
+    bot.step(game)
+    turn1_obs = json.loads(requests[0]["messages"][-1]["content"])
+    assert "last_turn_results" not in turn1_obs
+
+    bot.resolved({"results": [{"ok": True, "cmd": "build"}, {"ok": False, "error": "no gold"}]})
+    bot.step(game)
+    turn2_obs = json.loads(requests[1]["messages"][-1]["content"])
+    assert turn2_obs["last_turn_results"] == [{"ok": True, "cmd": "build"}, {"ok": False, "error": "no gold"}]
+
+
+def test_llm_trimming_preserves_system_message_at_index_0():
+    script = [
+        [_make_call("c1", "set_tax", {"level": 0}), _make_call("e1", "end_turn", {})],
+        [_make_call("c2", "set_tax", {"level": 1}), _make_call("e2", "end_turn", {})],
+        [_make_call("c3", "set_tax", {"level": 2}), _make_call("e3", "end_turn", {})],
+    ]
+    client, requests = _scripted_client(script)
+    game = SimpleNamespace(state=lambda: {}, _call=lambda name, **kw: [] if name == "events" else {"ok": True})
+    bot = LLMOpponent("m", client=client, max_messages=4, system_prompt="SYS")
+    for _ in range(3):
+        bot.step(game)
+
+    # Every request keeps system prompt at index 0 and never starts body with a tool message
+    for req in requests:
+        msgs = req["messages"]
+        assert msgs[0] == {"role": "system", "content": "SYS"}
+        assert msgs[1]["role"] == "user"
+    assert bot.messages[0] == {"role": "system", "content": "SYS"}
