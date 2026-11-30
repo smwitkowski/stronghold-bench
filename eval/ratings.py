@@ -103,3 +103,21 @@ def rate(rows, anchor="lord:rat", resamples=2000, seed=1):
         result[name] = {"rating": point[i], "low": _percentile(samples[i], 0.025),
                         "high": _percentile(samples[i], 0.975), **stats[name]}
     return {"players": result, "errors": errors}
+
+
+def paired_sign_test(rows, player_a, player_b):
+    """Exact two-sided sign test over complete side-swapped seed pairs."""
+    groups = defaultdict(list)
+    for row in rows:
+        if "error" not in row and {row.get("p1"), row.get("p2")} == {player_a, player_b}:
+            groups[row["unit_id"]].append(row)
+    positive = negative = 0
+    for pair in groups.values():
+        if len(pair) != 2 or {r["p1"] for r in pair} != {player_a, player_b}:
+            continue
+        score = sum(0.5 if r["winner"] is None else float((r["winner"] == 1) == (r["p1"] == player_a)) for r in pair)
+        positive += score > 1
+        negative += score < 1
+    n = positive + negative
+    p = min(1.0, 2 * sum(math.comb(n, i) for i in range(min(positive, negative) + 1)) / 2**n) if n else 1.0
+    return {"positive": positive, "negative": negative, "ties": sum(len(v) == 2 and {r["p1"] for r in v} == {player_a, player_b} for v in groups.values()) - n, "p_value": p}

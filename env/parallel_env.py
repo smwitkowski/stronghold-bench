@@ -1,0 +1,116 @@
+"""PettingZoo interface to the lockstep bridge."""
+import json
+import random
+from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
+from pathlib import Path
+import numpy as np
+from gymnasium import spaces
+from pettingzoo import ParallelEnv
+from .container import BridgeContainer
+from .rewards import RewardShaper, terminal_reward
+from crusader import CrusaderError
+
+# Stable, bounded economy actions; zero always passes.
+ACTIONS = [None] + [("set_tax", {"level": level}) for level in range(-3, 9)]
+
+class CrusaderParallelEnv(ParallelEnv):
+    metadata = {"name": "crusader_v0", "is_parallelizable": True}
+    possible_agents = ["seat_1", "seat_2"]
+    def __init__(self, scenarios=None, swap_seats=False, shaping=False, zero_one=False, container=None, container_factory=BridgeContainer, max_cycles=None):
+        self.scenarios = list(scenarios or ["pvp-ltn-fast"])
+        if not self.scenarios: raise ValueError("scenarios cannot be empty")
+        self.swap_seats, self.shaping, self.zero_one = swap_seats, shaping, zero_one
+        self.container, self.container_factory, self.max_cycles = container, container_factory, max_cycles
+        self.agents = []
+        self._started = False
+        self._rng = random.Random()
+
+    @lru_cache(None)
+    def action_space(self, agent): return spaces.Discrete(len(ACTIONS))
+    @lru_cache(None)
+    def observation_space(self, agent):
+        return spaces.Text(max_length=10000000, charset=''.join(chr(i) for i in range(32, 127)))
+    def _obs(self, game): return json.dumps(game.state(), ensure_ascii=True, separators=(',', ':'))
+    def reset(self, seed=None, options=None):
+        if seed is not None: self._rng.seed(seed)
+        scenario = self._rng.choice(self.scenarios)
+        game_seed = seed if seed is not None else self._rng.randrange(2**31)
+        scenario_file = Path(__file__).resolve().parent.parent / 'bridge' / 'scenarios' / (scenario + '.json')
+        ai = json.loads(scenario_file.read_text()).get('ai_seat') == 2
+        self.agents = ['seat_1'] if ai else self.possible_agents[:]
+        swap = self.swap_seats and not ai and bool(self._rng.getrandbits(1))
+        self.seats = {'seat_1': 2 if swap else 1, 'seat_2': 1 if swap else 2}
+        if self.container is None: self.container = self.container_factory(scenario=scenario, seed=game_seed)
+        for game in getattr(self, 'games', {}).values():
+            game.close()
+        self.games = {}
+        if not self._started:
+            self.container.start(); self._started = True
+            if (not getattr(self.container, 'owned', False)
+                    or getattr(self.container, 'scenario', scenario) != scenario
+                    or getattr(self.container, 'seed', game_seed) != game_seed):
+                self.container.reset(scenario=scenario, seed=game_seed)
+        else:
+            try: self.container.reset(scenario=scenario, seed=game_seed)
+            except Exception:
+                self.container.close()
+                self.container = self.container_factory(scenario=scenario, seed=game_seed)
+                self.container.start()
+        self.games = {a: self.container.client(self.seats[a]) for a in self.agents}
+        observations = {a: self._obs(g) for a, g in self.games.items()}
+        self.shapers = {a: RewardShaper() for a in self.agents}
+        self.cycles = 0
+        return observations, {a: {'scenario': scenario, 'seat': self.seats[a]} for a in self.agents}
+    def step(self, actions):
+        if set(actions) != set(self.agents): raise ValueError('actions must cover active agents')
+        if any(not self.action_space(a).contains(v) for a, v in actions.items()): raise ValueError('invalid action')
+        return self.step_orders({a: ([] if ACTIONS[int(v)] is None else [{"name": ACTIONS[int(v)][0], "arguments": ACTIONS[int(v)][1]}]) for a, v in actions.items()})
+    def step_orders(self, orders_by_agent):
+        agents = self.agents[:]
+        if set(orders_by_agent) != set(agents): raise ValueError('orders must cover active agents')
+        refusals = {a: [] for a in agents}
+        for a in agents:
+            for order in orders_by_agent[a]:
+                name = order.get('name', order.get('cmd')) if isinstance(order, dict) else None
+                arguments = order.get('arguments', order.get('args', {})) if isinstance(order, dict) else None
+                if not isinstance(name, str) or not isinstance(arguments, dict):
+                    refusals[a].append({'name': name, 'status': 400, 'stage': 'parse',
+                                        'message': 'order needs a command name and an arguments object'})
+                    continue
+                if name == 'end_turn':
+                    refusals[a].append({'name': name, 'status': 400, 'stage': 'submit',
+                                        'message': 'end_turn is managed by the environment'})
+                    continue
+                try:
+                    self.games[a]._call(name, **arguments)
+                except CrusaderError as exc:
+                    if exc.status != 400:
+                        raise
+                    refusals[a].append({'name': name, 'status': exc.status, 'stage': exc.stage,
+                                        'message': str(exc), 'raw_body': exc.raw_body})
+        with ThreadPoolExecutor(max_workers=len(agents)) as pool:
+            futures = {a: pool.submit(self.games[a].end_turn) for a in agents}
+            result = {a: f.result() for a, f in futures.items()}
+        self.cycles += 1
+        observations = {a: self._obs(self.games[a]) for a in agents}
+        outcomes = {a: result[a].get('match_over') for a in agents}
+        terms = {a: bool(outcomes[a]) for a in agents}
+        truncs = {a: bool(self.max_cycles and self.cycles >= self.max_cycles and not terms[a]) for a in agents}
+        rewards, infos = {}, {}
+        for a in agents:
+            other = next((b for b in agents if b != a), None)
+            shaped = self.shapers[a].step(
+                json.loads(observations[a]), terms[a] or truncs[a], player=self.seats[a],
+                opponent_state=json.loads(observations[other]) if other else None,
+                opponent_player=self.seats[other] if other else None,
+            ) if self.shaping else 0.0
+            rewards[a] = terminal_reward(outcomes[a], self.seats[a], self.zero_one) + shaped
+            infos[a] = dict(result[a], shaped_reward=shaped, refusals=refusals[a])
+        if all(terms[a] or truncs[a] for a in agents): self.agents = []
+        return observations, rewards, terms, truncs, infos
+    def close(self):
+        for game in getattr(self, 'games', {}).values(): game.close()
+        if self.container: self.container.close()
+        self._started = False
+        self.agents = []
