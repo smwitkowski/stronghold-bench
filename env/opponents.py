@@ -256,7 +256,7 @@ def default_system_prompt(player, max_requests=6):
 
 class LLMOpponent:
     def __init__(self, model, player=2, client=None, max_messages=12, meter=None,
-                 max_input_tokens=32768, max_output_tokens=1024, max_consecutive_malformed=3,
+                 max_input_tokens=131072, max_output_tokens=1024, max_consecutive_malformed=3,
                  max_requests=6, system_prompt=None):
         if not model or max_messages < 2:
             raise ValueError("model and at least two context messages are required")
