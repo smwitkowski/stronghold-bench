@@ -1,0 +1,68 @@
+"""Lifecycle of one isolated bridge container."""
+import atexit
+import hashlib
+import hmac
+import os
+import secrets
+import socket
+import subprocess
+import time
+import uuid
+from crusader import Game
+
+class BridgeContainer:
+    def __init__(self, scenario="pvp-ltn-fast", seed=1, *, url=None, client_factory=None, image=None, log_key=None):
+        self.scenario, self.seed = scenario, seed
+        self.url = url if url is not None else ("http://mock" if client_factory is not None else None)
+        self.client_factory = client_factory or Game.connect
+        self.image = image or os.getenv("BENCH_IMAGE", "crusader-base:rl-v2")
+        self.log_key = log_key or os.getenv("BENCH_LOG_KEY") or secrets.token_hex(32)
+        self.name = "crusader-" + uuid.uuid4().hex[:8]
+        self.owned = False
+        self.tokens = {p: hmac.new(self.log_key.encode(), f"mvm-player-{p}".encode(), hashlib.sha256).hexdigest() for p in (1, 2)}
+        self.reset_token = hmac.new(self.log_key.encode(), b"reset", hashlib.sha256).hexdigest()
+        atexit.register(self.close)
+
+    def client(self, seat=1):
+        return self.client_factory(self.url, self.tokens[seat])
+
+    def start(self):
+        if self.url is not None:
+            return self
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0)); port = sock.getsockname()[1]
+        self.url = f"http://127.0.0.1:{port}"
+        try:
+            subprocess.run(["docker", "run", "-d", "--name", self.name, "-p", f"127.0.0.1:{port}:8000", "-e", f"SCENARIO={self.scenario}", "-e", f"SEED={self.seed}", "-e", f"BENCH_LOG_KEY={self.log_key}", self.image], check=True, capture_output=True)
+            self.owned = True
+            deadline = time.monotonic() + 120
+            while True:
+                game = self.client()
+                try:
+                    game.health(); break
+                except Exception:
+                    if time.monotonic() >= deadline: raise
+                    time.sleep(.25)
+                finally:
+                    game.close()
+        except BaseException:
+            self.close(); raise
+        return self
+
+    def reset(self, scenario=None, seed=None):
+        game = self.client()
+        try: return game.reset(scenario=scenario, seed=seed, admin_token=self.reset_token)
+        finally: game.close()
+
+    def logs(self, destination):
+        if not self.owned: raise RuntimeError("log retrieval requires an owned container")
+        subprocess.run(["docker", "cp", f"{self.name}:/var/lib/bench", str(destination)], check=True)
+
+    def close(self):
+        if self.owned:
+            self.owned = False
+            subprocess.run(["docker", "rm", "-f", self.name], check=False, capture_output=True)
+            self.url = None
+
+    def __enter__(self): return self.start()
+    def __exit__(self, *args): self.close()

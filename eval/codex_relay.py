@@ -107,7 +107,12 @@ def run_codex(payload):
                "-o", out] + (["-m", model] if model else []) + [prompt(payload)]
         r = subprocess.run(cmd, cwd=d, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=TIMEOUT)
         if r.returncode != 0 or not os.path.exists(out):
-            raise RuntimeError(f"codex exit {r.returncode}: {(r.stderr or r.stdout)[-300:]}")
+            output = r.stderr or r.stdout
+            # Codex reports upstream HTTP failures in its diagnostic output.
+            status = re.search(r"\b(?:HTTP(?: status)?|status(?: code)?)[:= ]+(401|403|429)\b|\b(401|403|429)\s+(?:Unauthorized|Forbidden|Too Many Requests)\b", output, re.I)
+            if status:
+                raise UpstreamError(int(status.group(1) or status.group(2)), output.strip())
+            raise RuntimeError(f"codex exit {r.returncode}: {output[-300:]}")
         calls = json.load(open(out)).get("calls", [])
         used = re.search(r"tokens used\s*\n\s*([\d,]+)", r.stdout + r.stderr)
         codex = codex_metadata(model, r.stdout + r.stderr, CLI_VERSION, CONFIG_REASONING)
@@ -115,6 +120,12 @@ def run_codex(payload):
             "model": codex["served_model"] or model,
             "usage": {"cost": 0, "prompt_tokens": int(used.group(1).replace(",", "")) if used else None,
                       "completion_tokens": None}}
+
+
+class UpstreamError(Exception):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -133,6 +144,8 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(self.rfile.read(size))
             with self.gate:
                 body, status = run_codex(payload), 200
+        except UpstreamError as exc:
+            body, status = {"error": str(exc)}, exc.status
         except subprocess.TimeoutExpired:
             body, status = {"error": "codex timed out"}, 504
         except Exception as exc:  # reported to the seat as a server error, which it treats as a skipped turn
