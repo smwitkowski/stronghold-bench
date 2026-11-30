@@ -77,26 +77,53 @@ def equalize_start(game, real, keeps):
     return {"before": before, "after": after}
 
 
+MODAL_IN_GAME_OPTIONS = 5
+
+
+def _reap_pid(pid, timeout=5):
+    """Reap zombie children when server.py runs as PID 1 inside the container."""
+    def gone():
+        while True:
+            try:
+                wpid, _ = os.waitpid(-1, os.WNOHANG)
+                if wpid == 0:
+                    break
+            except ChildProcessError:
+                break
+        st = real._proc(pid, "statm")
+        return not st or st.startswith("0 ")
+    real.wait_for(gone, timeout, "game process to exit")
+
+
 def reload_save(name, speed=1000, timeout=180, seed=None, *, start_tick=None):
-    """Reload a save, falling back to a Wine restart if the options menu cannot open.
+    """Reload a save in-process (~1-2s), falling back to a reaped Wine restart if needed.
 
     Pass the original saved tick as ``start_tick`` when reloading the same save;
     setup/settling ticks must not be included in this value.
     """
     pid = real.game_pid()
+    mem_fn = getattr(real, "_memory", None)
+    draw_addr = mem_fn(pid).address("draw every") if callable(mem_fn) else None
+    draw_after = max(1, int(os.environ.get("BENCH_DRAW_EVERY", "1000")))
+    if draw_addr is not None:
+        real.write_i32(pid, draw_addr, 1)
     real.write_i32(pid, real.target_address(pid), 0)
     try:
-        if real.i32(pid, real.MENU) == real.MENU_IN_GAME:
-            real._xdo("key", "Escape")
-        real.wait_for(lambda: real.i32(pid, real.MODAL) == real.MODAL_OPTIONS,
+        modal_none = getattr(real, "MODAL_NONE", 0)
+        if real.i32(pid, real.MENU) == real.MENU_IN_GAME and real.i32(pid, real.MODAL) == modal_none:
+            real._xdo("keydown", "Escape")
+            import time as _time
+            _time.sleep(0.15)
+            real._xdo("keyup", "Escape")
+        real.wait_for(lambda: real.i32(pid, real.MODAL) in (MODAL_IN_GAME_OPTIONS, real.MODAL_OPTIONS),
                       min(timeout, 5), "Game Options dialog")
     except (real.RealGameError, subprocess.CalledProcessError):
         os.kill(int(pid), signal.SIGTERM)
         try:
-            real.wait_for(lambda: not real._proc(pid, "statm"), 5, "game process to exit")
+            _reap_pid(pid, 5)
         except real.RealGameError:
             os.kill(int(pid), signal.SIGKILL)
-            real.wait_for(lambda: not real._proc(pid, "statm"), 5, "game process to exit")
+            _reap_pid(pid, 5)
         cached = real._process_memories.pop(str(pid), None)
         if cached is not None:
             cached.close()
@@ -104,7 +131,10 @@ def reload_save(name, speed=1000, timeout=180, seed=None, *, start_tick=None):
                          cwd="/opt/crusader", start_new_session=True)
         pid = load_save(name, speed=speed, timeout=timeout, seed=seed)
     else:
-        real._click_until(pid, (509, 305),
+        in_game_modal = real.i32(pid, real.MODAL) == MODAL_IN_GAME_OPTIONS
+        open_load_xy = (512, 260) if in_game_modal else (509, 305)
+        confirm_load_xy = (306, 440) if in_game_modal else (306, 503)
+        real._click_until(pid, open_load_xy,
                           lambda: real.i32(pid, real.MODAL) == real.MODAL_LOAD and real.i32(pid, real.RESOURCES) > 0,
                           "Load dialog")
         names = real.LAST_LOAD_LIST = real.save_names(pid)
@@ -123,14 +153,14 @@ def reload_save(name, speed=1000, timeout=180, seed=None, *, start_tick=None):
             raise real.RealGameError(f"selected row is not {name!r}")
         if seed:
             real.write_i32(pid, real.seed_slot_address(pid), seed)
-        if os.environ.get("BENCH_DRAW_EVERY"):
-            real.write_i32(pid, real._memory(pid).address("draw every"),
-                           max(1, int(os.environ["BENCH_DRAW_EVERY"])))
-        real._click_until(pid, (306, 503), lambda: real.i32(pid, real.MODAL) != real.MODAL_LOAD,
+        # Keep draw_every=1 until the Load click completes and the reloaded match pauses.
+        real._click_until(pid, confirm_load_xy, lambda: real.i32(pid, real.MODAL) != real.MODAL_LOAD,
                           "Load to start")
         real.wait_for(lambda: real.i32(pid, real.MENU) == real.MENU_IN_GAME and
                       real.i32(pid, real.TICK) > 0 and real.i32(pid, real.PAUSED) == 1,
                       timeout, "loaded match to pause before its first tick")
+        if draw_addr is not None:
+            real.write_i32(pid, draw_addr, draw_after)
         real.write_i32(pid, real.SPEED, speed)
     tick = real.i32(pid, real.TICK)
     if start_tick is not None and tick != start_tick:

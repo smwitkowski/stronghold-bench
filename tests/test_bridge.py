@@ -391,7 +391,7 @@ def test_equalize_flushes_before_settling():
 
 def test_reload_warm_path_and_tick_validation(monkeypatch):
     r = loader.real
-    values = {r.MENU: r.MENU_IN_GAME, r.MODAL: r.MODAL_OPTIONS, r.RESOURCES: 1,
+    values = {r.MENU: r.MENU_IN_GAME, r.MODAL: r.MODAL_NONE, r.RESOURCES: 1,
               r.LOAD_SEL_OFFSET: 0, r.LOAD_SEL_INDEX: 0, r.TICK: 42, r.PAUSED: 1}
     calls = []
     monkeypatch.setattr(r, "game_pid", lambda: "7")
@@ -400,23 +400,27 @@ def test_reload_warm_path_and_tick_validation(monkeypatch):
     monkeypatch.setattr(r, "_memory", lambda pid: SimpleNamespace(address=lambda name: 1003))
     monkeypatch.setattr(r, "i32", lambda pid, addr: values[addr])
     monkeypatch.setattr(r, "write_i32", lambda pid, addr, value: calls.append((addr, value)))
-    monkeypatch.setattr(r, "_xdo", lambda *args: calls.append(args))
+    def xdo(*args):
+        calls.append(args)
+        if args == ("keyup", "Escape"):
+            values[r.MODAL] = loader.MODAL_IN_GAME_OPTIONS
+    monkeypatch.setattr(r, "_xdo", xdo)
     monkeypatch.setattr(r, "save_names", lambda pid: ["save"])
     monkeypatch.setattr(r, "wait_for", lambda pred, timeout, what: None if pred() else pytest.fail(what))
     def click(pid, xy, done, what):
         calls.append(xy)
-        if xy == (509, 305):
+        if xy == (512, 260):
             values[r.MODAL] = r.MODAL_LOAD
-        elif xy == (306, 503):
+        elif xy == (306, 440):
             values[r.MODAL] = 0
         assert done()
     monkeypatch.setattr(r, "_click_until", click)
     monkeypatch.setenv("BENCH_DRAW_EVERY", "2")
     assert loader.reload_save("save", seed=123, start_tick=42) == "7"
-    assert calls == [(1001, 0), ("key", "Escape"), (509, 305),
-                     (560, r.LOAD_ROW0_Y), (1002, 123), (1003, 2),
-                     (306, 503), (r.SPEED, 1000)]
-    values[r.MODAL] = r.MODAL_OPTIONS
+    assert calls == [(1003, 1), (1001, 0), ("keydown", "Escape"), ("keyup", "Escape"),
+                     (512, 260), (560, r.LOAD_ROW0_Y), (1002, 123),
+                     (306, 440), (1003, 2), (r.SPEED, 1000)]
+    values[r.MODAL] = loader.MODAL_IN_GAME_OPTIONS
     with pytest.raises(r.RealGameError, match="does not match original"):
         loader.reload_save("save", start_tick=41)
 
@@ -426,7 +430,8 @@ def test_reload_restarts_game_when_options_timeout(monkeypatch):
     calls = []
     monkeypatch.setattr(r, "game_pid", lambda: "7")
     monkeypatch.setattr(r, "target_address", lambda pid: 1001)
-    monkeypatch.setattr(r, "i32", lambda pid, addr: r.MENU_IN_GAME if addr == r.MENU else 42)
+    monkeypatch.setattr(r, "_memory", lambda pid: SimpleNamespace(address=lambda name: 1003))
+    monkeypatch.setattr(r, "i32", lambda pid, addr: r.MENU_IN_GAME if addr == r.MENU else (0 if addr == r.MODAL else 42))
     monkeypatch.setattr(r, "write_i32", lambda *args: calls.append(("write", args)))
     monkeypatch.setattr(r, "_xdo", lambda *args: calls.append(("xdo", args)))
     def wait(pred, timeout, what):
@@ -441,7 +446,7 @@ def test_reload_restarts_game_when_options_timeout(monkeypatch):
     monkeypatch.setitem(r._process_memories, "7", SimpleNamespace(close=lambda: calls.append(("close",))))
     assert loader.reload_save("save", seed=3, start_tick=42) == "8"
     assert "7" not in r._process_memories
-    assert [entry[0] for entry in calls] == ["write", "xdo", "kill", "close", "popen", "load"]
+    assert [entry[0] for entry in calls] == ["write", "write", "xdo", "xdo", "kill", "close", "popen", "load"]
     assert calls[-2][1][0] == ["wine", "Stronghold Crusader.exe", "--ucp-no-security"]
 
 
