@@ -50,6 +50,30 @@ def cpu():
     print("LIVE-CPU PASS")
 
 
+def trade():
+    from contextlib import closing
+
+    with BridgeContainer("cpu-rat", 1) as container, closing(container.client(1)) as game:
+        for building in ("granary", "market"):
+            if not any(b["type"] == building for b in game.state()["buildings"]):
+                site = game.find_sites(building, limit=1)[0]
+                game.build(building, site["x"], site["y"])
+                game.end_turn()
+        for qty, lots in ((20, 4), (-5, 1)):
+            game.trade("apples", qty)
+            settled, = game.end_turn(max_ticks=10)["results"]
+            assert settled["ok"] and settled["result"]["completed"] == lots
+            if qty < 0:
+                assert settled["result"]["sold_qty"] == -qty
+        assert game.end_turn()["ticks_run"] > 0
+        with tempfile.TemporaryDirectory() as directory:
+            log, = _logs(container, directory)
+            assert verify(log, container.log_key)["valid"]
+            trades = [e for e in log if e["kind"] == "command" and e["cmd"] == "trade"]
+            assert [(e["ok"], e["completed"], e["lots"]) for e in trades] == [(True, 4, 4), (True, 1, 1)]
+    print("LIVE-TRADE PASS")
+
+
 def pvp_replay():
     with BridgeContainer("pvp-ltn-fast", 1) as original:
         _run_match(original, {1: RushBot(1), 2: NopBot(2)})
@@ -115,9 +139,9 @@ def negative():
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--mode", choices=("cpu", "pvp-replay", "reset", "env", "negative", "all"), required=True)
+    parser.add_argument("--mode", choices=("cpu", "trade", "pvp-replay", "reset", "env", "negative", "all"), required=True)
     mode = parser.parse_args().mode
-    modes = {"cpu": cpu, "pvp-replay": pvp_replay, "reset": reset, "negative": negative, "env": env}
+    modes = {"cpu": cpu, "trade": trade, "pvp-replay": pvp_replay, "reset": reset, "negative": negative, "env": env}
     for name in modes if mode == "all" else [mode]: modes[name]()
 
 

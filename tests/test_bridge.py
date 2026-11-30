@@ -18,6 +18,30 @@ def test_effect_buffer_flushes_in_submission_order():
     assert seen == ["queue", "write"]
 
 
+def test_partial_buy_settles_each_receipt_in_queue_order(monkeypatch):
+    game = Game.__new__(Game)
+    game.pid = 123
+    game._mvm_paused = True
+    game._pending, game._pending_demolish, game._pending_walls = [], [], []
+    game._buildings_snapshot, game._toggle_overlay = [], {}
+    game._snapshot_stock = lambda: None
+    events = []
+    game._emit = lambda kind, **data: events.append((kind, data))
+    first, second = {}, {}
+    game._mvm_trade_pending = [dict(direction=0, player=1, resource=1, good="wood", qty=10,
+                                    lots=2, receipt=r) for r in (first, second)]
+    counters = {(0, 33): 17}
+    monkeypatch.setattr("bridge.game.trade_counters", lambda pid: [{33: counters[0, 33]}, {}, {}])
+    game.effect_buffer = EffectBuffer()
+    game.effect_buffer.append(counters.update, {(0, 33): 20})  # three of four lots filled
+    game.flush_deferred_effects()
+    game._resolve_pending()
+    assert first == {"completed": 2, "lots": 2}
+    assert second["completed"] == 1 and second["lots"] == 2 and second["error"]
+    assert [kind for kind, _ in events] == ["trade_refused"]
+    assert not game._mvm_trade_pending
+
+
 def test_snapshot_is_frozen_and_reservations_are_separate():
     snapshot = TurnSnapshot({}, {}, {}, {}, None, (), (), ())
     with pytest.raises(FrozenInstanceError):

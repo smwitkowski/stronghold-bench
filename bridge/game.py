@@ -83,6 +83,8 @@ class Game:
 
     def flush_deferred_effects(self):
         """Dispatch accepted MVM effects in order immediately before time moves."""
+        if self._mvm_trade_pending:
+            self._mvm_trade_before = trade_counters(self.pid)
         self.effect_buffer.flush()
 
     def __init__(self, scenario, seed=0, *, pid=None):
@@ -924,12 +926,13 @@ class Game:
             self._reserved.setdefault(player, {})["gold"] = self._reserved.setdefault(player, {}).get("gold", 0) + lots * buy
             for _ in range(lots):
                 self._queue_command(BUY_OR_SELL, 0, res, pid=self.pid, player=player)
+            receipt = {"queued": "buy", "good": good, "qty": qty, "gold": -lots * buy, "note": "bought when game time next moves"}
             if getattr(self, "_mvm_paused", False):
                 self._mvm_trade_pending.append({"player": player, "good": good, "qty": qty,
-                                                "resource": res, "direction": 0, "lots": lots})
+                                                "resource": res, "direction": 0, "lots": lots, "receipt": receipt})
             if not self.realtime:
                 self._reserve_stock(player, **{good: -qty})
-            return {"queued": "buy", "good": good, "qty": qty, "gold": -lots * buy, "note": "bought when game time next moves"}
+            return receipt
         # The game sells all of a stock below 5, else 5 below 50, 10 below 100, 20 below 200, otherwise 50 (0x458940).
         reserved = self._reserved.setdefault(player, {})
         have, left, plan = stock[good] - reserved.get(good, 0), -qty, []
@@ -943,13 +946,14 @@ class Game:
         reserved[good] = reserved.get(good, 0) - qty
         for _ in plan:
             self._queue_command(BUY_OR_SELL, 1, res, pid=self.pid, player=player)
+        receipt = {"queued": "sell", "good": good, "qty": qty, "gold": sum(plan) * sell // 5,
+                   "note": "sold when game time next moves"}
         if getattr(self, "_mvm_paused", False):
             self._mvm_trade_pending.append({"player": player, "good": good, "qty": qty,
-                                            "resource": res, "direction": 1, "lots": len(plan)})
+                                            "resource": res, "direction": 1, "lots": len(plan), "receipt": receipt})
         if not self.realtime:
             self._reserve_stock(player, gold=-(sum(plan) * sell // 5))
-        return {"queued": "sell", "good": good, "qty": qty, "gold": sum(plan) * sell // 5,
-                "note": "sold when game time next moves"}
+        return receipt
 
     def recruit(self, unit, count=1, player=1):
         """GCT_RECRUIT_UNIT (31) once per soldier. The game takes the gold and the weapons on the next tick and the
@@ -1786,14 +1790,18 @@ class Game:
                 ambiguous = entry["direction"] == 1 and sale_counts[key[1]] > 1
                 if entry["direction"] == 1 and not ambiguous:
                     sold = (after[2][key[1]] - before[2][key[1]]) & 0xffffffff
-                if sold is not None and completed == entry["lots"] and sold == -entry["qty"]:
-                    self._emit("trade_verified", player=entry["player"], _order=entry["order"], sold_qty=sold)
+                # This receipt belongs to the specific accepted order in the referee queue.
+                receipt = entry["receipt"]
+                receipt.update(completed=completed, lots=entry["lots"])
+                if sold is not None:
+                    receipt["sold_qty"] = sold
                 if completed < entry["lots"] or ambiguous or (sold is not None and sold != -entry["qty"]):
                     reason = ("sold quantity cannot be attributed to individual orders" if ambiguous else
                               f"the game sold {sold} of {-entry['qty']} requested" if sold is not None and sold != -entry["qty"] else
                               f"the game did not complete this trade: {completed} of {entry['lots']} lots")
+                    receipt["error"] = reason
                     self._emit("trade_refused", player=entry["player"], good=entry["good"], qty=entry["qty"],
-                               completed=completed, lots=entry["lots"], _order=entry["order"], reason=reason,
+                               completed=completed, lots=entry["lots"], reason=reason,
                                **({"sold_qty": sold} if sold is not None else {}))
             self._mvm_trade_pending = []
         if not self._pending and not self._pending_demolish and not self._pending_walls:

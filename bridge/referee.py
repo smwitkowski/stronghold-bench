@@ -261,10 +261,6 @@ class MatchReferee:
                             self.log.write("command", player=player, slice=current, tick=self.game.tick,
                                            cmd=cmd, stage="exec", ok=False, error=str(exc))
                     raise
-                for player in (1, 2):
-                    for cmd, _, result in self.queues[player]:
-                        self.log.write("command", player=player, slice=current, tick=self.game.tick,
-                                       cmd=cmd, stage="exec", ok=True, error=None)
                 observations = {p: self._observation(p) for p in (1, 2)} if hasattr(self.game, "pid") else None
                 def observe():
                     if observations is not None:
@@ -281,6 +277,18 @@ class MatchReferee:
                         return True
                     return self.game.tick - before >= self.alert_min_ticks and any(alerts.values())
                 self.game.advance_observed(requested, observe)
+                for player in (1, 2):
+                    for cmd, _, result in self.queues[player]:
+                        details = {}
+                        if cmd == "trade":
+                            receipt = result["result"]
+                            if "completed" not in receipt:
+                                raise GameError("missing trade settlement")
+                            details = {k: receipt[k] for k in ("completed", "lots", "sold_qty") if k in receipt}
+                            if "error" in receipt:
+                                result.update(ok=False, error=receipt["error"])
+                        self.log.write("command", player=player, slice=current, tick=self.game.tick,
+                                       cmd=cmd, stage="exec", ok=result["ok"], error=result.get("error"), **details)
             self.over = self.over or self._result()
             events = self._flush_events()
             snapshot = {"tick": self.game.tick, "state": [self.game.state(player=p) for p in (1, 2)]}
