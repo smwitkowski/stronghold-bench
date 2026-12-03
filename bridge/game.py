@@ -96,7 +96,8 @@ class Game:
         self.save = scenario["save"]
         if not 0 < seed < 2**31:
             raise RealGameError("seed must be in 1..2^31-1")
-        self.pid = pid if pid is not None else load_save(self.save, speed=scenario.get("speed", 1000), seed=seed)
+        speed = int(os.environ["BENCH_SPEED"]) if os.environ.get("BENCH_SPEED") else scenario.get("speed", 1000)
+        self.pid = pid if pid is not None else load_save(self.save, speed=speed, seed=seed)
         self.budget = scenario.get("tick_budget")
         self.realtime = scenario.get("realtime")  # {"speed": game speed}: time runs on its own (rt_begin / rt_step)
         self.rt_stop = False  # the clock stops here and finish() fast-forwards the rest

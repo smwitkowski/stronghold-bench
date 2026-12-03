@@ -11,9 +11,9 @@ import uuid
 from crusader import Game
 
 class BridgeContainer:
-    def __init__(self, scenario="pvp-ltn-fast", seed=1, *, url=None, client_factory=None, image=None, log_key=None, vnc=False, vnc_port=None):
+    def __init__(self, scenario="pvp-ltn-fast", seed=1, *, url=None, client_factory=None, image=None, log_key=None, vnc=False, vnc_port=None, speed=None):
         self.scenario, self.seed = scenario, seed
-        self.vnc, self.vnc_port = vnc, vnc_port
+        self.vnc, self.vnc_port, self.speed = vnc, vnc_port, speed
         if vnc and vnc_port is None:
             with socket.socket() as sock:
                 sock.bind(("127.0.0.1", 0))
@@ -40,7 +40,9 @@ class BridgeContainer:
         try:
             command = ["docker", "run", "-d", "--name", self.name, "-p", f"127.0.0.1:{port}:8000", "-e", f"SCENARIO={self.scenario}", "-e", f"SEED={self.seed}", "-e", f"BENCH_LOG_KEY={self.log_key}"]
             if self.vnc:
-                command += ["-e", "VNC=1", "-p", f"127.0.0.1:{self.vnc_port}:5900"]
+                command += ["-e", "VNC=1", "-e", "BENCH_DRAW_EVERY=1", "-p", f"127.0.0.1:{self.vnc_port}:5900"]
+            if self.speed is not None:
+                command += ["-e", f"BENCH_SPEED={int(self.speed)}"]
             subprocess.run(command + [self.image], check=True, capture_output=True)
             self.owned = True
             deadline = time.monotonic() + 120

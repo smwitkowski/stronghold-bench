@@ -167,14 +167,17 @@ def _play_slices(entries, start, slices, container, callback):
             player.close()
 
 
-def replay_watch(original, *, key=None, vnc_port=5900, slice_delay=1.5, start_slice=0, container_factory=None, on_slice=None):
+def replay_watch(original, *, key=None, vnc_port=5900, slice_delay=0.0, start_slice=0, speed=60, container_factory=None, on_slice=None):
     """Watch a replay over VNC; without a key the log is not authenticated."""
     import time
     if start_slice < 0 or slice_delay < 0:
         raise ValueError("start_slice and slice_delay must be non-negative")
     entries, start, slices = _episode(original, key)
     factory = container_factory or BridgeContainer
-    with factory(start["scenario_name"], start["seed"], vnc=True, vnc_port=vnc_port) as container:
+    kwargs = {"vnc": True, "vnc_port": vnc_port}
+    if factory is BridgeContainer:
+        kwargs["speed"] = speed
+    with factory(start["scenario_name"], start["seed"], **kwargs) as container:
         def observe(entry, states):
             if entry["slice"] >= start_slice:
                 if on_slice is not None:
@@ -190,11 +193,12 @@ def main():
     parser.add_argument("--watch", required=True, metavar="EPISODE")
     parser.add_argument("--key", help="HMAC key used by the referee")
     parser.add_argument("--vnc-port", type=int, default=5900)
-    parser.add_argument("--slice-delay", type=float, default=1.5)
+    parser.add_argument("--slice-delay", type=float, default=0.0)
+    parser.add_argument("--speed", type=int, default=60)
     parser.add_argument("--start-slice", type=int, default=0)
     args = parser.parse_args()
     print(f"VNC: vnc://127.0.0.1:{args.vnc_port}", flush=True)
-    replay_watch(args.watch, key=args.key, vnc_port=args.vnc_port, slice_delay=args.slice_delay, start_slice=args.start_slice)
+    replay_watch(args.watch, key=args.key, vnc_port=args.vnc_port, slice_delay=args.slice_delay, start_slice=args.start_slice, speed=args.speed)
 
 
 if __name__ == "__main__":
