@@ -11,8 +11,13 @@ import uuid
 from crusader import Game
 
 class BridgeContainer:
-    def __init__(self, scenario="pvp-ltn-fast", seed=1, *, url=None, client_factory=None, image=None, log_key=None):
+    def __init__(self, scenario="pvp-ltn-fast", seed=1, *, url=None, client_factory=None, image=None, log_key=None, vnc=False, vnc_port=None):
         self.scenario, self.seed = scenario, seed
+        self.vnc, self.vnc_port = vnc, vnc_port
+        if vnc and vnc_port is None:
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1", 0))
+                self.vnc_port = sock.getsockname()[1]
         self.url = url if url is not None else ("http://mock" if client_factory is not None else None)
         self.client_factory = client_factory or Game.connect
         self.image = image or os.getenv("BENCH_IMAGE", "crusader-base:rl-v2")
@@ -33,7 +38,10 @@ class BridgeContainer:
             sock.bind(("127.0.0.1", 0)); port = sock.getsockname()[1]
         self.url = f"http://127.0.0.1:{port}"
         try:
-            subprocess.run(["docker", "run", "-d", "--name", self.name, "-p", f"127.0.0.1:{port}:8000", "-e", f"SCENARIO={self.scenario}", "-e", f"SEED={self.seed}", "-e", f"BENCH_LOG_KEY={self.log_key}", self.image], check=True, capture_output=True)
+            command = ["docker", "run", "-d", "--name", self.name, "-p", f"127.0.0.1:{port}:8000", "-e", f"SCENARIO={self.scenario}", "-e", f"SEED={self.seed}", "-e", f"BENCH_LOG_KEY={self.log_key}"]
+            if self.vnc:
+                command += ["-e", "VNC=1", "-p", f"127.0.0.1:{self.vnc_port}:5900"]
+            subprocess.run(command + [self.image], check=True, capture_output=True)
             self.owned = True
             deadline = time.monotonic() + 120
             while True:

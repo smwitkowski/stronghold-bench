@@ -99,3 +99,98 @@ def replay_verified(original, key, *, container_factory=None):
             if len(paths) != 1:
                 raise ValueError("REPLAY-DIFF: expected exactly one canonical log")
             return compare(original, read_log(paths[0]), key, container.log_key)
+
+
+def _episode(original, key):
+    entries = read_log(original) if isinstance(original, (str, Path)) else original
+    if key is not None:
+        audit = verify(entries, key)
+        if not audit["valid"]:
+            raise ValueError("invalid replay log: " + "; ".join(audit["errors"]))
+        start, slices = audit["start"], audit["slices"]
+    else:
+        starts = [e for e in entries if e.get("kind") == "start"]
+        if len(starts) != 1:
+            raise ValueError("expected one start record")
+        start = starts[0]
+        slices = [e for e in entries if e.get("kind") == "slice"]
+    if not slices or any(e.get("kind") == "timeout" for e in entries):
+        raise ValueError("empty or timed-out replay")
+    return entries, start, slices
+
+
+def _play_slices(entries, start, slices, container, callback):
+    scenario = start["scenario"]
+    ai = scenario.get("mvm", scenario).get("ai_seat")
+    active = sorted({1, 2} - ({ai} if ai in (1, 2) else set()))
+    players = {}
+    try:
+        for seat in active:
+            players[seat] = container.client(seat)
+        for slice_entry in slices:
+            number = slice_entry["slice"]
+            ends = {}
+            for index, entry in enumerate(entries):
+                if entry.get("kind") != "input" or entry.get("slice") != number:
+                    continue
+                player, cmd, args = entry.get("player"), entry.get("cmd"), entry.get("args")
+                if player not in players or not isinstance(cmd, str) or not isinstance(args, dict) or player in ends:
+                    raise ValueError("malformed or out-of-order input")
+                if cmd == "end_turn":
+                    ends[player] = args
+                    continue
+                following = entries[index + 1] if index + 1 < len(entries) else {}
+                refused = following.get("kind") == "submission" and following.get("player") == player and following.get("cmd") == cmd and following.get("ok") is False
+                try:
+                    players[player]._call(cmd, **args)
+                except Exception:
+                    if not refused:
+                        raise
+                else:
+                    if refused:
+                        raise ValueError("REPLAY-DIFF: expected refusal")
+            if set(ends) != set(active):
+                raise ValueError("missing end_turn")
+            with ThreadPoolExecutor(max_workers=len(active)) as pool:
+                futures = [pool.submit(players[p]._call, "end_turn", **ends[p]) for p in active]
+                for future in futures:
+                    future.result()
+            states = {p: players[p].state() for p in active}
+            callback(slice_entry, states)
+    finally:
+        for player in players.values():
+            player.close()
+
+
+def replay_watch(original, *, key=None, vnc_port=5900, slice_delay=1.5, start_slice=0, container_factory=None, on_slice=None):
+    """Watch a replay over VNC; without a key the log is not authenticated."""
+    import time
+    if start_slice < 0 or slice_delay < 0:
+        raise ValueError("start_slice and slice_delay must be non-negative")
+    entries, start, slices = _episode(original, key)
+    factory = container_factory or BridgeContainer
+    with factory(start["scenario_name"], start["seed"], vnc=True, vnc_port=vnc_port) as container:
+        def observe(entry, states):
+            if entry["slice"] >= start_slice:
+                if on_slice is not None:
+                    on_slice(entry, states)
+                if slice_delay:
+                    time.sleep(slice_delay)
+        _play_slices(entries, start, slices, container, observe)
+
+
+def main():
+    import argparse
+    parser = argparse.ArgumentParser(description="Watch a recorded game over VNC")
+    parser.add_argument("--watch", required=True, metavar="EPISODE")
+    parser.add_argument("--key", help="HMAC key used by the referee")
+    parser.add_argument("--vnc-port", type=int, default=5900)
+    parser.add_argument("--slice-delay", type=float, default=1.5)
+    parser.add_argument("--start-slice", type=int, default=0)
+    args = parser.parse_args()
+    print(f"VNC: vnc://127.0.0.1:{args.vnc_port}", flush=True)
+    replay_watch(args.watch, key=args.key, vnc_port=args.vnc_port, slice_delay=args.slice_delay, start_slice=args.start_slice)
+
+
+if __name__ == "__main__":
+    main()
