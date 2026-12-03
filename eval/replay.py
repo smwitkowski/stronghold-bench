@@ -119,6 +119,9 @@ def _episode(original, key):
     return entries, start, slices
 
 
+_READ_ONLY_CMDS = frozenset({"state", "events", "report", "building_info", "ascii_map", "find_sites", "look", "commands", "health"})
+
+
 def _play_slices(entries, start, slices, container, callback):
     scenario = start["scenario"]
     ai = scenario.get("mvm", scenario).get("ai_seat")
@@ -144,7 +147,7 @@ def _play_slices(entries, start, slices, container, callback):
                 try:
                     players[player]._call(cmd, **args)
                 except Exception:
-                    if not refused:
+                    if not refused and cmd not in _READ_ONLY_CMDS:
                         raise
                 else:
                     if refused:
@@ -152,10 +155,12 @@ def _play_slices(entries, start, slices, container, callback):
             if set(ends) != set(active):
                 raise ValueError("missing end_turn")
             with ThreadPoolExecutor(max_workers=len(active)) as pool:
-                futures = [pool.submit(players[p]._call, "end_turn", **ends[p]) for p in active]
-                for future in futures:
-                    future.result()
-            states = {p: players[p].state() for p in active}
+                futures = {p: pool.submit(players[p]._call, "end_turn", **ends[p]) for p in active}
+                responses = {p: future.result() for p, future in futures.items()}
+            if any(isinstance(r, dict) and r.get("match_over") for r in responses.values()):
+                states = {p: (responses[p].get("state") if isinstance(responses[p], dict) else None) or {} for p in active}
+            else:
+                states = {p: players[p].state() for p in active}
             callback(slice_entry, states)
     finally:
         for player in players.values():
