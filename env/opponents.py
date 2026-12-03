@@ -212,13 +212,21 @@ POLICIES["castle"] = CastleBot
 
 
 
-class HybridBot(EconomyBot):
-    pass
+from .bots import HybridCastleBot, PigSDKBot, RatSDKBot, SnakeSDKBot, StrongholdBot, BotConfig
+
+HybridBot = HybridCastleBot
+POLICIES.update({
+    "hybrid": HybridCastleBot,
+    "rat_sdk": RatSDKBot,
+    "snake_sdk": SnakeSDKBot,
+    "pig_sdk": PigSDKBot,
+})
+
 
 def make_opponent(spec, player=2, **kwargs):
     if spec == "cpu": return None
     if spec.startswith("llm:"): return LLMOpponent(spec[4:], player=player, **kwargs)
-    try: return {"nop": NopBot, "rush": RushBot, "castle": CastleBot, "hybrid": HybridBot}[spec](player=player)
+    try: return POLICIES[spec](player=player)
     except KeyError: raise ValueError(f"unknown opponent: {spec}") from None
 
 NOTE_TOOL = {
@@ -257,7 +265,7 @@ def default_system_prompt(player, max_requests=6):
 class LLMOpponent:
     def __init__(self, model, player=2, client=None, max_messages=12, meter=None,
                  max_input_tokens=131072, max_output_tokens=1024, max_consecutive_malformed=3,
-                 max_requests=6, system_prompt=None):
+                 max_requests=6, system_prompt=None, timeout=90.0):
         if not model or max_messages < 2:
             raise ValueError("model and at least two context messages are required")
         if max_input_tokens <= 0 or max_output_tokens <= 0:
@@ -266,17 +274,24 @@ class LLMOpponent:
             raise ValueError("max_consecutive_malformed must be positive")
         if max_requests < 1:
             raise ValueError("max_requests must be positive")
+        if not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError("timeout must be positive")
         if client is None:
             from openai import OpenAI
-            client = OpenAI(max_retries=0)
+            client = OpenAI(max_retries=0, timeout=timeout)
         self.model, self.player, self.client, self.max_messages = model, player, client, max_messages
         self.meter = meter
         self.max_input_tokens, self.max_output_tokens = max_input_tokens, max_output_tokens
         self.max_consecutive_malformed = max_consecutive_malformed
         self.max_requests = max_requests
+        self.timeout = timeout
         self.system_prompt = default_system_prompt(player, max_requests=max_requests) if system_prompt is None else system_prompt
         self.consecutive_malformed = 0
         self.parse_refusals = 0
+        self.actual_prompt_tokens = 0
+        self.actual_completion_tokens = 0
+        self.actual_cost = 0.0
+        self.request_count = 0
         self.note = ""
         self._last_event_seq = 0
         self._last_results = None
@@ -356,13 +371,39 @@ class LLMOpponent:
             self._trim_to_budget(tools)
             # Count UTF-8 bytes plus a generous framing allowance. This requires a
             # provider whose tokenization and tool framing fit within this bound.
-            if self._input_bound(tools) > self.max_input_tokens:
+            input_bound = self._input_bound(tools)
+            if input_bound > self.max_input_tokens:
                 raise ValueError("LLM request exceeds input token bound")
             if self.meter is not None:
-                self.meter.reserve(self.model, self.max_input_tokens, self.max_output_tokens)
+                self.meter.reserve(self.model, input_bound, self.max_output_tokens)
             response = self.client.chat.completions.create(
                 model=self.model, messages=self.messages, tools=tools,
                 max_completion_tokens=self.max_output_tokens)
+            self.request_count += 1
+            usage = getattr(response, "usage", None)
+            if usage is not None:
+                prompt_tokens = getattr(usage, "prompt_tokens", None) or 0
+                completion_tokens = getattr(usage, "completion_tokens", None) or 0
+                cost = getattr(usage, "cost", None)
+                extra = getattr(usage, "model_extra", None) or {}
+                if cost is None:
+                    cost = extra.get("cost")
+                self.actual_prompt_tokens += int(prompt_tokens)
+                self.actual_completion_tokens += int(completion_tokens)
+                if cost is not None:
+                    self.actual_cost += float(cost)
+                if self.meter is not None and hasattr(self.meter, "record_actual"):
+                    details = getattr(usage, "cost_details", None) or extra.get("cost_details") or {}
+                    billing = {
+                        "generation_id": getattr(response, "id", None),
+                        "is_byok": extra.get("is_byok"),
+                        "upstream_inference_cost": details.get("upstream_inference_cost"),
+                    }
+                    recorded = self.meter.record_actual(
+                        self.model, int(prompt_tokens), int(completion_tokens), cost=cost,
+                        **{key: value for key, value in billing.items() if value is not None})
+                    if cost is None and recorded is not None:
+                        self.actual_cost += float(recorded)
             message = response.choices[0].message
             calls = message.tool_calls or []
             assistant_msg = {"role": "assistant", "content": getattr(message, "content", None)}

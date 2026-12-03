@@ -53,9 +53,13 @@ def rate(rows, anchor="lord:rat", resamples=2000, seed=1):
     units = defaultdict(list)
     names = {anchor}
     errors = 0
+    unfinished = 0
     for row in rows:
         if "error" in row:
             errors += 1
+            continue
+        if row.get("status") == "unfinished":
+            unfinished += 1
             continue
         p1, p2, winner, unit = (row[k] for k in ("p1", "p2", "winner", "unit_id"))
         if p1 == p2 or winner not in (1, 2, None) or unit is None:
@@ -102,14 +106,14 @@ def rate(rows, anchor="lord:rat", resamples=2000, seed=1):
     for i, name in enumerate(players):
         result[name] = {"rating": point[i], "low": _percentile(samples[i], 0.025),
                         "high": _percentile(samples[i], 0.975), **stats[name]}
-    return {"players": result, "errors": errors}
+    return {"players": result, "errors": errors, "unfinished": unfinished}
 
 
 def paired_sign_test(rows, player_a, player_b):
     """Exact two-sided sign test over complete side-swapped seed pairs."""
     groups = defaultdict(list)
     for row in rows:
-        if "error" not in row and {row.get("p1"), row.get("p2")} == {player_a, player_b}:
+        if "error" not in row and row.get("status") != "unfinished" and {row.get("p1"), row.get("p2")} == {player_a, player_b}:
             groups[row["unit_id"]].append(row)
     positive = negative = 0
     for pair in groups.values():

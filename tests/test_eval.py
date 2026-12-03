@@ -426,3 +426,186 @@ def test_llm_trimming_preserves_system_message_at_index_0():
         assert msgs[0] == {"role": "system", "content": "SYS"}
         assert msgs[1]["role"] == "user"
     assert bot.messages[0] == {"role": "system", "content": "SYS"}
+
+
+def test_cpu_ladder_defaults_to_three_map_tiers():
+    from eval.cpu_ladder import schedule
+
+    rows = schedule(["rush"], [1])
+    assert [row["scenario"] for row in rows] == [
+        "cpu-rat",
+        "cpu-saladin-arnon",
+        "cpu-wolf-height",
+    ]
+    assert [row["match_id"] for row in rows] == [
+        f'rush-vs-{row["scenario"]}-s1' for row in rows
+    ]
+
+
+def test_cpu_ladder_cli_passes_budget_and_prices_for_llm(monkeypatch, tmp_path):
+    from eval import cpu_ladder, league
+
+    captured = {}
+
+    def fake_run_league(rows, output, runner, *, jobs=1, budget=25, prices=None):
+        captured.update(rows=rows, output=output, runner=runner, jobs=jobs, budget=budget, prices=prices)
+
+    monkeypatch.setattr(league, "run_league", fake_run_league)
+    out = str(tmp_path / "out")
+    prices = {"openai/gpt-4o-mini": [0.15, 0.6]}
+    cpu_ladder.main([
+        "--players", "llm:openai/gpt-4o-mini",
+        "--seeds", "1",
+        "--lords", "rat", "snake",
+        "--run",
+        "--output", out,
+        "--jobs", "2",
+        "--budget", "5.5",
+        "--prices", json.dumps(prices),
+    ])
+    assert captured["output"] == out
+    assert captured["runner"] is league.run_match
+    assert captured["jobs"] == 2
+    assert captured["budget"] == 5.5
+    assert captured["prices"] == prices
+    assert [(r["p1"], r["p2"], r["scenario"], r["seed"]) for r in captured["rows"]] == [
+        ("llm:openai/gpt-4o-mini", "cpu", "cpu-rat", 1),
+        ("llm:openai/gpt-4o-mini", "cpu", "cpu-snake", 1),
+    ]
+
+    with pytest.raises(SystemExit):
+        cpu_ladder.main(["--players", "llm:openai/gpt-4o-mini", "--run"])
+
+
+def test_llm_reserves_actual_input_bound_and_records_actual_usage(tmp_path):
+    from decimal import Decimal
+
+    meter = BudgetMeter(tmp_path / "spend.jsonl", 5, {"m": [2, 10]})
+    usages = [
+        SimpleNamespace(prompt_tokens=1500, completion_tokens=200),
+        SimpleNamespace(prompt_tokens=2000, completion_tokens=100, model_extra={"cost": 0.0123}),
+        SimpleNamespace(prompt_tokens=38, completion_tokens=25, model_extra={
+            "cost": 0,
+            "is_byok": True,
+            "cost_details": {"upstream_inference_cost": 0.0002445},
+        }),
+    ]
+    idx = 0
+
+    class Completions:
+        def create(self, **kwargs):
+            nonlocal idx
+            usage = usages[idx]
+            idx += 1
+            return SimpleNamespace(
+                id=f"gen-{idx}",
+                choices=[SimpleNamespace(message=SimpleNamespace(content=None, tool_calls=[]))],
+                usage=usage,
+            )
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=Completions()))
+    game = SimpleNamespace(state=lambda: {"gold": 250}, _call=lambda name, **kw: [])
+    bot = LLMOpponent("m", client=client, meter=meter, max_input_tokens=131072, max_output_tokens=1024)
+    bot.step(game)
+    bot.step(game)
+    bot.step(game)
+
+    spend_rows = [json.loads(line) for line in (tmp_path / "spend.jsonl").read_text().splitlines()]
+    assert len(spend_rows) == 3
+    for row in spend_rows:
+        assert 0 < row["input_tokens"] < 131072
+        assert row["output_tokens"] == 1024
+
+    assert bot.request_count == 3
+    assert bot.actual_prompt_tokens == 3538
+    assert bot.actual_completion_tokens == 325
+    # Turn 1 computed from prices: (2*1500 + 10*200) / 1e6 = 0.005; Turn 2 explicit cost: 0.0123
+    expected_cost = Decimal("0.005") + Decimal("0.0123")
+    assert meter.actual_cost == expected_cost
+    assert bot.actual_cost == pytest.approx(float(expected_cost))
+
+    usage_rows = [json.loads(line) for line in (tmp_path / "usage.jsonl").read_text().splitlines()]
+    assert len(usage_rows) == 3
+    assert usage_rows[0]["kind"] == "actual"
+    assert usage_rows[0]["prompt_tokens"] == 1500
+    assert usage_rows[0]["completion_tokens"] == 200
+    assert Decimal(usage_rows[0]["charge"]) == Decimal("0.005")
+    assert usage_rows[1]["kind"] == "actual"
+    assert Decimal(usage_rows[1]["charge"]) == Decimal("0.0123")
+    assert usage_rows[1]["provider_cost"] == "0.0123"
+    assert usage_rows[2]["charge"] == "0"
+    assert usage_rows[2]["provider_cost"] == "0"
+    assert usage_rows[2]["is_byok"] is True
+    assert usage_rows[2]["upstream_inference_cost"] == "0.0002445"
+    assert usage_rows[2]["generation_id"] == "gen-3"
+
+
+@pytest.mark.parametrize("bad_timeout", [0, -1, -0.5, float("nan"), float("inf")])
+def test_llm_rejects_non_positive_timeout(bad_timeout):
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace()))
+    with pytest.raises(ValueError, match="timeout"):
+        LLMOpponent("m", client=client, timeout=bad_timeout)
+
+
+def test_league_accepts_unfinished_open_log(tmp_path):
+    open_log = signed([
+        {"kind": "start", "scenario": {"cap_rule": "lord_death", "tick_budget": None}, "seed": 1, "tick": 0, "scenario_name": "pvp-ltn-lord-death", "scenario_sha256": "hash"},
+        {"kind": "input", "slice": 0, "player": 1, "cmd": "end_turn", "args": {"max_ticks": 10}},
+        {"kind": "input", "slice": 0, "player": 2, "cmd": "end_turn", "args": {"max_ticks": 10}},
+        {"kind": "slice", "slice": 0, "tick": 10, "ticks_run": 10, "fingerprint": "abc", "match_over": None},
+    ])
+    rows = schedule(["a", "b"], [1])[:1]
+
+    def runner(row, path):
+        path.write_text("".join(json.dumps(x) + "\n" for x in open_log), encoding="utf-8")
+        return {
+            "status": "unfinished",
+            "unfinished_reason": "wall_clock",
+            "winner": None,
+            "outcome": None,
+        }, KEY
+
+    results_path = run_league(rows, tmp_path, runner)
+    written = [json.loads(line) for line in results_path.read_text(encoding="utf-8").splitlines()]
+    assert len(written) == 1
+    assert written[0]["status"] == "unfinished"
+    assert written[0]["unfinished_reason"] == "wall_clock"
+    assert written[0]["winner"] is None
+    assert written[0]["outcome"] is None
+
+    # A closed log claiming unfinished should still be rejected
+    bad_dir = tmp_path / "bad"
+    def bad_runner(row, path):
+        path.write_text("".join(json.dumps(x) + "\n" for x in episode()), encoding="utf-8")
+        return {"status": "unfinished", "unfinished_reason": "wall_clock", "winner": None, "outcome": None}, KEY
+
+    with pytest.raises(ValueError, match="invalid, failed or incomplete match log"):
+        run_league(rows, bad_dir, bad_runner)
+
+
+def test_ratings_exclude_unfinished_rows():
+    finished = schedule(["a", "b"], [1])
+    for row in finished:
+        row["status"] = "finished"
+        row["winner"] = 1 if row["p1"] == "a" else 2
+    unfinished = schedule(["a", "b"], [2])
+    for row in unfinished:
+        row["status"] = "unfinished"
+        row["unfinished_reason"] = "budget"
+        row["winner"] = None
+        row["outcome"] = None
+
+    ratings = rate(finished + unfinished, anchor="b", resamples=1000)
+    assert ratings["unfinished"] == 2
+    assert ratings["errors"] == 0
+    assert ratings["players"]["a"]["games"] == 2
+    assert ratings["players"]["a"]["wins"] == 2
+    assert ratings["players"]["a"]["draws"] == 0
+    assert ratings["players"]["b"]["games"] == 2
+    assert ratings["players"]["b"]["losses"] == 2
+    assert ratings["players"]["b"]["draws"] == 0
+
+    sign = paired_sign_test(finished + unfinished, "a", "b")
+    assert sign["positive"] == 1
+    assert sign["negative"] == 0
+    assert sign["ties"] == 0
