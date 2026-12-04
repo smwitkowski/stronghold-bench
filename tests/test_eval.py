@@ -609,3 +609,68 @@ def test_ratings_exclude_unfinished_rows():
     assert sign["positive"] == 1
     assert sign["negative"] == 0
     assert sign["ties"] == 0
+
+
+def test_llm_prompt_caching_breakpoints_and_cached_tokens(tmp_path):
+    from types import SimpleNamespace
+    from env.opponents import LLMOpponent
+    from eval.league import BudgetMeter
+
+    sent = []
+
+    class FakeCompletions:
+        def __init__(self):
+            self.n = 0
+
+        def create(self, **kwargs):
+            sent.append((kwargs["messages"], kwargs["tools"]))
+            self.n += 1
+            usage = SimpleNamespace(
+                prompt_tokens=2000,
+                completion_tokens=40,
+                cost=0.001,
+                prompt_tokens_details=SimpleNamespace(cached_tokens=1500 if self.n > 1 else 0),
+                model_extra={},
+            )
+            if self.n == 1:
+                call = SimpleNamespace(id="c1", function=SimpleNamespace(name="note", arguments='{"text": "plan"}'))
+                return SimpleNamespace(id="g1", choices=[SimpleNamespace(message=SimpleNamespace(content=None, tool_calls=[call]))], usage=usage)
+            call = SimpleNamespace(id="c2", function=SimpleNamespace(name="end_turn", arguments="{}"))
+            return SimpleNamespace(id="g2", choices=[SimpleNamespace(message=SimpleNamespace(content=None, tool_calls=[call]))], usage=usage)
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=FakeCompletions()))
+    meter = BudgetMeter(tmp_path / "spend.jsonl", 10, {"anthropic/claude-sonnet-5.5": [2.0, 10.0]})
+    bot = LLMOpponent("anthropic/claude-sonnet-5.5", player=1, client=client, meter=meter)
+    game = SimpleNamespace(state=lambda: {"tick": 0, "gold": 100})
+    bot.step(game)
+
+    assert len(sent) == 2
+    # Request 1: system prompt + last tool get ephemeral cache_control; self.messages stays plain str
+    m1, t1 = sent[0]
+    assert t1[-1]["cache_control"] == {"type": "ephemeral"}
+    assert m1[0]["content"][0]["cache_control"] == {"type": "ephemeral"}
+    assert isinstance(bot.messages[0]["content"], str)
+    # Request 2: rolling prefix user message also gets cache_control
+    m2, _ = sent[1]
+    assert any(
+        isinstance(m.get("content"), list) and m["content"][0].get("cache_control") == {"type": "ephemeral"}
+        for m in m2[1:-1]
+    )
+    assert bot.actual_cached_tokens == 1500
+    usage_rows = [json.loads(l) for l in (tmp_path / "usage.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert usage_rows[-1]["cached_tokens"] == 1500
+
+    # Non-Anthropic/Gemini models (e.g. codex/gpt-6.1-sol) and prompt_caching=False do not inject cache_control
+    sent.clear()
+    bot_codex = LLMOpponent("codex/gpt-6.1-sol", player=1, client=SimpleNamespace(chat=SimpleNamespace(completions=FakeCompletions())))
+    bot_codex.step(game)
+    mc, tc = sent[0]
+    assert "cache_control" not in tc[-1]
+    assert isinstance(mc[0]["content"], str)
+
+    sent.clear()
+    bot_off = LLMOpponent("anthropic/claude-sonnet-5.5", player=1, client=SimpleNamespace(chat=SimpleNamespace(completions=FakeCompletions())), prompt_caching=False)
+    bot_off.step(game)
+    mo, to = sent[0]
+    assert "cache_control" not in to[-1]
+    assert isinstance(mo[0]["content"], str)

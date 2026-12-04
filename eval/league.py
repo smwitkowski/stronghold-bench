@@ -55,7 +55,8 @@ class BudgetMeter:
             self.cost += charge
 
     def record_actual(self, model, prompt_tokens, completion_tokens, cost=None, *,
-                      generation_id=None, is_byok=None, upstream_inference_cost=None):
+                      generation_id=None, is_byok=None, upstream_inference_cost=None,
+                      cached_tokens=None):
         if cost is not None:
             charge = Decimal(str(cost))
         elif model in self.prices:
@@ -79,6 +80,8 @@ class BudgetMeter:
             entry["is_byok"] = is_byok
         if upstream_inference_cost is not None:
             entry["upstream_inference_cost"] = str(upstream_inference_cost)
+        if cached_tokens is not None:
+            entry["cached_tokens"] = int(cached_tokens)
         with self._lock, usage_path.open("a+", encoding="utf-8") as stream:
             fcntl.flock(stream, fcntl.LOCK_EX)
             stream.seek(0, 2)
@@ -219,6 +222,7 @@ def run_match(row, log_path, *, meter=None, max_seconds=None):
             cost = float(meter.cost) if meter else 0
             actual_cost = float(meter.actual_cost) if meter else 0
             requests = sum(getattr(b, "request_count", 0) for b in bots.values())
+            cached_tokens = sum(getattr(b, "actual_cached_tokens", 0) for b in bots.values())
             if outcome is None:
                 return {
                     "status": "unfinished",
@@ -228,6 +232,7 @@ def run_match(row, log_path, *, meter=None, max_seconds=None):
                     "cost": cost,
                     "actual_cost": actual_cost,
                     "requests": requests,
+                    "cached_tokens": cached_tokens,
                 }, container.log_key
             return {
                 "status": "finished",
@@ -236,6 +241,7 @@ def run_match(row, log_path, *, meter=None, max_seconds=None):
                 "cost": cost,
                 "actual_cost": actual_cost,
                 "requests": requests,
+                "cached_tokens": cached_tokens,
             }, container.log_key
         finally:
             for client in clients.values():

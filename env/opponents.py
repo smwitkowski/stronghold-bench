@@ -265,7 +265,7 @@ def default_system_prompt(player, max_requests=6):
 class LLMOpponent:
     def __init__(self, model, player=2, client=None, max_messages=12, meter=None,
                  max_input_tokens=131072, max_output_tokens=1024, max_consecutive_malformed=3,
-                 max_requests=6, system_prompt=None, timeout=90.0):
+                 max_requests=6, system_prompt=None, timeout=90.0, prompt_caching=True):
         if not model or max_messages < 2:
             raise ValueError("model and at least two context messages are required")
         if max_input_tokens <= 0 or max_output_tokens <= 0:
@@ -285,10 +285,12 @@ class LLMOpponent:
         self.max_consecutive_malformed = max_consecutive_malformed
         self.max_requests = max_requests
         self.timeout = timeout
+        self.prompt_caching = bool(prompt_caching)
         self.system_prompt = default_system_prompt(player, max_requests=max_requests) if system_prompt is None else system_prompt
         self.consecutive_malformed = 0
         self.parse_refusals = 0
         self.actual_prompt_tokens = 0
+        self.actual_cached_tokens = 0
         self.actual_completion_tokens = 0
         self.actual_cost = 0.0
         self.request_count = 0
@@ -350,6 +352,33 @@ class LLMOpponent:
                 break
             self.messages = self.messages[:start] + self.messages[next_user:]
 
+    def _uses_explicit_cache_control(self):
+        if not self.prompt_caching:
+            return False
+        name = self.model.lower()
+        return any(k in name for k in ("anthropic/", "claude", "google/", "gemini"))
+
+    def _prepare_request(self, tools):
+        if not self._uses_explicit_cache_control():
+            return self.messages, tools
+        ephemeral = {"type": "ephemeral"}
+        req_tools = list(tools)
+        if req_tools:
+            req_tools[-1] = {**req_tools[-1], "cache_control": ephemeral}
+        req_messages = [dict(m) for m in self.messages]
+        if req_messages and req_messages[0].get("role") == "system" and isinstance(req_messages[0].get("content"), str):
+            req_messages[0]["content"] = [
+                {"type": "text", "text": req_messages[0]["content"], "cache_control": ephemeral}
+            ]
+        # Mark the latest stable user/tool message before the final message to cache the rolling prefix.
+        start = 1 if req_messages and req_messages[0].get("role") == "system" else 0
+        for idx in range(len(req_messages) - 2, start - 1, -1):
+            msg = req_messages[idx]
+            if msg.get("role") in ("user", "tool") and isinstance(msg.get("content"), str):
+                msg["content"] = [{"type": "text", "text": msg["content"], "cache_control": ephemeral}]
+                break
+        return req_messages, req_tools
+
     def step(self, game):
         import json
         from bridge.commands import openai_tools
@@ -361,7 +390,7 @@ class LLMOpponent:
             obs["note"] = self.note
         if self._last_results is not None:
             obs["last_turn_results"] = self._last_results
-        self.messages.append({"role": "user", "content": json.dumps(obs, default=str)})
+        self.messages.append({"role": "user", "content": json.dumps(obs, sort_keys=True, default=str)})
         self._trim_messages()
         tools = [*openai_tools(), NOTE_TOOL]
 
@@ -376,8 +405,9 @@ class LLMOpponent:
                 raise ValueError("LLM request exceeds input token bound")
             if self.meter is not None:
                 self.meter.reserve(self.model, input_bound, self.max_output_tokens)
+            req_messages, req_tools = self._prepare_request(tools)
             response = self.client.chat.completions.create(
-                model=self.model, messages=self.messages, tools=tools,
+                model=self.model, messages=req_messages, tools=req_tools,
                 max_completion_tokens=self.max_output_tokens)
             self.request_count += 1
             usage = getattr(response, "usage", None)
@@ -388,7 +418,13 @@ class LLMOpponent:
                 extra = getattr(usage, "model_extra", None) or {}
                 if cost is None:
                     cost = extra.get("cost")
+                pt_details = getattr(usage, "prompt_tokens_details", None) or extra.get("prompt_tokens_details")
+                if isinstance(pt_details, dict):
+                    cached_tokens = pt_details.get("cached_tokens") or 0
+                else:
+                    cached_tokens = getattr(pt_details, "cached_tokens", None) or 0
                 self.actual_prompt_tokens += int(prompt_tokens)
+                self.actual_cached_tokens += int(cached_tokens)
                 self.actual_completion_tokens += int(completion_tokens)
                 if cost is not None:
                     self.actual_cost += float(cost)
@@ -398,6 +434,7 @@ class LLMOpponent:
                         "generation_id": getattr(response, "id", None),
                         "is_byok": extra.get("is_byok"),
                         "upstream_inference_cost": details.get("upstream_inference_cost"),
+                        "cached_tokens": int(cached_tokens) if cached_tokens else None,
                     }
                     recorded = self.meter.record_actual(
                         self.model, int(prompt_tokens), int(completion_tokens), cost=cost,
