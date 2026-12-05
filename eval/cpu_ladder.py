@@ -30,6 +30,8 @@ def main(argv=None):
     parser.add_argument('--budget', type=float, default=0)
     parser.add_argument('--prices', default='{}',
                         help='JSON mapping model to [input, output] USD per million tokens')
+    parser.add_argument('--continue-on-error', action='store_true',
+                        help='Record per-match exceptions as error rows instead of aborting')
     args = parser.parse_args(argv)
     rows = schedule(args.players, args.seeds, args.lords)
     if not args.run:
@@ -39,8 +41,9 @@ def main(argv=None):
     if not args.output:
         parser.error('--run requires --output')
     from .league import run_league, run_match
+    extra = {'continue_on_error': True} if args.continue_on_error else {}
     run_league(rows, args.output, run_match, jobs=args.jobs,
-               budget=args.budget, prices=json.loads(args.prices))
+               budget=args.budget, prices=json.loads(args.prices), **extra)
 
 
 if __name__ == '__main__':

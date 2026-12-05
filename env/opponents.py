@@ -452,7 +452,7 @@ class LLMOpponent:
                         self.actual_cost += float(recorded)
             message = response.choices[0].message
             calls = message.tool_calls or []
-            assistant_msg = {"role": "assistant", "content": getattr(message, "content", None)}
+            assistant_msg = {"role": "assistant", "content": getattr(message, "content", None) or ""}
             if calls:
                 assistant_msg["tool_calls"] = [
                     call.model_dump() if hasattr(call, "model_dump") else {

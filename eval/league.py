@@ -104,7 +104,7 @@ def schedule(players, seeds, scenario="pvp-ltn-fast"):
     return rows
 
 
-def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_seconds=None):
+def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_seconds=None, continue_on_error=False):
     """Run matches via runner(row, log_path) -> (result, HMAC key).
 
     Runner owns its container and must close it before returning or raising.
@@ -152,9 +152,15 @@ def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_s
             raise ValueError("match exceeded reserved budget")
         return {**row, **result, "outcome": audit["outcome"]}
     with ThreadPoolExecutor(max_workers=jobs) as pool:
-        futures = [pool.submit(execute, row) for row in selected]
-        for future in as_completed(futures):
-            result = future.result()
+        future_to_row = {pool.submit(execute, row): row for row in selected}
+        for future in as_completed(future_to_row):
+            try:
+                result = future.result()
+            except Exception as exc:
+                if not continue_on_error:
+                    raise
+                row = future_to_row[future]
+                result = {**row, "status": "error", "error": f"{type(exc).__name__}: {exc}", "winner": None, "outcome": None}
             with results.open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps(result, sort_keys=True) + "\n")
     return results
@@ -170,9 +176,11 @@ def main(argv=None):
     parser.add_argument("--budget", type=float, default=25)
     parser.add_argument("--max-seconds", type=float, default=None)
     parser.add_argument("--prices", default="{}", help="JSON mapping model to [input, output] USD per million tokens")
+    parser.add_argument("--continue-on-error", action="store_true", help="Record per-match exceptions as error rows instead of aborting")
     args = parser.parse_args(argv)
     run_league(schedule(args.players, args.seeds, args.scenario), args.output, run_match,
-               jobs=args.jobs, budget=args.budget, prices=json.loads(args.prices), max_seconds=args.max_seconds)
+               jobs=args.jobs, budget=args.budget, prices=json.loads(args.prices), max_seconds=args.max_seconds,
+               continue_on_error=args.continue_on_error)
 
 
 def run_match(row, log_path, *, meter=None, max_seconds=None):
