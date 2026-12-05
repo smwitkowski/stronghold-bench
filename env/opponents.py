@@ -246,21 +246,9 @@ NOTE_TOOL = {
 
 
 def default_system_prompt(player, max_requests=6):
-    return (
-        f"You are Player {player} in Stronghold Crusader. "
-        "Goal: defeat the enemy lord while protecting your own lord.\n"
-        f"Turn mechanics: you may make up to {max_requests} tool-call rounds per turn "
-        "(e.g. call find_sites, then build, recruit, and attack in the same turn) and queue multiple orders "
-        "before calling end_turn to advance the game clock.\n"
-        "Key rules & prerequisites:\n"
-        "- Always call find_sites before build to get valid (x, y) coordinates.\n"
-        "- Food production requires a granary; recruiting European units requires a barracks plus weapons in an armory; "
-        "recruiting mercenaries (arabian_swordsman, arabian_archer, etc.) only requires a mercenary_post, gold, and idle peasants (fastest way to build an army).\n"
-        "- Trading requires a market.\n"
-        "- Use the note tool to remember your build order, enemy coordinates, and plan across turns.\n"
-        "- Check last_turn_results and recent_events in each turn's observation to verify whether prior orders succeeded."
-    )
-
+    from bridge.commands import GAME_REFERENCE
+    return (f"{GAME_REFERENCE}\n\nYou are Player {player} in Stronghold Crusader. "
+            f"You may make up to {max_requests} tool-call rounds per turn (max_requests={max_requests}).")
 
 class LLMOpponent:
     def __init__(self, model, player=2, client=None, max_messages=36, meter=None,
@@ -303,6 +291,8 @@ class LLMOpponent:
         self.note = ""
         self._last_event_seq = 0
         self._last_results = None
+        self._last_alert = None
+        self._last_ticks_run = None
         self.messages = [{"role": "system", "content": self.system_prompt}] if self.system_prompt else []
 
     def _fetch_recent_events(self, game):
@@ -390,7 +380,7 @@ class LLMOpponent:
 
     def step(self, game):
         import json
-        from bridge.commands import openai_tools
+        from bridge.commands import coerce_tool_call, openai_tools
         obs = {"state": game.state()}
         recent_events = self._fetch_recent_events(game)
         if recent_events is not None:
@@ -399,9 +389,11 @@ class LLMOpponent:
             obs["note"] = self.note
         if self._last_results is not None:
             obs["last_turn_results"] = self._last_results
+        if self._last_alert is not None:
+            obs["last_turn_alert"] = self._last_alert
         self.messages.append({"role": "user", "content": json.dumps(obs, sort_keys=True, default=str)})
         self._trim_messages()
-        tools = [*openai_tools(), NOTE_TOOL]
+        tools = [*openai_tools(llm=True), NOTE_TOOL]
 
         turn_had_calls = False
         turn_any_valid = False
@@ -489,6 +481,7 @@ class LLMOpponent:
                             self.note = str(args.get("text", ""))[:1000]
                             result = {"ok": True, "note": self.note}
                         else:
+                            name, args = coerce_tool_call(name, args)
                             result = game._call(name, **args)
                     except CrusaderError as exc:
                         result = {"error": str(exc), "status": exc.status}
@@ -506,3 +499,5 @@ class LLMOpponent:
 
     def resolved(self, result):
         self._last_results = result.get("results") if isinstance(result, dict) else None
+        self._last_alert = result.get("alert") if isinstance(result, dict) else None
+        self._last_ticks_run = result.get("ticks_run") if isinstance(result, dict) else None

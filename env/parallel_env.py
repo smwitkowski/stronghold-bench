@@ -10,6 +10,7 @@ from pettingzoo import ParallelEnv
 from .container import BridgeContainer
 from .rewards import RewardShaper, terminal_reward
 from crusader import CrusaderError
+from bridge.commands import coerce_tool_call
 
 # Stable, bounded economy actions; zero always passes.
 ACTIONS = [None] + [("set_tax", {"level": level}) for level in range(-3, 9)]
@@ -70,6 +71,8 @@ class CrusaderParallelEnv(ParallelEnv):
         agents = self.agents[:]
         if set(orders_by_agent) != set(agents): raise ValueError('orders must cover active agents')
         refusals = {a: [] for a in agents}
+        read_results = {a: [] for a in agents}
+        read_commands = {"find_sites", "look", "ascii_map", "report", "building_info", "events"}
         for a in agents:
             for order in orders_by_agent[a]:
                 name = order.get('name', order.get('cmd')) if isinstance(order, dict) else None
@@ -83,7 +86,10 @@ class CrusaderParallelEnv(ParallelEnv):
                                         'message': 'end_turn is managed by the environment'})
                     continue
                 try:
-                    self.games[a]._call(name, **arguments)
+                    name, arguments = coerce_tool_call(name, arguments)
+                    value = self.games[a]._call(name, **arguments)
+                    if name in read_commands and value is not None:
+                        read_results[a].append({"name": name, "result": value})
                 except CrusaderError as exc:
                     if exc.status != 400:
                         raise
@@ -106,7 +112,7 @@ class CrusaderParallelEnv(ParallelEnv):
                 opponent_player=self.seats[other] if other else None,
             ) if self.shaping else 0.0
             rewards[a] = terminal_reward(outcomes[a], self.seats[a], self.zero_one) + shaped
-            infos[a] = dict(result[a], shaped_reward=shaped, refusals=refusals[a])
+            infos[a] = dict(result[a], shaped_reward=shaped, refusals=refusals[a], read_results=read_results[a])
         if all(terms[a] or truncs[a] for a in agents): self.agents = []
         return observations, rewards, terms, truncs, infos
     def close(self):

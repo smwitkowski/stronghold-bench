@@ -167,6 +167,24 @@ def redact_state(state, player, camera, live_units, live_buildings, unit_names, 
         {**{k: b[k] for k in ("id", "type", "x", "y", "owner")},
          **({"health": bar(b["hp"], b["max_hp"])} if b["max_hp"] > 0 else {})}
         for b in live_buildings if b["owner"] != player and b["id"] in seen_buildings]}
+    if len(shown) > MAX_UNITS:
+        enemies = [u for u in shown if u.get("owner") != player]
+        enemies.sort(key=lambda u: u.get("type") != "lord")
+        out["enemy"]["units"] = enemies[:40]
+        groups = {}
+        for u in enemies[40:]:
+            key = (u["type"], u["owner"], u["x"] // 8, u["y"] // 8)
+            bucket = groups.setdefault(key, {"type": u["type"], "owner": u["owner"],
+                                             "ids": [], "xs": [], "ys": []})
+            bucket["ids"].append(u["id"])
+            bucket["xs"].append(u["x"])
+            bucket["ys"].append(u["y"])
+        out["enemy"]["unit_groups"] = [
+            {"type": b["type"], "owner": b["owner"], "count": len(b["ids"]),
+             "x": sum(b["xs"]) // len(b["xs"]), "y": sum(b["ys"]) // len(b["ys"]),
+             "unit_ids": sorted(b["ids"])}
+            for _, b in sorted(groups.items())
+        ]
     if walls is not None:
         out["enemy"]["walls"] = walls
     return out

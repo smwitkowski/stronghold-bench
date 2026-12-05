@@ -490,12 +490,65 @@ SPECS = {'state': {'type': 'object', 'properties': {}, 'required': [], 'addition
  'health': {'type': 'object', 'properties': {}, 'required': [], 'additionalProperties': False}}
 
 
-def openai_tools(scenario=None):
-    """Return full OpenAI function-calling tools for session setup."""
+# Keep discovery and validation constraints in one place.
+for command in ("build", "find_sites"):
+    SPECS[command]["properties"]["building"]["enum"].extend(["brazier", "mangonel", "ballista"])
+SPECS["find_sites"]["properties"]["limit"]["maximum"] = 50
+SPECS["recruit"]["properties"]["count"]["maximum"] = 50
+SPECS["trade"]["properties"]["qty"].update(minimum=-500, maximum=500)
+SPECS["patrol"]["properties"]["points"].update(minItems=1, maxItems=9)
+SPECS["move"]["properties"]["waypoints"].update(minItems=1, maxItems=8)
+
+DESCRIPTIONS = {
+    "state": "Read the current player state and visible map information.",
+    "find_sites": "Find available sites for a building, optionally near a coordinate.",
+    "look": "Move the camera to reveal the region around a coordinate.",
+    "events": "Read recent events, optionally starting after a sequence number.",
+    "report": "Read an economy or military report page.",
+    "building_info": "Read information about a building by ID.",
+    "ascii_map": "Read a bounded map rendered as ASCII characters.",
+    "build": "Place a building at the supplied coordinates.",
+    "build_wall": "Place a wall segment between two coordinates.",
+    "demolish": "Demolish a building by ID.",
+    "set_tax": "Set the tax level.",
+    "set_rations": "Set the ration level.",
+    "trade": "Trade a positive quantity to buy or a negative quantity to sell.",
+    "recruit": "Recruit the specified type and number of units.",
+    "move": "Move selected unit IDs to coordinates, optionally via waypoints.",
+    "end_turn": "End this player's turn and allow the slice to advance.",
+    "attack": "Attack a visible enemy unit by its unit ID.",
+    "attack_building": "Attack an enemy building by its building ID.",
+    "attack_ground": "Order ranged units to attack a ground location.",
+    "attack_wall": "Order units to attack a wall at a location.",
+    "build_siege": "Order engineers to build a mobile siege engine at a location.",
+    "set_ladder": "Order laddermen to set a ladder at a wall.",
+    "dig_tunnel": "Order tunnelers to dig toward a wall or tower.",
+}
+
+
+def openai_tools(scenario=None, *, llm=False):
+    """Return OpenAI tools, optionally adapted for language-model callers."""
     allowed = None if scenario is None else scenario.get("allowed_commands")
     reads = {"state", "find_sites", "look", "events", "report", "building_info", "ascii_map", "commands", "health", "end_turn"}
-    return [{"type": "function", "function": {"name": name, "parameters": deepcopy(schema)}}
-            for name, schema in SPECS.items() if allowed is None or name in reads or name in allowed]
+    tools = []
+    for name, original in SPECS.items():
+        if allowed is not None and name not in reads and name not in allowed:
+            continue
+        if llm and (name in {"select", "commands", "health"} or
+                    (name.startswith("ally_") and not (scenario or {}).get("allies"))):
+            continue
+        schema = deepcopy(original)
+        if llm:
+            for key, prop in schema["properties"].items():
+                if isinstance(prop.get("type"), list) and "null" in prop["type"]:
+                    prop["type"] = next(t for t in prop["type"] if t != "null")
+                if key in {"unit_ids", "engineer_ids"}:
+                    prop["minItems"] = 1
+        function = {"name": name, "parameters": schema}
+        if llm:
+            function["description"] = DESCRIPTIONS.get(name, name.replace("_", " ").capitalize() + ".")
+        tools.append({"type": "function", "function": function})
+    return tools
 
 
 def catalog(format="compact", scenario=None):
@@ -525,7 +578,7 @@ def _validate_value(value, schema, path):
               "boolean": lambda v: type(v) is bool, "array": lambda v: isinstance(v, list),
               "object": lambda v: isinstance(v, dict)}
     if types and not any(checks[t](value) for t in types):
-        raise ValueError(f"{path}: expected {' or '.join(types)}")
+        raise ValueError(f"{path}: expected {' or '.join(types)}, got {type(value).__name__}")
     if value is None:
         return
     if "enum" in schema and value not in schema["enum"]:
@@ -554,6 +607,62 @@ def validate(name, args):
         raise ValueError(f"missing arguments: {sorted(missing)}; unknown arguments: {sorted(unknown)}")
     for key, value in args.items():
         _validate_value(value, schema["properties"][key], key)
+
+
+def coerce_tool_call(name, args):
+    """Normalize common model-produced argument representations without validating them."""
+    import json
+
+    if not isinstance(args, dict):
+        return name, args
+    args = dict(args)
+    if name == "attack" and "building_id" in args and "target_id" not in args:
+        name = "attack_building"
+    schema = SPECS.get(name, {}).get("properties", {})
+
+    def normalize(value, prop):
+        kind = prop.get("type")
+        kinds = [kind] if isinstance(kind, str) else kind or []
+        if "array" in kinds:
+            if isinstance(value, str):
+                try:
+                    value = json.loads(value)
+                except ValueError:
+                    pass
+            if type(value) is int and prop.get("items", {}).get("type") == "integer":
+                value = [value]
+            if isinstance(value, list):
+                return [normalize(item, prop["items"]) for item in value]
+        if "integer" in kinds:
+            if isinstance(value, str):
+                try:
+                    return int(value)
+                except ValueError:
+                    return value
+            if type(value) is float and value.is_integer():
+                return int(value)
+        if "boolean" in kinds and isinstance(value, str) and value.lower() in ("true", "false"):
+            return value.lower() == "true"
+        return value
+
+    return name, {key: normalize(value, schema[key]) if key in schema else value for key, value in args.items()}
+
+
+GAME_REFERENCE = """Time and victory: Each month is 800 ticks; each lockstep slice is 200 ticks. Each slice allows 12 orders; reads use zero orders. A lord's death decides the match. At the time cap, lord_health compares remaining health fractions: a difference greater than 5 percentage points wins; otherwise it is a draw.
+
+Map and observation: Coordinates range from 0 to 399, though not every coordinate is on the map. The minimap shows unit dots; look moves the camera and reveals enemy buildings, walls, and units in view. The ASCII map uses # for wall, . for open terrain, , for farmable grass, f for farmland, ~ for water, ^ for blocked terrain, B for a building and K for a keep. Buildings overlay terrain. Build within your own half; find_sites searches valid sites. Movement can report unreachable_target when a wall blocks the path. Ranged attacks depend on range.
+
+Economy: Woodcutters gather wood; farms produce food or crops; mills and bakeries turn wheat into bread. Granaries store food, stockpiles store materials, and armories store weapons. Hovels increase housing; workers and recruits use idle peasants. Tax and rations affect popularity, and food is consumed by the population. Trade uses a market and quantities in multiples of five: positive buys and negative sells. Purchased goods need the appropriate store already built at the start of the turn.
+
+Building costs (w=wood, s=stone, i=iron, p=pitch, g=gold; unlisted resources are zero): stockpile and brazier free; woodcutter 3w; apple_orchard, armory, granary, hunters_post, market, ox_tether 5w; hovel 6w; bakery, brewery, dairy_farm, drawbridge, mercenary_post 10w; hops_farm, wheat_farm 15w; iron_mine, mill, pitch_rig, quarry 20w; killing_pit 6w. Barracks and defense_turret 15s; gatehouse, gatehouse_turned, lookout_tower, perimeter_tower 10s; large_gatehouse and large_gatehouse_turned 20s; square_tower 35s; round_tower 40s. Apothecary 20w 150g; armourer, fletcher, inn 20w 100g; blacksmith 20w 200g; dog_cage, engineers_guild, poleturner, tanner, tunnelers_guild 10w 100g; stables 20w 400g; oil_smelter 10i 100g; pitch_ditch 1p.
+
+Other building costs: cathedral 1000g; church 500g; chapel 250g; gallows, gibbet 50g; burning_stake, chopping_block, stocks, stretching_rack 45g; cess_pit, dungeon, dunking_stool 40g; large_garden, medium_garden, small_garden, shrine, statue, well 30g; maypole 25g; dancing_bear 20g; water_pot 60g. Tower-mounted mangonel and ballista cost 50g each. Wall tiles use approximately half a stone and low walls a quarter stone, with fractional carry.
+
+Barracks recruits use gold and equipment from the armory, as well as an idle peasant: archer (12 gold, bow; ranged), spearman (8, spear; melee), maceman (20, mace and leather armor; melee), crossbowman (20, crossbow and leather armor; ranged), pikeman (20, pike and metal armor; melee), swordsman (40, sword and metal armor; melee), and knight (40, sword, metal armor and horse; mounted melee).
+
+Mercenary_post recruits use gold and an idle peasant, without armory equipment: arabian_archer (75, ranged), slave (5, melee), slinger (12, ranged), assassin (60, melee; scales walls without ladders and captures gatehouses), horse_archer (80, mounted ranged), arabian_swordsman (80, melee), and fire_thrower (100, ranged). Engineers_guild recruits engineer (30, siege crew) and laddermen (4, sets ladders). Tunnelers_guild recruits tunneler (30, collapses walls and towers). Cathedral recruits monk (10, melee).
+
+Engineers can build mobile siege engines: catapult, trebuchet, battering_ram, siege_tower, fire_ballista, and portable_shield. build_wall supports wall, low_wall, stairs, and crenel; partial=true permits partial placement. Mounted mangonel and ballista use square or round towers; a brazier goes on a wall or tower."""
 
 
 def reference():

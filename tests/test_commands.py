@@ -28,6 +28,15 @@ def test_catalog_and_enums():
     assert "#" in reference()
 
 
+def test_reference_includes_verified_costs():
+    from bridge.commands import GAME_REFERENCE
+    assert "pikeman (20, pike and metal armor" in GAME_REFERENCE
+    assert "swordsman (40, sword and metal armor" in GAME_REFERENCE
+    assert "knight (40, sword, metal armor and horse" in GAME_REFERENCE
+    assert "oil_smelter 10i 100g" in GAME_REFERENCE
+    assert "pitch_ditch 1p" in GAME_REFERENCE
+
+
 def test_argument_validation():
     validate("build", {"building": "wheat_farm", "x": 2, "y": 3})
     for args in ({"building": "fake", "x": 2, "y": 3},
@@ -37,3 +46,34 @@ def test_argument_validation():
                  {"building": "wheat_farm", "x": 2, "y": 3, "extra": 1}):
         with pytest.raises(ValueError):
             validate("build", args)
+
+
+def test_llm_tools_and_limits():
+    from bridge.commands import openai_tools
+    tools = {entry["function"]["name"]: entry["function"] for entry in openai_tools(llm=True)}
+    assert not {"select", "commands", "health", "ally_order"} & tools.keys()
+    assert "ally_order" in {x["function"]["name"] for x in openai_tools({"allies": [2]}, llm=True)}
+    assert all(tool["description"].endswith(".") for tool in tools.values())
+    ids = tools["move"]["parameters"]["properties"]["unit_ids"]
+    assert ids["type"] == "array" and ids["minItems"] == 1
+    assert SPECS["move"]["properties"]["unit_ids"]["type"] == ["array", "null"]
+    assert SPECS["build"]["properties"]["building"]["enum"] == SPECS["find_sites"]["properties"]["building"]["enum"]
+    assert {"brazier", "mangonel", "ballista"} <= set(SPECS["build"]["properties"]["building"]["enum"])
+    for name, args in [("find_sites", {"building": "woodcutter", "limit": 51}),
+                       ("recruit", {"unit": "archer", "count": 51}),
+                       ("trade", {"good": "wood", "qty": 501}),
+                       ("patrol", {"unit_ids": [1], "points": []}),
+                       ("move", {"unit_ids": [1], "x": 1, "y": 2, "waypoints": []})]:
+        with pytest.raises(ValueError):
+            validate(name, args)
+
+
+def test_model_tool_call_coercion():
+    from bridge.commands import coerce_tool_call
+    name, args = coerce_tool_call("attack", {"unit_ids": '["1", 2]', "building_id": "3"})
+    assert (name, args) == ("attack_building", {"unit_ids": [1, 2], "building_id": 3})
+    validate(name, args)
+    assert coerce_tool_call("move", {"unit_ids": 7, "x": 1.0, "y": "2"})[1] == {"unit_ids": [7], "x": 1, "y": 2}
+    assert coerce_tool_call("set_gate", {"building_id": 1, "open": "false"})[1]["open"] is False
+    with pytest.raises(ValueError, match="got bool"):
+        validate("look", coerce_tool_call("look", {"x": True, "y": 2})[1])
