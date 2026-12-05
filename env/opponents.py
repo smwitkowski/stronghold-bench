@@ -263,11 +263,16 @@ def default_system_prompt(player, max_requests=6):
 
 
 class LLMOpponent:
-    def __init__(self, model, player=2, client=None, max_messages=12, meter=None,
+    def __init__(self, model, player=2, client=None, max_messages=36, meter=None,
                  max_input_tokens=131072, max_output_tokens=1024, max_consecutive_malformed=3,
-                 max_requests=6, system_prompt=None, timeout=90.0, prompt_caching=True):
+                 max_requests=6, system_prompt=None, timeout=90.0, prompt_caching=True,
+                 trim_to_messages=None):
         if not model or max_messages < 2:
             raise ValueError("model and at least two context messages are required")
+        if trim_to_messages is None:
+            trim_to_messages = min(12, max_messages)
+        if trim_to_messages < 2 or trim_to_messages > max_messages:
+            raise ValueError("trim_to_messages must be between 2 and max_messages")
         if max_input_tokens <= 0 or max_output_tokens <= 0:
             raise ValueError("token limits must be positive")
         if max_consecutive_malformed < 1:
@@ -280,6 +285,7 @@ class LLMOpponent:
             from openai import OpenAI
             client = OpenAI(max_retries=0, timeout=timeout)
         self.model, self.player, self.client, self.max_messages = model, player, client, max_messages
+        self.trim_to_messages = trim_to_messages
         self.meter = meter
         self.max_input_tokens, self.max_output_tokens = max_input_tokens, max_output_tokens
         self.max_consecutive_malformed = max_consecutive_malformed
@@ -325,7 +331,7 @@ class LLMOpponent:
         has_system = bool(self.messages) and self.messages[0].get("role") == "system"
         prefix = self.messages[:1] if has_system else []
         body = self.messages[1:] if has_system else self.messages
-        keep = max(1, self.max_messages - len(prefix))
+        keep = max(1, self.trim_to_messages - len(prefix))
         if len(body) > keep:
             cutoff = len(body) - keep
             cutoff = next(
@@ -341,9 +347,12 @@ class LLMOpponent:
         return len(payload) + 4096 + 32 * (len(self.messages) + len(tools))
 
     def _trim_to_budget(self, tools):
+        if self._input_bound(tools) <= self.max_input_tokens:
+            return
         has_system = bool(self.messages) and self.messages[0].get("role") == "system"
         start = 1 if has_system else 0
-        while self._input_bound(tools) > self.max_input_tokens:
+        target = int(self.max_input_tokens * 0.75)
+        while self._input_bound(tools) > target:
             next_user = next(
                 (i for i in range(start + 1, len(self.messages)) if self.messages[i]["role"] == "user"),
                 None,

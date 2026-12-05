@@ -674,3 +674,22 @@ def test_llm_prompt_caching_breakpoints_and_cached_tokens(tmp_path):
     mo, to = sent[0]
     assert "cache_control" not in to[-1]
     assert isinstance(mo[0]["content"], str)
+
+
+def test_llm_batch_trimming_keeps_stable_prefix_until_high_watermark():
+    script = [[_make_call(f"e{i}", "end_turn", {})] for i in range(5)]
+    client, requests = _scripted_client(script)
+    game = SimpleNamespace(state=lambda: {"tick": 1}, _call=lambda name, **kw: [] if name == "events" else {"ok": True})
+    # High watermark 11, low watermark 5: turns 1..3 grow without trimming, turn 4 triggers batch trim to <=5.
+    bot = LLMOpponent("m", client=client, max_messages=11, trim_to_messages=5, system_prompt="SYS")
+    for _ in range(4):
+        bot.step(game)
+
+    lengths = [len(req["messages"]) for req in requests]
+    # Turn 1: [sys, u1] = 2; Turn 2: [sys, u1, a1, t1, u2] = 5; Turn 3: 8; Turn 4: 11 (still <=11, no trim)
+    assert lengths == [2, 5, 8, 11]
+    # Turn 5 pushes to 14 > 11, batch-trims down to <=5 (system + latest user turn)
+    bot.step(game)
+    assert len(requests[4]["messages"]) <= 5
+    assert requests[4]["messages"][0] == {"role": "system", "content": "SYS"}
+    assert requests[4]["messages"][1]["role"] == "user"
