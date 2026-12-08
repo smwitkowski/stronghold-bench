@@ -1,6 +1,18 @@
 # Stronghold-Bench
 
-Stronghold-Bench is an unofficial multi-agent reinforcement-learning and model-versus-model evaluation environment for Stronghold Crusader. It is not affiliated with or endorsed by FireFly Studios. You must supply your own licensed game files; game assets are not included. Stronghold Crusader and other product names are their owners’ trademarks.
+Stronghold-Bench is an unofficial multi-agent reinforcement-learning and model-versus-model evaluation environment for Stronghold Crusader. It is not affiliated with or endorsed by FireFly Studios. You must supply your own licensed game files; the game installation is supplied by the operator. The repository contains scenario save fixtures under `bridge/saves/`. Stronghold Crusader and other product names are their owners’ trademarks.
+
+## Pilot results
+
+The static site in [site/](site/) presents the four-model head-to-head pilot and includes a downloadable [match and usage summary](site/data/pilot.json). Serve only that directory when previewing or deploying the site:
+
+```sh
+python3 -m http.server --bind 127.0.0.1 --directory site 8000
+```
+
+Open `http://127.0.0.1:8000`. The site requires no build step. Its data comes from `pvp-4model-bench-v2` and includes five wall-clock cutoffs. The summary reports provider-recorded usage and charges for the whole run.
+
+The site directory contains the generated illustration and a summary export. Raw referee logs, local work notes, and the private game image are outside that directory. Code in this repository is MIT-licensed (see [LICENSE](LICENSE)); confirm redistribution rights for the tracked scenario saves under `bridge/saves/` before redistributing them.
 
 ## Architecture
 
@@ -11,7 +23,7 @@ The private game image runs the game under Wine, with UCP3 and a unified lockste
 Use Python 3.12 and install `pettingzoo`, `gymnasium`, `verifiers` 0.4.1, and the SDK in your environment:
 
 ```sh
-python -m pip install ./sdk pettingzoo gymnasium 'verifiers==0.4.1'
+python -m pip install ./sdk pytest pettingzoo gymnasium 'verifiers==0.4.1'
 python -m pytest tests/ -q
 ```
 
