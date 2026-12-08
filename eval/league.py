@@ -11,6 +11,7 @@ from decimal import Decimal, InvalidOperation
 import fcntl
 import os
 import threading
+import time
 
 
 class BudgetMeter:
@@ -30,6 +31,7 @@ class BudgetMeter:
                 raise ValueError("invalid model pricing")
             self.prices[model] = pair
         self.cost = Decimal(0)
+        self.actual_cost = Decimal(0)
         self._lock = threading.Lock()
 
     def reserve(self, model, input_tokens, output_tokens):
@@ -52,6 +54,43 @@ class BudgetMeter:
             os.fsync(stream.fileno())
             self.cost += charge
 
+    def record_actual(self, model, prompt_tokens, completion_tokens, cost=None, *,
+                      generation_id=None, is_byok=None, upstream_inference_cost=None,
+                      cached_tokens=None):
+        if cost is not None:
+            charge = Decimal(str(cost))
+        elif model in self.prices:
+            input_rate, output_rate = self.prices[model]
+            charge = (input_rate * prompt_tokens + output_rate * completion_tokens) / Decimal(1000000)
+        else:
+            charge = Decimal(0)
+        usage_path = self.path.parent / "usage.jsonl"
+        entry = {
+            "kind": "actual",
+            "model": model,
+            "charge": str(charge),
+            "prompt_tokens": int(prompt_tokens),
+            "completion_tokens": int(completion_tokens),
+        }
+        if cost is not None:
+            entry["provider_cost"] = str(charge)
+        if generation_id is not None:
+            entry["generation_id"] = generation_id
+        if is_byok is not None:
+            entry["is_byok"] = is_byok
+        if upstream_inference_cost is not None:
+            entry["upstream_inference_cost"] = str(upstream_inference_cost)
+        if cached_tokens is not None:
+            entry["cached_tokens"] = int(cached_tokens)
+        with self._lock, usage_path.open("a+", encoding="utf-8") as stream:
+            fcntl.flock(stream, fcntl.LOCK_EX)
+            stream.seek(0, 2)
+            stream.write(json.dumps(entry) + "\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+            self.actual_cost += charge
+        return charge
+
 
 
 def schedule(players, seeds, scenario="pvp-ltn-fast"):
@@ -65,7 +104,7 @@ def schedule(players, seeds, scenario="pvp-ltn-fast"):
     return rows
 
 
-def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None):
+def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_seconds=None, continue_on_error=False):
     """Run matches via runner(row, log_path) -> (result, HMAC key).
 
     Runner owns its container and must close it before returning or raising.
@@ -91,12 +130,18 @@ def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None):
         path = directory / (row["match_id"] + ".jsonl")
         if runner is run_match:
             meter = BudgetMeter(directory / "spend.jsonl", budget, prices or {})
-            result, key = runner(row, path, meter=meter)
+            result, key = runner(row, path, meter=meter, max_seconds=max_seconds)
         else:
             if any(str(row.get(f"p{p}", "")).startswith("llm:") for p in (1, 2)):
                 raise ValueError("LLM matches require the metered built-in runner")
             result, key = runner(row, path)
         audit = verify(path, key)
+        if result.get("status") == "unfinished":
+            if not audit["valid"] or audit["outcome"] is not None:
+                raise ValueError(f"invalid, failed or incomplete match log: {row['match_id']}")
+            if runner is not run_match and float(result.get("cost", 0)) > float(row.get("budget", 0)):
+                raise ValueError("match exceeded reserved budget")
+            return {**row, **result, "status": "unfinished", "outcome": None}
         if (not audit["valid"] or not isinstance(audit["outcome"], dict)
                 or "winner" not in audit["outcome"] or audit["outcome"].get("error")):
             raise ValueError(f"invalid, failed or incomplete match log: {row['match_id']}")
@@ -107,9 +152,15 @@ def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None):
             raise ValueError("match exceeded reserved budget")
         return {**row, **result, "outcome": audit["outcome"]}
     with ThreadPoolExecutor(max_workers=jobs) as pool:
-        futures = [pool.submit(execute, row) for row in selected]
-        for future in as_completed(futures):
-            result = future.result()
+        future_to_row = {pool.submit(execute, row): row for row in selected}
+        for future in as_completed(future_to_row):
+            try:
+                result = future.result()
+            except Exception as exc:
+                if not continue_on_error:
+                    raise
+                row = future_to_row[future]
+                result = {**row, "status": "error", "error": f"{type(exc).__name__}: {exc}", "winner": None, "outcome": None}
             with results.open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps(result, sort_keys=True) + "\n")
     return results
@@ -123,13 +174,16 @@ def main(argv=None):
     parser.add_argument("--output", required=True)
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("--budget", type=float, default=25)
+    parser.add_argument("--max-seconds", type=float, default=None)
     parser.add_argument("--prices", default="{}", help="JSON mapping model to [input, output] USD per million tokens")
+    parser.add_argument("--continue-on-error", action="store_true", help="Record per-match exceptions as error rows instead of aborting")
     args = parser.parse_args(argv)
     run_league(schedule(args.players, args.seeds, args.scenario), args.output, run_match,
-               jobs=args.jobs, budget=args.budget, prices=json.loads(args.prices))
+               jobs=args.jobs, budget=args.budget, prices=json.loads(args.prices), max_seconds=args.max_seconds,
+               continue_on_error=args.continue_on_error)
 
 
-def run_match(row, log_path, *, meter=None):
+def run_match(row, log_path, *, meter=None, max_seconds=None):
     """Play one match in an owned container and export its log."""
     from env.container import BridgeContainer
     from env.opponents import make_opponent
@@ -138,16 +192,42 @@ def run_match(row, log_path, *, meter=None):
     import tempfile
     import shutil
     with BridgeContainer(scenario=row["scenario"], seed=row["seed"]) as container:
-        clients = {p: container.client(p) for p in (1, 2)}
-        bots = {p: make_opponent(row[f"p{p}"], player=p, **({"meter": meter} if row[f"p{p}"].startswith("llm:") else {})) for p in (1, 2)}
+        active = (1,) if row.get("p2") == "cpu" else (1, 2)
+        clients = {p: container.client(p) for p in active}
+        bots = {p: make_opponent(row[f"p{p}"], player=p, **({"meter": meter} if row[f"p{p}"].startswith("llm:") else {})) for p in active}
         try:
+            start = time.monotonic()
+            outcome = None
+            unfinished_reason = None
             while True:
-                for p in (1, 2):
-                    bots[p].step(clients[p])
-                with ThreadPoolExecutor(max_workers=2) as pool:
-                    futures = {p: pool.submit(clients[p].end_turn) for p in (1, 2)}
+                if max_seconds is not None and time.monotonic() - start >= max_seconds:
+                    unfinished_reason = "wall_clock"
+                    break
+                if len(active) == 1:
+                    try:
+                        bots[active[0]].step(clients[active[0]])
+                    except ValueError as exc:
+                        if str(exc).startswith("league budget exceeded"):
+                            unfinished_reason = "budget"
+                            break
+                        raise
+                else:
+                    with ThreadPoolExecutor(max_workers=len(active)) as pool:
+                        step_futures = {p: pool.submit(bots[p].step, clients[p]) for p in active}
+                        for future in step_futures.values():
+                            try:
+                                future.result()
+                            except ValueError as exc:
+                                if str(exc).startswith("league budget exceeded"):
+                                    unfinished_reason = "budget"
+                                else:
+                                    raise
+                if unfinished_reason is not None:
+                    break
+                with ThreadPoolExecutor(max_workers=len(active)) as pool:
+                    futures = {p: pool.submit(clients[p].end_turn) for p in active}
                     responses = {p: future.result() for p, future in futures.items()}
-                for p in (1, 2):
+                for p in active:
                     bots[p].resolved(responses[p])
                 outcome = responses[1].get("match_over")
                 if outcome:
@@ -158,7 +238,30 @@ def run_match(row, log_path, *, meter=None):
                 if len(candidates) != 1:
                     raise ValueError("expected one canonical episode log")
                 shutil.copyfile(candidates[0], log_path)
-            return {"winner": outcome.get("winner"), "outcome": outcome, "cost": float(meter.cost) if meter else 0}, container.log_key
+            cost = float(meter.cost) if meter else 0
+            actual_cost = float(meter.actual_cost) if meter else 0
+            requests = sum(getattr(b, "request_count", 0) for b in bots.values())
+            cached_tokens = sum(getattr(b, "actual_cached_tokens", 0) for b in bots.values())
+            if outcome is None:
+                return {
+                    "status": "unfinished",
+                    "unfinished_reason": unfinished_reason,
+                    "winner": None,
+                    "outcome": None,
+                    "cost": cost,
+                    "actual_cost": actual_cost,
+                    "requests": requests,
+                    "cached_tokens": cached_tokens,
+                }, container.log_key
+            return {
+                "status": "finished",
+                "winner": outcome.get("winner"),
+                "outcome": outcome,
+                "cost": cost,
+                "actual_cost": actual_cost,
+                "requests": requests,
+                "cached_tokens": cached_tokens,
+            }, container.log_key
         finally:
             for client in clients.values():
                 client.close()

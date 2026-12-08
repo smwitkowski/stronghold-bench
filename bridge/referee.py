@@ -18,7 +18,7 @@ def decide(alive, tick, cap, scores=None, *, draw_at_cap=False, cap_rule=None, h
     dead = [p for p in (1, 2) if not alive[p]]
     if dead:
         return {"reason": "both lords dead" if len(dead) == 2 else "lord dead", "winner": None if len(dead) == 2 else 3 - dead[0]}
-    if tick < cap:
+    if cap is None or cap_rule == "lord_death" or tick < cap:
         return None
     if cap_rule == "lord_health":
         if health is None or full_health is None or any(type(health[p]) is not int or type(full_health[p]) is not int or health[p] <= 0 or full_health[p] <= 0 for p in (1, 2)):
@@ -109,6 +109,7 @@ class MatchReferee:
         self.timeouts = {1: 0, 2: 0}
         self.opened = time.monotonic()
         self.cameras = {}
+        self.seen_regions = {1: [], 2: []}
         self.selections = {1: [], 2: []}
         self.full_hp = {1: {}, 2: {}}
         self.keeps = getattr(self.game, "keeps", {})
@@ -125,6 +126,7 @@ class MatchReferee:
                 raise GameError("referee requires both keeps")
             self.lord_uids = {p: memory.i32(self.game.pid, memory.LORD_UID + memory.STRIDE * (p - 1)) for p in (1, 2)}
             self.cameras = {p: view.Camera.from_game(self.game, self.keeps[p]) for p in (1, 2)}
+            self._reset_seen_regions()
             self._result()
         self.log = Log(self.data_dir / f"episode-{uuid.uuid4().hex}.jsonl", self.key)
         scenario_name = self.scenario.get("scenario_name")
@@ -204,6 +206,33 @@ class MatchReferee:
             alerts.append("Siege engine appeared")
         return alerts
 
+    def _reset_seen_regions(self):
+        self.seen_regions = {
+            p: ([dict(self.cameras[p].region)] if p in self.cameras and hasattr(self.cameras[p], "region") else [])
+            for p in (1, 2)
+        }
+
+    def _seen_contains(self, player, x, y):
+        camera = self.cameras[player]
+        if camera.contains(x, y):
+            return True
+        for region in self.seen_regions.get(player, ()):
+            a, b = region.get(y, (1, 0))
+            if a <= x <= b:
+                return True
+        return False
+
+    def _seen_building_ids(self, player, terrain):
+        camera = self.cameras[player]
+        seen = set(camera.building_ids(terrain))
+        for region in self.seen_regions.get(player, ()):
+            for y, (a, b) in region.items():
+                for x in range(a, b + 1):
+                    tile = terrain.tile(x, y)
+                    if tile is not None and terrain.building[tile] > 0:
+                        seen.add(terrain.building[tile])
+        return seen
+
     def _validate_order(self, player, cmd, args):
         try:
             from . import memory
@@ -235,21 +264,20 @@ class MatchReferee:
             target, building = args.get("target_id"), args.get("building_id")
             if (target is None) == (building is None):
                 raise GameError("give exactly one of target_id or building_id")
-            camera = self.cameras[player]
             if target is not None:
-                allowed = {u["id"] for u in memory.units(self.game.pid) if u["owner"] not in (0, player) and camera.contains(u["x"], u["y"])}
+                allowed = {u["id"] for u in memory.units(self.game.pid) if u["owner"] not in (0, player) and self._seen_contains(player, u["x"], u["y"])}
                 if target not in allowed:
                     raise GameError("target is not a visible enemy unit")
             else:
                 terrain = memory.Terrain(self.game.pid)
-                seen = camera.building_ids(terrain)
+                seen = self._seen_building_ids(player, terrain)
                 allowed = {b["id"] for b in memory.buildings(self.game.pid, terrain, self.game.bt_names) if b["owner"] not in (0, player) and b["id"] in seen}
                 if building not in allowed:
                     raise GameError("target is not a visible enemy building")
 
     def _resolve(self):
         current, before = self.slice, self.game.tick
-        requested = min(*self.hints.values(), max(0, self.game.budget - before))
+        requested = min(*self.hints.values()) if self.game.budget is None else min(*self.hints.values(), max(0, self.game.budget - before))
         alerts = {1: None, 2: None}
         try:
             if requested:
@@ -306,6 +334,7 @@ class MatchReferee:
         self.ready = {2} if self.ai_seat else set()
         self.hints = {1: self.slice_ticks, 2: self.slice_ticks}
         self.queues = {1: [], 2: []}
+        self._reset_seen_regions()
         self.opened = time.monotonic()
         self.condition.notify_all()
 
@@ -396,9 +425,18 @@ class MatchReferee:
                     return view.ascii_map(terrain, camera, names, **args)
                 if cmd == "look":
                     camera.look(args["x"], args["y"])
+                    if hasattr(camera, "region"):
+                        self.seen_regions[player].append(dict(camera.region))
                 live = memory.units(self.game.pid)
                 buildings = memory.buildings(self.game.pid, terrain, self.game.bt_names)
-                state = view.redact_state(self.game.state(player=player), player, camera, live, buildings, self.game.unit_names, camera.building_ids(terrain), self.full_hp[player])
+                walls = None
+                if hasattr(camera, "walls") and hasattr(memory, "read_bytes") and hasattr(memory, "WALL_OWNER"):
+                    try:
+                        owners = memory.read_bytes(self.game.pid, memory.TMS + memory.WALL_OWNER, memory.N_TILES)
+                        walls = camera.walls(terrain, owners, player)
+                    except Exception:
+                        walls = None
+                state = view.redact_state(self.game.state(player=player), player, camera, live, buildings, self.game.unit_names, camera.building_ids(terrain), self.full_hp[player], walls=walls)
                 state["peace_ticks_left"] = max(0, self.peace - self.game.tick)
                 state["order_cap"] = match_order_cap(min(self.hints.values()))
                 state["orders_remaining"] = max(0, state["order_cap"] - sum(item[1] for item in self.queues[player]))

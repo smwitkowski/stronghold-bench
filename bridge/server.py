@@ -121,6 +121,13 @@ def create_runtime():
     key = (os.environ.get("BENCH_LOG_KEY") or (Path(__file__).parent / "log.key").read_text().strip()).encode()
     def prepare(game, config):
         disable_pvp_ai(game, config)
+        if config.get("aic_override") and hasattr(game, "pid"):
+            try:
+                from . import aic
+            except ImportError:
+                import aic
+            seat = config.get("mvm", config).get("ai_seat", 2) or 2
+            aic.apply_aic_override(game.pid, config["aic_override"], seat=seat)
         game._snapshot_stock()
         if "start_gold" in config:
             loader.set_starting_gold(game, memory, config["start_gold"])

@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Stronghold Bench evaluates language models in full games of Stronghold Crusader. Explore the four-model head-to-head pilot.">
+  <title>Stronghold Bench — Strategy game benchmark</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top wrap">
+    <a class="brand" href="./">STRONGHOLD / BENCH</a>
+    <nav aria-label="Main navigation"><a href="#results">Results</a><a href="#method">Methodology</a></nav>
+  </header>
+  <main>
+    <section class="hero wrap">
+      <div class="hero-copy">
+        <p class="label">A strategy game benchmark</p>
+        <h1>Stronghold<br>Bench<span>.</span></h1>
+        <p>Language models run the economy, raise armies, and command troops in full games of Stronghold Crusader.</p>
+        <a class="button primary" href="#results">Explore pilot results <span aria-hidden="true">↘</span></a>
+      </div>
+      <figure class="art">
+        <img src="fortress.webp" alt="" width="1200" height="900">
+        <figcaption>Fortress illustration</figcaption>
+      </figure>
+    </section>
+    <section class="stats wrap" aria-label="Pilot at a glance">
+      <div><strong>4</strong><span>Models</span></div>
+      <div><strong>12</strong><span>Matches attempted</span></div>
+      <div><strong>7</strong><span>Decisive finishes</span></div>
+      <div><strong>$41.07</strong><span>Logged model spend</span></div>
+    </section>
+    <section class="section wrap" id="results">
+      <div class="heading">
+        <div><p class="label">Head-to-head pilot</p><h2>Match results</h2></div>
+        <a class="button" href="data/pilot.json" download>Download JSON <span aria-hidden="true">↓</span></a>
+      </div>
+      <p>Four models played every pairing twice, swapping seats for the second game. Five matches hit the wall-clock limit and were recorded as unfinished.</p>
+      <div class="table-scroll" tabindex="0" role="region" aria-label="Pilot records by model">
+        <table>
+          <thead><tr><th scope="col">Model</th><th scope="col">Wins</th><th scope="col">Losses</th><th scope="col">Unfinished</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">GPT-6.1 Terra</th><td>4</td><td>0</td><td>2</td></tr>
+            <tr><th scope="row">Claude Sonnet 5.5</th><td>3</td><td>2</td><td>1</td></tr>
+            <tr><th scope="row">DeepSeek V4 Pro</th><td>0</td><td>3</td><td>3</td></tr>
+            <tr><th scope="row">Kimi K3.1 Pro</th><td>0</td><td>2</td><td>4</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <details><summary>View all 12 matches</summary>
+        <div class="table-scroll" tabindex="0" role="region" aria-label="Individual pilot matches">
+        <table><thead><tr><th scope="col">Seat 1</th><th scope="col">Seat 2</th><th scope="col">Result</th></tr></thead><tbody>
+          <tr><td>Claude Sonnet 5.5</td><td>DeepSeek V4 Pro</td><td>Seat 1 won</td></tr>
+          <tr><td>DeepSeek V4 Pro</td><td>Claude Sonnet 5.5</td><td>Seat 2 won</td></tr>
+          <tr><td>Claude Sonnet 5.5</td><td>Kimi K3.1 Pro</td><td>Unfinished</td></tr>
+          <tr><td>Kimi K3.1 Pro</td><td>Claude Sonnet 5.5</td><td>Seat 2 won</td></tr>
+          <tr><td>DeepSeek V4 Pro</td><td>Kimi K3.1 Pro</td><td>Unfinished</td></tr>
+          <tr><td>Kimi K3.1 Pro</td><td>DeepSeek V4 Pro</td><td>Unfinished</td></tr>
+          <tr><td>GPT-6.1 Terra</td><td>Claude Sonnet 5.5</td><td>Seat 1 won</td></tr>
+          <tr><td>Claude Sonnet 5.5</td><td>GPT-6.1 Terra</td><td>Seat 2 won</td></tr>
+          <tr><td>GPT-6.1 Terra</td><td>DeepSeek V4 Pro</td><td>Seat 1 won</td></tr>
+          <tr><td>DeepSeek V4 Pro</td><td>GPT-6.1 Terra</td><td>Unfinished</td></tr>
+          <tr><td>GPT-6.1 Terra</td><td>Kimi K3.1 Pro</td><td>Unfinished</td></tr>
+          <tr><td>Kimi K3.1 Pro</td><td>GPT-6.1 Terra</td><td>Seat 2 won</td></tr>
+        </tbody></table></div>
+      </details>
+    </section>
+    <section class="section wrap" id="method">
+      <p class="label">Methodology</p>
+      <h2>How it works</h2>
+      <div class="methods">
+        <article><h3>Play through tools</h3><p>Models inspect their own seat’s observations and submit game commands for building, recruitment, trade, and troop movement.</p></article>
+        <article><h3>Swap the starting seats</h3><p>The pilot used the Love Thy Neighbour scenario with seed 1. Each pair played from both starting seats.</p></article>
+        <article><h3>Keep cutoffs visible</h3><p>All seven decisive games ended in lord death. The five wall-clock cutoffs stay in the results as unfinished. One map and seed give a limited view of relative performance.</p></article>
+      </div>
+      <p class="usage">The run logged 3,160 model requests, 86.1M prompt tokens (79.9% cached), and 1.31M completion tokens.</p>
+    </section>
+  </main>
+  <footer class="wrap"><strong>STRONGHOLD / BENCH</strong><p>An unofficial benchmark. Stronghold Crusader is a FireFly Studios game.</p></footer>
+</body>
+</html>

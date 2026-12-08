@@ -195,7 +195,7 @@ class Game:
         """
         return self._call("build", building=building, x=x, y=y)
 
-    def build_wall(self, x1: int, y1: int, x2: int, y2: int, kind: str = "wall") -> Any:
+    def build_wall(self, x1: int, y1: int, x2: int, y2: int, kind: str = "wall", partial: bool = False) -> Any:
         """Builds a straight line of wall from one tile to another.
 
         Args:
@@ -204,11 +204,15 @@ class Game:
             x2: Column of the last tile.
             y2: Row of the last tile.
             kind: "wall", "low_wall", "stairs" or another kind the task reference lists.
+            partial: If True, build maximal valid contiguous segments and skip blocked tiles.
 
         Returns:
             The bridge's result, including the stone charged.
         """
-        return self._call("build_wall", x1=x1, y1=y1, x2=x2, y2=y2, kind=kind)
+        args: dict[str, Any] = {"x1": x1, "y1": y1, "x2": x2, "y2": y2, "kind": kind}
+        if partial:
+            args["partial"] = True
+        return self._call("build_wall", **args)
 
     def demolish(self, building_id: int) -> Any:
         """Demolishes one of your buildings (not the keep); nothing is refunded.

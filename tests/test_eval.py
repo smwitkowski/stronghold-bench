@@ -197,22 +197,44 @@ def test_concurrent_durable_reservations(tmp_path):
         BudgetMeter(path, 1, {"m": [1, 1]}).reserve("m", 1, 1)
 
 
-def test_meter_before_each_retry_and_limit(tmp_path):
+def test_malformed_tool_calls_drop_per_call_and_forfeit_after_three(tmp_path):
     meter = BudgetMeter(tmp_path / "spend.jsonl", 1, {"m": [1, 1]})
+    executed = []
     class Completions:
         def __init__(self): self.requests = []
         def create(self, **kwargs):
             self.requests.append(kwargs)
-            call = SimpleNamespace(function=SimpleNamespace(name="x", arguments="bad"))
-            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(tool_calls=[call]))])
+            if len(self.requests) == 1:
+                # Mixed turn: 1 valid + 1 malformed -> valid executes, malformed gets parse feedback, 0 retries
+                calls = [
+                    SimpleNamespace(id="c1", function=SimpleNamespace(name="set_tax", arguments='{"level": 0}')),
+                    SimpleNamespace(id="c2", function=SimpleNamespace(name="build", arguments="{bad")),
+                ]
+            else:
+                calls = [SimpleNamespace(id=f"b{len(self.requests)}", function=SimpleNamespace(name="x", arguments="bad"))]
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=None, tool_calls=calls))])
     completions = Completions()
     client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
-    bot = LLMOpponent("m", client=client, meter=meter)
-    with pytest.raises(ValueError, match="malformed"):
-        bot.step(SimpleNamespace(state=lambda: {}))
-    assert len(completions.requests) == 3
+    game = SimpleNamespace(
+        state=lambda: {},
+        _call=lambda name, **kw: [] if name == "events" else (executed.append((name, kw)) or {"ok": True}),
+    )
+    bot = LLMOpponent("m", client=client, meter=meter, max_requests=1)
+    # Turn 1: mixed valid + malformed -> 1 request, valid call ran, consecutive_malformed stays 0
+    bot.step(game)
+    assert len(completions.requests) == 1
+    assert executed == [("set_tax", {"level": 0})]
+    assert bot.parse_refusals == 1 and bot.consecutive_malformed == 0
+    # Turns 2 & 3: all-malformed -> do not raise yet (0 retries per turn)
+    bot.step(game)
+    bot.step(game)
+    assert len(completions.requests) == 3 and bot.consecutive_malformed == 2
+    # Turn 4: 3rd consecutive all-malformed turn -> forfeits
+    with pytest.raises(ValueError, match="forfeit: 3 consecutive malformed"):
+        bot.step(game)
+    assert len(completions.requests) == 4
     assert all(r["max_completion_tokens"] == 1024 for r in completions.requests)
-    assert len((tmp_path / "spend.jsonl").read_text().splitlines()) == 3
+    assert len((tmp_path / "spend.jsonl").read_text().splitlines()) == 4
 
 
 def test_budget_and_missing_price_stop_before_request(tmp_path):
@@ -284,3 +306,390 @@ def test_verified_replay(change):
     else:
         assert replay_verified(replay_episode(original_key), original_key, container_factory=Container) == "REPLAY-SAME"
     assert calls == [("cpu", 3), ("end_turn", {}), "closed", "container closed"]
+
+
+def _make_call(call_id, name, args):
+    return SimpleNamespace(id=call_id, function=SimpleNamespace(name=name, arguments=json.dumps(args)))
+
+
+def _scripted_client(script):
+    requests = []
+    idx = 0
+    class Completions:
+        def create(self, **kwargs):
+            nonlocal idx
+            # Snapshot messages at request time so later mutations don't obscure history
+            requests.append({**kwargs, "messages": list(kwargs["messages"])})
+            calls = script[idx] if idx < len(script) else []
+            idx += 1
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=None, tool_calls=calls))])
+    return SimpleNamespace(chat=SimpleNamespace(completions=Completions())), requests
+
+
+def test_llm_multistep_read_then_act_stops_on_end_turn():
+    script = [
+        [_make_call("c1", "find_sites", {"building": "mercenary_post", "limit": 1})],
+        [
+            _make_call("c2", "build", {"building": "mercenary_post", "x": 12, "y": 34}),
+            _make_call("c3", "end_turn", {}),
+        ],
+        [_make_call("c4", "set_tax", {"level": 5})],  # must not be reached
+    ]
+    client, requests = _scripted_client(script)
+    executed = []
+    def _call(name, **kw):
+        if name == "events":
+            return [{"seq": 3, "kind": "spawn"}]
+        executed.append((name, kw))
+        if name == "find_sites":
+            return [{"x": 12, "y": 34}]
+        return {"ok": True}
+    game = SimpleNamespace(state=lambda: {"gold": 500}, _call=_call)
+    bot = LLMOpponent("m", player=1, client=client, max_requests=6)
+    bot.step(game)
+
+    assert len(requests) == 2
+    assert executed == [
+        ("find_sites", {"building": "mercenary_post", "limit": 1}),
+        ("build", {"building": "mercenary_post", "x": 12, "y": 34}),
+    ]
+    assert bot._last_event_seq == 3
+    assert requests[0]["messages"][0]["role"] == "system"
+    assert "Player 1" in requests[0]["messages"][0]["content"]
+
+
+def test_llm_stops_at_max_requests_without_end_turn():
+    script = [[_make_call(f"c{i}", "find_sites", {"building": "woodcutter"})] for i in range(10)]
+    client, requests = _scripted_client(script)
+    game = SimpleNamespace(state=lambda: {}, _call=lambda name, **kw: [] if name == "events" else [{"x": 1, "y": 2}])
+    bot = LLMOpponent("m", client=client, max_requests=3)
+    bot.step(game)
+    assert len(requests) == 3
+
+    with pytest.raises(ValueError, match="max_requests"):
+        LLMOpponent("m", client=client, max_requests=0)
+
+
+def test_llm_note_tool_persists_across_turns():
+    long_note = "enemy at (200, 150); " + ("x" * 1200)
+    script = [
+        [_make_call("n1", "note", {"text": long_note}), _make_call("e1", "end_turn", {})],
+        [],
+    ]
+    client, requests = _scripted_client(script)
+    game_calls = []
+    game = SimpleNamespace(
+        state=lambda: {"gold": 100},
+        _call=lambda name, **kw: [] if name == "events" else game_calls.append((name, kw)),
+    )
+    bot = LLMOpponent("m", client=client)
+    bot.step(game)
+    assert game_calls == []  # note and end_turn are handled client-side
+    assert len(bot.note) == 1000
+    assert bot.note.startswith("enemy at (200, 150); ")
+
+    bot.step(game)
+    turn2_user = json.loads(requests[1]["messages"][-1]["content"])
+    assert turn2_user["note"] == bot.note
+
+
+def test_llm_resolved_surfaces_last_turn_results():
+    script = [[], []]
+    client, requests = _scripted_client(script)
+    game = SimpleNamespace(state=lambda: {"tick": 10}, _call=lambda name, **kw: [])
+    bot = LLMOpponent("m", client=client)
+    bot.step(game)
+    turn1_obs = json.loads(requests[0]["messages"][-1]["content"])
+    assert "last_turn_results" not in turn1_obs
+
+    bot.resolved({"results": [{"ok": True, "cmd": "build"}, {"ok": False, "error": "no gold"}]})
+    bot.step(game)
+    turn2_obs = json.loads(requests[1]["messages"][-1]["content"])
+    assert turn2_obs["last_turn_results"] == [{"ok": True, "cmd": "build"}, {"ok": False, "error": "no gold"}]
+
+
+def test_llm_trimming_preserves_system_message_at_index_0():
+    script = [
+        [_make_call("c1", "set_tax", {"level": 0}), _make_call("e1", "end_turn", {})],
+        [_make_call("c2", "set_tax", {"level": 1}), _make_call("e2", "end_turn", {})],
+        [_make_call("c3", "set_tax", {"level": 2}), _make_call("e3", "end_turn", {})],
+    ]
+    client, requests = _scripted_client(script)
+    game = SimpleNamespace(state=lambda: {}, _call=lambda name, **kw: [] if name == "events" else {"ok": True})
+    bot = LLMOpponent("m", client=client, max_messages=4, system_prompt="SYS")
+    for _ in range(3):
+        bot.step(game)
+
+    # Every request keeps system prompt at index 0 and never starts body with a tool message
+    for req in requests:
+        msgs = req["messages"]
+        assert msgs[0] == {"role": "system", "content": "SYS"}
+        assert msgs[1]["role"] == "user"
+    assert bot.messages[0] == {"role": "system", "content": "SYS"}
+
+
+def test_cpu_ladder_defaults_to_three_map_tiers():
+    from eval.cpu_ladder import schedule
+
+    rows = schedule(["rush"], [1])
+    assert [row["scenario"] for row in rows] == [
+        "cpu-rat",
+        "cpu-saladin-arnon",
+        "cpu-wolf-height",
+    ]
+    assert [row["match_id"] for row in rows] == [
+        f'rush-vs-{row["scenario"]}-s1' for row in rows
+    ]
+
+
+def test_cpu_ladder_cli_passes_budget_and_prices_for_llm(monkeypatch, tmp_path):
+    from eval import cpu_ladder, league
+
+    captured = {}
+
+    def fake_run_league(rows, output, runner, *, jobs=1, budget=25, prices=None):
+        captured.update(rows=rows, output=output, runner=runner, jobs=jobs, budget=budget, prices=prices)
+
+    monkeypatch.setattr(league, "run_league", fake_run_league)
+    out = str(tmp_path / "out")
+    prices = {"openai/gpt-4o-mini": [0.15, 0.6]}
+    cpu_ladder.main([
+        "--players", "llm:openai/gpt-4o-mini",
+        "--seeds", "1",
+        "--lords", "rat", "snake",
+        "--run",
+        "--output", out,
+        "--jobs", "2",
+        "--budget", "5.5",
+        "--prices", json.dumps(prices),
+    ])
+    assert captured["output"] == out
+    assert captured["runner"] is league.run_match
+    assert captured["jobs"] == 2
+    assert captured["budget"] == 5.5
+    assert captured["prices"] == prices
+    assert [(r["p1"], r["p2"], r["scenario"], r["seed"]) for r in captured["rows"]] == [
+        ("llm:openai/gpt-4o-mini", "cpu", "cpu-rat", 1),
+        ("llm:openai/gpt-4o-mini", "cpu", "cpu-snake", 1),
+    ]
+
+    with pytest.raises(SystemExit):
+        cpu_ladder.main(["--players", "llm:openai/gpt-4o-mini", "--run"])
+
+
+def test_llm_reserves_actual_input_bound_and_records_actual_usage(tmp_path):
+    from decimal import Decimal
+
+    meter = BudgetMeter(tmp_path / "spend.jsonl", 5, {"m": [2, 10]})
+    usages = [
+        SimpleNamespace(prompt_tokens=1500, completion_tokens=200),
+        SimpleNamespace(prompt_tokens=2000, completion_tokens=100, model_extra={"cost": 0.0123}),
+        SimpleNamespace(prompt_tokens=38, completion_tokens=25, model_extra={
+            "cost": 0,
+            "is_byok": True,
+            "cost_details": {"upstream_inference_cost": 0.0002445},
+        }),
+    ]
+    idx = 0
+
+    class Completions:
+        def create(self, **kwargs):
+            nonlocal idx
+            usage = usages[idx]
+            idx += 1
+            return SimpleNamespace(
+                id=f"gen-{idx}",
+                choices=[SimpleNamespace(message=SimpleNamespace(content=None, tool_calls=[]))],
+                usage=usage,
+            )
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=Completions()))
+    game = SimpleNamespace(state=lambda: {"gold": 250}, _call=lambda name, **kw: [])
+    bot = LLMOpponent("m", client=client, meter=meter, max_input_tokens=131072, max_output_tokens=1024)
+    bot.step(game)
+    bot.step(game)
+    bot.step(game)
+
+    spend_rows = [json.loads(line) for line in (tmp_path / "spend.jsonl").read_text().splitlines()]
+    assert len(spend_rows) == 3
+    for row in spend_rows:
+        assert 0 < row["input_tokens"] < 131072
+        assert row["output_tokens"] == 1024
+
+    assert bot.request_count == 3
+    assert bot.actual_prompt_tokens == 3538
+    assert bot.actual_completion_tokens == 325
+    # Turn 1 computed from prices: (2*1500 + 10*200) / 1e6 = 0.005; Turn 2 explicit cost: 0.0123
+    expected_cost = Decimal("0.005") + Decimal("0.0123")
+    assert meter.actual_cost == expected_cost
+    assert bot.actual_cost == pytest.approx(float(expected_cost))
+
+    usage_rows = [json.loads(line) for line in (tmp_path / "usage.jsonl").read_text().splitlines()]
+    assert len(usage_rows) == 3
+    assert usage_rows[0]["kind"] == "actual"
+    assert usage_rows[0]["prompt_tokens"] == 1500
+    assert usage_rows[0]["completion_tokens"] == 200
+    assert Decimal(usage_rows[0]["charge"]) == Decimal("0.005")
+    assert usage_rows[1]["kind"] == "actual"
+    assert Decimal(usage_rows[1]["charge"]) == Decimal("0.0123")
+    assert usage_rows[1]["provider_cost"] == "0.0123"
+    assert usage_rows[2]["charge"] == "0"
+    assert usage_rows[2]["provider_cost"] == "0"
+    assert usage_rows[2]["is_byok"] is True
+    assert usage_rows[2]["upstream_inference_cost"] == "0.0002445"
+    assert usage_rows[2]["generation_id"] == "gen-3"
+
+
+@pytest.mark.parametrize("bad_timeout", [0, -1, -0.5, float("nan"), float("inf")])
+def test_llm_rejects_non_positive_timeout(bad_timeout):
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace()))
+    with pytest.raises(ValueError, match="timeout"):
+        LLMOpponent("m", client=client, timeout=bad_timeout)
+
+
+def test_league_accepts_unfinished_open_log(tmp_path):
+    open_log = signed([
+        {"kind": "start", "scenario": {"cap_rule": "lord_death", "tick_budget": None}, "seed": 1, "tick": 0, "scenario_name": "pvp-ltn-lord-death", "scenario_sha256": "hash"},
+        {"kind": "input", "slice": 0, "player": 1, "cmd": "end_turn", "args": {"max_ticks": 10}},
+        {"kind": "input", "slice": 0, "player": 2, "cmd": "end_turn", "args": {"max_ticks": 10}},
+        {"kind": "slice", "slice": 0, "tick": 10, "ticks_run": 10, "fingerprint": "abc", "match_over": None},
+    ])
+    rows = schedule(["a", "b"], [1])[:1]
+
+    def runner(row, path):
+        path.write_text("".join(json.dumps(x) + "\n" for x in open_log), encoding="utf-8")
+        return {
+            "status": "unfinished",
+            "unfinished_reason": "wall_clock",
+            "winner": None,
+            "outcome": None,
+        }, KEY
+
+    results_path = run_league(rows, tmp_path, runner)
+    written = [json.loads(line) for line in results_path.read_text(encoding="utf-8").splitlines()]
+    assert len(written) == 1
+    assert written[0]["status"] == "unfinished"
+    assert written[0]["unfinished_reason"] == "wall_clock"
+    assert written[0]["winner"] is None
+    assert written[0]["outcome"] is None
+
+    # A closed log claiming unfinished should still be rejected
+    bad_dir = tmp_path / "bad"
+    def bad_runner(row, path):
+        path.write_text("".join(json.dumps(x) + "\n" for x in episode()), encoding="utf-8")
+        return {"status": "unfinished", "unfinished_reason": "wall_clock", "winner": None, "outcome": None}, KEY
+
+    with pytest.raises(ValueError, match="invalid, failed or incomplete match log"):
+        run_league(rows, bad_dir, bad_runner)
+
+
+def test_ratings_exclude_unfinished_rows():
+    finished = schedule(["a", "b"], [1])
+    for row in finished:
+        row["status"] = "finished"
+        row["winner"] = 1 if row["p1"] == "a" else 2
+    unfinished = schedule(["a", "b"], [2])
+    for row in unfinished:
+        row["status"] = "unfinished"
+        row["unfinished_reason"] = "budget"
+        row["winner"] = None
+        row["outcome"] = None
+
+    ratings = rate(finished + unfinished, anchor="b", resamples=1000)
+    assert ratings["unfinished"] == 2
+    assert ratings["errors"] == 0
+    assert ratings["players"]["a"]["games"] == 2
+    assert ratings["players"]["a"]["wins"] == 2
+    assert ratings["players"]["a"]["draws"] == 0
+    assert ratings["players"]["b"]["games"] == 2
+    assert ratings["players"]["b"]["losses"] == 2
+    assert ratings["players"]["b"]["draws"] == 0
+
+    sign = paired_sign_test(finished + unfinished, "a", "b")
+    assert sign["positive"] == 1
+    assert sign["negative"] == 0
+    assert sign["ties"] == 0
+
+
+def test_llm_prompt_caching_breakpoints_and_cached_tokens(tmp_path):
+    from types import SimpleNamespace
+    from env.opponents import LLMOpponent
+    from eval.league import BudgetMeter
+
+    sent = []
+
+    class FakeCompletions:
+        def __init__(self):
+            self.n = 0
+
+        def create(self, **kwargs):
+            sent.append((kwargs["messages"], kwargs["tools"]))
+            self.n += 1
+            usage = SimpleNamespace(
+                prompt_tokens=2000,
+                completion_tokens=40,
+                cost=0.001,
+                prompt_tokens_details=SimpleNamespace(cached_tokens=1500 if self.n > 1 else 0),
+                model_extra={},
+            )
+            if self.n == 1:
+                call = SimpleNamespace(id="c1", function=SimpleNamespace(name="note", arguments='{"text": "plan"}'))
+                return SimpleNamespace(id="g1", choices=[SimpleNamespace(message=SimpleNamespace(content=None, tool_calls=[call]))], usage=usage)
+            call = SimpleNamespace(id="c2", function=SimpleNamespace(name="end_turn", arguments="{}"))
+            return SimpleNamespace(id="g2", choices=[SimpleNamespace(message=SimpleNamespace(content=None, tool_calls=[call]))], usage=usage)
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=FakeCompletions()))
+    meter = BudgetMeter(tmp_path / "spend.jsonl", 10, {"anthropic/claude-sonnet-5.5": [2.0, 10.0]})
+    bot = LLMOpponent("anthropic/claude-sonnet-5.5", player=1, client=client, meter=meter)
+    game = SimpleNamespace(state=lambda: {"tick": 0, "gold": 100})
+    bot.step(game)
+
+    assert len(sent) == 2
+    # Request 1: system prompt + last tool get ephemeral cache_control; self.messages stays plain str
+    m1, t1 = sent[0]
+    assert t1[-1]["cache_control"] == {"type": "ephemeral"}
+    assert m1[0]["content"][0]["cache_control"] == {"type": "ephemeral"}
+    assert isinstance(bot.messages[0]["content"], str)
+    # Request 2: rolling prefix user message also gets cache_control
+    m2, _ = sent[1]
+    assert any(
+        isinstance(m.get("content"), list) and m["content"][0].get("cache_control") == {"type": "ephemeral"}
+        for m in m2[1:-1]
+    )
+    assert bot.actual_cached_tokens == 1500
+    usage_rows = [json.loads(l) for l in (tmp_path / "usage.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert usage_rows[-1]["cached_tokens"] == 1500
+
+    # Non-Anthropic/Gemini models (e.g. codex/gpt-6.1-sol) and prompt_caching=False do not inject cache_control
+    sent.clear()
+    bot_codex = LLMOpponent("codex/gpt-6.1-sol", player=1, client=SimpleNamespace(chat=SimpleNamespace(completions=FakeCompletions())))
+    bot_codex.step(game)
+    mc, tc = sent[0]
+    assert "cache_control" not in tc[-1]
+    assert isinstance(mc[0]["content"], str)
+
+    sent.clear()
+    bot_off = LLMOpponent("anthropic/claude-sonnet-5.5", player=1, client=SimpleNamespace(chat=SimpleNamespace(completions=FakeCompletions())), prompt_caching=False)
+    bot_off.step(game)
+    mo, to = sent[0]
+    assert "cache_control" not in to[-1]
+    assert isinstance(mo[0]["content"], str)
+
+
+def test_llm_batch_trimming_keeps_stable_prefix_until_high_watermark():
+    script = [[_make_call(f"e{i}", "end_turn", {})] for i in range(5)]
+    client, requests = _scripted_client(script)
+    game = SimpleNamespace(state=lambda: {"tick": 1}, _call=lambda name, **kw: [] if name == "events" else {"ok": True})
+    # High watermark 11, low watermark 5: turns 1..3 grow without trimming, turn 4 triggers batch trim to <=5.
+    bot = LLMOpponent("m", client=client, max_messages=11, trim_to_messages=5, system_prompt="SYS")
+    for _ in range(4):
+        bot.step(game)
+
+    lengths = [len(req["messages"]) for req in requests]
+    # Turn 1: [sys, u1] = 2; Turn 2: [sys, u1, a1, t1, u2] = 5; Turn 3: 8; Turn 4: 11 (still <=11, no trim)
+    assert lengths == [2, 5, 8, 11]
+    # Turn 5 pushes to 14 > 11, batch-trims down to <=5 (system + latest user turn)
+    bot.step(game)
+    assert len(requests[4]["messages"]) <= 5
+    assert requests[4]["messages"][0] == {"role": "system", "content": "SYS"}
+    assert requests[4]["messages"][1]["role"] == "user"

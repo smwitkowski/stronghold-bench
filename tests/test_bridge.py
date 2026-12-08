@@ -299,6 +299,32 @@ def test_lord_health_cap_and_death():
     assert decide({1: False, 2: True}, 1, 100)["winner"] == 2
 
 
+def test_lord_death_only_decide_scenario_and_referee(tmp_path):
+    from pathlib import Path
+
+    assert decide({1: True, 2: True}, 999999, None, cap_rule="lord_death") is None
+    assert decide({1: True, 2: True}, 999999, 100, cap_rule="lord_death") is None
+    assert decide({1: True, 2: False}, 999999, None, cap_rule="lord_death") == {"reason": "lord dead", "winner": 1}
+    assert decide({1: False, 2: False}, 50, None, cap_rule="lord_death") == {"reason": "both lords dead", "winner": None}
+
+    scenario_path = Path(__file__).resolve().parents[1] / "bridge" / "scenarios" / "pvp-ltn-lord-death.json"
+    assert scenario_path.exists()
+    scenario = json.loads(scenario_path.read_text(encoding="utf-8"))
+    assert scenario["tick_budget"] is None
+    assert scenario["cap_rule"] == "lord_death"
+
+    game = FakeGame()
+    game.budget = None
+    ref = MatchReferee(game, {"ai_seat": 2, "slice_ticks": 50, "cap_rule": "lord_death"}, 1, b"secret", tmp_path)
+    try:
+        res = ref.call(1, "end_turn", {"max_ticks": 50})
+        assert res["ticks_run"] == 50
+        assert res["match_over"] is None
+        assert game.tick == 50
+    finally:
+        ref.log.close()
+
+
 def test_events_paginate_only_own_events(match):
     for i in range(3):
         match.log.write("event", player=1, message=str(i))

@@ -212,71 +212,292 @@ POLICIES["castle"] = CastleBot
 
 
 
-class HybridBot(EconomyBot):
-    pass
+from .bots import HybridCastleBot, PigSDKBot, RatSDKBot, SnakeSDKBot, StrongholdBot, BotConfig
+
+HybridBot = HybridCastleBot
+POLICIES.update({
+    "hybrid": HybridCastleBot,
+    "rat_sdk": RatSDKBot,
+    "snake_sdk": SnakeSDKBot,
+    "pig_sdk": PigSDKBot,
+})
+
 
 def make_opponent(spec, player=2, **kwargs):
     if spec == "cpu": return None
     if spec.startswith("llm:"): return LLMOpponent(spec[4:], player=player, **kwargs)
-    try: return {"nop": NopBot, "rush": RushBot, "castle": CastleBot, "hybrid": HybridBot}[spec](player=player)
+    try: return POLICIES[spec](player=player)
     except KeyError: raise ValueError(f"unknown opponent: {spec}") from None
 
+NOTE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "note",
+        "description": "Save a persistent scratchpad note (max 1000 chars) remembered across turns for your build order, enemy coordinates, and plan.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "text": {"type": "string", "description": "Note text to store across turns (truncated to 1000 chars)."},
+            },
+            "required": ["text"],
+        },
+    },
+}
+
+
+def default_system_prompt(player, max_requests=6):
+    from bridge.commands import GAME_REFERENCE
+    return (f"{GAME_REFERENCE}\n\nYou are Player {player} in Stronghold Crusader. "
+            f"You may make up to {max_requests} tool-call rounds per turn (max_requests={max_requests}).")
+
 class LLMOpponent:
-    def __init__(self, model, player=2, client=None, max_messages=12, meter=None,
-                 max_input_tokens=32768, max_output_tokens=1024):
+    def __init__(self, model, player=2, client=None, max_messages=36, meter=None,
+                 max_input_tokens=131072, max_output_tokens=1024, max_consecutive_malformed=3,
+                 max_requests=6, system_prompt=None, timeout=90.0, prompt_caching=True,
+                 trim_to_messages=None):
         if not model or max_messages < 2:
             raise ValueError("model and at least two context messages are required")
+        if trim_to_messages is None:
+            trim_to_messages = min(12, max_messages)
+        if trim_to_messages < 2 or trim_to_messages > max_messages:
+            raise ValueError("trim_to_messages must be between 2 and max_messages")
         if max_input_tokens <= 0 or max_output_tokens <= 0:
             raise ValueError("token limits must be positive")
+        if max_consecutive_malformed < 1:
+            raise ValueError("max_consecutive_malformed must be positive")
+        if max_requests < 1:
+            raise ValueError("max_requests must be positive")
+        if not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError("timeout must be positive")
         if client is None:
             from openai import OpenAI
-            client = OpenAI(max_retries=0)
+            client = OpenAI(max_retries=0, timeout=timeout)
         self.model, self.player, self.client, self.max_messages = model, player, client, max_messages
+        self.trim_to_messages = trim_to_messages
         self.meter = meter
         self.max_input_tokens, self.max_output_tokens = max_input_tokens, max_output_tokens
-        self.messages = []
+        self.max_consecutive_malformed = max_consecutive_malformed
+        self.max_requests = max_requests
+        self.timeout = timeout
+        self.prompt_caching = bool(prompt_caching)
+        self.system_prompt = default_system_prompt(player, max_requests=max_requests) if system_prompt is None else system_prompt
+        self.consecutive_malformed = 0
+        self.parse_refusals = 0
+        self.actual_prompt_tokens = 0
+        self.actual_cached_tokens = 0
+        self.actual_completion_tokens = 0
+        self.actual_cost = 0.0
+        self.request_count = 0
+        self.note = ""
+        self._last_event_seq = 0
+        self._last_results = None
+        self._last_alert = None
+        self._last_ticks_run = None
+        self.messages = [{"role": "system", "content": self.system_prompt}] if self.system_prompt else []
+
+    def _fetch_recent_events(self, game):
+        if not hasattr(game, "_call"):
+            return None
+        try:
+            ev = game._call("events", since=self._last_event_seq, limit=20)
+        except CrusaderError:
+            return None
+        items = ev.get("events") if isinstance(ev, dict) else ev
+        if isinstance(items, list):
+            for item in items:
+                if isinstance(item, dict):
+                    seq = item.get("seq", item.get("id"))
+                    if isinstance(seq, int) and seq > self._last_event_seq:
+                        self._last_event_seq = seq
+        if isinstance(ev, dict):
+            last_seq = ev.get("last_seq", ev.get("seq"))
+            if isinstance(last_seq, int) and last_seq > self._last_event_seq:
+                self._last_event_seq = last_seq
+        return ev
+
+    def _trim_messages(self):
+        if len(self.messages) <= self.max_messages:
+            return
+        has_system = bool(self.messages) and self.messages[0].get("role") == "system"
+        prefix = self.messages[:1] if has_system else []
+        body = self.messages[1:] if has_system else self.messages
+        keep = max(1, self.trim_to_messages - len(prefix))
+        if len(body) > keep:
+            cutoff = len(body) - keep
+            cutoff = next(
+                (i for i in range(cutoff, len(body)) if body[i]["role"] == "user"),
+                len(body) - 1,
+            )
+            body = body[cutoff:]
+        self.messages = prefix + body
+
+    def _input_bound(self, tools):
+        import json
+        payload = json.dumps({"messages": self.messages, "tools": tools}, ensure_ascii=False).encode("utf-8")
+        return len(payload) + 4096 + 32 * (len(self.messages) + len(tools))
+
+    def _trim_to_budget(self, tools):
+        if self._input_bound(tools) <= self.max_input_tokens:
+            return
+        has_system = bool(self.messages) and self.messages[0].get("role") == "system"
+        start = 1 if has_system else 0
+        target = int(self.max_input_tokens * 0.75)
+        while self._input_bound(tools) > target:
+            next_user = next(
+                (i for i in range(start + 1, len(self.messages)) if self.messages[i]["role"] == "user"),
+                None,
+            )
+            if next_user is None:
+                break
+            self.messages = self.messages[:start] + self.messages[next_user:]
+
+    def _uses_explicit_cache_control(self):
+        if not self.prompt_caching:
+            return False
+        name = self.model.lower()
+        return any(k in name for k in ("anthropic/", "claude", "google/", "gemini"))
+
+    def _prepare_request(self, tools):
+        if not self._uses_explicit_cache_control():
+            return self.messages, tools
+        ephemeral = {"type": "ephemeral"}
+        req_tools = list(tools)
+        if req_tools:
+            req_tools[-1] = {**req_tools[-1], "cache_control": ephemeral}
+        req_messages = [dict(m) for m in self.messages]
+        if req_messages and req_messages[0].get("role") == "system" and isinstance(req_messages[0].get("content"), str):
+            req_messages[0]["content"] = [
+                {"type": "text", "text": req_messages[0]["content"], "cache_control": ephemeral}
+            ]
+        # Mark the latest stable user/tool message before the final message to cache the rolling prefix.
+        start = 1 if req_messages and req_messages[0].get("role") == "system" else 0
+        for idx in range(len(req_messages) - 2, start - 1, -1):
+            msg = req_messages[idx]
+            if msg.get("role") in ("user", "tool") and isinstance(msg.get("content"), str):
+                msg["content"] = [{"type": "text", "text": msg["content"], "cache_control": ephemeral}]
+                break
+        return req_messages, req_tools
+
     def step(self, game):
         import json
-        from bridge.commands import openai_tools
-        self.messages.append({"role": "user", "content": json.dumps(game.state())})
-        if len(self.messages) > self.max_messages:
-            cutoff = len(self.messages) - self.max_messages
-            cutoff = next((i for i in range(cutoff, len(self.messages))
-                           if self.messages[i]["role"] == "user"), len(self.messages) - 1)
-            self.messages = self.messages[cutoff:]
-        for attempt in range(3):
-            tools = openai_tools()
+        from bridge.commands import coerce_tool_call, openai_tools
+        obs = {"state": game.state()}
+        recent_events = self._fetch_recent_events(game)
+        if recent_events is not None:
+            obs["recent_events"] = recent_events
+        if self.note:
+            obs["note"] = self.note
+        if self._last_results is not None:
+            obs["last_turn_results"] = self._last_results
+        if self._last_alert is not None:
+            obs["last_turn_alert"] = self._last_alert
+        self.messages.append({"role": "user", "content": json.dumps(obs, sort_keys=True, default=str)})
+        self._trim_messages()
+        tools = [*openai_tools(llm=True), NOTE_TOOL]
+
+        turn_had_calls = False
+        turn_any_valid = False
+        for _ in range(self.max_requests):
+            self._trim_to_budget(tools)
             # Count UTF-8 bytes plus a generous framing allowance. This requires a
             # provider whose tokenization and tool framing fit within this bound.
-            payload = json.dumps({"messages": self.messages, "tools": tools}, ensure_ascii=False).encode("utf-8")
-            input_bound = len(payload) + 4096 + 32 * (len(self.messages) + len(tools))
+            input_bound = self._input_bound(tools)
             if input_bound > self.max_input_tokens:
                 raise ValueError("LLM request exceeds input token bound")
             if self.meter is not None:
-                self.meter.reserve(self.model, self.max_input_tokens, self.max_output_tokens)
+                self.meter.reserve(self.model, input_bound, self.max_output_tokens)
+            req_messages, req_tools = self._prepare_request(tools)
             response = self.client.chat.completions.create(
-                model=self.model, messages=self.messages, tools=tools,
+                model=self.model, messages=req_messages, tools=req_tools,
                 max_completion_tokens=self.max_output_tokens)
+            self.request_count += 1
+            usage = getattr(response, "usage", None)
+            if usage is not None:
+                prompt_tokens = getattr(usage, "prompt_tokens", None) or 0
+                completion_tokens = getattr(usage, "completion_tokens", None) or 0
+                cost = getattr(usage, "cost", None)
+                extra = getattr(usage, "model_extra", None) or {}
+                if cost is None:
+                    cost = extra.get("cost")
+                pt_details = getattr(usage, "prompt_tokens_details", None) or extra.get("prompt_tokens_details")
+                if isinstance(pt_details, dict):
+                    cached_tokens = pt_details.get("cached_tokens") or 0
+                else:
+                    cached_tokens = getattr(pt_details, "cached_tokens", None) or 0
+                self.actual_prompt_tokens += int(prompt_tokens)
+                self.actual_cached_tokens += int(cached_tokens)
+                self.actual_completion_tokens += int(completion_tokens)
+                if cost is not None:
+                    self.actual_cost += float(cost)
+                if self.meter is not None and hasattr(self.meter, "record_actual"):
+                    details = getattr(usage, "cost_details", None) or extra.get("cost_details") or {}
+                    billing = {
+                        "generation_id": getattr(response, "id", None),
+                        "is_byok": extra.get("is_byok"),
+                        "upstream_inference_cost": details.get("upstream_inference_cost"),
+                        "cached_tokens": int(cached_tokens) if cached_tokens else None,
+                    }
+                    recorded = self.meter.record_actual(
+                        self.model, int(prompt_tokens), int(completion_tokens), cost=cost,
+                        **{key: value for key, value in billing.items() if value is not None})
+                    if cost is None and recorded is not None:
+                        self.actual_cost += float(recorded)
             message = response.choices[0].message
             calls = message.tool_calls or []
-            try:
-                parsed = [(call.function.name, json.loads(call.function.arguments)) for call in calls]
-                if not all(isinstance(args, dict) for _, args in parsed): raise ValueError("arguments must be objects")
-            except (ValueError, TypeError):
-                self.messages.append({"role": "user", "content": "Invalid tool arguments; use a JSON object."})
-                continue
-            self.messages.append({"role": "assistant", "content": message.content,
-                                  "tool_calls": [call.model_dump() for call in calls]})
-            for call, (name, args) in zip(calls, parsed):
+            assistant_msg = {"role": "assistant", "content": getattr(message, "content", None) or ""}
+            if calls:
+                assistant_msg["tool_calls"] = [
+                    call.model_dump() if hasattr(call, "model_dump") else {
+                        "id": getattr(call, "id", f"call_{i}"),
+                        "type": "function",
+                        "function": {"name": call.function.name, "arguments": call.function.arguments},
+                    }
+                    for i, call in enumerate(calls)
+                ]
+            self.messages.append(assistant_msg)
+            if not calls:
+                break
+            turn_had_calls = True
+            req_any_valid = False
+            ended = False
+            for i, call in enumerate(calls):
+                call_id = getattr(call, "id", f"call_{i}")
+                name = call.function.name
                 try:
-                    if name == "end_turn":
-                        result = {"ok": True, "message": "Turn ends after tool calls."}
-                    else:
-                        result = game._call(name, **args)
-                except CrusaderError as exc:
-                    result = {"error": str(exc), "status": exc.status}
-                self.messages.append({"role": "tool", "tool_call_id": call.id,
+                    args = json.loads(call.function.arguments)
+                    if not isinstance(args, dict):
+                        raise ValueError("arguments must be a JSON object")
+                except (ValueError, TypeError):
+                    self.parse_refusals += 1
+                    result = {"error": "invalid JSON arguments; expected a JSON object", "stage": "parse"}
+                else:
+                    req_any_valid = True
+                    turn_any_valid = True
+                    try:
+                        if name == "end_turn":
+                            ended = True
+                            result = {"ok": True, "message": "Turn ends after tool calls."}
+                        elif name == "note":
+                            self.note = str(args.get("text", ""))[:1000]
+                            result = {"ok": True, "note": self.note}
+                        else:
+                            name, args = coerce_tool_call(name, args)
+                            result = game._call(name, **args)
+                    except CrusaderError as exc:
+                        result = {"error": str(exc), "status": exc.status}
+                self.messages.append({"role": "tool", "tool_call_id": call_id,
                                       "content": json.dumps(result, default=str)})
-            return
-        raise ValueError("malformed tool call after retries")
-    def resolved(self, result): pass
+            if ended or not req_any_valid:
+                break
+
+        if turn_had_calls and not turn_any_valid:
+            self.consecutive_malformed += 1
+            if self.consecutive_malformed >= self.max_consecutive_malformed:
+                raise ValueError(f"forfeit: {self.consecutive_malformed} consecutive malformed tool turns")
+        else:
+            self.consecutive_malformed = 0
+
+    def resolved(self, result):
+        self._last_results = result.get("results") if isinstance(result, dict) else None
+        self._last_alert = result.get("alert") if isinstance(result, dict) else None
+        self._last_ticks_run = result.get("ticks_run") if isinstance(result, dict) else None

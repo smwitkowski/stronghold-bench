@@ -1,0 +1,78 @@
+import json
+
+from env.container import BridgeContainer
+from eval.replay import replay_watch
+from eval.replay_viewer import extract_log_frames, render_viewer_html, capture_frames
+
+
+def episode(path):
+    rows = [
+        {"kind": "start", "scenario": {}, "scenario_name": "pvp", "seed": 5},
+        {"kind": "input", "slice": 0, "player": 1, "cmd": "build", "args": {"x": 10, "y": 20, "building": "farm"}},
+        {"kind": "submission", "slice": 0, "player": 1, "cmd": "build", "ok": False},
+        {"kind": "input", "slice": 0, "player": 1, "cmd": "end_turn", "args": {}},
+        {"kind": "input", "slice": 0, "player": 2, "cmd": "end_turn", "args": {}},
+        {"kind": "slice", "slice": 0, "tick": 10, "match_over": None},
+        {"kind": "input", "slice": 1, "player": 1, "cmd": "move", "args": {"x": 40, "y": 50}},
+        {"kind": "command", "slice": 1, "player": 1, "cmd": "move", "ok": True},
+        {"kind": "input", "slice": 1, "player": 1, "cmd": "end_turn", "args": {}},
+        {"kind": "input", "slice": 1, "player": 2, "cmd": "end_turn", "args": {}},
+        {"kind": "slice", "slice": 1, "tick": 20, "match_over": {"winner": 1}},
+        {"kind": "match_end", "outcome": {"winner": 1}},
+    ]
+    path.write_text("".join(json.dumps(row)+"\n" for row in rows))
+    return path
+
+
+def test_vnc_options():
+    default = BridgeContainer(client_factory=lambda *args: None)
+    assert default.vnc is False and default.vnc_port is None
+    container = BridgeContainer(vnc=True, vnc_port=5901)
+    assert container.vnc is True and container.vnc_port == 5901
+    assert BridgeContainer(vnc=True).vnc_port > 0
+
+
+def test_extract_and_render(tmp_path):
+    path = episode(tmp_path / "episode.jsonl")
+    rows = extract_log_frames(path)
+    assert rows[0]["outcome"] == {"winner": 1}
+    assert [f["tick"] for f in rows[1:]] == [10, 20]
+    assert rows[1]["markers"][0]["x"] == 10
+    assert rows[2]["markers"][0]["y"] == 50
+    assert any(c.get("ok") is False for c in rows[1]["commands"])
+    frames = tmp_path / "frames.jsonl"
+    frames.write_text("".join(json.dumps(row)+"\n" for row in rows))
+    for source in (path, frames):
+        out = tmp_path / "viewer.html"
+        render_viewer_html(source, out, title="Replay <test>")
+        text = out.read_text()
+        assert "<canvas" in text and 'id="scrubber"' in text and 'application/json' in text
+        assert '"tick":20' in text and "Replay &lt;test&gt;" in text
+        assert "https://" not in text and "http://" not in text
+
+
+def test_watch_and_capture(tmp_path, monkeypatch):
+    calls, seen, delays = [], [], []
+    class Player:
+        def __init__(self, seat): self.seat = seat
+        def _call(self, cmd, **args):
+            calls.append((self.seat, cmd))
+            if cmd == "build": raise ValueError("refused")
+        def state(self): return {"gold": 100, "units": [{"id": self.seat, "owner": self.seat, "type": "lord", "x": 3, "y": 4, "hp": 99}], "buildings": []}
+        def close(self): pass
+    class Container:
+        def __init__(self, scenario, seed, **kwargs): calls.append((scenario, seed, kwargs))
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def client(self, seat): return Player(seat)
+    monkeypatch.setattr("time.sleep", delays.append)
+    path = episode(tmp_path / "episode.jsonl")
+    replay_watch(path, vnc_port=5901, slice_delay=2, start_slice=1, container_factory=Container, on_slice=lambda entry, states: seen.append(entry["slice"]))
+    assert seen == [1] and delays == [2]
+    assert calls[0] == ("pvp", 5, {"vnc": True, "vnc_port": 5901})
+    assert len([c for c in calls if len(c)==2 and c[1] == "end_turn"]) == 4
+    output = tmp_path / "frames.jsonl"
+    capture_frames(path, output, container_factory=Container)
+    rows = [json.loads(line) for line in output.read_text().splitlines()]
+    assert rows[1]["players"]["1"]["gold"] == 100
+    assert len(rows[1]["units"]) == 2

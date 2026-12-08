@@ -1,18 +1,19 @@
-.venv/
+.venv
 __pycache__/
 jobs/
 # game files and UCP3 never go in the repo
 games/
 /ucp3/
 *.exe
-.ultragoal/memory/
-.ultragoal/goals/active/*/.turns
-.ultragoal/goals/active/*/.rubric-hash
-.ultragoal/memory/.sessions
+/.ultragoal/
 log.key
 .claude/settings.local.json
 .claude/worktrees/
 /logs/
+/league-results/
+/.pytest_cache/
+/.DS_Store
+/site/.DS_Store
 tasks-dev/*-redteam/
 tasks-dev/*-probe/
 sdk/build/

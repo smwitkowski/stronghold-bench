@@ -96,8 +96,9 @@ class Game:
         self.save = scenario["save"]
         if not 0 < seed < 2**31:
             raise RealGameError("seed must be in 1..2^31-1")
-        self.pid = pid if pid is not None else load_save(self.save, speed=scenario.get("speed", 1000), seed=seed)
-        self.budget = scenario["tick_budget"]
+        speed = int(os.environ["BENCH_SPEED"]) if os.environ.get("BENCH_SPEED") else scenario.get("speed", 1000)
+        self.pid = pid if pid is not None else load_save(self.save, speed=speed, seed=seed)
+        self.budget = scenario.get("tick_budget")
         self.realtime = scenario.get("realtime")  # {"speed": game speed}: time runs on its own (rt_begin / rt_step)
         self.rt_stop = False  # the clock stops here and finish() fast-forwards the rest
         self.rt_runout = False  # the agent is done: commands are refused, the clock keeps real speed while things change
@@ -259,7 +260,8 @@ class Game:
 
     def _check_budget(self):
         """Commands are refused once the tick budget is spent (they could only run in unscored time)."""
-        self._check(self.tick < self.budget, "tick budget exhausted; the run is over for commands")
+        if self.budget is not None:
+            self._check(self.tick < self.budget, "tick budget exhausted; the run is over for commands")
 
     def _emit(self, kind, **data):
         self.events.append({"type": kind, "tick": self.tick, **data})
@@ -1034,17 +1036,15 @@ class Game:
         return {"queued": unit, "count": count, "gold": -gold,
                 "note": "paid when game time next moves; each recruit walks from the campfire to its building"}
 
-    def build_wall(self, x1, y1, x2, y2, kind="wall", player=1):
+    def build_wall(self, x1, y1, x2, y2, kind="wall", partial=False, player=1):
         """GCT_PLACE_WALL (25), as the castle menu's drag does: a straight horizontal or vertical line of stone wall, or of
         stairs leading off an own wall. Half a stone per tile; the game stops a line where the stone runs out, so the
-        bridge asks for all of it up front. The game builds the line (and takes the stone) when the queued command
-        runs, at the next frame that runs commands (another command queued, or time moving), not when ordered; the stock
-        during a pause may already reflect queued commands. The bridge checks the pause-start snapshot, applying queued
-        reservations and same-turn trade credits in queue order, so replay checks do not depend on when the game executes
-        them."""
+        bridge asks for all of it up front. When partial=True, valid contiguous runs are queued and blocked tiles are
+        skipped instead of refusing the entire line."""
         self._check_budget()
         self._check(kind in self.wall_kinds, f"kind must be one of {list(self.wall_kinds)}")
         self._check(all(type(v) is int for v in (x1, y1, x2, y2)), "x1, y1, x2, y2 must be integers")
+        self._check(type(partial) is bool, "partial must be a boolean")
         self._check(x1 == x2 or y1 == y2, "a wall runs straight: x1 == x2 or y1 == y2")
         n = max(abs(x2 - x1), abs(y2 - y1)) + 1
         self._check(n <= (12 if kind == "stairs" else 100), f"a {kind} line is at most {12 if kind == 'stairs' else 100} tiles")
@@ -1053,6 +1053,51 @@ class Game:
         t = self._check_terrain()
         busy = (set(self._taken()) if getattr(self, "_mvm_paused", False) else
                 {p for _, tiles, _ in self._pending_walls for p in tiles})
+        if partial:
+            self._check(kind in ("wall", "low_wall"), "partial=True is only supported for wall and low_wall")
+            segments, skipped, run = [], [], []
+            for x, y in line:
+                i = t.tile(x, y)
+                if i is not None and (x, y) not in busy and t.free(i) and not (t.logic[i] & L_WALL):
+                    run.append((x, y))
+                else:
+                    if run:
+                        segments.append(run)
+                        run = []
+                    skipped.append([x, y])
+            if run:
+                segments.append(run)
+            self._check(bool(segments), "no valid free tiles in wall line; nothing was placed")
+            total_new = sum(len(seg) for seg in segments)
+            stone = self._available_stock(player)["stone"]
+            lines = sum(1 for *_, p in self._pending_walls if p == player)
+            sim = getattr(self, "_wall_sim", {}).get(player)
+            carry = i32(self.pid, HALF_STONE + STRIDE * (player - 1)) if self.realtime else self._wall_carry[player]
+            if self.realtime and self.level >= 5 and sim and sim[0] == lines > 0:
+                stone, carry = sim[1], sim[2]
+            elif not self.realtime and sim:
+                carry = sim[2]
+            half = 2 * stone - (1 if carry else 0)
+            self._check(half >= total_new, f"{total_new} tiles of {kind} cost {total_new / 2:g} stone; you have {half / 2:g}")
+            rem_half = half
+            total_stone_spent = 0
+            queued_segments = []
+            for seg in segments:
+                sx1, sy1 = seg[0]
+                sx2, sy2 = seg[-1]
+                self._queue_command(PLACE_WALL, sx1, sy1, sx2, sy2, self.wall_kinds[kind], min(rem_half, 250), pid=self.pid, player=player)
+                self._pending_walls.append((kind, seg, player))
+                quarters = (1 if kind == "low_wall" else 2) * len(seg) + carry
+                spent = quarters >> 2
+                carry = quarters & 3
+                stone -= spent
+                rem_half -= len(seg)
+                total_stone_spent += spent
+                queued_segments.append([sx1, sy1, sx2, sy2])
+            self._reserve_stock(player, stone=total_stone_spent)
+            self._wall_sim = {**getattr(self, "_wall_sim", {}), player: (lines + len(segments), stone, carry)}
+            return {"queued": kind, "tiles": total_new, "segments": queued_segments, "skipped": skipped,
+                    "stone": -total_stone_spent, "note": "built when game time next moves"}
         new = n
         for x, y in line:
             i = t.tile(x, y)
@@ -1441,11 +1486,12 @@ class Game:
 
     def advance(self, ticks):
         self._check(type(ticks) is int and 1 <= ticks <= 3000, "ticks must be 1..3000")
-        self._check(self.tick < self.budget, "tick budget exhausted")
-        ticks = min(ticks, self.budget - self.tick)
+        if self.budget is not None:
+            self._check(self.tick < self.budget, "tick budget exhausted")
+            ticks = min(ticks, self.budget - self.tick)
         self._run(ticks)
         self._resolve_pending()
-        return {"tick": self.tick, "ticks_left": self.budget - self.tick, "game_over": self.game_over}
+        return {"tick": self.tick, "ticks_left": None if self.budget is None else self.budget - self.tick, "game_over": self.game_over}
 
     def advance_observed(self, ticks, observe):
         """Advance one tick at a time, calling observe after each paused tick.
@@ -1454,9 +1500,11 @@ class Game:
         resolved after the first tick; other outcomes resolve after the interval.
         """
         self._check(type(ticks) is int and 1 <= ticks <= 3000, "ticks must be 1..3000")
-        self._check(self.tick < self.budget, "tick budget exhausted")
+        if self.budget is not None:
+            self._check(self.tick < self.budget, "tick budget exhausted")
+            ticks = min(ticks, self.budget - self.tick)
         start = self.tick
-        end = self.tick + min(ticks, self.budget - self.tick)
+        end = self.tick + ticks
         while self.tick < end:
             before = self.tick
             self._run(1)
@@ -1477,7 +1525,7 @@ class Game:
                 self._emit("order_stalled", player=order["player"], reason="unreachable_target",
                            target_id=order["target_id"], units=attackers)
         self._slice_attacks.clear()
-        return {"tick": self.tick, "ticks_left": self.budget - self.tick, "game_over": self.game_over}
+        return {"tick": self.tick, "ticks_left": None if self.budget is None else self.budget - self.tick, "game_over": self.game_over}
 
     # ---- real time (scenario "realtime"): once the agent first calls, the game runs at a fixed game speed (about that
     # many ticks per second) with every frame drawn; nothing pauses it except a moment at each month boundary, where the
@@ -1500,7 +1548,7 @@ class Game:
     def rt_step(self, lock, flush):
         """Run in real time to the next month boundary (or the end of the budget): the game holds there for a moment
         while the month is closed. Lords, orders and the mission end are watched about 5 times a second meanwhile."""
-        boundary = min(TICKS_PER_MONTH * (self._months_done + 1), self.budget)
+        boundary = TICKS_PER_MONTH * (self._months_done + 1) if self.budget is None else min(TICKS_PER_MONTH * (self._months_done + 1), self.budget)
         first = self.tick == 0
         write_i32(self.pid, target_address(self.pid), self.start_tick + boundary)
         n = 0
@@ -1562,11 +1610,12 @@ class Game:
     def rt_wait(self, ticks):
         """advance() in real time: wait until the clock has moved `ticks` (or the run is over); it does not move time."""
         self._check(type(ticks) is int and 1 <= ticks <= 3000, "ticks must be 1..3000")
-        self._check(self.tick < self.budget, "tick budget exhausted")
-        until = min(self.tick + ticks, self.budget)
+        if self.budget is not None:
+            self._check(self.tick < self.budget, "tick budget exhausted")
+        until = self.tick + ticks if self.budget is None else min(self.tick + ticks, self.budget)
         while self.tick < until and not self.match_over and not self.finished:
             time.sleep(0.05)
-        return {"tick": self.tick, "ticks_left": self.budget - self.tick, "game_over": self.game_over}
+        return {"tick": self.tick, "ticks_left": None if self.budget is None else self.budget - self.tick, "game_over": self.game_over}
 
     def finish(self):
         """End of the run (the task's collect hook): play out the rest of the budget with no commands (unless the game
@@ -1581,7 +1630,7 @@ class Game:
             write_i32(self.pid, SPEED, 1000)
             write_i32(self.pid, int(re.findall(r"draw every at 0x([0-9A-F]+)", _ucp_log(self.pid))[-1], 16), 1000)
         if not self.finished:
-            if not self.match_over:
+            if not self.match_over and self.budget is not None:
                 self._run(self.budget - self.tick)
             self._resolve_pending()
             self.finished = True
@@ -1620,13 +1669,13 @@ class Game:
 
     STALL_TICKS = 200  # missions: soldiers standing still this long, short of the order and not fighting -> order_stalled
 
-    def _note_order(self, cmd, target, unit_ids, target_hp=None):
+    def _note_order(self, cmd, target, unit_ids, target_hp=None, player=1):
         if self.mission:
             live = {u["id"]: u for u in units(self.pid)}
             pos = {i: (live[i]["x"], live[i]["y"], live[i]["hp"]) for i in unit_ids if i in live}
             # an order replaces any earlier order for the same soldiers
             self._orders = [o for o in self._orders if not set(o["last"]) & set(pos)]
-            self._orders.append({"tick": self.tick, "cmd": cmd, "target": target, "units": len(pos), "last": pos,
+            self._orders.append({"tick": self.tick, "player": player, "cmd": cmd, "target": target, "units": len(pos), "last": pos,
                                  "still_since": self.tick, "target_hp": target_hp})
 
     def _target_hp(self, target, live):
@@ -1662,7 +1711,7 @@ class Game:
             if busy:
                 o["still_since"] = self.tick
             elif self.tick - o["still_since"] >= self.STALL_TICKS:
-                self._emit("order_stalled", cmd=o["cmd"], ordered_at=o["tick"], units=o["units"], **t,
+                self._emit("order_stalled", player=o.get("player", 1), cmd=o["cmd"], ordered_at=o["tick"], units=o["units"], **t,
                            at=[live[alive[0]]["x"], live[alive[0]]["y"]],
                            note="these soldiers stopped short and are not fighting; the game dropped the order "
                                 "(unreachable tile or blocked path?)")
@@ -1875,12 +1924,12 @@ class Game:
         live = units(self.pid)
         return {
             "tick": self.tick, "month": self._months_done, "ticks_per_month": TICKS_PER_MONTH,
-            "ticks_left": self.budget - self.tick, "game_over": self.game_over,
+            "ticks_left": None if self.budget is None else self.budget - self.tick, "game_over": self.game_over,
             "gold": st["stock"]["gold"], "popularity": st["popularity"], "population": st["population"],
             "housing": st["housing"], "tax": st["tax"] - 3,
             "rations": RATION_NAMES[st["rations"]] if 0 <= st["rations"] <= 4 else st["rations"],
             "stock": st["stock"], "date": {"month": st["month"], "year": st["year"]},
-            "buildings": [{k: b[k] for k in ("id", "type", "x", "y")} for b in buildings(self.pid, t, self.bt_names) if b["owner"] == player],
+            "buildings": [{k: b[k] for k in ("id", "type", "x", "y", "hp", "max_hp") if k in b} for b in buildings(self.pid, t, self.bt_names) if b["owner"] == player],
             "idle_peasants": idle_peasants(self.pid, player=player),
             "units": [{"id": u["id"], "type": self.unit_names[u["type"]], "owner": u["owner"], "x": u["x"], "y": u["y"], "hp": u["hp"],
                        **self._engine_panel(u, player=player)}

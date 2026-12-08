@@ -19,8 +19,8 @@ def potential(state, player=None):
     # signal on both sides of the redaction threshold to avoid a reward jump.
     alive = state.get("lord_alive", lord_present)
     lord = next((u for u in units if u.get("owner") == owner and u.get("type") == "lord"), {})
-    hp = lord.get("hp", lord.get("health"))
-    maximum = lord.get("max_hp", lord.get("max_health"))
+    hp = lord.get("hp", lord.get("health", state.get("lord_hp")))
+    maximum = lord.get("max_hp", lord.get("max_health", state.get("lord_max_hp")))
     health = min(1.0, max(0.0, hp / maximum)) if hp is not None and maximum else float(bool(alive))
     return 0.1 * health + 0.05 * min(1, army / 30) + 0.05 * min(1, max(0, state.get("gold", 0)) / 1000)
 

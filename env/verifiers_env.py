@@ -10,11 +10,25 @@ from types import SimpleNamespace
 import verifiers.v1 as vf
 from pydantic import Field, model_validator
 from pathlib import Path
+from bridge.commands import GAME_REFERENCE
 
-SCENARIOS = ("cpu-rat", "cpu-snake", "cpu-pig", "cpu-saladin", "cpu-wolf", "cpu-caliph", "pvp-ltn-fast", "pvp-ltn-std", "pvp-inches-apart")
+_SCENARIO_DIR = Path(__file__).resolve().parent.parent / "bridge" / "scenarios"
 
-CPU_SCENARIOS = tuple(name for name in SCENARIOS if name.startswith("cpu-"))
-PVP_SCENARIOS = tuple(name for name in SCENARIOS if name.startswith("pvp-"))
+
+def discover_scenarios():
+    """Return sorted scenario names from bridge/scenarios/*.json."""
+    if not _SCENARIO_DIR.is_dir():
+        return ()
+    return tuple(sorted(p.stem for p in _SCENARIO_DIR.glob("*.json")))
+
+
+SCENARIOS = discover_scenarios() or (
+    "cpu-rat", "cpu-snake", "cpu-pig", "cpu-saladin", "cpu-wolf", "cpu-caliph",
+    "pvp-ltn-fast", "pvp-ltn-std", "pvp-inches-apart",
+)
+
+CPU_SCENARIOS = tuple(name for name in SCENARIOS if json.loads((_SCENARIO_DIR / f"{name}.json").read_text()).get("ai_seat") == 2)
+PVP_SCENARIOS = tuple(name for name in SCENARIOS if name not in CPU_SCENARIOS)
 
 
 def _validate_scenarios(taskset, cpu):
@@ -51,7 +65,7 @@ class CrusaderTaskset(vf.Taskset[CrusaderTask, CrusaderTasksetConfig]):
             scenario = self.config.scenarios[i % len(self.config.scenarios)]
             seed = self.config.seed + i
             yield CrusaderTask(CrusaderTaskData(name=f"{scenario}#{seed}", scenario=scenario, seed=seed,
-                system_prompt="Play Stronghold. Reply with JSON orders: [{\"cmd\": \"set_tax\", \"args\": {\"level\": 1}}]. Use [] to pass."), self.config.task)
+                system_prompt=GAME_REFERENCE + "\n\nPlay Stronghold. Reply with JSON orders: [{\"cmd\": \"set_tax\", \"args\": {\"level\": 1}}]. Use [] to pass."), self.config.task)
 
 
 class CrusaderSingleEnvConfig(vf.EnvConfig):
