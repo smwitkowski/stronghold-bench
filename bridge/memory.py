@@ -4,7 +4,7 @@ Exe: Crusader 1.41 HD, sha256 3bb0a8c1...ac5a, the same build OpenSHC targets (S
 struct layouts and addresses apply directly. Time control and commands need the bench-bridge UCP3
 module (bridge/ucp3): it pauses the game once the tick counter reaches a target we write, and runs a
 per-frame mailbox that hands our commands to the game's own GameSynchronyState::queueCommand.
-Addresses below were checked live against the screen on 2026-10-28; see .ultragoal/memory/facts.md.
+Addresses below were checked live against the screen on 2026-10-28.
 
   python3 real_game.py               # current state as JSON (run as root next to the game)
   python3 real_game.py start         # drive the menus into a fresh, paused Castle Builder match
