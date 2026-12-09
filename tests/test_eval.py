@@ -693,3 +693,56 @@ def test_llm_batch_trimming_keeps_stable_prefix_until_high_watermark():
     assert len(requests[4]["messages"]) <= 5
     assert requests[4]["messages"][0] == {"role": "system", "content": "SYS"}
     assert requests[4]["messages"][1]["role"] == "user"
+
+
+def test_cpu_ladder_max_seconds_forwarded_only_when_set(monkeypatch, tmp_path):
+    from eval import cpu_ladder, league
+
+    calls = []
+    monkeypatch.setattr(league, "run_league", lambda rows, output, runner, **kw: calls.append(kw))
+    base = ["--players", "rush", "--seeds", "1", "--run", "--output", str(tmp_path)]
+    cpu_ladder.main(base)
+    cpu_ladder.main(base + ["--max-seconds", "30"])
+    assert "max_seconds" not in calls[0]
+    assert calls[1]["max_seconds"] == 30.0
+
+
+def test_league_budget_stopped_rerun_on_resume(tmp_path):
+    open_log = signed([
+        {"kind": "start", "scenario": {"cap_rule": "lord_death", "tick_budget": None}, "seed": 1, "tick": 0, "scenario_name": "pvp-ltn-lord-death", "scenario_sha256": "hash"},
+        {"kind": "input", "slice": 0, "player": 1, "cmd": "end_turn", "args": {"max_ticks": 10}},
+        {"kind": "input", "slice": 0, "player": 2, "cmd": "end_turn", "args": {"max_ticks": 10}},
+        {"kind": "slice", "slice": 0, "tick": 10, "ticks_run": 10, "fingerprint": "abc", "match_over": None},
+    ])
+    rows = schedule(["a", "b"], [1])[:1]
+    calls = []
+
+    def runner(row, path):
+        calls.append(row["match_id"])
+        path.write_text("".join(json.dumps(x) + "\n" for x in open_log), encoding="utf-8")
+        return {"status": "unfinished", "unfinished_reason": "budget", "winner": None, "outcome": None}, KEY
+
+    results = run_league(rows, tmp_path, runner)
+    assert json.loads(results.read_text().splitlines()[0])["status"] == "budget_stopped"
+    run_league(rows, tmp_path, runner)
+    assert len(calls) == 2
+
+
+def test_ratings_unfinished_as_draws_option():
+    finished = schedule(["a", "b"], [1])
+    for row in finished:
+        row["status"] = "finished"
+        row["winner"] = 1 if row["p1"] == "a" else 2
+    stopped = schedule(["a", "b"], [2]) + schedule(["a", "b"], [3])
+    for i, row in enumerate(stopped):
+        row["status"] = "unfinished" if i < 2 else "budget_stopped"
+        row["unfinished_reason"] = "wall_clock" if i < 2 else "budget"
+        row["winner"] = None
+    rows = finished + stopped
+    default = rate(rows, anchor="b", resamples=1000)
+    assert default["unfinished"] == 4
+    assert default["players"]["a"]["draws"] == 0
+    opt = rate(rows, anchor="b", resamples=1000, unfinished_as_draws=True)
+    assert opt["unfinished"] == 2
+    assert opt["players"]["a"]["draws"] == 2
+    assert opt["players"]["a"]["wins"] == 2

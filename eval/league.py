@@ -115,7 +115,8 @@ def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_s
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     results = directory / "results.jsonl"
-    completed = {r["match_id"] for r in read_log(results)} if results.exists() else set()
+    # budget_stopped matches were cut off by the budget, not played out: re-run on resume.
+    completed = {r["match_id"] for r in read_log(results) if r.get("status") != "budget_stopped"} if results.exists() else set()
     pending = [r for r in rows if r["match_id"] not in completed]
     # Require a declared upper bound for any paid work; zero is for scripted bots.
     reserved = 0.0
@@ -141,7 +142,8 @@ def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_s
                 raise ValueError(f"invalid, failed or incomplete match log: {row['match_id']}")
             if runner is not run_match and float(result.get("cost", 0)) > float(row.get("budget", 0)):
                 raise ValueError("match exceeded reserved budget")
-            return {**row, **result, "status": "unfinished", "outcome": None}
+            status = "budget_stopped" if result.get("unfinished_reason") == "budget" else "unfinished"
+            return {**row, **result, "status": status, "outcome": None}
         if (not audit["valid"] or not isinstance(audit["outcome"], dict)
                 or "winner" not in audit["outcome"] or audit["outcome"].get("error")):
             raise ValueError(f"invalid, failed or incomplete match log: {row['match_id']}")
