@@ -404,8 +404,9 @@ class LLMOpponent:
             input_bound = self._input_bound(tools)
             if input_bound > self.max_input_tokens:
                 raise ValueError("LLM request exceeds input token bound")
+            reserved_charge = None
             if self.meter is not None:
-                self.meter.reserve(self.model, input_bound, self.max_output_tokens)
+                reserved_charge = self.meter.reserve(self.model, input_bound, self.max_output_tokens)
             req_messages, req_tools = self._prepare_request(tools)
             response = self.client.chat.completions.create(
                 model=self.model, messages=req_messages, tools=req_tools,
@@ -427,8 +428,6 @@ class LLMOpponent:
                 self.actual_prompt_tokens += int(prompt_tokens)
                 self.actual_cached_tokens += int(cached_tokens)
                 self.actual_completion_tokens += int(completion_tokens)
-                if cost is not None:
-                    self.actual_cost += float(cost)
                 if self.meter is not None and hasattr(self.meter, "record_actual"):
                     details = getattr(usage, "cost_details", None) or extra.get("cost_details") or {}
                     billing = {
@@ -436,12 +435,15 @@ class LLMOpponent:
                         "is_byok": extra.get("is_byok"),
                         "upstream_inference_cost": details.get("upstream_inference_cost"),
                         "cached_tokens": int(cached_tokens) if cached_tokens else None,
+                        "reserved_charge": reserved_charge,
                     }
                     recorded = self.meter.record_actual(
                         self.model, int(prompt_tokens), int(completion_tokens), cost=cost,
                         **{key: value for key, value in billing.items() if value is not None})
-                    if cost is None and recorded is not None:
+                    if recorded is not None:
                         self.actual_cost += float(recorded)
+                elif cost is not None:
+                    self.actual_cost += float(cost)
             message = response.choices[0].message
             calls = message.tool_calls or []
             assistant_msg = {"role": "assistant", "content": getattr(message, "content", None) or ""}

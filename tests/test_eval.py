@@ -519,8 +519,8 @@ def test_llm_reserves_actual_input_bound_and_records_actual_usage(tmp_path):
     assert bot.request_count == 3
     assert bot.actual_prompt_tokens == 3538
     assert bot.actual_completion_tokens == 325
-    # Turn 1 computed from prices: (2*1500 + 10*200) / 1e6 = 0.005; Turn 2 explicit cost: 0.0123
-    expected_cost = Decimal("0.005") + Decimal("0.0123")
+    # Charge the higher of the reported and full-rate estimated costs.
+    expected_cost = Decimal("0.005") + Decimal("0.0123") + Decimal("0.000326")
     assert meter.actual_cost == expected_cost
     assert bot.actual_cost == pytest.approx(float(expected_cost))
 
@@ -533,7 +533,7 @@ def test_llm_reserves_actual_input_bound_and_records_actual_usage(tmp_path):
     assert usage_rows[1]["kind"] == "actual"
     assert Decimal(usage_rows[1]["charge"]) == Decimal("0.0123")
     assert usage_rows[1]["provider_cost"] == "0.0123"
-    assert usage_rows[2]["charge"] == "0"
+    assert Decimal(usage_rows[2]["charge"]) == Decimal("0.000326")
     assert usage_rows[2]["provider_cost"] == "0"
     assert usage_rows[2]["is_byok"] is True
     assert usage_rows[2]["upstream_inference_cost"] == "0.0002445"
