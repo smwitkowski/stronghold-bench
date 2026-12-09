@@ -53,17 +53,27 @@ class BudgetMeter:
             stream.flush()
             os.fsync(stream.fileno())
             self.cost += charge
+        return charge
 
     def record_actual(self, model, prompt_tokens, completion_tokens, cost=None, *,
                       generation_id=None, is_byok=None, upstream_inference_cost=None,
-                      cached_tokens=None):
-        if cost is not None:
-            charge = Decimal(str(cost))
-        elif model in self.prices:
-            input_rate, output_rate = self.prices[model]
-            charge = (input_rate * prompt_tokens + output_rate * completion_tokens) / Decimal(1000000)
-        else:
-            charge = Decimal(0)
+                      cached_tokens=None, reserved_charge=None):
+        if model not in self.prices:
+            raise ValueError(f"missing explicit pricing for {model}")
+        input_rate, output_rate = self.prices[model]
+        estimate = (input_rate * prompt_tokens + output_rate * completion_tokens) / Decimal(1000000)
+        reported = Decimal(str(cost)) if cost is not None else None
+        if reported is not None and (not reported.is_finite() or reported < 0):
+            raise ValueError("invalid reported cost")
+        charge = max(estimate, reported) if reported is not None else estimate
+        if reserved_charge is not None and charge > reserved_charge:
+            extra = charge - reserved_charge
+            with self._lock, self.path.open("a+", encoding="utf-8") as stream:
+                fcntl.flock(stream, fcntl.LOCK_EX)
+                stream.write(json.dumps({"model": model, "charge": str(extra), "kind": "actual_overage"}) + "\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+                self.cost += extra
         usage_path = self.path.parent / "usage.jsonl"
         entry = {
             "kind": "actual",
@@ -73,7 +83,7 @@ class BudgetMeter:
             "completion_tokens": int(completion_tokens),
         }
         if cost is not None:
-            entry["provider_cost"] = str(charge)
+            entry["provider_cost"] = str(reported)
         if generation_id is not None:
             entry["generation_id"] = generation_id
         if is_byok is not None:
@@ -118,6 +128,11 @@ def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_s
     # budget_stopped matches were cut off by the budget, not played out: re-run on resume.
     completed = {r["match_id"] for r in read_log(results) if r.get("status") != "budget_stopped"} if results.exists() else set()
     pending = [r for r in rows if r["match_id"] not in completed]
+    if runner is run_match:
+        for row in pending:
+            for player in (row.get("p1", ""), row.get("p2", "")):
+                if player.startswith("llm:") and player[4:] not in (prices or {}):
+                    raise ValueError(f"missing explicit pricing for {player[4:]}")
     # Require a declared upper bound for any paid work; zero is for scripted bots.
     reserved = 0.0
     selected = []
