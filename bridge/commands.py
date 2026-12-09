@@ -493,6 +493,7 @@ SPECS = {'state': {'type': 'object', 'properties': {}, 'required': [], 'addition
 # Keep discovery and validation constraints in one place.
 for command in ("build", "find_sites"):
     SPECS[command]["properties"]["building"]["enum"].extend(["brazier", "mangonel", "ballista"])
+SPECS["find_sites"]["properties"]["building"]["enum"].extend(SPECS["build_siege"]["properties"]["engine"]["enum"])
 SPECS["find_sites"]["properties"]["limit"]["maximum"] = 50
 SPECS["recruit"]["properties"]["count"]["maximum"] = 50
 SPECS["trade"]["properties"]["qty"].update(minimum=-500, maximum=500)
@@ -501,7 +502,7 @@ SPECS["move"]["properties"]["waypoints"].update(minItems=1, maxItems=8)
 
 DESCRIPTIONS = {
     "state": "Read the current player state and visible map information.",
-    "find_sites": "Find available sites for a building, optionally near a coordinate.",
+    "find_sites": "Find available sites for a building or mobile siege engine, optionally near a coordinate.",
     "look": "Move the camera to reveal the region around a coordinate.",
     "events": "Read recent events, optionally starting after a sequence number.",
     "report": "Read an economy or military report page.",
@@ -557,12 +558,16 @@ def catalog(format="compact", scenario=None):
         return openai_tools(scenario)
     if format != "compact":
         raise ValueError("format must be compact or openai")
+    # find_sites.building_extra augments the shared building enum for site searches.
     tools = openai_tools(scenario)
     schemas = {tool["function"]["name"]: tool["function"]["parameters"] for tool in tools}
     enums = {}
-    for schema in schemas.values():
+    for command, schema in schemas.items():
         for name, prop in schema["properties"].items():
             if "enum" in prop:
+                if command == "find_sites" and name == "building":
+                    enums["find_sites.building_extra"] = SPECS["build_siege"]["properties"]["engine"]["enum"]
+                    continue
                 if name in enums and enums[name] != prop["enum"]:
                     raise ValueError(f"ambiguous shared enum: {name}")
                 enums[name] = prop["enum"]
@@ -662,7 +667,7 @@ Barracks recruits use gold and equipment from the armory, as well as an idle pea
 
 Mercenary_post recruits use gold and an idle peasant, without armory equipment: arabian_archer (75, ranged), slave (5, melee), slinger (12, ranged), assassin (60, melee; scales walls without ladders and captures gatehouses), horse_archer (80, mounted ranged), arabian_swordsman (80, melee), and fire_thrower (100, ranged). Engineers_guild recruits engineer (30, siege crew) and laddermen (4, sets ladders). Tunnelers_guild recruits tunneler (30, collapses walls and towers). Cathedral recruits monk (10, melee).
 
-Engineers can build mobile siege engines: catapult, trebuchet, battering_ram, siege_tower, fire_ballista, and portable_shield. build_wall supports wall, low_wall, stairs, and crenel; partial=true permits partial placement. Mounted mangonel and ballista use square or round towers; a brazier goes on a wall or tower."""
+Engineers can build mobile siege engines: catapult, trebuchet, battering_ram, siege_tower, fire_ballista, and portable_shield. Use find_sites with the engine name to find a site before build_siege. build_wall supports wall, low_wall, stairs, and crenel; partial=true permits partial placement. Mounted mangonel and ballista use square or round towers; a brazier goes on a wall or tower."""
 
 
 def reference():

@@ -20,15 +20,25 @@ class SiegeBot(StrongholdBot):
     """
     RESERVE = 250
     ASSAULT_TURN = 24
+    SITE_RETRY_TURNS = 12
 
     def __init__(self, player=1):
         super().__init__(SIEGE, player)
         self.tent_turn = {}
+        self.tent_crews = {}
+        self.site_retry = {}
+        self.starting_units_assigned = False
+        self.siege_targets = {}
+        self.breached = False
 
     def _sync_pools(self, own_units):
         soldiers = [u for u in own_units if u.get("type") not in
                     ("battering_ram", "catapult", "trebuchet", "siege_tower",
                      "portable_shield", "fire_ballista")]
+        if not self.starting_units_assigned:
+            self.pools["home_guard"].update(u["id"] for u in soldiers
+                                            if "id" in u and u.get("type") not in ("lord", "engineer"))
+            self.starting_units_assigned = True
         super()._sync_pools(soldiers)
 
     def _builder_step(self, game, state, keep):
@@ -38,13 +48,19 @@ class SiegeBot(StrongholdBot):
         pop = state.get("population", 8)
         housing = state.get("housing", 8)
         # Build one at a time so the next slice observes actual stock and workers.
+        farms = counts.get("apple_orchard", 0) + counts.get("hunters_post", 0)
         plans = [("granary", 1, 5), ("woodcutter", 2, 3),
-                 ("apple_orchard", 2, 5), ("hovel", min(4, counts.get("hovel", 0) + 1) if housing - pop <= 2 else 0, 6),
-                 ("market", 1, 5), ("woodcutter", min(5, max(2, pop // 5)), 3),
-                 ("apple_orchard", min(6, max(2, pop // 4)), 5),
-                 ("mercenary_post", 1, 10), ("engineers_guild", 1, 10)]
+                 ("apple_orchard", 2 if farms < 2 else 0, 5),
+                 ("hunters_post", 2 if farms < 2 else 0, 5),
+                 ("hovel", min(4, counts.get("hovel", 0) + 1) if housing - pop <= 2 else 0, 6),
+                 ("market", 1, 5), ("mercenary_post", 1, 10),
+                 ("engineers_guild", 1, 10),
+                 ("woodcutter", min(5, max(2, pop // 5)), 3),
+                 ("apple_orchard", 6 if farms < min(6, max(2, pop // 4)) else 0, 5),
+                 ("hunters_post", 6 if farms < min(6, max(2, pop // 4)) else 0, 5)]
         for kind, want, wood in plans:
-            if counts.get(kind, 0) >= want or state.get("stock", {}).get("wood", 0) < wood:
+            if (counts.get(kind, 0) >= want or state.get("stock", {}).get("wood", 0) < wood
+                    or self.turn < self.site_retry.get(kind, 0)):
                 continue
             if kind == "engineers_guild" and state.get("gold", 0) < self.RESERVE + 100:
                 continue
@@ -52,8 +68,10 @@ class SiegeBot(StrongholdBot):
                 near = (keep["x"] + 3, keep["y"] + 3) if keep else None
                 sites = game.find_sites(kind, limit=1, near=near)
                 if sites:
-                    self.order(game, "build", kind, sites[0]["x"], sites[0]["y"])
-                    return
+                    if self.order(game, "build", kind, sites[0]["x"], sites[0]["y"]) is not None:
+                        return
+                else:
+                    self.site_retry[kind] = self.turn + self.SITE_RETRY_TURNS
             except CrusaderError:
                 continue
 
@@ -93,17 +111,40 @@ class SiegeBot(StrongholdBot):
         walls = [w for w in enemy.get("walls", []) if len(w) >= 3 and w[2] not in (0, self.player)]
         gate = next((b for b in enemy.get("buildings", []) if b.get("type") in
                      ("gatehouse", "gatehouse_turned", "large_gatehouse", "large_gatehouse_turned")), None)
-        engineers = sorted(self.pools["engineers"])
-        # At most one of each engine; retry only if it failed to appear after walking/building time.
-        for kind, crew, offset in (("battering_ram", 4, 0), ("catapult", 2, 4)):
+        # Walls have no health value and are camera-scoped. Only infer damage
+        # when the previously targeted tile is currently in view.
+        rows = {y: (a, b) for y, a, b in (state.get("view") or {}).get("rows", [])}
+        def visible(x, y):
+            a, b = rows.get(y, (1, 0))
+            return a <= x <= b
+
+        if "walls" in enemy:
+            wall_positions = {(w[0], w[1]) for w in walls}
+            if any(visible(*target) and target not in wall_positions
+                   for target in self.siege_targets.get("walls", set())):
+                self.breached = True
+        for gate_id, (x, y, previous_health) in self.siege_targets.get("gates", {}).items():
+            observed = next((b for b in enemy.get("buildings", []) if b.get("id") == gate_id), None)
+            if visible(x, y) and observed is None:
+                self.breached = True
+            elif observed and isinstance(previous_health, (int, float)) and isinstance(observed.get("health"), (int, float)) and observed["health"] < previous_health:
+                self.breached = True
+        # Keep walking crews distinct even when crewed engineers leave the unit list.
+        for kind, crew in (("battering_ram", 4), ("catapult", 2)):
             engines = [u for u in own if u.get("type") == kind]
-            if not engines and walls and len(engineers) >= offset + crew and state.get("gold", 0) >= self.RESERVE + 150:
+            if not engines and self.turn - self.tent_turn.get(kind, -100) >= 8:
+                self.tent_crews.pop(kind, None)
+            committed = set().union(*self.tent_crews.values()) if self.tent_crews else set()
+            engineers = sorted(self.pools["engineers"] - committed)
+            if not engines and walls and len(engineers) >= crew and state.get("gold", 0) >= self.RESERVE + 150:
                 if self.turn - self.tent_turn.get(kind, -100) >= 8:
                     try:
                         sites = game.find_sites(kind, limit=1, near=(keep["x"] + 5, keep["y"] + 5))
-                        if sites and self.order(game, "build_siege", engineers[offset:offset + crew], kind,
+                        chosen = engineers[:crew]
+                        if sites and self.order(game, "build_siege", chosen, kind,
                                                 sites[0]["x"], sites[0]["y"]) is not None:
                             self.tent_turn[kind] = self.turn
+                            self.tent_crews[kind] = set(chosen)
                             break
                     except CrusaderError:
                         pass
@@ -111,7 +152,9 @@ class SiegeBot(StrongholdBot):
                 ids = [u["id"] for u in engines]
                 wall = min(walls, key=lambda w: _dist2(w[0], w[1], keep["x"], keep["y"]))
                 if kind == "battering_ram" and gate:
-                    self.order(game, "attack_building", ids, gate["id"])
+                    if self.order(game, "attack_building", ids, gate["id"]) is not None:
+                        self.siege_targets.setdefault("gates", {}).setdefault(
+                            gate["id"], (gate["x"], gate["y"], gate.get("health")))
                 elif kind == "catapult" and _dist2(engines[0]["x"], engines[0]["y"], wall[0], wall[1]) > 25 ** 2:
                     dx, dy = keep["x"] - wall[0], keep["y"] - wall[1]
                     distance = max(1, (dx * dx + dy * dy) ** 0.5)
@@ -119,9 +162,10 @@ class SiegeBot(StrongholdBot):
                     y = max(0, min(399, round(wall[1] + 20 * dy / distance)))
                     self.order(game, "move", ids, x, y)
                 else:
-                    self.order(game, "attack_wall", ids, wall[0], wall[1])
+                    if self.order(game, "attack_wall", ids, wall[0], wall[1]) is not None:
+                        self.siege_targets.setdefault("walls", set()).add((wall[0], wall[1]))
         wave = sorted(self.pools["assault_wave"])
-        if self.turn >= self.ASSAULT_TURN and len(wave) >= 6:
+        if self.breached and self.turn >= self.ASSAULT_TURN and len(wave) >= 6:
             if lord:
                 self.order(game, "attack", wave, lord["id"])
             elif dots:

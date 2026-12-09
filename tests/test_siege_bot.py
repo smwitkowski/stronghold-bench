@@ -17,7 +17,7 @@ class FakeGame:
                       [{"id": i, "owner": 1, "type": "assassin", "x": 15, "y": 15} for i in range(20, 30)]),
             "minimap": [[80, 80, 2]],
             "enemy": {"walls": [[78, 78, 2, "wall"]],
-                      "buildings": [{"id": 90, "type": "gatehouse", "x": 78, "y": 79}]},
+                      "buildings": [{"id": 90, "type": "gatehouse", "x": 78, "y": 79, "health": 100}]},
         }
 
     def state(self):
@@ -45,7 +45,9 @@ class FakeGame:
 def test_siege_tents_then_engine_orders_and_timed_assault():
     game = FakeGame()
     bot = make_opponent("siege", player=1)
+    game.data["units"] = [u for u in game.data["units"] if u["type"] != "assassin"]
     bot.step(game)
+    game.data["units"].extend({"id": i, "owner": 1, "type": "assassin", "x": 15, "y": 15} for i in range(20, 30))
     tents = [c for c in game.calls if c[0] == "build_siege"]
     assert tents == [("build_siege", [1, 2, 3, 4], "battering_ram", 16, 16)]
     assert not any(c[0] == "attack" for c in game.calls)
@@ -64,6 +66,10 @@ def test_siege_tents_then_engine_orders_and_timed_assault():
     game.calls.clear()
     bot.step(game)
     assert ("attack_wall", [41], 78, 78) in game.calls
+    assert not any(call[0] == "attack" for call in game.calls)
+    game.data["enemy"]["buildings"][0]["health"] = 90
+    game.calls.clear()
+    bot.step(game)
     assert ("attack", list(range(20, 30)), 100) in game.calls
     assert not (set(range(10, 16)) & bot.pools["assault_wave"])
     assert len(bot.pending) <= 36  # 12 per slice
@@ -79,3 +85,69 @@ def test_recruitment_keeps_gold_reserve_in_fake():
         assert game.data["gold"] >= bot.RESERVE
         bot.resolved({"results": [{"ok": True} for _ in bot.pending]})
     assert any(call[0] == "recruit" for call in game.calls)
+
+
+def test_empty_orchard_sites_cool_down_and_fall_back():
+    game = FakeGame()
+    game.data["buildings"] = [b for b in game.data["buildings"] if b["type"] in ("keep", "granary", "woodcutter")]
+    searched = []
+    def find_sites(kind, limit=1, near=None):
+        searched.append(kind)
+        return [] if kind == "apple_orchard" else [{"x": 16, "y": 16}]
+    game.find_sites = find_sites
+    bot = make_opponent("siege", player=1)
+    bot._builder_step(game, game.data, game.data["buildings"][0])
+    assert ("build", "hunters_post", 16, 16) in game.calls
+    bot.turn += 1
+    bot._builder_step(game, game.data, game.data["buildings"][0])
+    assert searched.count("apple_orchard") == 1
+    bot.turn = bot.SITE_RETRY_TURNS
+    bot._builder_step(game, game.data, game.data["buildings"][0])
+    assert searched.count("apple_orchard") == 2
+
+
+def test_military_buildings_precede_optional_economic_expansion():
+    game = FakeGame()
+    game.data["buildings"] = [b for b in game.data["buildings"] if b["type"] not in ("mercenary_post", "engineers_guild")]
+    bot = make_opponent("siege", player=1)
+    bot._builder_step(game, game.data, game.data["buildings"][0])
+    assert ("build", "mercenary_post", 16, 16) in game.calls
+    game.data["buildings"].append({"type": "mercenary_post"})
+    game.calls.clear()
+    bot._builder_step(game, game.data, game.data["buildings"][0])
+    assert ("build", "engineers_guild", 16, 16) in game.calls
+
+
+def test_starting_troops_stay_home_until_siege_progress():
+    game = FakeGame()
+    game.data["units"] = [{"id": i, "type": "assassin", "owner": 1, "x": 15, "y": 15} for i in range(20, 32)]
+    game.data["units"].append({"id": 100, "type": "lord", "owner": 2, "x": 80, "y": 80})
+    bot = make_opponent("siege", player=1)
+    bot.turn = bot.ASSAULT_TURN
+    bot.step(game)
+    assert bot.pools["home_guard"] == set(range(20, 32))
+    assert not any(c[0] == "attack" and c[-1] == 100 for c in game.calls)
+
+
+def test_wall_disappearance_only_counts_when_tile_is_visible():
+    game = FakeGame()
+    bot = make_opponent("siege", player=1)
+    bot.siege_targets["walls"] = {(78, 78)}
+    game.data["enemy"]["walls"] = []
+    game.data["view"] = {"rows": [[10, 0, 20]]}
+    bot._offense_step(game, game.data, {"x": 10, "y": 10})
+    assert not bot.breached
+    game.data["view"] = {"rows": [[78, 70, 85]]}
+    bot._offense_step(game, game.data, {"x": 10, "y": 10})
+    assert bot.breached
+
+
+def test_catapult_uses_remaining_engineers_after_ram_crew_disappears():
+    game = FakeGame()
+    bot = make_opponent("siege", player=1)
+    bot.step(game)
+    game.data["units"] = [u for u in game.data["units"] if u["id"] not in (1, 2, 3, 4)]
+    game.data["units"].append({"id": 40, "type": "battering_ram", "owner": 1, "x": 16, "y": 16})
+    game.calls.clear()
+    bot.step(game)
+    assert ("build_siege", [5, 6], "catapult", 16, 16) in game.calls
