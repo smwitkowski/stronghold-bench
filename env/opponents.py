@@ -213,6 +213,7 @@ POLICIES["castle"] = CastleBot
 
 
 from .bots import HybridCastleBot, PigSDKBot, RatSDKBot, SnakeSDKBot, StrongholdBot, BotConfig
+from .bots.siege_bot import SiegeBot
 
 HybridBot = HybridCastleBot
 POLICIES.update({
@@ -220,6 +221,7 @@ POLICIES.update({
     "rat_sdk": RatSDKBot,
     "snake_sdk": SnakeSDKBot,
     "pig_sdk": PigSDKBot,
+    "siege": SiegeBot,
 })
 
 

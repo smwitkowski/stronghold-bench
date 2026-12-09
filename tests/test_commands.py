@@ -8,6 +8,9 @@ from bridge.commands import SPECS, catalog, reference, validate
 def test_catalog_and_enums():
     compact = catalog()
     assert set(compact["commands"]) == set(SPECS)
+    assert compact["enums"]["building"] == SPECS["build"]["properties"]["building"]["enum"]
+    assert set(compact["enums"]["building"] + compact["enums"]["find_sites.building_extra"]) == set(
+        SPECS["find_sites"]["properties"]["building"]["enum"])
     assert "pour_oil" not in json.dumps(compact)
     assert len(json.dumps(compact).encode()) < 4096
     entries = catalog("openai")
@@ -57,7 +60,14 @@ def test_llm_tools_and_limits():
     ids = tools["move"]["parameters"]["properties"]["unit_ids"]
     assert ids["type"] == "array" and ids["minItems"] == 1
     assert SPECS["move"]["properties"]["unit_ids"]["type"] == ["array", "null"]
-    assert SPECS["build"]["properties"]["building"]["enum"] == SPECS["find_sites"]["properties"]["building"]["enum"]
+    buildings = set(SPECS["build"]["properties"]["building"]["enum"])
+    engines = set(SPECS["build_siege"]["properties"]["engine"]["enum"])
+    sites = set(SPECS["find_sites"]["properties"]["building"]["enum"])
+    assert sites == buildings | engines
+    for engine in engines:
+        validate("find_sites", {"building": engine})
+        with pytest.raises(ValueError):
+            validate("build", {"building": engine, "x": 2, "y": 3})
     assert {"brazier", "mangonel", "ballista"} <= set(SPECS["build"]["properties"]["building"]["enum"])
     for name, args in [("find_sites", {"building": "woodcutter", "limit": 51}),
                        ("recruit", {"unit": "archer", "count": 51}),
