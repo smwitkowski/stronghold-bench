@@ -59,7 +59,6 @@ def test_siege_tents_then_engine_orders_and_timed_assault():
     game.data["units"].append({"id": 41, "type": "catapult", "owner": 1, "x": 16, "y": 16})
     game.data["units"].append({"id": 100, "type": "lord", "owner": 2, "x": 80, "y": 80})
     game.calls.clear()
-    bot.turn = bot.ASSAULT_TURN
     bot.step(game)
     assert any(call[0:2] == ("move", [41]) for call in game.calls)
     game.data["units"][-2].update(x=65, y=65)
@@ -123,7 +122,7 @@ def test_starting_troops_stay_home_until_siege_progress():
     game.data["units"] = [{"id": i, "type": "assassin", "owner": 1, "x": 15, "y": 15} for i in range(20, 32)]
     game.data["units"].append({"id": 100, "type": "lord", "owner": 2, "x": 80, "y": 80})
     bot = make_opponent("siege", player=1)
-    bot.turn = bot.ASSAULT_TURN
+    bot.turn = 24
     bot.step(game)
     assert bot.pools["home_guard"] == set(range(20, 32))
     assert not any(c[0] == "attack" and c[-1] == 100 for c in game.calls)
@@ -151,3 +150,49 @@ def test_catapult_uses_remaining_engineers_after_ram_crew_disappears():
     game.calls.clear()
     bot.step(game)
     assert ("build_siege", [5, 6], "catapult", 16, 16) in game.calls
+
+
+def test_hunters_site_search_is_backed_off_for_twelve_turns():
+    game = FakeGame()
+    game.data["buildings"] = [b for b in game.data["buildings"] if b["type"] in ("keep", "granary", "woodcutter")]
+    searched = []
+    def find_sites(kind, limit=1, near=None):
+        searched.append((bot.turn, kind))
+        return []
+    game.find_sites = find_sites
+    bot = make_opponent("siege", player=1)
+    for turn in range(25):
+        bot.turn = turn
+        bot._builder_step(game, game.data, game.data["buildings"][0])
+    assert [turn for turn, kind in searched if kind == "hunters_post"] == [0, 12, 24]
+    assert [turn for turn, kind in searched if kind == "apple_orchard"] == [0, 12, 24]
+
+
+def test_site_search_is_backed_off_when_build_fails():
+    game = FakeGame()
+    game.data["buildings"] = [b for b in game.data["buildings"] if b["type"] in ("keep", "granary", "woodcutter")]
+    searched = []
+    def find_sites(kind, limit=1, near=None):
+        searched.append((bot.turn, kind))
+        return [{"x": 16, "y": 16}]
+    game.find_sites = find_sites
+    bot = make_opponent("siege", player=1)
+    bot.order = lambda *args, **kwargs: None
+    for turn in range(13):
+        bot.turn = turn
+        bot._builder_step(game, game.data, game.data["buildings"][0])
+    assert [turn for turn, kind in searched if kind == "hunters_post"] == [0, 12]
+
+
+def test_siege_attack_opens_assault_after_six_turns_and_reissues():
+    game = FakeGame()
+    game.data["units"].append({"id": 40, "type": "battering_ram", "owner": 1, "x": 16, "y": 16})
+    game.data["units"].append({"id": 100, "type": "lord", "owner": 2, "x": 80, "y": 80})
+    bot = make_opponent("siege", player=1)
+    bot.starting_units_assigned = True
+    for turn in range(8):
+        bot.turn = turn
+        game.calls.clear()
+        bot.step(game)
+        attacks = [c for c in game.calls if c[0] == "attack" and c[-1] == 100]
+        assert bool(attacks) == (turn >= 6)

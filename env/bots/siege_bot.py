@@ -19,8 +19,8 @@ class SiegeBot(StrongholdBot):
     to each tent rather than repeatedly selecting a crew that is already committed.
     """
     RESERVE = 250
-    ASSAULT_TURN = 24
     SITE_RETRY_TURNS = 12
+    SIEGE_ENGAGEMENT_TURNS = 6
 
     def __init__(self, player=1):
         super().__init__(SIEGE, player)
@@ -29,6 +29,7 @@ class SiegeBot(StrongholdBot):
         self.site_retry = {}
         self.starting_units_assigned = False
         self.siege_targets = {}
+        self.siege_engaged_turn = None
         self.breached = False
 
     def _sync_pools(self, own_units):
@@ -64,14 +65,14 @@ class SiegeBot(StrongholdBot):
                 continue
             if kind == "engineers_guild" and state.get("gold", 0) < self.RESERVE + 100:
                 continue
+            # Rate-limit every search, including sites that later fail to build.
+            self.site_retry[kind] = self.turn + self.SITE_RETRY_TURNS
             try:
                 near = (keep["x"] + 3, keep["y"] + 3) if keep else None
                 sites = game.find_sites(kind, limit=1, near=near)
                 if sites:
                     if self.order(game, "build", kind, sites[0]["x"], sites[0]["y"]) is not None:
                         return
-                else:
-                    self.site_retry[kind] = self.turn + self.SITE_RETRY_TURNS
             except CrusaderError:
                 continue
 
@@ -155,6 +156,8 @@ class SiegeBot(StrongholdBot):
                     if self.order(game, "attack_building", ids, gate["id"]) is not None:
                         self.siege_targets.setdefault("gates", {}).setdefault(
                             gate["id"], (gate["x"], gate["y"], gate.get("health")))
+                        if self.siege_engaged_turn is None:
+                            self.siege_engaged_turn = self.turn
                 elif kind == "catapult" and _dist2(engines[0]["x"], engines[0]["y"], wall[0], wall[1]) > 25 ** 2:
                     dx, dy = keep["x"] - wall[0], keep["y"] - wall[1]
                     distance = max(1, (dx * dx + dy * dy) ** 0.5)
@@ -164,8 +167,13 @@ class SiegeBot(StrongholdBot):
                 else:
                     if self.order(game, "attack_wall", ids, wall[0], wall[1]) is not None:
                         self.siege_targets.setdefault("walls", set()).add((wall[0], wall[1]))
+                        if self.siege_engaged_turn is None:
+                            self.siege_engaged_turn = self.turn
+        if (self.siege_engaged_turn is not None
+                and self.turn - self.siege_engaged_turn >= self.SIEGE_ENGAGEMENT_TURNS):
+            self.breached = True
         wave = sorted(self.pools["assault_wave"])
-        if self.breached and self.turn >= self.ASSAULT_TURN and len(wave) >= 6:
+        if self.breached and wave:
             if lord:
                 self.order(game, "attack", wave, lord["id"])
             elif dots:
