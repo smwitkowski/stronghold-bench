@@ -1,7 +1,7 @@
 """A Chat Completions endpoint backed by the Codex CLI and the user's ChatGPT subscription (Mac only).
 
   python3 tools/codex_relay.py [--port 18080] [--jobs 2]          serve http://127.0.0.1:PORT/chat/completions
-  ssh -N -R 18080:127.0.0.1:18080 crusader-bench-pml               let the droplet reach it (its own 127.0.0.1:18080)
+  ssh -N -R 18080:127.0.0.1:18080 your-bench-host                 let the droplet reach it (its own 127.0.0.1:18080)
   MVM_MODEL_API_URL=http://127.0.0.1:18080/chat/completions OPENROUTER_API_KEY=<relay token> \\
       python3 tools/mvm_league.py play ... with policy llm:codex/<model>   (on the droplet; <model> e.g. gpt-6.1-sol)
 
