@@ -182,7 +182,7 @@ class MatchReferee:
                 "engines": {(u["id"], u["uid"]) for u in live if u["owner"] == player and u["hp"] > 0 and u["type"] in memory.ENGINE_NAMES}}
 
     @staticmethod
-    def _alerts(previous, now):
+    def _alerts(previous, now, *, keeps=None, player=None, demolished=()):
         alerts = []
         for key in now["threats"].keys() - previous["threats"].keys():
             unit, old = now["threats"][key], previous["enemies"].get(key)
@@ -191,10 +191,13 @@ class MatchReferee:
         if previous["lord"] and (not now["lord"] or now["lord"]["hp"] < previous["lord"]["hp"]):
             alerts.append("Own lord damaged")
         for key, unit in previous["units"].items():
-            if key in now["units"] and now["units"][key]["hp"] < unit["hp"]:
+            if (key in now["units"] and now["units"][key]["hp"] < unit["hp"]
+                    and (keeps is None or match_own_half(keeps, player, unit["x"], unit["y"]))):
                 alerts.append(f"Own soldier damaged: id {unit['id']} type {unit['type']}")
         for key, building in previous["buildings"].items():
             if key not in now["buildings"]:
+                if key in demolished:
+                    continue
                 alerts.append("Own building destroyed")
                 break
             if now["buildings"][key]["hp"] < building["hp"]:
@@ -291,11 +294,12 @@ class MatchReferee:
                                            cmd=cmd, stage="exec", ok=False, error=str(exc))
                     raise
                 observations = {p: self._observation(p) for p in (1, 2)} if hasattr(self.game, "pid") else None
+                demolished = {(building_id, uid) for building_id, uid, _ in getattr(self.game, "_pending_demolish", ())}
                 def observe():
                     if observations is not None:
                         for p in (1, 2):
                             now = self._observation(p)
-                            for text in self._alerts(observations[p], now):
+                            for text in self._alerts(observations[p], now, keeps=self.keeps, player=p, demolished=demolished):
                                 if alerts[p] is None:
                                     alerts[p] = text
                                 if (p, text) not in emitted_alerts:

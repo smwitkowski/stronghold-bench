@@ -233,7 +233,7 @@ def test_malformed_tool_calls_drop_per_call_and_forfeit_after_three(tmp_path):
     with pytest.raises(ValueError, match="forfeit: 3 consecutive malformed"):
         bot.step(game)
     assert len(completions.requests) == 4
-    assert all(r["max_completion_tokens"] == 4096 for r in completions.requests)
+    assert all(r["max_completion_tokens"] == 12288 for r in completions.requests)
     assert len((tmp_path / "spend.jsonl").read_text().splitlines()) == 4
 
 
@@ -353,7 +353,7 @@ def test_llm_multistep_read_then_act_stops_on_end_turn():
         ("find_sites", {"building": "mercenary_post", "limit": 1}),
         ("build", {"building": "mercenary_post", "x": 12, "y": 34}),
     ]
-    assert bot._last_event_seq == 4
+    assert bot._last_event_seq == 3
     assert requests[0]["messages"][0]["role"] == "system"
     assert "Player 1" in requests[0]["messages"][0]["content"]
 

@@ -31,7 +31,7 @@ def main(argv=None):
     parser.add_argument('--prices', default='{}',
                         help='JSON mapping model to [input, output] USD per million tokens')
     parser.add_argument('--max-seconds', type=float, default=None)
-    parser.add_argument('--max-output-tokens', type=int, default=4096)
+    parser.add_argument('--max-output-tokens', type=int, default=12288)
     parser.add_argument('--continue-on-error', action='store_true',
                         help='Record per-match exceptions as error rows instead of aborting')
     args = parser.parse_args(argv)

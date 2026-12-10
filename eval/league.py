@@ -115,7 +115,7 @@ def schedule(players, seeds, scenario="pvp-ltn-fast"):
     return rows
 
 
-def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_seconds=None, continue_on_error=False, max_output_tokens=4096):
+def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_seconds=None, continue_on_error=False, max_output_tokens=12288):
     """Run matches via runner(row, log_path) -> (result, HMAC key).
 
     Runner owns its container and must close it before returning or raising.
@@ -193,7 +193,7 @@ def main(argv=None):
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("--budget", type=float, default=25)
     parser.add_argument("--max-seconds", type=float, default=None)
-    parser.add_argument("--max-output-tokens", type=int, default=4096)
+    parser.add_argument("--max-output-tokens", type=int, default=12288)
     parser.add_argument("--prices", default="{}", help="JSON mapping model to [input, output] USD per million tokens")
     parser.add_argument("--continue-on-error", action="store_true", help="Record per-match exceptions as error rows instead of aborting")
     args = parser.parse_args(argv)
@@ -202,7 +202,7 @@ def main(argv=None):
                continue_on_error=args.continue_on_error, max_output_tokens=args.max_output_tokens)
 
 
-def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=4096):
+def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=12288):
     """Play one match in an owned container and export its log."""
     from env.container import BridgeContainer
     from env.opponents import make_opponent
@@ -215,7 +215,7 @@ def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=
         clients = {p: container.client(p) for p in active}
         scenario_path = Path(__file__).resolve().parent.parent / "bridge" / "scenarios" / f"{row['scenario']}.json"
         scenario = json.loads(scenario_path.read_text()) if any(row[f"p{p}"].startswith("llm:") for p in active) else None
-        bots = {p: make_opponent(row[f"p{p}"], player=p, **({"meter": meter, "max_output_tokens": max_output_tokens, "scenario": scenario} if row[f"p{p}"].startswith("llm:") else {})) for p in active}
+        bots = {p: make_opponent(row[f"p{p}"], player=p, **({"meter": meter, "max_output_tokens": max_output_tokens, "scenario": scenario, "transcript_path": Path(log_path).with_suffix(".messages.jsonl")} if row[f"p{p}"].startswith("llm:") else {})) for p in active}
         try:
             start = time.monotonic()
             outcome = None
