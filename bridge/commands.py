@@ -519,17 +519,42 @@ DESCRIPTIONS = {
     "end_turn": "End this player's turn and allow the slice to advance.",
     "attack": "Attack a visible enemy unit by its unit ID.",
     "attack_building": "Attack an enemy building by its building ID.",
-    "attack_ground": "Order ranged units to attack a ground location.",
+    "attack_ground": "Order ranged units or siege engines to attack a ground location.",
     "attack_wall": "Order units to attack a wall at a location.",
     "build_siege": "Order engineers to build a mobile siege engine at a location.",
     "set_ladder": "Order laddermen to set a ladder at a wall.",
-    "dig_tunnel": "Order tunnelers to dig toward a wall or tower.",
+    "dig_tunnel": "Order tunnelers to dig from an entrance toward the enemy.",
+    "repair": "Repair a damaged tower or gatehouse for wood and stone.",
+    "set_building_active": "Wake or sleep all your buildings of the selected building's type.",
+    "set_workshop_product": "Choose a fletcher, poleturner or blacksmith's weapon product.",
+    "set_food_allowed": "Allow or forbid the population to eat a food from the granary.",
+    "set_stance": "Set soldiers' stance to stand_ground, defensive or aggressive.",
+    "stop": "Stop soldiers where they are.",
+    "disband": "Return soldiers to the campfire as peasants without a refund.",
+    "patrol": "Order soldiers to walk markers in order and back repeatedly.",
+    "man": "Order engineers to crew an engine short of crew, including a mounted mangonel or ballista.",
+    "unman": "Remove an engine's crew; it takes no orders without crew.",
+    "buy_ammo": "Buy 20 shots for a catapult or trebuchet for 10 stone.",
+    "throw_cow": "Order a catapult or trebuchet to throw one of your cows at a tile.",
+    "set_gate": "Open or close your gatehouse or drawbridge.",
+    "plan_moat": "Mark a moat line for digging or remove the plan.",
+    "dig_moat": "Order diggers to dig a planned moat tile.",
+    "fill_moat": "Order diggers to fill an enemy's dug moat tile.",
+    "delete_wall": "Delete one of your wall tiles.",
+    "light_pitch": "Order archers beside a brazier to shoot a burning arrow into your pitch ditch.",
+    "oil_duty": "Order engineers to work an oil smelter.",
+    "ally_order": "Ask an ally to attack, defend or cancel.",
+    "ally_send_goods": "Give goods or gold to an ally in multiples of five.",
+    "ally_request_goods": "Ask an ally for goods or gold in multiples of five.",
+    "ally_answer": "Accept or refuse an ally's goods request.",
 }
 
 
 def openai_tools(scenario=None, *, llm=False):
     """Return OpenAI tools, optionally adapted for language-model callers."""
-    allowed = None if scenario is None else scenario.get("allowed_commands")
+    cfg = (scenario or {}).get("mvm", scenario or {})
+    allowed = cfg.get("allowed_commands")
+    allowed_buildings = cfg.get("allowed_buildings")
     reads = {"state", "find_sites", "look", "events", "report", "building_info", "ascii_map", "commands", "health", "end_turn"}
     tools = []
     for name, original in SPECS.items():
@@ -539,6 +564,10 @@ def openai_tools(scenario=None, *, llm=False):
                     (name.startswith("ally_") and not (scenario or {}).get("allies"))):
             continue
         schema = deepcopy(original)
+        if allowed_buildings is not None and name in ("build", "find_sites"):
+            prop = schema["properties"]["building"]
+            siege = set(SPECS["build_siege"]["properties"]["engine"]["enum"]) if name == "find_sites" else set()
+            prop["enum"] = [v for v in prop["enum"] if v in allowed_buildings or v in siege]
         if llm:
             for key, prop in schema["properties"].items():
                 if isinstance(prop.get("type"), list) and "null" in prop["type"]:
@@ -667,7 +696,11 @@ Barracks recruits use gold and equipment from the armory, as well as an idle pea
 
 Mercenary_post recruits use gold and an idle peasant, without armory equipment: arabian_archer (75, ranged), slave (5, melee), slinger (12, ranged), assassin (60, melee; scales walls without ladders and captures gatehouses), horse_archer (80, mounted ranged), arabian_swordsman (80, melee), and fire_thrower (100, ranged). Engineers_guild recruits engineer (30, siege crew) and laddermen (4, sets ladders). Tunnelers_guild recruits tunneler (30, collapses walls and towers). Cathedral recruits monk (10, melee).
 
-Engineers can build mobile siege engines: catapult, trebuchet, battering_ram, siege_tower, fire_ballista, and portable_shield. Use find_sites with the engine name to find a site before build_siege. build_wall supports wall, low_wall, stairs, and crenel; partial=true permits partial placement. Mounted mangonel and ballista use square or round towers; a brazier goes on a wall or tower."""
+Engineers build mobile siege engines at 3x3 tents and automatically crew them: catapult needs 2 crew, trebuchet 3, battering_ram 4, siege_tower 4, fire_ballista 2, and portable_shield 1. Mobile siege gold costs are catapult 150g, trebuchet 150g, battering_ram 150g, siege_tower 150g, fire_ballista 150g, and portable_shield 5g; these engines cost no wood, stone, iron, or pitch. An engine without crew takes no orders; moving engines require a full crew. buy_ammo buys 20 shots for a catapult or trebuchet for 10 stone. throw_cow uses one dairy farm cow. Use find_sites with the engine name to find a site before build_siege. Mounted mangonel and ballista use square or round towers; a brazier goes on a wall or tower.
+
+Building coordinates specify the footprint's top-left tile. Footprint sides include woodcutter 3, stockpile 5, hovel 4, quarry 6, wheat_farm and hops_farm 9, apple_orchard 11, dairy_farm 10, granary and barracks 4, and market 5. build_wall supports wall, low_wall, stairs, and crenel. Stairs start next to an own wall; partial=true skips blocked tiles only for wall and low_wall.
+
+Sell lots depend on remaining stock: all below 5, then 5 below 50, 10 below 100, 20 below 200, and 50 otherwise. Workshop product switching applies to fletcher (bows or crossbows), poleturner (spears or pikes), and blacksmith (maces or swords)."""
 
 
 def reference():

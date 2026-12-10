@@ -117,6 +117,8 @@ def redact_state(state, player, camera, live_units, live_buildings, unit_names, 
     full_hp = full_hp if full_hp is not None else {}
     out = {k: state[k] for k in OWN_STATE_FIELDS if k in state}
     shown = [dict(u) for u in state.get("units", []) if u.get("owner") == player]
+    lord_type = next((kind for kind, name in unit_names.items() if name == "lord"), None)
+    own_lord_full_hp = full_hp.get(lord_type)
     dots = set()
     for u in live_units:
         if u["type"] not in unit_names or u["owner"] == player:
@@ -128,9 +130,11 @@ def redact_state(state, player, camera, live_units, live_buildings, unit_names, 
         else:
             dots.add((u["x"] // DOT * DOT, u["y"] // DOT * DOT, u["owner"]))
     own_lord = next((u for u in shown if u.get("owner") == player and u.get("type") == "lord"), None)
-    if own_lord is not None and own_lord.get("hp") is not None and own_lord.get("max_hp") is not None:
-        out["lord_hp"] = own_lord["hp"]
-        out["lord_max_hp"] = own_lord["max_hp"]
+    if own_lord is not None and own_lord.get("hp") is not None:
+        maximum = own_lord.get("max_hp", own_lord_full_hp)
+        if maximum is not None:
+            out["lord_hp"] = own_lord["hp"]
+            out["lord_max_hp"] = maximum
     if len(shown) > MAX_UNITS:
         counts = Counter((str(u.get("type", "unknown")), u.get("owner")) for u in shown)
         out["units"] = []
