@@ -19,13 +19,14 @@ import json
 from pathlib import Path
 
 from .verify import read_log
+from .ratings import _latest_matches
 
 
 def score_game(entries):
     """Return a seat-1 vector and score for a finished tick-capped game, or None.
 
-    Health fractions are used only if the final match_end explicitly records both
-    health and full_health keyed by seat. Current referee logs do not record them.
+    Health fractions require health and full_health keyed by seat in the
+    match_end outcome (or its mirrored top-level fields).
     Unlabelled month_end events are the game's seat-1 observations.
     """
     starts = [e for e in entries if e.get('kind') == 'start']
@@ -61,7 +62,8 @@ def score_game(entries):
               'army_month_tick': None}
     components = {'lord_damage_alerts': contrast(enemy_lord, own_lord),
                   'building_destroyed_alerts': contrast(enemy_buildings, own_buildings)}
-    health, full = end.get('health'), end.get('full_health')
+    health = outcome.get('health', end.get('health'))
+    full = outcome.get('full_health', end.get('full_health'))
     if isinstance(health, dict) and isinstance(full, dict):
         try:
             h1, h2 = (health[str(i)] / full[str(i)] for i in (1, 2))
@@ -88,7 +90,7 @@ def score_results(results_dir):
     """Read a league results directory and return scored games and player summary."""
     directory = Path(results_dir)
     games, values = [], defaultdict(list)
-    for row in read_log(directory / 'results.jsonl'):
+    for row in _latest_matches(read_log(directory / 'results.jsonl')):
         if row.get('status') in ('unfinished', 'budget_stopped', 'error') or row.get('error'):
             continue
         outcome = row.get('outcome') or {}

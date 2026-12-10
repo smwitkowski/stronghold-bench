@@ -1,4 +1,5 @@
 """Audit canonical referee HMAC-chained JSONL logs."""
+import argparse
 import hashlib
 import hmac
 import json
@@ -55,3 +56,38 @@ def verify(entries, key):
 
 def verify_file(path, key):
     return verify(path, key)["valid"]
+
+
+def refusal_summary(entries):
+    """Count refusals and noteworthy events without implying authentication."""
+    refusals = Counter()
+    events = Counter()
+    for entry in entries:
+        if entry.get("kind") in ("submission", "command") and entry.get("ok") is False:
+            refusals[(entry.get("stage"), entry.get("player"), entry.get("cmd"), entry.get("error"))] += 1
+        if entry.get("kind") == "event" and entry.get("type") in ("order_stalled", "trade_refused"):
+            events[entry["type"]] += 1
+    return {"refusals": [{"stage": stage, "player": player, "cmd": cmd, "error": error, "count": count}
+                         for (stage, player, cmd, error), count in refusals.items()],
+            "events": {name: events[name] for name in ("order_stalled", "trade_refused")}}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Summarize unauthenticated referee refusals and events")
+    parser.add_argument("path", type=Path, help="match JSONL or results directory")
+    args = parser.parse_args(argv)
+    if args.path.is_dir():
+        from .ratings import _latest_matches
+        rows = _latest_matches(read_log(args.path / "results.jsonl"))
+        entries = []
+        for row in rows:
+            path = args.path / (row["match_id"] + ".jsonl")
+            if path.exists():
+                entries.extend(read_log(path))
+    else:
+        entries = read_log(args.path)
+    print(json.dumps(refusal_summary(entries), indent=2))
+
+
+if __name__ == "__main__":
+    main()

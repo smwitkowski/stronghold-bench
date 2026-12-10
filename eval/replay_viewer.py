@@ -50,11 +50,22 @@ def capture_frames(episode_path, out_frames_path, *, key=None, container_factory
             frame = frames[entry["slice"]]
             units, buildings = {}, {}
             for seat, state in states.items():
-                frame["players"][seat] = {k: state.get(k) for k in ("gold", "population", "popularity", "idle_peasants", "stock")}
-                for unit in state.get("units", []):
-                    owner = unit.get("owner", seat)
-                    units[unit["id"]] = [unit["id"], owner, unit.get("type"), unit.get("x"), unit.get("y"), unit.get("hp")]
-                for building in state.get("buildings", []) + (state.get("enemy") or {}).get("buildings", []):
+                frame["players"][seat] = {k: state.get(k) for k in ("gold", "population", "popularity", "idle_peasants", "stock", "lord_hp")}
+                enemy = state.get("enemy") or {}
+                for view, owner in ((state, seat), (enemy, 3 - int(seat))):
+                    observed = list(view.get("units") or [])
+                    if view is enemy or not observed:
+                        observed += [
+                            {"id": uid, "owner": group.get("owner", owner), "type": group.get("type"), "x": group.get("x"), "y": group.get("y")}
+                            for group in view.get("unit_groups", []) for uid in group.get("unit_ids", [])
+                        ]
+                    for unit in observed:
+                        unit_owner = unit.get("owner", owner)
+                        hp = unit.get("hp")
+                        if hp is None and view is state and str(unit.get("type", "")).lower() == "lord":
+                            hp = state.get("lord_hp")
+                        units[unit["id"]] = [unit["id"], unit_owner, unit.get("type"), unit.get("x"), unit.get("y"), hp]
+                for building in state.get("buildings", []) + enemy.get("buildings", []):
                     buildings[building["id"]] = [building["id"], building.get("owner", seat), building.get("type"), building.get("x"), building.get("y")]
             frame["units"], frame["buildings"] = list(units.values()), list(buildings.values())
         _play_slices(entries, start, slices, container, capture)
@@ -109,7 +120,7 @@ function world(x,y){let s=Math.min(canvas.clientWidth,canvas.clientHeight)/400*z
 function draw(){let w=canvas.clientWidth,h=canvas.clientHeight;ctx.clearRect(0,0,w,h);let [x,y]=transform(0,0),[x2,y2]=transform(400,400);ctx.fillStyle='#253934';ctx.fillRect(x,y,x2-x,y2-y);ctx.strokeStyle='#4c6258';ctx.strokeRect(x,y,x2-x,y2-y);mc.clearRect(0,0,140,140);mc.fillStyle='#253934';mc.fillRect(0,0,140,140);points=[];let f=frames[index];if(!f)return;
 for(const [kind,items] of [['building',f.buildings||[]],['unit',f.units||[]],['marker',f.markers||[]]])for(const a of items){let o=kind==='marker'?{x:a.x,y:a.y,owner:a.player,type:a.type}: {id:a[0],owner:a[1],type:a[2],x:a[3],y:a[4],hp:a[5]};if(!Number.isFinite(o.x)||!Number.isFinite(o.y))continue;let [px,py]=transform(o.x,o.y), color=o.owner==1?'#62b1ff':o.owner==2?'#ff777b':'#e8c779';ctx.fillStyle=color;ctx.beginPath();if(kind==='building')ctx.rect(px-4,py-4,8,8);else ctx.arc(px,py,kind==='marker'?5:3,0,Math.PI*2);ctx.fill();mc.fillStyle=color;mc.fillRect(o.x/400*140,o.y/400*140,2,2);points.push({px,py,o,kind})}
 let [lx,ly]=world(0,0),[rx,ry]=world(w,h);mc.strokeStyle='#fff';mc.strokeRect(lx/400*140,ly/400*140,(rx-lx)/400*140,(ry-ly)/400*140)}
-function show(){let f=frames[index];$('scrubber').value=index;$('position').textContent=f?`Slice ${f.slice} · tick ${f.tick ?? '—'}`:'No frames';for(let p of [1,2]){let st=f?.players?.[p]||{}, units=(f?.units||[]).filter(u=>u[1]==p), lord=units.find(u=>String(u[2]).toLowerCase().includes('lord'));$( 'p'+p).textContent=`Gold: ${st.gold ?? '—'}   |   Population: ${st.population ?? '—'}\nPopularity: ${st.popularity ?? '—'}   |   Units: ${f && header.source==='capture' ? units.length : '—'}\nLord HP: ${lord?.[5] ?? '—'}`;$( 'p'+p).style.whiteSpace='pre-line'}$('feed').textContent=f?[...(f.commands||[]),...(f.events||[])].map(e=>JSON.stringify(e)).join('\n'): 'No slices';draw()}
+function show(){let f=frames[index];$('scrubber').value=index;$('position').textContent=f?`Slice ${f.slice} · tick ${f.tick ?? '—'}`:'No frames';for(let p of [1,2]){let st=f?.players?.[p]||{}, units=(f?.units||[]).filter(u=>u[1]==p), lord=units.find(u=>String(u[2]).toLowerCase().includes('lord'));$( 'p'+p).textContent=`Gold: ${st.gold ?? '—'}   |   Population: ${st.population ?? '—'}\nPopularity: ${st.popularity ?? '—'}   |   Units: ${f && header.source==='capture' ? units.length : '—'}\nLord HP: ${lord?.[5] ?? st.lord_hp ?? '—'}`;$( 'p'+p).style.whiteSpace='pre-line'}$('feed').textContent=f?[...(f.commands||[]),...(f.events||[])].map(e=>JSON.stringify(e)).join('\n'): 'No slices';draw()}
 function step(n){index=Math.max(0,Math.min(frames.length-1,index+n));show()}
 function schedule(){clearInterval(timer);if(playing)timer=setInterval(()=>{if(index>=frames.length-1){playing=false;$('play').textContent='Play';schedule()}else step(1)},1500/Number($('speed').value))}
 $('play').onclick=()=>{if(!frames.length)return;playing=!playing;$('play').textContent=playing?'Pause':'Play';schedule()};$('speed').onchange=schedule;$('back').onclick=()=>step(-1);$('forward').onclick=()=>step(1);$('scrubber').oninput=e=>{index=Number(e.target.value);show()};$('reset').onclick=()=>{zoom=1;cx=cy=200;draw()};

@@ -41,6 +41,14 @@ def _percentile(values, fraction):
     return values[lower] + (values[upper] - values[lower]) * (pos - lower)
 
 
+def _latest_matches(rows):
+    latest = {}
+    for i, row in enumerate(rows):
+        key = ("match", row["match_id"]) if "match_id" in row else ("row", i)
+        latest[key] = row
+    return list(latest.values())
+
+
 def rate(rows, anchor="lord:rat", resamples=2000, seed=1, unfinished_as_draws=False):
     """Fit ratings; bootstrap whole unit_id groups, preserving paired matches.
 
@@ -56,7 +64,7 @@ def rate(rows, anchor="lord:rat", resamples=2000, seed=1, unfinished_as_draws=Fa
     names = {anchor}
     errors = 0
     unfinished = 0
-    for row in rows:
+    for row in _latest_matches(rows):
         if "error" in row:
             errors += 1
             continue
@@ -116,7 +124,7 @@ def rate(rows, anchor="lord:rat", resamples=2000, seed=1, unfinished_as_draws=Fa
 def paired_sign_test(rows, player_a, player_b):
     """Exact two-sided sign test over complete side-swapped seed pairs."""
     groups = defaultdict(list)
-    for row in rows:
+    for row in _latest_matches(rows):
         if "error" not in row and row.get("status") not in ("unfinished", "budget_stopped") and {row.get("p1"), row.get("p2")} == {player_a, player_b}:
             groups[row["unit_id"]].append(row)
     positive = negative = 0

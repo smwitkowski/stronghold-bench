@@ -1,14 +1,70 @@
 """Lifecycle of one isolated bridge container."""
 import atexit
+from contextlib import contextmanager
 import hashlib
 import hmac
 import os
 import secrets
+import signal
+import threading
 import socket
 import subprocess
 import time
 import uuid
 from crusader import Game
+
+_active = set()
+_previous_handlers = {}
+_signal_scopes = 0
+
+
+def _reap_on_signal(signum, frame):
+    previous = _previous_handlers.get(signum, signal.SIG_DFL)
+    for container in list(_active):
+        container.close()
+    if callable(previous):
+        previous(signum, frame)
+    elif previous == signal.SIG_DFL:
+        signal.signal(signum, signal.SIG_DFL)
+        os.kill(os.getpid(), signum)
+
+
+def _install_signal_handlers():
+    if threading.current_thread() is not threading.main_thread():
+        raise RuntimeError("signal handlers require the main thread")
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        if sig not in _previous_handlers:
+            _previous_handlers[sig] = signal.getsignal(sig)
+            signal.signal(sig, _reap_on_signal)
+
+
+def _register_signals(container):
+    _active.add(container)
+    if threading.current_thread() is threading.main_thread():
+        _install_signal_handlers()
+
+
+def _unregister_signals(container):
+    _active.discard(container)
+    if not _active and not _signal_scopes and threading.current_thread() is threading.main_thread():
+        for sig, previous in list(_previous_handlers.items()):
+            if signal.getsignal(sig) is _reap_on_signal:
+                signal.signal(sig, previous)
+            del _previous_handlers[sig]
+
+
+@contextmanager
+def container_signal_scope():
+    """Install reaping handlers on the main thread around worker-owned containers."""
+    global _signal_scopes
+    _install_signal_handlers()
+    _signal_scopes += 1
+    try:
+        yield
+    finally:
+        _signal_scopes -= 1
+        _unregister_signals(None)
+
 
 class BridgeContainer:
     def __init__(self, scenario="pvp-ltn-fast", seed=1, *, url=None, client_factory=None, image=None, log_key=None, vnc=False, vnc_port=None, speed=None):
@@ -32,19 +88,22 @@ class BridgeContainer:
         return self.client_factory(self.url, self.tokens[seat])
 
     def start(self):
+        atexit.unregister(self.close)
+        atexit.register(self.close)
         if self.url is not None:
             return self
-        with socket.socket() as sock:
-            sock.bind(("127.0.0.1", 0)); port = sock.getsockname()[1]
-        self.url = f"http://127.0.0.1:{port}"
         try:
-            command = ["docker", "run", "-d", "--name", self.name, "-p", f"127.0.0.1:{port}:8000", "-e", f"SCENARIO={self.scenario}", "-e", f"SEED={self.seed}", "-e", f"BENCH_LOG_KEY={self.log_key}"]
+            command = ["docker", "run", "-d", "--name", self.name, "-p", "127.0.0.1::8000", "-e", f"SCENARIO={self.scenario}", "-e", f"SEED={self.seed}", "-e", f"BENCH_LOG_KEY={self.log_key}"]
             if self.vnc:
                 command += ["-e", "VNC=1", "-e", "BENCH_DRAW_EVERY=1", "-p", f"127.0.0.1:{self.vnc_port}:5900"]
             if self.speed is not None:
                 command += ["-e", f"BENCH_SPEED={int(self.speed)}"]
             subprocess.run(command + [self.image], check=True, capture_output=True)
             self.owned = True
+            _register_signals(self)
+            result = subprocess.run(["docker", "port", self.name, "8000/tcp"], check=True, capture_output=True, text=True)
+            port = int(result.stdout.strip().splitlines()[0].rsplit(":", 1)[1])
+            self.url = f"http://127.0.0.1:{port}"
             deadline = time.monotonic() + 120
             while True:
                 game = self.client()
@@ -69,6 +128,8 @@ class BridgeContainer:
         subprocess.run(["docker", "cp", f"{self.name}:/var/lib/bench", str(destination)], check=True)
 
     def close(self):
+        atexit.unregister(self.close)
+        _unregister_signals(self)
         if self.owned:
             self.owned = False
             subprocess.run(["docker", "rm", "-f", self.name], check=False, capture_output=True)
