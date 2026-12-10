@@ -56,6 +56,14 @@ def test_siege_and_economy_reference_and_descriptions():
         assert fact in GAME_REFERENCE
 
 
+def test_reference_lists_verified_mobile_siege_costs():
+    from bridge.commands import GAME_REFERENCE
+    for price in ("catapult 150g", "trebuchet 150g", "battering_ram 150g",
+                  "siege_tower 150g", "fire_ballista 150g", "portable_shield 5g"):
+        assert price in GAME_REFERENCE
+    assert "no wood, stone, iron, or pitch" in GAME_REFERENCE
+
+
 def test_argument_validation():
     validate("build", {"building": "wheat_farm", "x": 2, "y": 3})
     for args in ({"building": "fake", "x": 2, "y": 3},
