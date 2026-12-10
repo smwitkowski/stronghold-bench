@@ -56,6 +56,17 @@ def test_siege_and_economy_reference_and_descriptions():
         assert fact in GAME_REFERENCE
 
 
+def test_health_reference_and_ascii_map_description():
+    from bridge.commands import GAME_REFERENCE, openai_tools
+
+    assert "Own units and buildings report exact hp (and max_hp where available)" in GAME_REFERENCE
+    assert "visible enemy units and buildings report health as a percentage bar rounded to multiples of 10 from 10 to 100, with a minimum of 10 while alive" in GAME_REFERENCE
+    tools = {entry["function"]["name"]: entry["function"] for entry in openai_tools(llm=True)}
+    description = tools["ascii_map"]["description"]
+    assert "omit bounds" in description and "camera" in description
+    assert "all four inclusive integer bounds x0, y0, x1, y1" in description
+
+
 def test_reference_lists_verified_mobile_siege_costs():
     from bridge.commands import GAME_REFERENCE
     for price in ("catapult 150g", "trebuchet 150g", "battering_ram 150g",

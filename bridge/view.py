@@ -202,6 +202,8 @@ def redact_event(event, player):
         allowed |= {"month", "population", "popularity", "gold", "food_stock", "tax", "rations", "lord_alive"}
     elif event.get("type") in {"build_refused", "demolish_refused"}:
         allowed |= {"building", "building_id", "x", "y", "tiles", "built", "reason"}
+    elif event.get("type") == "match_alert":
+        allowed.add("text")
     elif event.get("type") == "trade_refused":
         allowed |= {"good", "qty", "completed", "lots", "reason"}
     elif event.get("type") in {"order_stalled", "unreachable_target"}:

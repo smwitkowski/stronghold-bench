@@ -507,7 +507,7 @@ DESCRIPTIONS = {
     "events": "Read recent events, optionally starting after a sequence number.",
     "report": "Read an economy or military report page.",
     "building_info": "Read information about a building by ID.",
-    "ascii_map": "Read a bounded map rendered as ASCII characters.",
+    "ascii_map": "Read an ASCII map: omit bounds for an 81x81 area around the camera, or supply all four inclusive integer bounds x0, y0, x1, y1; each side is capped at 120 tiles.",
     "build": "Place a building at the supplied coordinates.",
     "build_wall": "Place a wall segment between two coordinates.",
     "demolish": "Demolish a building by ID.",
@@ -686,7 +686,7 @@ def coerce_tool_call(name, args):
 
 GAME_REFERENCE = """Time and victory: Each month is 800 ticks; each lockstep slice is 200 ticks. Each slice allows 12 orders; reads use zero orders. A lord's death decides the match. At the time cap, lord_health compares remaining health fractions: a difference greater than 5 percentage points wins; otherwise it is a draw.
 
-Map and observation: Coordinates range from 0 to 399, though not every coordinate is on the map. The minimap shows unit dots; look moves the camera and reveals enemy buildings, walls, and units in view. The ASCII map uses # for wall, . for open terrain, , for farmable grass, f for farmland, T for trees, ~ for water, and ^ for blocked terrain. Buildings overlay terrain: h hovel, w woodcutter, m market, c chapel or church, a apple orchard, d dairy farm, p hunters post, W wheat farm, n mill, k bakery, g granary, s stockpile, q quarry, b brewery, i inn, o well, j hops farm, K keep, and B other buildings. Build within your own half; find_sites searches valid sites. Movement can report unreachable_target when a wall blocks the path. Ranged attacks depend on range.
+Map and observation: Own units and buildings report exact hp (and max_hp where available), while visible enemy units and buildings report health as a percentage bar rounded to multiples of 10 from 10 to 100, with a minimum of 10 while alive. Coordinates range from 0 to 399, though not every coordinate is on the map. The minimap shows unit dots; look moves the camera and reveals enemy buildings, walls, and units in view. The ASCII map uses # for wall, . for open terrain, , for farmable grass, f for farmland, T for trees, ~ for water, and ^ for blocked terrain. Buildings overlay terrain: h hovel, w woodcutter, m market, c chapel or church, a apple orchard, d dairy farm, p hunters post, W wheat farm, n mill, k bakery, g granary, s stockpile, q quarry, b brewery, i inn, o well, j hops farm, K keep, and B other buildings. Build within your own half; find_sites searches valid sites. Movement can report unreachable_target when a wall blocks the path. Ranged attacks depend on range.
 
 Economy: Woodcutters gather wood; a quarry requires an ox_tether to haul stone to the stockpile; farms produce food or crops; mills and bakeries turn wheat into bread. Granaries store food, stockpiles store materials, and armories store weapons. Hovels increase housing; workers and recruits use idle peasants. Tax and rations affect popularity, and food is consumed by the population. Trade uses a market: positive quantities buy and negative quantities sell, normally in multiples of five; a sale may liquidate an exact remaining stock of 1–4 units. Purchased goods need the appropriate store already built at the start of the turn.
 
