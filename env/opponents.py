@@ -342,7 +342,7 @@ class LLMOpponent:
     def _input_bound(self, tools):
         import json
         payload = json.dumps({"messages": self.messages, "tools": tools}, ensure_ascii=False).encode("utf-8")
-        return len(payload) // 3 + 2048 + 16 * (len(self.messages) + len(tools))
+        return len(payload) * 2 // 5 + 2048 + 16 * (len(self.messages) + len(tools))
 
     def _reservation_bound(self, tools):
         import json
@@ -425,9 +425,29 @@ class LLMOpponent:
             if self.meter is not None:
                 reserved_charge = self.meter.reserve(self.model, self._reservation_bound(tools), self.max_output_tokens)
             req_messages, req_tools = self._prepare_request(tools)
-            response = self.client.chat.completions.create(
-                model=self.model, messages=req_messages, tools=req_tools,
-                max_completion_tokens=self.max_output_tokens)
+            import time
+            retryable = [json.JSONDecodeError]
+            try:
+                import openai
+            except ImportError:
+                pass
+            else:
+                for name in ("APIConnectionError", "APITimeoutError", "InternalServerError", "RateLimitError"):
+                    exc_type = getattr(openai, name, None)
+                    if isinstance(exc_type, type) and issubclass(exc_type, Exception):
+                        retryable.append(exc_type)
+            for attempt in range(3):
+                try:
+                    response = self.client.chat.completions.create(
+                        model=self.model, messages=req_messages, tools=req_tools,
+                        max_completion_tokens=self.max_output_tokens)
+                    break
+                except tuple(retryable):
+                    if attempt == 2:
+                        if self.meter is not None and reserved_charge is not None:
+                            self.meter.record_actual(self.model, 0, 0, cost=0, reserved_charge=reserved_charge)
+                        raise
+                    time.sleep(2 ** attempt)
             self.request_count += 1
             usage = getattr(response, "usage", None)
             if usage is not None:
@@ -463,10 +483,11 @@ class LLMOpponent:
                     self.actual_cost += float(cost)
             choice = response.choices[0]
             message = choice.message
-            truncated = getattr(choice, "finish_reason", None) == "length"
+            truncated = (getattr(choice, "finish_reason", None) == "length" or
+                         (usage is not None and (getattr(usage, "completion_tokens", None) or 0) >= self.max_output_tokens))
             calls = message.tool_calls or []
             if truncated:
-                print(f"player {self.player}: LLM response truncated (finish_reason=length)")
+                print(f"player {self.player}: LLM response truncated")
             assistant_msg = {"role": "assistant", "content": getattr(message, "content", None) or ""}
             if calls:
                 assistant_msg["tool_calls"] = [
@@ -523,6 +544,9 @@ class LLMOpponent:
                 self.messages.append({"role": "tool", "tool_call_id": call_id,
                                       "content": json.dumps(result, default=str)})
             self._write_transcript(r, choice, message, assistant_msg["tool_calls"], tool_results, usage)
+            if not req_any_valid and truncated and r + 1 < self.max_requests:
+                self.messages.append({"role": "user", "content": "Response was truncated; emit your tool calls concisely now."})
+                continue
             if ended or not req_any_valid:
                 break
 

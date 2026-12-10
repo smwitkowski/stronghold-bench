@@ -1,5 +1,6 @@
 {
   "availability": true,
+  "excluded_buildings": ["hunters_post"],
   "view_version": 2,
   "cap_rule": "lord_health",
   "slice_ticks": 200,

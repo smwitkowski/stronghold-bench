@@ -160,9 +160,8 @@ class MatchReferee:
     def _flush_events(self):
         pending = list(self.game.events)
         self.game.events.clear()
-        for event in pending:
-            self.log.write("event", **event)
-        return pending
+        return [self.log.write("event", **{k: v for k, v in event.items() if k not in ("seq", "prev", "mac", "kind")})
+                for event in pending]
 
     def _observation(self, player):
         try:
@@ -183,17 +182,22 @@ class MatchReferee:
 
     @staticmethod
     def _alerts(previous, now, *, keeps=None, player=None, demolished=()):
+        try:
+            from . import memory
+        except ImportError:
+            import memory
         alerts = []
         for key in now["threats"].keys() - previous["threats"].keys():
             unit, old = now["threats"][key], previous["enemies"].get(key)
             if old and (old["x"], old["y"]) != (unit["x"], unit["y"]):
-                alerts.append(f"Enemy soldier entered territory: id {unit['id']} type {unit['type']}")
+                alerts.append(f"Enemy soldier entered territory: id {unit['id']} type {memory.UNIT_NAMES.get(unit['type'], unit['type'])}")
         if previous["lord"] and (not now["lord"] or now["lord"]["hp"] < previous["lord"]["hp"]):
             alerts.append("Own lord damaged")
         for key, unit in previous["units"].items():
-            if (key in now["units"] and now["units"][key]["hp"] < unit["hp"]
+            if (unit["type"] != memory.UNIT_TYPE["lord"] and key in now["units"]
+                    and now["units"][key]["hp"] < unit["hp"]
                     and (keeps is None or match_own_half(keeps, player, unit["x"], unit["y"]))):
-                alerts.append(f"Own soldier damaged: id {unit['id']} type {unit['type']}")
+                alerts.append(f"Own soldier damaged: id {unit['id']} type {memory.UNIT_NAMES.get(unit['type'], unit['type'])}")
         for key, building in previous["buildings"].items():
             if key not in now["buildings"]:
                 if key in demolished:
@@ -334,11 +338,15 @@ class MatchReferee:
                                        cmd=cmd, stage="exec", ok=result["ok"], error=result.get("error"), **details)
             self.over = self.over or self._result()
             events = self._flush_events()
+            try:
+                from . import view
+            except ImportError:
+                import view
             snapshot = {"tick": self.game.tick, "state": [self.game.state(player=p) for p in (1, 2)]}
             fingerprint = hashlib.sha256(json.dumps(snapshot, sort_keys=True, default=str).encode()).hexdigest()
             for p in (1, 2):
                 if p != self.ai_seat:
-                    self.results[current, p] = {"slice": current, "ticks_run": self.game.tick - before, "early_stop": self.game.tick - before < requested and not self.over, "alert": alerts[p], "results": [q[2] for q in self.queues[p]], "events": [e for e in events if e.get("player") == p], "match_over": self.over}
+                    self.results[current, p] = {"slice": current, "ticks_run": self.game.tick - before, "early_stop": self.game.tick - before < requested and not self.over, "alert": alerts[p], "results": [q[2] for q in self.queues[p]], "events": [redacted for e in events if (redacted := view.redact_event(e, p)) is not None], "match_over": self.over}
             self.log.write("slice", slice=current, tick=self.game.tick, ticks_run=self.game.tick-before, fingerprint=fingerprint, match_over=self.over)
             if self.over:
                 self.log.write("match_end", tick=self.game.tick, outcome=self.over)
@@ -395,13 +403,13 @@ class MatchReferee:
                     raise GameError("health takes no arguments")
                 return {"ok": True}
             if cmd == "events":
-                since, limit = args.get("since", 0), args.get("limit", 50)
-                if set(args) - {"since", "limit"} or type(since) is not int or type(limit) is not int or limit < 1:
+                if set(args) - {"since", "limit"}:
                     raise GameError("invalid events pagination")
-                rows = [e for e in self.log.events if e["seq"] >= since and e.get("player") == player]
-                rows = rows[:min(limit, 50)+1]
-                page = rows[:min(limit, 50)]
-                return {"events": page, "next_since": page[-1]["seq"] + 1 if page else since, "has_more": len(rows) > len(page)}
+                try:
+                    from . import view
+                except ImportError:
+                    import view
+                return view.paginate_events(self.log.events, player, args.get("since", 0), args.get("limit", 50))
             if cmd == "commands":
                 try:
                     from .commands import catalog

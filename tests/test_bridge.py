@@ -327,12 +327,12 @@ def test_lord_death_only_decide_scenario_and_referee(tmp_path):
 
 def test_events_paginate_only_own_events(match):
     for i in range(3):
-        match.log.write("event", player=1, message=str(i))
-    match.log.write("event", player=2, message="private")
+        match.log.write("event", player=1, type="month_end", month=i)
+    match.log.write("event", player=2, type="month_end", month=99)
     page = match.call(1, "events", {"since": 0, "limit": 2})
     assert len(page["events"]) == 2 and page["has_more"]
     tail = match.call(1, "events", {"since": page["next_since"], "limit": 2})
-    assert [e["message"] for e in tail["events"]] == ["2"]
+    assert [e["month"] for e in tail["events"]] == [2]
     assert not tail["has_more"]
 
 

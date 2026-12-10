@@ -22,7 +22,7 @@ def test_sites_clearance_nonoverlap_and_fallback():
     sites = t.find_sites("woodcutter", limit=2, near=(7, 7), region=region, probe_limit=None)
     assert len(sites) == 2
     a, b = sites
-    assert abs(a["x"] - b["x"]) >= 3 or abs(a["y"] - b["y"]) >= 3
+    assert abs(a["x"] - b["x"]) >= 4 or abs(a["y"] - b["y"]) >= 4
     assert all(not (s["x"] <= 10 <= s["x"] + 2 and s["y"] <= 10 <= s["y"] + 2) for s in sites)
     one = t.find_sites("woodcutter", limit=1, near=(7, 7), region=region, probe_limit=None)[0]
     assert not (one["x"] - 1 <= 10 <= one["x"] + 3 and one["y"] - 1 <= 10 <= one["y"] + 3)
@@ -47,3 +47,28 @@ def test_building_enum_exclusions():
         options = schemas[name]["properties"]["building"]["enum"]
         assert "woodcutter" not in options and "quarry" in options
     assert "catapult" in schemas["find_sites"]["properties"]["building"]["enum"]
+
+
+def test_queued_buildings_get_clearance_and_fallback():
+    t = terrain()
+    region = {y: (6, 14) for y in range(6, 15)}
+    site = t.find_sites("woodcutter", limit=1, near=(7, 7), taken={(10, 10): "queued"},
+                        region=region, probe_limit=None)[0]
+    assert not (site["x"] - 1 <= 10 <= site["x"] + 3 and site["y"] - 1 <= 10 <= site["y"] + 3)
+    narrow = {y: (7, 9) for y in range(7, 10)}
+    assert t.find_sites("woodcutter", limit=1, near=(7, 7), taken={(10, 10): "queued"},
+                        region=narrow, probe_limit=None) == [{"x": 7, "y": 7}]
+
+
+def test_scenario_hunter_exclusions():
+    import json
+    from pathlib import Path
+
+    scenarios = Path(__file__).resolve().parents[1] / "bridge" / "scenarios"
+    for name in ("cpu-rat", "cpu-wolf-height"):
+        scenario = json.loads((scenarios / f"{name}.json").read_text())
+        assert "hunters_post" in scenario["excluded_buildings"]
+        assert "hunters_post" not in next(t for t in commands.openai_tools(scenario)
+                                          if t["function"]["name"] == "build")["function"]["parameters"]["properties"]["building"]["enum"]
+    arnon = json.loads((scenarios / "cpu-saladin-arnon.json").read_text())
+    assert "hunters_post" not in arnon.get("excluded_buildings", [])

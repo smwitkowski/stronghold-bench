@@ -863,13 +863,14 @@ class Terrain:
             candidate = heapq.heappop(spots)
             _, x, y = candidate
             if clearance and any(
-                (i := self.tile(xx, yy)) is not None and self.building[i]
+                (xx, yy) in (taken or ()) or ((i := self.tile(xx, yy)) is not None and self.building[i])
                 for yy in range(y - 1, y + side + 1)
                 for xx in range(x - 1, x + side + 1)
             ):
                 deferred.append(candidate)
                 continue
-            if any(abs(x - o["x"]) < side and abs(y - o["y"]) < side for o in out):
+            spacing = side + 1 if clearance else side
+            if any(abs(x - o["x"]) < spacing and abs(y - o["y"]) < spacing for o in out):
                 if diagnostics is not None:
                     diagnostics["overlap"] += 1
                 continue

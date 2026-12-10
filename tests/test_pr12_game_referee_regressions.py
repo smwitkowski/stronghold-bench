@@ -13,7 +13,7 @@ def test_remote_soldier_damage_does_not_alert_but_home_damage_does():
     keeps = {1: (0, 0), 2: (100, 0)}
     assert not MatchReferee._alerts(old, now, keeps=keeps, player=1)
     old["units"][(1, 1)]["x"] = 10
-    assert MatchReferee._alerts(old, now, keeps=keeps, player=1) == ["Own soldier damaged: id 1 type 5"]
+    assert MatchReferee._alerts(old, now, keeps=keeps, player=1) == ["Own soldier damaged: id 1 type tunneler"]
 
 
 def test_self_demolished_building_is_not_alert():
@@ -135,3 +135,19 @@ def test_stationary_wall_attack_emits_stalled_after_slice(monkeypatch):
     game.advance_observed(1, lambda: False)
     assert events == [("order_stalled", {"player": 1, "reason": "unreachable_target", "x": 11, "y": 12, "units": [7]})]
     assert game._slice_attacks == []
+
+
+def test_lord_in_units_produces_only_lord_damage_alert():
+    from bridge import memory
+    old, now = observation(), observation()
+    old["lord"], now["lord"] = {"hp": 10}, {"hp": 9}
+    old["units"][(1, 1)] = {"id": 1, "type": memory.UNIT_TYPE["lord"], "x": 0, "y": 0, "hp": 10}
+    now["units"][(1, 1)] = {**old["units"][(1, 1)], "hp": 9}
+    assert MatchReferee._alerts(old, now) == ["Own lord damaged"]
+
+
+def test_entering_enemy_alert_uses_unit_name():
+    old, now = observation(), observation()
+    old["enemies"][(2, 1)] = {"id": 2, "type": 22, "x": 4, "y": 0}
+    now["threats"][(2, 1)] = {**old["enemies"][(2, 1)], "x": 3}
+    assert MatchReferee._alerts(old, now) == ["Enemy soldier entered territory: id 2 type archer"]
