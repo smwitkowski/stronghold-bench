@@ -85,3 +85,38 @@ def test_token_limit_without_calls_retries():
         return next(replies)
     bot_for(create, max_output_tokens=10).step(NS(state=lambda: {}))
     assert len(requests) == 2
+
+
+def test_malformed_call_recovers_same_turn_with_parse_feedback():
+    bad = NS(id="bad", function=NS(name="move", arguments="{"))
+    good = NS(id="good", function=NS(name="end_turn", arguments="{}"))
+    replies = iter([response([bad]), response([good])])
+    requests = []
+    def create(**kwargs):
+        requests.append(list(kwargs["messages"]))
+        return next(replies)
+    bot = bot_for(create, max_requests=2)
+    bot.consecutive_malformed = 1
+    bot.step(NS(state=lambda: {}))
+    assert len(requests) == 2
+    feedback = requests[1][-1]
+    assert feedback["role"] == "tool" and feedback["tool_call_id"] == "bad"
+    assert json.loads(feedback["content"])["stage"] == "parse"
+    assert bot.parse_refusals == 1
+    assert bot.consecutive_malformed == 0
+
+
+def test_malformed_rounds_are_bounded_and_count_as_one_turn():
+    bad = NS(id="bad", function=NS(name="move", arguments="[]"))
+    requests = []
+    def create(**kwargs):
+        requests.append(1)
+        return response([bad])
+    bot = bot_for(create, max_requests=2, max_consecutive_malformed=2)
+    bot.step(NS(state=lambda: {}))
+    assert len(requests) == 2
+    assert bot.parse_refusals == 2
+    assert bot.consecutive_malformed == 1
+    with pytest.raises(ValueError, match="2 consecutive malformed"):
+        bot.step(NS(state=lambda: {}))
+    assert len(requests) == 4

@@ -75,6 +75,36 @@ def test_reference_lists_verified_mobile_siege_costs():
     assert "no wood, stone, iron, or pitch" in GAME_REFERENCE
 
 
+def test_llm_move_wall_and_end_turn_schemas():
+    from bridge.commands import openai_tools
+
+    llm = {entry["function"]["name"]: entry["function"] for entry in openai_tools(llm=True)}
+    native = {entry["function"]["name"]: entry["function"] for entry in openai_tools()}
+    assert llm["move"]["description"] == "Move selected unit IDs to coordinates, optionally via waypoints."
+    props = llm["move"]["parameters"]["properties"]
+    assert "after visiting waypoints in order" in props["x"]["description"]
+    assert "after visiting waypoints in order" in props["y"]["description"]
+    assert "visited in order before the final (x, y)" in props["waypoints"]["description"]
+    desc = llm["attack_wall"]["description"]
+    for unit in ("archer", "arabian_archer", "crossbowman", "slinger", "horse_archer"):
+        assert unit in desc
+    assert "cannot damage stone walls" in desc
+    assert "max_ticks" not in llm["end_turn"]["parameters"]["properties"]
+    assert "max_ticks" not in llm["end_turn"]["parameters"]["required"]
+    assert "max_ticks" in native["end_turn"]["parameters"]["properties"]
+    validate("end_turn", {"max_ticks": 1})
+
+
+def test_reference_keep_and_siege_ammo():
+    from bridge.commands import GAME_REFERENCE
+
+    assert "Keeps are indestructible and have no enemy health bar" in GAME_REFERENCE
+    assert "Kill the enemy lord to win" in GAME_REFERENCE
+    assert "lord_health compares remaining health fractions" in GAME_REFERENCE
+    assert "Catapults and trebuchets spawn with 20 shots" in GAME_REFERENCE
+    assert "buy_ammo refills 20 shots for 10 stone" in GAME_REFERENCE
+
+
 def test_argument_validation():
     validate("build", {"building": "wheat_farm", "x": 2, "y": 3})
     for args in ({"building": "fake", "x": 2, "y": 3},
