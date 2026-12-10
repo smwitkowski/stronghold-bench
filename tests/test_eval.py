@@ -233,7 +233,7 @@ def test_malformed_tool_calls_drop_per_call_and_forfeit_after_three(tmp_path):
     with pytest.raises(ValueError, match="forfeit: 3 consecutive malformed"):
         bot.step(game)
     assert len(completions.requests) == 4
-    assert all(r["max_completion_tokens"] == 1024 for r in completions.requests)
+    assert all(r["max_completion_tokens"] == 4096 for r in completions.requests)
     assert len((tmp_path / "spend.jsonl").read_text().splitlines()) == 4
 
 
@@ -353,7 +353,7 @@ def test_llm_multistep_read_then_act_stops_on_end_turn():
         ("find_sites", {"building": "mercenary_post", "limit": 1}),
         ("build", {"building": "mercenary_post", "x": 12, "y": 34}),
     ]
-    assert bot._last_event_seq == 3
+    assert bot._last_event_seq == 4
     assert requests[0]["messages"][0]["role"] == "system"
     assert "Player 1" in requests[0]["messages"][0]["content"]
 
@@ -447,8 +447,8 @@ def test_cpu_ladder_cli_passes_budget_and_prices_for_llm(monkeypatch, tmp_path):
 
     captured = {}
 
-    def fake_run_league(rows, output, runner, *, jobs=1, budget=25, prices=None):
-        captured.update(rows=rows, output=output, runner=runner, jobs=jobs, budget=budget, prices=prices)
+    def fake_run_league(rows, output, runner, *, jobs=1, budget=25, prices=None, max_output_tokens=4096):
+        captured.update(rows=rows, output=output, runner=runner, jobs=jobs, budget=budget, prices=prices, max_output_tokens=max_output_tokens)
 
     monkeypatch.setattr(league, "run_league", fake_run_league)
     out = str(tmp_path / "out")
@@ -462,7 +462,9 @@ def test_cpu_ladder_cli_passes_budget_and_prices_for_llm(monkeypatch, tmp_path):
         "--jobs", "2",
         "--budget", "5.5",
         "--prices", json.dumps(prices),
+        "--max-output-tokens", "2222",
     ])
+    assert captured["max_output_tokens"] == 2222
     assert captured["output"] == out
     assert captured["runner"] is league.run_match
     assert captured["jobs"] == 2
@@ -511,15 +513,16 @@ def test_llm_reserves_actual_input_bound_and_records_actual_usage(tmp_path):
     bot.step(game)
 
     spend_rows = [json.loads(line) for line in (tmp_path / "spend.jsonl").read_text().splitlines()]
-    assert len(spend_rows) == 3
-    for row in spend_rows:
+    reservations = [row for row in spend_rows if "input_tokens" in row]
+    assert len(reservations) == 3
+    for row in reservations:
         assert 0 < row["input_tokens"] < 131072
         assert row["output_tokens"] == 1024
 
     assert bot.request_count == 3
     assert bot.actual_prompt_tokens == 3538
     assert bot.actual_completion_tokens == 325
-    # Charge the higher of the reported and full-rate estimated costs.
+    # Use reported costs when available, and estimate missing or BYOK costs.
     expected_cost = Decimal("0.005") + Decimal("0.0123") + Decimal("0.000326")
     assert meter.actual_cost == expected_cost
     assert bot.actual_cost == pytest.approx(float(expected_cost))

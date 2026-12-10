@@ -248,8 +248,8 @@ class MatchReferee:
             points = [(args["x1"], args["y1"]), (args["x2"], args["y2"])]
         elif cmd == "dig_moat":
             points = [(args["x"], args["y"])]
-        elif cmd in ("build_siege", "dig_tunnel"):
-            size = memory.footprint(args["engine"] if cmd == "build_siege" else "tunnel")[1]
+        if cmd == "build_siege" and self.game.tick < self.peace:
+            size = memory.footprint(args["engine"])[1]
             x, y = args["x"], args["y"]
             points = [(x, y), (x + size - 1, y), (x, y + size - 1), (x + size - 1, y + size - 1)]
         if points and self.keeps and any(not match_own_half(self.keeps, player, x, y) for x, y in points):
@@ -279,6 +279,7 @@ class MatchReferee:
         current, before = self.slice, self.game.tick
         requested = min(*self.hints.values()) if self.game.budget is None else min(*self.hints.values(), max(0, self.game.budget - before))
         alerts = {1: None, 2: None}
+        emitted_alerts = set()
         try:
             if requested:
                 try:
@@ -297,14 +298,24 @@ class MatchReferee:
                             for text in self._alerts(observations[p], now):
                                 if alerts[p] is None:
                                     alerts[p] = text
-                                self.game.events.append({"type": "match_alert", "tick": self.game.tick, "player": p, "text": text})
+                                if (p, text) not in emitted_alerts:
+                                    emitted_alerts.add((p, text))
+                                    self.game.events.append({"type": "match_alert", "tick": self.game.tick, "player": p, "text": text})
                             observations[p] = now
                     outcome = self._result()
                     if outcome:
                         self.over = outcome
                         return True
-                    return self.game.tick - before >= self.alert_min_ticks and any(alerts.values())
+                    return self.game.tick - before >= self.alert_min_ticks and any(alerts[p] for p in (1, 2) if p != self.ai_seat)
                 self.game.advance_observed(requested, observe)
+                for event in self.game.events:
+                    order = event.pop("_order", None)
+                    if event.get("type") in ("build_refused", "demolish_refused") and order is not None:
+                        player, index = order
+                        result = self.queues[player][index][2]
+                        result.update(ok=False, error=event.get("reason", event["type"]))
+                if hasattr(self.game, "_mvm_pending_orders"):
+                    self.game._mvm_pending_orders.clear()
                 for player in (1, 2):
                     for cmd, _, result in self.queues[player]:
                         details = {}
@@ -436,6 +447,10 @@ class MatchReferee:
                         walls = camera.walls(terrain, owners, player)
                     except Exception:
                         walls = None
+                if self.start_health and player in self.start_health:
+                    lord_kind = next((kind for kind, name in self.game.unit_names.items() if name == "lord"), None)
+                    if lord_kind is not None:
+                        self.full_hp[player][lord_kind] = self.start_health[player]
                 state = view.redact_state(self.game.state(player=player), player, camera, live, buildings, self.game.unit_names, camera.building_ids(terrain), self.full_hp[player], walls=walls)
                 state["peace_ticks_left"] = max(0, self.peace - self.game.tick)
                 state["order_cap"] = match_order_cap(min(self.hints.values()))
@@ -446,6 +461,10 @@ class MatchReferee:
                 if key in args and args[key] is None:
                     args[key] = list(self.selections[player])
             if cmd == "find_sites":
+                try:
+                    from . import memory
+                except ImportError:
+                    import memory
                 args = dict(args)
                 near_x, near_y = args.pop("near_x", None), args.pop("near_y", None)
                 if (near_x is None) != (near_y is None):
@@ -454,7 +473,7 @@ class MatchReferee:
                     args["near"] = (near_x, near_y)
                 elif player in self.keeps:
                     args["near"] = self.keeps[player]
-                if set(self.keeps) == {1, 2}:
+                if set(self.keeps) == {1, 2} and (args.get("building") not in memory.SIEGE_ENGINES or self.game.tick < self.peace):
                     region = {}
                     for y in range(400):
                         xs = [x for x in range(400) if match_own_half(self.keeps, player, x, y)]
@@ -479,7 +498,16 @@ class MatchReferee:
                 self._validate_order(player, cmd, args)
                 if sum(item[1] for item in self.queues[player]) >= match_order_cap(min(self.hints.values())):
                     raise GameError("order cap exceeded")
+                pending_before = {id(item) for name in ("_pending", "_pending_walls", "_pending_demolish")
+                                  for item in getattr(self.game, name, ())}
                 value = method(**args, player=player)
+                pending_orders = getattr(self.game, "_mvm_pending_orders", None)
+                if pending_orders is None:
+                    pending_orders = self.game._mvm_pending_orders = {}
+                for name in ("_pending", "_pending_walls", "_pending_demolish"):
+                    for item in getattr(self.game, name, ()):
+                        if id(item) not in pending_before:
+                            pending_orders[id(item)] = (player, len(self.queues[player]))
             except Exception as exc:
                 self.log.write("submission", player=player, slice=self.slice, cmd=cmd, stage="submit", ok=False, error=str(exc))
                 raise

@@ -865,9 +865,41 @@ class Game:
         return {"rations": level}
 
     def find_sites(self, building, limit=5, near=None, player=1, region=None, diagnostics=None, probe_limit="legacy"):
-        self._check(building in self.building_names or building == "keep" or (self.level >= 3 and building in SIEGE_ENGINES),
+        self._check(building in self.building_names or building == "keep" or (self.level >= 3 and building in SIEGE_ENGINES)
+                    or (self.level >= 5 and (building in MOUNTS or building == "brazier")),
                     f"unknown building {building!r}")
         self._check(type(limit) is int and 1 <= limit <= 50, "limit must be 1..50")
+        if building in MOUNTS or building == "brazier":
+            t = self._check_terrain()
+            own = {b["id"]: b for b in self._check_buildings(base=True) if b["owner"] == player}
+            cx, cy = near or self._home(player)
+            candidates = []
+            for y in range(400):
+                lo, hi = region.get(y, (400, -1)) if region is not None else (0, 399)
+                for x in range(lo, hi + 1):
+                    i = t.tile(x, y)
+                    if i is None:
+                        continue
+                    if building in MOUNTS:
+                        b = own.get(t.building[i])
+                        if not b or b["type"] not in ("square_tower", "round_tower") or not t.logic[i] & L_TOWER_TOP or t.unit[i]:
+                            continue
+                        with open(f"/proc/{self.pid}/mem", "rb") as mem:
+                            mem.seek(BUILDINGS_BASE + b["id"] * BUILDING_SIZE + TOWER_ENGINE)
+                            if mem.read(1)[0]:
+                                continue
+                    else:
+                        if not t.logic[i] & (L_WALL | L_TOWER_TOP):
+                            continue
+                        if game_call(BRAZIER_SPOT, TMS, i, player, pid=self.pid) <= 0:
+                            continue
+                        with open(f"/proc/{self.pid}/mem", "rb") as mem:
+                            mem.seek(TMS + 0x301C80 + 2 * i)
+                            if struct.unpack("<h", mem.read(2))[0] & 0x1000:
+                                continue
+                    candidates.append(((x - cx) ** 2 + (y - cy) ** 2, x, y))
+            candidates.sort()
+            return [{"x": x, "y": y} for _, x, y in candidates[:limit]]
         self._check(not self.menu or game_refuses(building, 200, 200, self.pid, menu=True, player=player) != HIDDEN,
                     f"cannot build {building}: this mission's build menu does not offer it")
         def accept(x, y):
@@ -923,6 +955,14 @@ class Game:
         stock = self._check_stock(player)
         if qty > 0:
             lots = qty // 5
+            room = self._room(player, res)
+            storage = ("granary" if good in FOODS else "stockpile" if good in STORE_GOODS
+                       else "armory" if good in WEAPON_GOODS else good)
+            reserved_room = sum(e["qty"] for e in getattr(self, "_mvm_trade_pending", ())
+                                if e["player"] == player and e["direction"] == 0 and
+                                ("granary" if e["good"] in FOODS else "stockpile" if e["good"] in STORE_GOODS
+                                 else "armory" if e["good"] in WEAPON_GOODS else e["good"]) == storage)
+            self._check(room - reserved_room >= qty, f"not enough storage room for {qty} {good}")
             gold = stock["gold"] - self._reserved.setdefault(player, {}).get("gold", 0)
             self._check(gold >= lots * buy, f"{qty} {good} cost {lots * buy} gold ({buy} per 5); you have {gold} not yet spent")
             self._reserved.setdefault(player, {})["gold"] = self._reserved.setdefault(player, {}).get("gold", 0) + lots * buy
@@ -1265,11 +1305,12 @@ class Game:
         (x, y, the UI's radius); they shoot at whatever comes inside it."""
         self._check_budget()
         live = self._own_army(unit_ids, player)
-        self._check(all(live[i]["type"] in RANGED for i in unit_ids), "only ranged soldiers (archers, crossbowmen, "
-                    "slingers, horse archers, Arabian archers, fire throwers) can attack the ground")
+        self._check(all(live[i]["type"] in RANGED or live[i]["type"] in (39, 40, 41, 61, 77) for i in unit_ids),
+                    "only ranged soldiers and ranged siege engines can attack the ground")
         self._check(type(x) is int and type(y) is int and Terrain(self.pid).tile(x, y) is not None, f"({x},{y}) is off the map")
         tribe = self._select(unit_ids, player)
-        self._queue_command(MOVE, tribe, x, y, 0, 0, pid=self.pid, player=player)
+        if not any(live[i]["type"] in (40, 41, 61) for i in unit_ids):
+            self._queue_command(MOVE, tribe, x, y, 0, 0, pid=self.pid, player=player)
         self._queue_command(ATTACK, tribe, I_ATTACK_GROUND, x, y, GROUND_RADIUS, pid=self.pid, player=player)
         self._drop_orders(unit_ids)
         return {"queued": "attack_ground", "units": len(unit_ids), "x": x, "y": y}
@@ -1320,7 +1361,7 @@ class Game:
             reference = min(candidates, key=lambda u: (rank[u["type"]], u["id"])) if candidates else None
             if reference is not None and reference["type"] in thresholds:
                 d2 = (reference["x"] - t["x"]) ** 2 + (reference["y"] - t["y"]) ** 2
-                if d2 > thresholds[reference["type"]]:
+                if d2 > thresholds[reference["type"]] and not any(live[i]["type"] in (40, 41, 61) for i in unit_ids):
                     self._queue_command(MOVE, self._select(unit_ids, player), t["x"], t["y"], 0, 1,
                                         pid=self.pid, player=player)
                     self._note_order("move", {"x": t["x"], "y": t["y"]}, unit_ids)
@@ -1823,11 +1864,11 @@ class Game:
                 delta = (after[direction][index] - before[direction][index]) & 0xffffffff
                 if delta > total:
                     raise RealGameError("trade completion counter exceeds queued lots")
-            sale_counts = {}
+            sale_totals = {}
             for entry in self._mvm_trade_pending:
                 if entry["direction"] == 1:
                     index = entry["player"] * 32 + entry["resource"]
-                    sale_counts[index] = sale_counts.get(index, 0) + 1
+                    sale_totals[index] = sale_totals.get(index, 0) - entry["qty"]
             for entry in self._mvm_trade_pending:
                 key = (entry["direction"], entry["player"] * 32 + entry["resource"])
                 if key not in remaining:
@@ -1836,9 +1877,15 @@ class Game:
                 completed = min(entry["lots"], remaining[key])
                 remaining[key] -= completed
                 sold = None
-                ambiguous = entry["direction"] == 1 and sale_counts[key[1]] > 1
-                if entry["direction"] == 1 and not ambiguous:
-                    sold = (after[2][key[1]] - before[2][key[1]]) & 0xffffffff
+                ambiguous = False
+                if entry["direction"] == 1:
+                    total_sold = (after[2][key[1]] - before[2][key[1]]) & 0xffffffff
+                    if total_sold == sale_totals[key[1]] and ((after[1][key[1]] - before[1][key[1]]) & 0xffffffff) == totals[key]:
+                        sold = -entry["qty"]
+                    elif sum(1 for e in self._mvm_trade_pending if e["direction"] == 1 and e["player"] * 32 + e["resource"] == key[1]) == 1:
+                        sold = total_sold
+                    else:
+                        ambiguous = True
                 # This receipt belongs to the specific accepted order in the referee queue.
                 receipt = entry["receipt"]
                 receipt.update(completed=completed, lots=entry["lots"])
@@ -1912,9 +1959,12 @@ class Game:
         self._pending = []
         self.reservations.tiles = self._pending
         left = {(b["id"], b["uid"]) for b in buildings(self.pid, t, self.bt_names)}
-        for bid, uid, kind in self._pending_demolish:
+        for pending in self._pending_demolish:
+            bid, uid, kind = pending
             if (bid, uid) in left:
-                self._emit("demolish_refused", building_id=bid, type=kind)
+                order = pending_orders.get(id(pending)) if mvm else None
+                self._emit("demolish_refused", building_id=bid, type=kind,
+                           **({"player": order[0], "_order": order} if order is not None else {}))
         self._pending_demolish = []
 
     # observation
@@ -1932,7 +1982,8 @@ class Game:
             "buildings": [{k: b[k] for k in ("id", "type", "x", "y", "hp", "max_hp") if k in b} for b in buildings(self.pid, t, self.bt_names) if b["owner"] == player],
             "idle_peasants": idle_peasants(self.pid, player=player),
             "units": [{"id": u["id"], "type": self.unit_names[u["type"]], "owner": u["owner"], "x": u["x"], "y": u["y"], "hp": u["hp"],
-                       **self._engine_panel(u, player=player)}
+                       **self._engine_panel(u, player=player),
+                       **({"crew": u["crew"], "max_crew": CREW_SIZE[u["type"]]} if u["type"] in CREW_SIZE and "crew" in u and u["owner"] == player else {})}
                       for u in live if u["type"] in self.unit_names and (u["hp"] > 0 or not self.mission)],
             # missions leave out dying units (hp 0, gone in a few ticks); the scored tasks keep listing them, unchanged
             "lord_alive": not self.lord_died if player == 1 else lord_alive(self.pid, i32(self.pid, LORD_UID + STRIDE * (player - 1)), live=live, player=player),

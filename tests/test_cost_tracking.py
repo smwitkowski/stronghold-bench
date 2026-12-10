@@ -12,7 +12,7 @@ def test_two_providers_full_rate_and_reported_cost(tmp_path):
     })
     a = meter.reserve("anthropic/claude", 1000, 100)
     b = meter.reserve("openai/model", 1000, 100)
-    # Cached prompt tokens are included in prompt_tokens, not added or discounted.
+    # BYOK provider cost does not represent the full inference charge.
     assert meter.record_actual("anthropic/claude", 1000, 100, cost="0.0001",
                                cached_tokens=900, is_byok=True, reserved_charge=a) == Decimal("0.003")
     # completion_tokens already includes provider-reported reasoning tokens.
@@ -37,7 +37,7 @@ def test_missing_provider_price_fails_before_either_player_runs(tmp_path, monkey
 
 def test_budget_stopped_resume_reads_prior_spend(tmp_path, monkeypatch):
     dispatched = []
-    def runner(row, path, *, meter, max_seconds):
+    def runner(row, path, *, meter, max_seconds, max_output_tokens):
         try:
             meter.reserve("openai/model", 1000, 0)
         except ValueError as exc:
@@ -53,3 +53,24 @@ def test_budget_stopped_resume_reads_prior_spend(tmp_path, monkeypatch):
     assert dispatched == ["m"]
     assert len((tmp_path / "spend.jsonl").read_text().splitlines()) == 1
     assert all(json.loads(line)["status"] == "budget_stopped" for line in (tmp_path / "results.jsonl").read_text().splitlines())
+
+
+def test_actual_settlement_releases_reservation_for_later_requests(tmp_path):
+    path = tmp_path / "spend.jsonl"
+    meter = league.BudgetMeter(path, 1, {"m": [1, 1]})
+    reserved = meter.reserve("m", 1_000_000, 0)
+    assert meter.record_actual("m", 500_000, 0, cost="0.1", reserved_charge=reserved) == Decimal("0.1")
+    resumed = league.BudgetMeter(path, 1, {"m": [1, 1]})
+    resumed.reserve("m", 900_000, 0)
+    assert sum(Decimal(json.loads(line)["charge"]) for line in path.read_text().splitlines()) == Decimal("1.0")
+    assert meter.cost == Decimal("0.1")
+
+
+def test_actual_settlement_charges_overage_and_guards_zero_cost(tmp_path):
+    path = tmp_path / "spend.jsonl"
+    meter = league.BudgetMeter(path, 1, {"m": [1, 1]})
+    reserved = meter.reserve("m", 100_000, 0)
+    assert meter.record_actual("m", 200_000, 0, cost=0, reserved_charge=reserved) == Decimal("0.2")
+    assert meter.cost == Decimal("0.2")
+    with pytest.raises(ValueError, match="budget"):
+        league.BudgetMeter(path, 1, {"m": [1, 1]}).reserve("m", 900_000, 0)

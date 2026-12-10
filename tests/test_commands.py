@@ -40,6 +40,22 @@ def test_reference_includes_verified_costs():
     assert "pitch_ditch 1p" in GAME_REFERENCE
 
 
+def test_siege_and_economy_reference_and_descriptions():
+    from bridge.commands import DESCRIPTIONS, GAME_REFERENCE, openai_tools
+
+    tools = {entry["function"]["name"]: entry["function"] for entry in openai_tools(llm=True)}
+    for name in ("man", "unman", "buy_ammo", "throw_cow", "set_workshop_product",
+                 "set_building_active", "set_stance", "stop", "patrol", "disband", "repair",
+                 "set_gate", "plan_moat", "dig_moat", "fill_moat", "delete_wall", "light_pitch",
+                 "oil_duty", "set_food_allowed"):
+        assert tools[name]["description"] == DESCRIPTIONS[name]
+    assert "siege engines" in tools["attack_ground"]["description"]
+    for fact in ("catapult needs 2 crew", "trebuchet 3", "automatically crew", "20 shots",
+                 "10 stone", "dairy farm cow", "top-left tile", "partial=true", "all below 5",
+                 "10 below 100", "blacksmith (maces or swords)"):
+        assert fact in GAME_REFERENCE
+
+
 def test_argument_validation():
     validate("build", {"building": "wheat_farm", "x": 2, "y": 3})
     for args in ({"building": "fake", "x": 2, "y": 3},

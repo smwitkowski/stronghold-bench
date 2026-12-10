@@ -766,6 +766,8 @@ class Terrain:
         lg = self.logic[i]
         if view_version == 2 and lg & L_WALL:
             return "#"
+        if view_version == 2 and lg & L_MOAT:
+            return "~"
         if self.building[i]:
             return MAP_CHARS.get(names.get(self.building[i]), "B")
         if not lg & L_LAND:
@@ -1076,7 +1078,8 @@ def units(pid):
             uid, = struct.unpack_from("<i", blob, b + U_UID)
             x, y = struct.unpack_from("<hh", blob, b + U_X)
             hp, = struct.unpack_from("<i", blob, b + U_HP)
-            out.append({"id": i, "type": kind, "owner": owner, "uid": uid, "x": x, "y": y, "hp": hp})
+            out.append({"id": i, "type": kind, "owner": owner, "uid": uid, "x": x, "y": y, "hp": hp,
+                        **({"crew": struct.unpack_from("<h", blob, b + U_CREW)[0]} if kind in CREW_SIZE else {})})
     return out
 
 

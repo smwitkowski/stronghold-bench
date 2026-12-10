@@ -253,14 +253,14 @@ def default_system_prompt(player, max_requests=6):
             f"You may make up to {max_requests} tool-call rounds per turn (max_requests={max_requests}).")
 
 class LLMOpponent:
-    def __init__(self, model, player=2, client=None, max_messages=36, meter=None,
-                 max_input_tokens=131072, max_output_tokens=1024, max_consecutive_malformed=3,
+    def __init__(self, model, player=2, client=None, max_messages=80, meter=None,
+                 max_input_tokens=131072, max_output_tokens=4096, max_consecutive_malformed=3,
                  max_requests=6, system_prompt=None, timeout=90.0, prompt_caching=True,
-                 trim_to_messages=None):
+                 trim_to_messages=None, scenario=None):
         if not model or max_messages < 2:
             raise ValueError("model and at least two context messages are required")
         if trim_to_messages is None:
-            trim_to_messages = min(12, max_messages)
+            trim_to_messages = min(40, max_messages)
         if trim_to_messages < 2 or trim_to_messages > max_messages:
             raise ValueError("trim_to_messages must be between 2 and max_messages")
         if max_input_tokens <= 0 or max_output_tokens <= 0:
@@ -282,6 +282,7 @@ class LLMOpponent:
         self.max_requests = max_requests
         self.timeout = timeout
         self.prompt_caching = bool(prompt_caching)
+        self.scenario = scenario
         self.system_prompt = default_system_prompt(player, max_requests=max_requests) if system_prompt is None else system_prompt
         self.consecutive_malformed = 0
         self.parse_refusals = 0
@@ -295,6 +296,7 @@ class LLMOpponent:
         self._last_results = None
         self._last_alert = None
         self._last_ticks_run = None
+        self._last_events = None
         self.messages = [{"role": "system", "content": self.system_prompt}] if self.system_prompt else []
 
     def _fetch_recent_events(self, game):
@@ -309,12 +311,14 @@ class LLMOpponent:
             for item in items:
                 if isinstance(item, dict):
                     seq = item.get("seq", item.get("id"))
-                    if isinstance(seq, int) and seq > self._last_event_seq:
-                        self._last_event_seq = seq
+                    if isinstance(seq, int) and seq >= self._last_event_seq:
+                        self._last_event_seq = seq + 1
         if isinstance(ev, dict):
-            last_seq = ev.get("last_seq", ev.get("seq"))
-            if isinstance(last_seq, int) and last_seq > self._last_event_seq:
-                self._last_event_seq = last_seq
+            next_since = ev.get("next_since")
+            if isinstance(next_since, int) and next_since > self._last_event_seq:
+                self._last_event_seq = next_since
+            elif isinstance(last_seq := ev.get("last_seq", ev.get("seq")), int):
+                self._last_event_seq = max(self._last_event_seq, last_seq + 1)
         return ev
 
     def _trim_messages(self):
@@ -393,9 +397,13 @@ class LLMOpponent:
             obs["last_turn_results"] = self._last_results
         if self._last_alert is not None:
             obs["last_turn_alert"] = self._last_alert
+        if self._last_ticks_run is not None:
+            obs["last_turn_ticks_run"] = self._last_ticks_run
+        if self._last_events is not None:
+            obs["last_turn_events"] = self._last_events
         self.messages.append({"role": "user", "content": json.dumps(obs, sort_keys=True, default=str)})
         self._trim_messages()
-        tools = [*openai_tools(llm=True), NOTE_TOOL]
+        tools = [*openai_tools(self.scenario, llm=True), NOTE_TOOL]
 
         turn_had_calls = False
         turn_any_valid = False
@@ -446,8 +454,12 @@ class LLMOpponent:
                         self.actual_cost += float(recorded)
                 elif cost is not None:
                     self.actual_cost += float(cost)
-            message = response.choices[0].message
+            choice = response.choices[0]
+            message = choice.message
+            truncated = getattr(choice, "finish_reason", None) == "length"
             calls = message.tool_calls or []
+            if truncated:
+                print(f"player {self.player}: LLM response truncated (finish_reason=length)")
             assistant_msg = {"role": "assistant", "content": getattr(message, "content", None) or ""}
             if calls:
                 assistant_msg["tool_calls"] = [
@@ -473,7 +485,10 @@ class LLMOpponent:
                         raise ValueError("arguments must be a JSON object")
                 except (ValueError, TypeError):
                     self.parse_refusals += 1
-                    result = {"error": "invalid JSON arguments; expected a JSON object", "stage": "parse"}
+                    error = "invalid JSON arguments; expected a JSON object"
+                    if truncated:
+                        error += " (response truncated)"
+                    result = {"error": error, "stage": "parse"}
                 else:
                     req_any_valid = True
                     turn_any_valid = True
@@ -505,3 +520,4 @@ class LLMOpponent:
         self._last_results = result.get("results") if isinstance(result, dict) else None
         self._last_alert = result.get("alert") if isinstance(result, dict) else None
         self._last_ticks_run = result.get("ticks_run") if isinstance(result, dict) else None
+        self._last_events = result.get("events") if isinstance(result, dict) else None

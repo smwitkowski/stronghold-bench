@@ -65,15 +65,16 @@ class BudgetMeter:
         reported = Decimal(str(cost)) if cost is not None else None
         if reported is not None and (not reported.is_finite() or reported < 0):
             raise ValueError("invalid reported cost")
-        charge = max(estimate, reported) if reported is not None else estimate
-        if reserved_charge is not None and charge > reserved_charge:
-            extra = charge - reserved_charge
-            with self._lock, self.path.open("a+", encoding="utf-8") as stream:
-                fcntl.flock(stream, fcntl.LOCK_EX)
-                stream.write(json.dumps({"model": model, "charge": str(extra), "kind": "actual_overage"}) + "\n")
-                stream.flush()
-                os.fsync(stream.fileno())
-                self.cost += extra
+        charge = estimate if reported is None or is_byok or (reported == 0 and (prompt_tokens or completion_tokens)) else reported
+        if reserved_charge is not None:
+            adjustment = charge - reserved_charge
+            if adjustment:
+                with self._lock, self.path.open("a+", encoding="utf-8") as stream:
+                    fcntl.flock(stream, fcntl.LOCK_EX)
+                    stream.write(json.dumps({"model": model, "charge": str(adjustment), "kind": "actual_adjustment"}) + "\n")
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                    self.cost += adjustment
         usage_path = self.path.parent / "usage.jsonl"
         entry = {
             "kind": "actual",
@@ -114,7 +115,7 @@ def schedule(players, seeds, scenario="pvp-ltn-fast"):
     return rows
 
 
-def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_seconds=None, continue_on_error=False):
+def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_seconds=None, continue_on_error=False, max_output_tokens=4096):
     """Run matches via runner(row, log_path) -> (result, HMAC key).
 
     Runner owns its container and must close it before returning or raising.
@@ -146,7 +147,7 @@ def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_s
         path = directory / (row["match_id"] + ".jsonl")
         if runner is run_match:
             meter = BudgetMeter(directory / "spend.jsonl", budget, prices or {})
-            result, key = runner(row, path, meter=meter, max_seconds=max_seconds)
+            result, key = runner(row, path, meter=meter, max_seconds=max_seconds, max_output_tokens=max_output_tokens)
         else:
             if any(str(row.get(f"p{p}", "")).startswith("llm:") for p in (1, 2)):
                 raise ValueError("LLM matches require the metered built-in runner")
@@ -192,15 +193,16 @@ def main(argv=None):
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("--budget", type=float, default=25)
     parser.add_argument("--max-seconds", type=float, default=None)
+    parser.add_argument("--max-output-tokens", type=int, default=4096)
     parser.add_argument("--prices", default="{}", help="JSON mapping model to [input, output] USD per million tokens")
     parser.add_argument("--continue-on-error", action="store_true", help="Record per-match exceptions as error rows instead of aborting")
     args = parser.parse_args(argv)
     run_league(schedule(args.players, args.seeds, args.scenario), args.output, run_match,
                jobs=args.jobs, budget=args.budget, prices=json.loads(args.prices), max_seconds=args.max_seconds,
-               continue_on_error=args.continue_on_error)
+               continue_on_error=args.continue_on_error, max_output_tokens=args.max_output_tokens)
 
 
-def run_match(row, log_path, *, meter=None, max_seconds=None):
+def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=4096):
     """Play one match in an owned container and export its log."""
     from env.container import BridgeContainer
     from env.opponents import make_opponent
@@ -211,7 +213,9 @@ def run_match(row, log_path, *, meter=None, max_seconds=None):
     with BridgeContainer(scenario=row["scenario"], seed=row["seed"]) as container:
         active = (1,) if row.get("p2") == "cpu" else (1, 2)
         clients = {p: container.client(p) for p in active}
-        bots = {p: make_opponent(row[f"p{p}"], player=p, **({"meter": meter} if row[f"p{p}"].startswith("llm:") else {})) for p in active}
+        scenario_path = Path(__file__).resolve().parent.parent / "bridge" / "scenarios" / f"{row['scenario']}.json"
+        scenario = json.loads(scenario_path.read_text()) if any(row[f"p{p}"].startswith("llm:") for p in active) else None
+        bots = {p: make_opponent(row[f"p{p}"], player=p, **({"meter": meter, "max_output_tokens": max_output_tokens, "scenario": scenario} if row[f"p{p}"].startswith("llm:") else {})) for p in active}
         try:
             start = time.monotonic()
             outcome = None
