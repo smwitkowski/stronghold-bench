@@ -1,4 +1,5 @@
 import json
+from decimal import Decimal
 import sys
 from types import SimpleNamespace as NS
 
@@ -35,7 +36,7 @@ def test_retryable_errors_backoff_and_recover(monkeypatch, error_name):
     assert sleeps == [1, 2]
 
 
-def test_exhausted_retry_releases_reservation_and_reraises(monkeypatch, tmp_path):
+def test_exhausted_retry_retains_reservation_and_reraises(monkeypatch, tmp_path):
     monkeypatch.setitem(sys.modules, "openai", None)
     monkeypatch.setattr("time.sleep", lambda _: None)
     meter = BudgetMeter(tmp_path / "spend.jsonl", 1, {"m": [1, 1]})
@@ -46,8 +47,8 @@ def test_exhausted_retry_releases_reservation_and_reraises(monkeypatch, tmp_path
     with pytest.raises(json.JSONDecodeError):
         bot_for(create, meter=meter).step(NS(state=lambda: {}))
     assert len(calls) == 3
-    assert meter.cost == 0
-    assert sum(float(json.loads(x)["charge"]) for x in meter.path.read_text().splitlines()) == 0
+    assert meter.cost > 0
+    assert sum(Decimal(json.loads(x)["charge"]) for x in meter.path.read_text().splitlines()) == meter.cost
 
 
 def test_non_retryable_error_is_not_retried(monkeypatch):

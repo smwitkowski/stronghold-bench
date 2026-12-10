@@ -27,17 +27,17 @@ class BudgetMeter:
                 pair = tuple(Decimal(str(x)) for x in rates)
             except (InvalidOperation, TypeError):
                 raise ValueError("invalid model pricing") from None
-            if len(pair) != 2 or any(not x.is_finite() or x < 0 for x in pair):
+            if len(pair) not in (2, 3) or any(not x.is_finite() or x < 0 for x in pair):
                 raise ValueError("invalid model pricing")
             self.prices[model] = pair
         self.cost = Decimal(0)
         self.actual_cost = Decimal(0)
         self._lock = threading.Lock()
 
-    def reserve(self, model, input_tokens, output_tokens):
+    def reserve(self, model, input_tokens, output_tokens, **context):
         if model not in self.prices:
             raise ValueError(f"missing explicit pricing for {model}")
-        input_rate, output_rate = self.prices[model]
+        input_rate, output_rate = self.prices[model][:2]
         charge = (input_rate * input_tokens + output_rate * output_tokens) / Decimal(1000000)
         # flock protects independent league processes; the thread lock protects
         # the shared meter's match-local accounting.
@@ -49,7 +49,7 @@ class BudgetMeter:
                 raise ValueError("league budget exceeded before LLM dispatch")
             stream.seek(0, 2)
             stream.write(json.dumps({"model": model, "charge": str(charge), "input_tokens": input_tokens,
-                                     "output_tokens": output_tokens}) + "\n")
+                                     "output_tokens": output_tokens, **context}) + "\n")
             stream.flush()
             os.fsync(stream.fileno())
             self.cost += charge
@@ -57,11 +57,13 @@ class BudgetMeter:
 
     def record_actual(self, model, prompt_tokens, completion_tokens, cost=None, *,
                       generation_id=None, is_byok=None, upstream_inference_cost=None,
-                      cached_tokens=None, reserved_charge=None):
+                      cached_tokens=None, reserved_charge=None, **context):
         if model not in self.prices:
             raise ValueError(f"missing explicit pricing for {model}")
-        input_rate, output_rate = self.prices[model]
-        estimate = (input_rate * prompt_tokens + output_rate * completion_tokens) / Decimal(1000000)
+        input_rate, output_rate = self.prices[model][:2]
+        cached = min(cached_tokens or 0, prompt_tokens)
+        cached_rate = self.prices[model][2] if len(self.prices[model]) == 3 else input_rate
+        estimate = (input_rate * (prompt_tokens - cached) + cached_rate * cached + output_rate * completion_tokens) / Decimal(1000000)
         reported = Decimal(str(cost)) if cost is not None else None
         if reported is not None and (not reported.is_finite() or reported < 0):
             raise ValueError("invalid reported cost")
@@ -71,13 +73,14 @@ class BudgetMeter:
             if adjustment:
                 with self._lock, self.path.open("a+", encoding="utf-8") as stream:
                     fcntl.flock(stream, fcntl.LOCK_EX)
-                    stream.write(json.dumps({"model": model, "charge": str(adjustment), "kind": "actual_adjustment"}) + "\n")
+                    stream.write(json.dumps({"model": model, "charge": str(adjustment), "kind": "actual_adjustment", **context}) + "\n")
                     stream.flush()
                     os.fsync(stream.fileno())
                     self.cost += adjustment
         usage_path = self.path.parent / "usage.jsonl"
         entry = {
             "kind": "actual",
+            **context,
             "model": model,
             "charge": str(charge),
             "prompt_tokens": int(prompt_tokens),
@@ -153,6 +156,11 @@ def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_s
                 raise ValueError("LLM matches require the metered built-in runner")
             result, key = runner(row, path)
         audit = verify(path, key)
+        if result.get("status") == "forfeit":
+            if not audit["valid"] or audit["outcome"] is not None or result.get("forfeit_player") not in (1, 2) or result.get("winner") != 3 - result["forfeit_player"]:
+                raise ValueError(f"invalid forfeit log: {row['match_id']}")
+            return {**row, **result, "outcome": {"winner": result["winner"], "reason": "forfeit", "player": result["forfeit_player"]},
+                    "outcome_signed": False}
         if result.get("status") == "unfinished":
             if not audit["valid"] or audit["outcome"] is not None:
                 raise ValueError(f"invalid, failed or incomplete match log: {row['match_id']}")
@@ -169,18 +177,20 @@ def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_s
         if runner is not run_match and float(result.get("cost", 0)) > float(row.get("budget", 0)):
             raise ValueError("match exceeded reserved budget")
         return {**row, **result, "outcome": audit["outcome"]}
-    with ThreadPoolExecutor(max_workers=jobs) as pool:
-        future_to_row = {pool.submit(execute, row): row for row in selected}
-        for future in as_completed(future_to_row):
-            try:
-                result = future.result()
-            except Exception as exc:
-                if not continue_on_error:
-                    raise
-                row = future_to_row[future]
-                result = {**row, "status": "error", "error": f"{type(exc).__name__}: {exc}", "winner": None, "outcome": None}
-            with results.open("a", encoding="utf-8") as stream:
-                stream.write(json.dumps(result, sort_keys=True) + "\n")
+    from env.container import container_signal_scope
+    with container_signal_scope():
+        with ThreadPoolExecutor(max_workers=jobs) as pool:
+            future_to_row = {pool.submit(execute, row): row for row in selected}
+            for future in as_completed(future_to_row):
+                try:
+                    result = future.result()
+                except Exception as exc:
+                    if not continue_on_error:
+                        raise
+                    row = future_to_row[future]
+                    result = {**row, "status": "error", "error": f"{type(exc).__name__}: {exc}", "winner": None, "outcome": None}
+                with results.open("a", encoding="utf-8") as stream:
+                    stream.write(json.dumps(result, sort_keys=True) + "\n")
     return results
 
 
@@ -191,7 +201,7 @@ def main(argv=None):
     parser.add_argument("--scenario", default="pvp-ltn-fast")
     parser.add_argument("--output", required=True)
     parser.add_argument("--jobs", type=int, default=1)
-    parser.add_argument("--budget", type=float, default=25)
+    parser.add_argument("--budget", type=float, default=0)
     parser.add_argument("--max-seconds", type=float, default=None)
     parser.add_argument("--max-output-tokens", type=int, default=12288)
     parser.add_argument("--prices", default="{}", help="JSON mapping model to [input, output] USD per million tokens")
@@ -205,21 +215,30 @@ def main(argv=None):
 def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=12288):
     """Play one match in an owned container and export its log."""
     from env.container import BridgeContainer
-    from env.opponents import make_opponent
+    from env.opponents import make_opponent, MalformedTurnForfeit
     if any(row[f"p{p}"].startswith("llm:") for p in (1, 2)) and meter is None:
         raise ValueError("LLM league matches require a meter")
     import tempfile
     import shutil
     with BridgeContainer(scenario=row["scenario"], seed=row["seed"]) as container:
-        active = (1,) if row.get("p2") == "cpu" else (1, 2)
-        clients = {p: container.client(p) for p in active}
-        scenario_path = Path(__file__).resolve().parent.parent / "bridge" / "scenarios" / f"{row['scenario']}.json"
-        scenario = json.loads(scenario_path.read_text()) if any(row[f"p{p}"].startswith("llm:") for p in active) else None
-        bots = {p: make_opponent(row[f"p{p}"], player=p, **({"meter": meter, "max_output_tokens": max_output_tokens, "scenario": scenario, "transcript_path": Path(log_path).with_suffix(".messages.jsonl")} if row[f"p{p}"].startswith("llm:") else {})) for p in active}
+        clients = {}
+        outcome = None
+        forfeit_player = None
+        failed = True
         try:
+            active = (1,) if row.get("p2") == "cpu" else (1, 2)
+            for p in active:
+                clients[p] = container.client(p)
+            scenario_path = Path(__file__).resolve().parent.parent / "bridge" / "scenarios" / f"{row['scenario']}.json"
+            scenario = json.loads(scenario_path.read_text()) if any(row[f"p{p}"].startswith("llm:") for p in active) else None
+            transcript_paths = {p: Path(log_path).with_suffix(f".p{p}.messages.jsonl") for p in active}
+            for p in active:
+                if row[f"p{p}"].startswith("llm:"):
+                    transcript_paths[p].write_text("")
+            bots = {p: make_opponent(row[f"p{p}"], player=p, **({"meter": meter, "max_output_tokens": max_output_tokens, "scenario": scenario, "transcript_path": transcript_paths[p], "match_id": row["match_id"]} if row[f"p{p}"].startswith("llm:") else {})) for p in active}
             start = time.monotonic()
-            outcome = None
             unfinished_reason = None
+            forfeit_player = None
             while True:
                 if max_seconds is not None and time.monotonic() - start >= max_seconds:
                     unfinished_reason = "wall_clock"
@@ -227,6 +246,9 @@ def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=
                 if len(active) == 1:
                     try:
                         bots[active[0]].step(clients[active[0]])
+                    except MalformedTurnForfeit:
+                        forfeit_player = active[0]
+                        break
                     except ValueError as exc:
                         if str(exc).startswith("league budget exceeded"):
                             unfinished_reason = "budget"
@@ -235,15 +257,17 @@ def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=
                 else:
                     with ThreadPoolExecutor(max_workers=len(active)) as pool:
                         step_futures = {p: pool.submit(bots[p].step, clients[p]) for p in active}
-                        for future in step_futures.values():
+                        for p, future in step_futures.items():
                             try:
                                 future.result()
+                            except MalformedTurnForfeit:
+                                forfeit_player = p
                             except ValueError as exc:
                                 if str(exc).startswith("league budget exceeded"):
                                     unfinished_reason = "budget"
                                 else:
                                     raise
-                if unfinished_reason is not None:
+                if unfinished_reason is not None or forfeit_player is not None:
                     break
                 with ThreadPoolExecutor(max_workers=len(active)) as pool:
                     futures = {p: pool.submit(clients[p].end_turn) for p in active}
@@ -253,16 +277,20 @@ def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=
                 outcome = responses[1].get("match_over")
                 if outcome:
                     break
-            with tempfile.TemporaryDirectory() as tmp:
-                container.logs(tmp)
-                candidates = [p for p in Path(tmp).rglob("*.jsonl") if verify(p, container.log_key)["valid"]]
-                if len(candidates) != 1:
-                    raise ValueError("expected one canonical episode log")
-                shutil.copyfile(candidates[0], log_path)
+            failed = False
             cost = float(meter.cost) if meter else 0
             actual_cost = float(meter.actual_cost) if meter else 0
             requests = sum(getattr(b, "request_count", 0) for b in bots.values())
             cached_tokens = sum(getattr(b, "actual_cached_tokens", 0) for b in bots.values())
+            seat_stats = {str(p): {"requests": getattr(b, "request_count", 0),
+                                   "prompt_tokens": getattr(b, "actual_prompt_tokens", 0),
+                                   "completion_tokens": getattr(b, "actual_completion_tokens", 0),
+                                   "cached_tokens": getattr(b, "actual_cached_tokens", 0),
+                                   "actual_cost": getattr(b, "actual_cost", 0.0)} for p, b in bots.items()}
+            if forfeit_player is not None:
+                return {"status": "forfeit", "winner": 3 - forfeit_player,
+                        "forfeit_player": forfeit_player, "cost": cost, "actual_cost": actual_cost,
+                        "requests": requests, "cached_tokens": cached_tokens, "seats": seat_stats}, container.log_key
             if outcome is None:
                 return {
                     "status": "unfinished",
@@ -273,6 +301,7 @@ def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=
                     "actual_cost": actual_cost,
                     "requests": requests,
                     "cached_tokens": cached_tokens,
+                    "seats": seat_stats,
                 }, container.log_key
             return {
                 "status": "finished",
@@ -282,10 +311,24 @@ def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=
                 "actual_cost": actual_cost,
                 "requests": requests,
                 "cached_tokens": cached_tokens,
+                "seats": seat_stats,
             }, container.log_key
         finally:
-            for client in clients.values():
-                client.close()
+            try:
+                with tempfile.TemporaryDirectory() as tmp:
+                    container.logs(tmp)
+                    candidates = [p for p in Path(tmp).rglob("*.jsonl") if verify(p, container.log_key)["valid"]]
+                    if len(candidates) != 1:
+                        if not failed:
+                            raise ValueError("expected one canonical episode log")
+                    else:
+                        destination = Path(log_path).with_suffix(".error.jsonl") if failed else log_path
+                        shutil.copyfile(candidates[0], destination)
+                        if forfeit_player is not None:
+                            shutil.copyfile(candidates[0], Path(log_path).with_suffix(".error.jsonl"))
+            finally:
+                for client in clients.values():
+                    client.close()
 
 
 if __name__ == "__main__":

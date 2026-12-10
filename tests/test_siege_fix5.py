@@ -6,7 +6,8 @@ def test_attack_ground_stationary_does_not_move(monkeypatch):
     g.pid = 1
     g._check_budget = lambda: None
     g._check = lambda cond, msg: None if cond else (_ for _ in ()).throw(ValueError(msg))
-    g._own_army = lambda ids, player: {1: {"type": 40}}
+    g._own_army = lambda ids, player: {1: {"id": 1, "type": 40, "crew": 3}}
+    g._unit_short = lambda unit_id, offset: 20
     g._select = lambda ids, player: 7
     g._drop_orders = lambda ids: None
     calls = []

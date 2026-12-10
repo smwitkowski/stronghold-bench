@@ -107,7 +107,7 @@ class MatchReferee:
         self.hints = {1: self.slice_ticks, 2: self.slice_ticks}
         self.queues, self.results = {1: [], 2: []}, {}
         self.timeouts = {1: 0, 2: 0}
-        self.opened = time.monotonic()
+        self.opened = None
         self.cameras = {}
         self.seen_regions = {1: [], 2: []}
         self.selections = {1: [], 2: []}
@@ -155,7 +155,11 @@ class MatchReferee:
         if self.start_health is None and all(alive.values()):
             self.start_health = dict(hp)
         cfg = self.scenario.get("mvm", self.scenario)
-        return decide(alive, self.game.tick, self.game.budget, cap_rule=cfg.get("cap_rule", "lord_health"), health=hp, full_health=self.start_health)
+        outcome = decide(alive, self.game.tick, self.game.budget, cap_rule=cfg.get("cap_rule", "lord_health"), health=hp, full_health=self.start_health)
+        if outcome:
+            outcome["health"] = {str(p): hp[p] for p in (1, 2)}
+            outcome["full_health"] = {str(p): self.start_health[p] for p in (1, 2)} if self.start_health else None
+        return outcome
 
     def _flush_events(self):
         pending = list(self.game.events)
@@ -295,7 +299,7 @@ class MatchReferee:
                     for player in (1, 2):
                         for cmd, _, result in self.queues[player]:
                             self.log.write("command", player=player, slice=current, tick=self.game.tick,
-                                           cmd=cmd, stage="exec", ok=False, error=str(exc))
+                                           cmd=cmd, input_seq=result["input_seq"], queue_order=result["queue_order"], stage="exec", ok=False, error=str(exc))
                     raise
                 observations = {p: self._observation(p) for p in (1, 2)} if hasattr(self.game, "pid") else None
                 demolished = {(building_id, uid) for building_id, uid, _ in getattr(self.game, "_pending_demolish", ())}
@@ -335,7 +339,7 @@ class MatchReferee:
                             if "error" in receipt:
                                 result.update(ok=False, error=receipt["error"])
                         self.log.write("command", player=player, slice=current, tick=self.game.tick,
-                                       cmd=cmd, stage="exec", ok=result["ok"], error=result.get("error"), **details)
+                                       cmd=cmd, input_seq=result["input_seq"], queue_order=result["queue_order"], stage="exec", ok=result["ok"], error=result.get("error"), **details)
             self.over = self.over or self._result()
             events = self._flush_events()
             try:
@@ -349,7 +353,8 @@ class MatchReferee:
                     self.results[current, p] = {"slice": current, "ticks_run": self.game.tick - before, "early_stop": self.game.tick - before < requested and not self.over, "alert": alerts[p], "results": [q[2] for q in self.queues[p]], "events": [redacted for e in events if (redacted := view.redact_event(e, p)) is not None], "match_over": self.over}
             self.log.write("slice", slice=current, tick=self.game.tick, ticks_run=self.game.tick-before, fingerprint=fingerprint, match_over=self.over)
             if self.over:
-                self.log.write("match_end", tick=self.game.tick, outcome=self.over)
+                self.log.write("match_end", tick=self.game.tick, outcome=self.over,
+                               **{k: self.over[k] for k in ("health", "full_health") if k in self.over})
         except Exception as exc:
             self.over = {"error": str(exc)}
             self.log.write("match_end", tick=self.game.tick, outcome=self.over)
@@ -358,7 +363,7 @@ class MatchReferee:
         self.hints = {1: self.slice_ticks, 2: self.slice_ticks}
         self.queues = {1: [], 2: []}
         self._reset_seen_regions()
-        self.opened = time.monotonic()
+        self.opened = None
         self.condition.notify_all()
 
     def call(self, player, cmd, args):
@@ -377,6 +382,8 @@ class MatchReferee:
                     raise GameError(f"max_ticks must be from 1 to {self.slice_ticks}")
                 current = self.slice
                 self.hints[player] = hint
+                if self.opened is None:
+                    self.opened = time.monotonic()
                 self.ready.add(player)
                 self.log.write("input", player=player, slice=current, cmd=cmd, args=args)
                 self.log.write("end_turn", player=player, slice=current, tick=self.game.tick, max_ticks=hint)
@@ -397,7 +404,7 @@ class MatchReferee:
                 return self.results.pop((current, player))
             if any(k in args for k in ("player", "tribe", "tribe_id")):
                 raise GameError("player identifiers cannot be supplied")
-            self.log.write("input", player=player, slice=self.slice, cmd=cmd, args=args)
+            input_seq = self.log.write("input", player=player, slice=self.slice, cmd=cmd, args=args)["seq"]
             if cmd == "health":
                 if args:
                     raise GameError("health takes no arguments")
@@ -425,8 +432,10 @@ class MatchReferee:
             try:
                 commands.validate(cmd, args)
             except (ValueError, TypeError, GameError) as exc:
-                self.log.write("submission", player=player, slice=self.slice, cmd=cmd, stage="parse", ok=False, error=str(exc))
+                self.log.write("submission", player=player, slice=self.slice, cmd=cmd, input_seq=input_seq, queue_order=None, stage="parse", ok=False, error=str(exc))
                 raise GameError(str(exc)) from exc
+            if cmd == "report" and args.get("page") == "merit":
+                raise GameError("merit report is unavailable in matches")
             if cmd == "select":
                 ids = args.get("unit_ids")
                 if not isinstance(ids, list):
@@ -499,10 +508,11 @@ class MatchReferee:
             try:
                 inspect.signature(method).bind(**args, player=player)
             except TypeError as exc:
-                self.log.write("submission", player=player, slice=self.slice, cmd=cmd, stage="parse", ok=False, error=str(exc))
+                self.log.write("submission", player=player, slice=self.slice, cmd=cmd, input_seq=input_seq, queue_order=None, stage="parse", ok=False, error=str(exc))
                 raise GameError(str(exc)) from exc
             if cmd in self.READS:
                 return method(**args, player=player)
+            queue_order = len(self.queues[player])
             try:
                 cfg = self.scenario.get("mvm", self.scenario)
                 if cfg.get("allowed_commands") is not None and cmd not in cfg["allowed_commands"]:
@@ -521,10 +531,10 @@ class MatchReferee:
                         if id(item) not in pending_before:
                             pending_orders[id(item)] = (player, len(self.queues[player]))
             except Exception as exc:
-                self.log.write("submission", player=player, slice=self.slice, cmd=cmd, stage="submit", ok=False, error=str(exc))
+                self.log.write("submission", player=player, slice=self.slice, cmd=cmd, input_seq=input_seq, queue_order=queue_order, stage="submit", ok=False, error=str(exc))
                 raise
-            self.log.write("submission", player=player, slice=self.slice, cmd=cmd, stage="submit", ok=True, error=None)
-            self.queues[player].append((cmd, 1, {"ok": True, "result": value}))
+            self.log.write("submission", player=player, slice=self.slice, cmd=cmd, input_seq=input_seq, queue_order=queue_order, stage="submit", ok=True, error=None)
+            self.queues[player].append((cmd, 1, {"ok": True, "result": value, "cmd": cmd, "queue_order": queue_order, "input_seq": input_seq}))
             return {"queued": True, "queue_order": len(self.queues[player])-1}
 
     def reset(self, scenario=None, seed=None):

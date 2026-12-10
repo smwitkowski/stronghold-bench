@@ -152,3 +152,12 @@ def test_model_tool_call_coercion():
     assert coerce_tool_call("set_gate", {"building_id": 1, "open": "false"})[1]["open"] is False
     with pytest.raises(ValueError, match="got bool"):
         validate("look", coerce_tool_call("look", {"x": True, "y": 2})[1])
+
+
+def test_match_catalog_hides_unavailable_actions():
+    from bridge.commands import openai_tools
+    for scenario in ({"mvm": {}}, {"skirmish": True}):
+        tools = {entry["function"]["name"]: entry["function"] for entry in openai_tools(scenario, llm=True)}
+        assert "set_food_allowed" not in tools
+        assert "merit" not in tools["report"]["parameters"]["properties"]["page"]["enum"]
+        assert "keep" not in tools["build"]["parameters"]["properties"]["building"]["enum"]

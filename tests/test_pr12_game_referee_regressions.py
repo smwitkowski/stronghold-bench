@@ -151,3 +151,22 @@ def test_entering_enemy_alert_uses_unit_name():
     old["enemies"][(2, 1)] = {"id": 2, "type": 22, "x": 4, "y": 0}
     now["threats"][(2, 1)] = {**old["enemies"][(2, 1)], "x": 3}
     assert MatchReferee._alerts(old, now) == ["Enemy soldier entered territory: id 2 type archer"]
+
+
+def test_stationary_building_attack_emits_stalled_after_slice(monkeypatch):
+    import bridge.game as module
+    game = module.Game.__new__(module.Game)
+    game.pid, game.start_tick, game.budget = 1, 0, None
+    game.match_over, game.game_over = False, None
+    game.finished, game.rt_runout, game._mvm_paused = False, False, False
+    game._slice_attacks = [{"player": 1, "building_id": 4, "target_hp": 100, "positions": {7: (4, 8)}}]
+    tick = [0]
+    monkeypatch.setattr(module, "i32", lambda pid, address: tick[0])
+    monkeypatch.setattr(module, "units", lambda pid: [{"id": 7, "hp": 10, "x": 4, "y": 8}])
+    game._check_buildings = lambda: [{"id": 4, "hp": 100}]
+    game._run = lambda n: tick.__setitem__(0, tick[0] + n)
+    game._resolve_pending = lambda: None
+    events = []
+    game._emit = lambda kind, **data: events.append((kind, data))
+    game.advance_observed(1, lambda: False)
+    assert events == [("order_stalled", {"player": 1, "reason": "unreachable_target", "building_id": 4, "units": [7]})]

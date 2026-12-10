@@ -804,3 +804,63 @@ def test_health_unavailable():
     with TestClient(create_app(Referee(), b"key")) as client:
         client.app.state.referee = None
         assert client.get("/health").json() == {"ok": False}
+
+
+def test_timeout_starts_when_first_player_ends_and_rows_correlate(match):
+    import time
+    match.timeout = 0.15
+    time.sleep(0.2)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(match.call, 1, "end_turn", {})
+        with match.condition:
+            assert match.condition.wait_for(lambda: 1 in match.ready, timeout=1) or 1 in match.ready
+        assert match.slice == 0
+        match.call(2, "end_turn", {})
+        first.result(timeout=1)
+    match.call(1, "attack", {"unit_ids": [1], "target_id": 2})
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(match.call, 1, "end_turn", {})
+        with match.condition:
+            assert match.condition.wait_for(lambda: 1 in match.ready, timeout=1) or 1 in match.ready
+        match.call(2, "end_turn", {})
+        result = first.result(timeout=1)["results"][0]
+    rows = entries(match)
+    submission = next(row for row in rows if row["kind"] == "submission" and row["ok"])
+    command = next(row for row in rows if row["kind"] == "command")
+    assert result["cmd"] == submission["cmd"] == command["cmd"] == "attack"
+    assert result["input_seq"] == submission["input_seq"] == command["input_seq"]
+    assert result["queue_order"] == submission["queue_order"] == command["queue_order"] == 0
+
+
+def test_referee_rejects_merit(match):
+    with pytest.raises(GameError, match="merit"):
+        match.call(1, "report", {"page": "merit"})
+
+
+def test_timeout_excludes_180_seconds_before_first_end(match, monkeypatch):
+    import bridge.referee as referee
+    clock = [0.0]
+    monkeypatch.setattr(referee.time, "monotonic", lambda: clock[0])
+    clock[0] = 181.0
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(match.call, 1, "end_turn", {})
+        with match.condition:
+            assert match.condition.wait_for(lambda: 1 in match.ready, timeout=1) or 1 in match.ready
+        assert match.slice == 0
+        match.call(2, "end_turn", {})
+        first.result(timeout=1)
+
+
+def test_match_end_health_reaches_cap_score(tmp_path):
+    from eval.cap_score import score_game
+    game = FakeGame()
+    game.budget = 10
+    outcome = {"reason": "lord health", "winner": 1, "health": {"1": 90, "2": 40}, "full_health": {"1": 100, "2": 80}}
+    game.match_result = lambda: outcome if game.tick >= game.budget else None
+    ref = MatchReferee(game, {"ai_seat": 2, "slice_ticks": 10}, 1, b"test", tmp_path)
+    try:
+        ref.call(1, "end_turn", {})
+        score = score_game(entries(ref))
+        assert score["vector"]["lord_health_margin"] == pytest.approx(.4)
+    finally:
+        ref.log.close()

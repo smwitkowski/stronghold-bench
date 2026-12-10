@@ -252,11 +252,15 @@ def default_system_prompt(player, max_requests=6):
     return (f"{GAME_REFERENCE}\n\nYou are Player {player} in Stronghold Crusader. "
             f"You may make up to {max_requests} tool-call rounds per turn (max_requests={max_requests}).")
 
+class MalformedTurnForfeit(ValueError):
+    pass
+
+
 class LLMOpponent:
     def __init__(self, model, player=2, client=None, max_messages=80, meter=None,
                  max_input_tokens=131072, max_output_tokens=12288, max_consecutive_malformed=3,
                  max_requests=6, system_prompt=None, timeout=90.0, prompt_caching=True,
-                 trim_to_messages=None, scenario=None, transcript_path=None):
+                 trim_to_messages=None, scenario=None, transcript_path=None, match_id=None):
         if not model or max_messages < 2:
             raise ValueError("model and at least two context messages are required")
         if trim_to_messages is None:
@@ -284,6 +288,7 @@ class LLMOpponent:
         self.prompt_caching = bool(prompt_caching)
         self.scenario = scenario
         self.transcript_path = transcript_path
+        self.match_id = match_id
         self._turn = 0
         self.system_prompt = default_system_prompt(player, max_requests=max_requests) if system_prompt is None else system_prompt
         self.consecutive_malformed = 0
@@ -345,9 +350,7 @@ class LLMOpponent:
         return len(payload) * 2 // 5 + 2048 + 16 * (len(self.messages) + len(tools))
 
     def _reservation_bound(self, tools):
-        import json
-        payload = json.dumps({"messages": self.messages, "tools": tools}, ensure_ascii=False).encode("utf-8")
-        return len(payload) + 4096 + 32 * (len(self.messages) + len(tools))
+        return int(self._input_bound(tools) * 1.5)
 
     def _trim_to_budget(self, tools):
         if self._input_bound(tools) <= self.max_input_tokens:
@@ -395,6 +398,7 @@ class LLMOpponent:
         import json
         from bridge.commands import coerce_tool_call, openai_tools
         obs = {"state": game.state()}
+        self._tick = obs["state"].get("tick") if isinstance(obs["state"], dict) else None
         recent_events = self._fetch_recent_events(game)
         if recent_events is not None:
             obs["recent_events"] = recent_events
@@ -415,7 +419,13 @@ class LLMOpponent:
         turn_had_calls = False
         turn_any_valid = False
         self._turn += 1
+        import time
+        from datetime import datetime, timezone
         for r in range(self.max_requests):
+            started = time.monotonic()
+            context = ({"match_id": self.match_id, "player": self.player, "slice": self._turn,
+                        "round": r + 1, "tick": self._tick, "ts": datetime.now(timezone.utc).isoformat()}
+                       if self.match_id is not None else {})
             self._trim_to_budget(tools)
             # Estimate tokens from UTF-8 bytes with a framing allowance.
             input_bound = self._input_bound(tools)
@@ -423,65 +433,77 @@ class LLMOpponent:
                 raise ValueError("LLM request exceeds input token bound")
             reserved_charge = None
             if self.meter is not None:
-                reserved_charge = self.meter.reserve(self.model, self._reservation_bound(tools), self.max_output_tokens)
-            req_messages, req_tools = self._prepare_request(tools)
-            import time
-            retryable = [json.JSONDecodeError]
+                reserved_charge = self.meter.reserve(self.model, self._reservation_bound(tools), self.max_output_tokens, **context)
+            settled = False
             try:
-                import openai
-            except ImportError:
-                pass
-            else:
-                for name in ("APIConnectionError", "APITimeoutError", "InternalServerError", "RateLimitError"):
-                    exc_type = getattr(openai, name, None)
-                    if isinstance(exc_type, type) and issubclass(exc_type, Exception):
-                        retryable.append(exc_type)
-            for attempt in range(3):
+                req_messages, req_tools = self._prepare_request(tools)
+                import time
+                retryable = [json.JSONDecodeError]
                 try:
-                    response = self.client.chat.completions.create(
-                        model=self.model, messages=req_messages, tools=req_tools,
-                        max_completion_tokens=self.max_output_tokens)
-                    break
-                except tuple(retryable):
-                    if attempt == 2:
-                        if self.meter is not None and reserved_charge is not None:
-                            self.meter.record_actual(self.model, 0, 0, cost=0, reserved_charge=reserved_charge)
-                        raise
-                    time.sleep(2 ** attempt)
-            self.request_count += 1
-            usage = getattr(response, "usage", None)
-            if usage is not None:
-                prompt_tokens = getattr(usage, "prompt_tokens", None) or 0
-                completion_tokens = getattr(usage, "completion_tokens", None) or 0
-                cost = getattr(usage, "cost", None)
-                extra = getattr(usage, "model_extra", None) or {}
-                if cost is None:
-                    cost = extra.get("cost")
-                pt_details = getattr(usage, "prompt_tokens_details", None) or extra.get("prompt_tokens_details")
-                if isinstance(pt_details, dict):
-                    cached_tokens = pt_details.get("cached_tokens") or 0
+                    import openai
+                except ImportError:
+                    pass
                 else:
-                    cached_tokens = getattr(pt_details, "cached_tokens", None) or 0
-                self.actual_prompt_tokens += int(prompt_tokens)
-                self.actual_cached_tokens += int(cached_tokens)
-                self.actual_completion_tokens += int(completion_tokens)
-                if self.meter is not None and hasattr(self.meter, "record_actual"):
-                    details = getattr(usage, "cost_details", None) or extra.get("cost_details") or {}
-                    billing = {
-                        "generation_id": getattr(response, "id", None),
-                        "is_byok": extra.get("is_byok"),
-                        "upstream_inference_cost": details.get("upstream_inference_cost"),
-                        "cached_tokens": int(cached_tokens) if cached_tokens else None,
-                        "reserved_charge": reserved_charge,
-                    }
-                    recorded = self.meter.record_actual(
-                        self.model, int(prompt_tokens), int(completion_tokens), cost=cost,
-                        **{key: value for key, value in billing.items() if value is not None})
-                    if recorded is not None:
-                        self.actual_cost += float(recorded)
-                elif cost is not None:
-                    self.actual_cost += float(cost)
-            choice = response.choices[0]
+                    for name in ("APIConnectionError", "APITimeoutError", "InternalServerError", "RateLimitError"):
+                        exc_type = getattr(openai, name, None)
+                        if isinstance(exc_type, type) and issubclass(exc_type, Exception):
+                            retryable.append(exc_type)
+                for attempt in range(3):
+                    try:
+                        response = self.client.chat.completions.create(
+                            model=self.model, messages=req_messages, tools=req_tools,
+                            max_completion_tokens=self.max_output_tokens)
+                        break
+                    except Exception as exc:
+                        if isinstance(exc, tuple(retryable)) and attempt < 2:
+                            time.sleep(2 ** attempt)
+                            continue
+                        raise
+                self.request_count += 1
+                usage = getattr(response, "usage", None)
+                if usage is not None:
+                    prompt_tokens = getattr(usage, "prompt_tokens", None) or 0
+                    completion_tokens = getattr(usage, "completion_tokens", None) or 0
+                    cost = getattr(usage, "cost", None)
+                    extra = getattr(usage, "model_extra", None) or {}
+                    if cost is None:
+                        cost = extra.get("cost")
+                    pt_details = getattr(usage, "prompt_tokens_details", None) or extra.get("prompt_tokens_details")
+                    if isinstance(pt_details, dict):
+                        cached_tokens = pt_details.get("cached_tokens") or 0
+                    else:
+                        cached_tokens = getattr(pt_details, "cached_tokens", None) or 0
+                    self.actual_prompt_tokens += int(prompt_tokens)
+                    self.actual_cached_tokens += int(cached_tokens)
+                    self.actual_completion_tokens += int(completion_tokens)
+                    if self.meter is not None and hasattr(self.meter, "record_actual"):
+                        details = getattr(usage, "cost_details", None) or extra.get("cost_details") or {}
+                        billing = {
+                            "generation_id": getattr(response, "id", None),
+                            "is_byok": extra.get("is_byok"),
+                            "upstream_inference_cost": details.get("upstream_inference_cost"),
+                            "cached_tokens": int(cached_tokens) if cached_tokens else None,
+                            "reserved_charge": reserved_charge,
+                            **context,
+                        }
+                        recorded = self.meter.record_actual(
+                            self.model, int(prompt_tokens), int(completion_tokens), cost=cost,
+                            **{key: value for key, value in billing.items() if value is not None})
+                        settled = True
+                        if recorded is not None:
+                            self.actual_cost += float(recorded)
+                    elif cost is not None:
+                        self.actual_cost += float(cost)
+                self._request_context = {**context, "elapsed_ms": round((time.monotonic() - started) * 1000),
+                                         "cost": cost if usage is not None else None,
+                                         "generation_id": getattr(response, "id", None)}
+                choices = getattr(response, "choices", None)
+                if not choices or getattr(choices[0], "message", None) is None:
+                    raise ValueError("LLM response contains no choice message")
+            finally:
+                if not settled and self.meter is not None and reserved_charge is not None:
+                    self.meter.record_actual(self.model, 0, 0, cost=reserved_charge, reserved_charge=reserved_charge, **context)
+            choice = choices[0]
             message = choice.message
             truncated = (getattr(choice, "finish_reason", None) == "length" or
                          (usage is not None and (getattr(usage, "completion_tokens", None) or 0) >= self.max_output_tokens))
@@ -498,13 +520,16 @@ class LLMOpponent:
                     }
                     for i, call in enumerate(calls)
                 ]
-            self.messages.append(assistant_msg)
             if not calls:
                 self._write_transcript(r, choice, message, [], [], usage)
                 if truncated and r + 1 < self.max_requests:
+                    if assistant_msg["content"]:
+                        self.messages.append(assistant_msg)
                     self.messages.append({"role": "user", "content": "Response hit max_completion_tokens before emitting tool calls; emit your tool calls concisely now."})
                     continue
+                self.messages.append(assistant_msg)
                 break
+            self.messages.append(assistant_msg)
             turn_had_calls = True
             req_any_valid = False
             ended = False
@@ -553,7 +578,7 @@ class LLMOpponent:
         if turn_had_calls and not turn_any_valid:
             self.consecutive_malformed += 1
             if self.consecutive_malformed >= self.max_consecutive_malformed:
-                raise ValueError(f"forfeit: {self.consecutive_malformed} consecutive malformed tool turns")
+                raise MalformedTurnForfeit(f"forfeit: {self.consecutive_malformed} consecutive malformed tool turns")
         else:
             self.consecutive_malformed = 0
 
@@ -568,14 +593,17 @@ class LLMOpponent:
                      extra.get("reasoning_content") or extra.get("reasoning"))
         details = getattr(usage, "prompt_tokens_details", None)
         cached = details.get("cached_tokens", 0) if isinstance(details, dict) else getattr(details, "cached_tokens", 0)
-        entry = {"turn": self._turn, "round": round_index + 1, "player": self.player, "model": self.model,
+        entry = {**self._request_context, "turn": self._turn, "round": round_index + 1, "player": self.player, "model": self.model,
                  "finish_reason": getattr(choice, "finish_reason", None),
                  "content": getattr(message, "content", None), "reasoning": reasoning,
                  "tool_calls": calls, "tool_results": results, "note": self.note,
                  "prompt_tokens": getattr(usage, "prompt_tokens", 0),
                  "cached_tokens": cached, "completion_tokens": getattr(usage, "completion_tokens", 0)}
+        import fcntl
         with Path(self.transcript_path).open("a", encoding="utf-8") as stream:
+            fcntl.flock(stream, fcntl.LOCK_EX)
             stream.write(json.dumps(entry, default=str) + "\n")
+            stream.flush()
 
     def resolved(self, result):
         self._last_results = result.get("results") if isinstance(result, dict) else None

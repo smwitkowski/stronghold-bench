@@ -1216,11 +1216,26 @@ class Game:
             raise RealGameError("an instruction takes at most 3 parameters")
         self._queue_command(ATTACK, self._select(unit_ids, player), instruction, *params, pid=self.pid, player=player)
 
+    def _check_siege_orders(self, unit_ids, live, *, moving=False):
+        selected = [live[i] for i in unit_ids]
+        if moving:
+            self._check(not all(u["type"] in (40, 41, 61) for u in selected),
+                        "trebuchets, mangonels and ballistas cannot move")
+        def unable(u):
+            if u["type"] not in CREW_SIZE:
+                return False
+            crew = u.get("crew")
+            if crew is None:
+                crew = self._unit_short(u["id"], U_CREW)
+            return crew <= 0 or (u["type"] in AMMO_ENGINES and self._unit_short(u["id"], U_AMMO) <= 0)
+        self._check(not all(unable(u) for u in selected), "selected siege engines have no crew or ammunition")
+
     def move(self, unit_ids, x, y, waypoints=None, player=1):
         """Select exactly these soldiers into a tribe and send it to tile (x, y), as the UI does (commands 15, 16, 17).
         G2 waypoints are visited in order before the destination (x, y)."""
         self._check_budget()
         live = self._own_army(unit_ids, player)
+        self._check_siege_orders(unit_ids, live, moving=True)
         self._campaign_lord(unit_ids, live, x, y, waypoints is None, player=player)
         if waypoints is not None:
             self._check(self.level >= 2, "waypoints are not available in this task")
@@ -1293,7 +1308,9 @@ class Game:
         """The patrol button, then a click per marker (the first a move with p3 = 1, the rest Shift+clicks, command 71):
         the soldiers walk the markers in order and back, over and over."""
         self._check_budget()
-        self._campaign_lord(unit_ids, self._own_army(unit_ids, player), home_ok=False, player=player)
+        live = self._own_army(unit_ids, player)
+        self._check_siege_orders(unit_ids, live, moving=True)
+        self._campaign_lord(unit_ids, live, home_ok=False, player=player)
         pts = self._markers(self._points(points, "points"), 1)
         tribe = self._select(unit_ids, player)
         self._queue_command(MOVE, tribe, pts[0][0], pts[0][1], 1, 1, pid=self.pid, player=player)
@@ -1307,6 +1324,7 @@ class Game:
         (x, y, the UI's radius); they shoot at whatever comes inside it."""
         self._check_budget()
         live = self._own_army(unit_ids, player)
+        self._check_siege_orders(unit_ids, live)
         self._check(all(live[i]["type"] in RANGED or live[i]["type"] in (39, 40, 41, 61, 77) for i in unit_ids),
                     "only ranged soldiers and ranged siege engines can attack the ground")
         self._check(type(x) is int and type(y) is int and Terrain(self.pid).tile(x, y) is not None, f"({x},{y}) is off the map")
@@ -1321,6 +1339,7 @@ class Game:
         """A click on an enemy wall tile with soldiers selected: instruction 23 with the tile's index."""
         self._check_budget()
         live = self._own_army(unit_ids, player)
+        self._check_siege_orders(unit_ids, live)
         self._check(not all(live[i]["type"] in (22, 23, 70, 72, 74) for i in unit_ids),
                     "ranged soldiers cannot damage stone walls; use melee or siege")
         t = Terrain(self.pid)
@@ -1339,12 +1358,18 @@ class Game:
         or an enemy building (instruction 9, as the AI and the UI do: building id and uid)."""
         self._check_budget()
         live = self._own_army(unit_ids, player)
+        self._check_siege_orders(unit_ids, live)
         self._check((target_id is None) != (building_id is None), "give exactly one of target_id or building_id")
         if building_id is not None:
             b = next((b for b in self._check_buildings() if b["id"] == building_id), None) \
                 if type(building_id) is int else None
             self._check(b is not None and b["owner"] not in (0, player) and b["owner"] not in self.allies,
                         f"building {building_id} is not an enemy building; see state()['enemy']['buildings']")
+            self._check(b["type"] != "keep", "keeps cannot be attacked")
+            self._check(not all(live[i]["type"] in (UNIT_TYPE["engineer"], UNIT_TYPE["laddermen"], 58, 60) for i in unit_ids),
+                        "selected units cannot attack buildings")
+            self._slice_attacks.append({"player": player, "building_id": building_id, "target_hp": b["hp"],
+                                        "positions": {i: (live[i]["x"], live[i]["y"]) for i in unit_ids}})
             self._order(unit_ids, 9, building_id, b["uid"], player=player)
             self._note_order("attack", {"building_id": building_id}, unit_ids, target_hp=b["hp"])
             return {"queued": "attack", "units": len(unit_ids), "building_id": building_id,
@@ -1573,6 +1598,14 @@ class Game:
                         and all((live[i]["x"], live[i]["y"]) == order["positions"][i] for i in attackers)):
                     self._emit("order_stalled", player=order["player"], reason="unreachable_target",
                                x=x, y=y, units=attackers)
+                continue
+            if "building_id" in order:
+                target = next((b for b in self._check_buildings() if b["id"] == order["building_id"]), None)
+                attackers = [i for i in order["positions"] if i in live and live[i]["hp"] > 0]
+                if (target and target["hp"] >= order["target_hp"] and attackers
+                        and all((live[i]["x"], live[i]["y"]) == order["positions"][i] for i in attackers)):
+                    self._emit("order_stalled", player=order["player"], reason="unreachable_target",
+                               building_id=order["building_id"], units=attackers)
                 continue
             target = live.get(order["target_id"])
             attackers = [i for i in order["positions"] if i in live and live[i]["hp"] > 0]
