@@ -547,7 +547,7 @@ class LLMOpponent:
             if not req_any_valid and truncated and r + 1 < self.max_requests:
                 self.messages.append({"role": "user", "content": "Response was truncated; emit your tool calls concisely now."})
                 continue
-            if ended or not req_any_valid:
+            if ended:
                 break
 
         if turn_had_calls and not turn_any_valid:

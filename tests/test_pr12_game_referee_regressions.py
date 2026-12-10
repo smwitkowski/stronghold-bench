@@ -55,7 +55,7 @@ def test_wall_attack_records_attacker_positions(monkeypatch):
     game.pid, game.budget, game.allies = 1, None, set()
     game.finished, game.rt_runout, game.game_over = False, False, None
     game._slice_attacks = []
-    game._own_army = lambda ids, player: {7: {"x": 4, "y": 8}}
+    game._own_army = lambda ids, player: {7: {"x": 4, "y": 8, "type": 5}}
     game._wall_owner = lambda tile: 2
     game._order = lambda *args, **kwargs: None
     game._drop_orders = lambda ids: None

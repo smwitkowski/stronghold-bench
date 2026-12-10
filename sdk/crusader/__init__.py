@@ -330,7 +330,7 @@ class Game:
             unit_ids: Your soldiers' ids, or None for the on-screen selection (parity tasks).
             x: Target column.
             y: Target row.
-            waypoints: Further [x, y] markers walked in order after (x, y) (tasks that offer them).
+            waypoints: Intermediate [x, y] markers walked in order before (x, y) (tasks that offer them).
 
         Returns:
             The bridge's result.
@@ -426,7 +426,7 @@ class Game:
         return self._call("attack_ground", unit_ids=None if unit_ids is None else list(unit_ids), x=x, y=y)
 
     def attack_wall(self, unit_ids: UnitIds, x: int, y: int) -> Any:
-        """Orders soldiers to attack an enemy wall tile.
+        """Orders soldiers to attack an enemy wall tile. Ranged-only groups cannot attack walls.
 
         Args:
             unit_ids: Your soldiers' ids, or None for the on-screen selection.

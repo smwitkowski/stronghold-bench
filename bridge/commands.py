@@ -499,6 +499,9 @@ SPECS["recruit"]["properties"]["count"]["maximum"] = 50
 SPECS["trade"]["properties"]["qty"].update(minimum=-500, maximum=500)
 SPECS["patrol"]["properties"]["points"].update(minItems=1, maxItems=9)
 SPECS["move"]["properties"]["waypoints"].update(minItems=1, maxItems=8)
+SPECS["move"]["properties"]["x"]["description"] = "Final destination x coordinate, reached after visiting waypoints in order."
+SPECS["move"]["properties"]["y"]["description"] = "Final destination y coordinate, reached after visiting waypoints in order."
+SPECS["move"]["properties"]["waypoints"]["description"] = "Intermediate coordinates visited in order before the final (x, y) destination."
 
 DESCRIPTIONS = {
     "state": "Read the current player state and visible map information.",
@@ -520,7 +523,7 @@ DESCRIPTIONS = {
     "attack": "Attack a visible enemy unit by its unit ID.",
     "attack_building": "Attack an enemy building by its building ID.",
     "attack_ground": "Order ranged units or siege engines to attack a ground location.",
-    "attack_wall": "Order units to attack a wall at a location.",
+    "attack_wall": "Order units to attack a wall at a location. Ranged-only archer, arabian_archer, crossbowman, slinger and horse_archer cannot damage stone walls.",
     "build_siege": "Order engineers to build a mobile siege engine at a location.",
     "set_ladder": "Order laddermen to set a ladder at a wall.",
     "dig_tunnel": "Order tunnelers to dig from an entrance toward the enemy.",
@@ -571,6 +574,9 @@ def openai_tools(scenario=None, *, llm=False):
             prop["enum"] = [v for v in prop["enum"] if v in siege or
                             (v not in excluded_buildings and (allowed_buildings is None or v in allowed_buildings))]
         if llm:
+            if name == "end_turn":
+                schema["properties"].pop("max_ticks", None)
+                schema["required"] = [key for key in schema["required"] if key != "max_ticks"]
             for key, prop in schema["properties"].items():
                 if isinstance(prop.get("type"), list) and "null" in prop["type"]:
                     prop["type"] = next(t for t in prop["type"] if t != "null")
@@ -684,7 +690,7 @@ def coerce_tool_call(name, args):
     return name, {key: normalize(value, schema[key]) if key in schema else value for key, value in args.items()}
 
 
-GAME_REFERENCE = """Time and victory: Each month is 800 ticks; each lockstep slice is 200 ticks. Each slice allows 12 orders; reads use zero orders. A lord's death decides the match. At the time cap, lord_health compares remaining health fractions: a difference greater than 5 percentage points wins; otherwise it is a draw.
+GAME_REFERENCE = """Time and victory: Each month is 800 ticks; each lockstep slice is 200 ticks. Each slice allows 12 orders; reads use zero orders. Keeps are indestructible and have no enemy health bar. Kill the enemy lord to win; at the time cap, lord_health compares remaining health fractions: a difference greater than 5 percentage points wins; otherwise it is a draw.
 
 Map and observation: Own units and buildings report exact hp (and max_hp where available), while visible enemy units and buildings report health as a percentage bar rounded to multiples of 10 from 10 to 100, with a minimum of 10 while alive. Coordinates range from 0 to 399, though not every coordinate is on the map. The minimap shows unit dots; look moves the camera and reveals enemy buildings, walls, and units in view. The ASCII map uses # for wall, . for open terrain, , for farmable grass, f for farmland, T for trees, ~ for water, and ^ for blocked terrain. Buildings overlay terrain: h hovel, w woodcutter, m market, c chapel or church, a apple orchard, d dairy farm, p hunters post, W wheat farm, n mill, k bakery, g granary, s stockpile, q quarry, b brewery, i inn, o well, j hops farm, K keep, and B other buildings. Build within your own half; find_sites searches valid sites. Movement can report unreachable_target when a wall blocks the path. Ranged attacks depend on range.
 
@@ -698,7 +704,7 @@ Barracks recruits use gold and equipment from the armory, as well as an idle pea
 
 Mercenary_post recruits use gold and an idle peasant, without armory equipment: arabian_archer (75, ranged), slave (5, melee), slinger (12, ranged), assassin (60, melee; scales walls without ladders and captures gatehouses), horse_archer (80, mounted ranged), arabian_swordsman (80, melee), and fire_thrower (100, ranged). Engineers_guild recruits engineer (30, siege crew) and laddermen (4, sets ladders). Tunnelers_guild recruits tunneler (30, collapses walls and towers). Cathedral recruits monk (10, melee).
 
-Engineers build mobile siege engines at 3x3 tents and automatically crew them: catapult needs 2 crew, trebuchet 3, battering_ram 4, siege_tower 4, fire_ballista 2, and portable_shield 1. Mobile siege gold costs are catapult 150g, trebuchet 150g, battering_ram 150g, siege_tower 150g, fire_ballista 150g, and portable_shield 5g; these engines cost no wood, stone, iron, or pitch. An engine without crew takes no orders; moving engines require a full crew. buy_ammo buys 20 shots for a catapult or trebuchet for 10 stone. throw_cow uses one dairy farm cow. Use find_sites with the engine name to find a site before build_siege. Mounted mangonel and ballista use square or round towers; a brazier goes on a wall or tower.
+Engineers build mobile siege engines at 3x3 tents and automatically crew them: catapult needs 2 crew, trebuchet 3, battering_ram 4, siege_tower 4, fire_ballista 2, and portable_shield 1. Mobile siege gold costs are catapult 150g, trebuchet 150g, battering_ram 150g, siege_tower 150g, fire_ballista 150g, and portable_shield 5g; these engines cost no wood, stone, iron, or pitch. An engine without crew takes no orders; moving engines require a full crew. Catapults and trebuchets spawn with 20 shots; buy_ammo refills 20 shots for 10 stone. throw_cow uses one dairy farm cow. Use find_sites with the engine name to find a site before build_siege. Mounted mangonel and ballista use square or round towers; a brazier goes on a wall or tower.
 
 Building coordinates specify the footprint's top-left tile. Footprint sides include woodcutter 3, stockpile 5, hovel 4, quarry 6, wheat_farm and hops_farm 9, apple_orchard 11, dairy_farm 10, granary and barracks 4, and market 5. build_wall supports wall, low_wall, stairs, and crenel. Stairs start next to an own wall; partial=true skips blocked tiles only for wall and low_wall.
 

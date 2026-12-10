@@ -1218,16 +1218,15 @@ class Game:
 
     def move(self, unit_ids, x, y, waypoints=None, player=1):
         """Select exactly these soldiers into a tribe and send it to tile (x, y), as the UI does (commands 15, 16, 17).
-        G2 waypoints: Shift held from the first click, so (x, y) is the first marker (p3 = -1) and each waypoint is a
-        further marker (71) walked in order."""
+        G2 waypoints are visited in order before the destination (x, y)."""
         self._check_budget()
         live = self._own_army(unit_ids, player)
         self._campaign_lord(unit_ids, live, x, y, waypoints is None, player=player)
         if waypoints is not None:
             self._check(self.level >= 2, "waypoints are not available in this task")
-            pts = self._markers([(x, y), *self._points(waypoints, "waypoints")], 2)
+            pts = self._markers([*self._points(waypoints, "waypoints"), (x, y)], 2)
             tribe = self._select(unit_ids, player)
-            self._queue_command(MOVE, tribe, x, y, -1, 1, pid=self.pid, player=player)
+            self._queue_command(MOVE, tribe, *pts[0], -1, 1, pid=self.pid, player=player)
             for n, (wx, wy) in enumerate(pts[1:], 2):
                 self._queue_command(MARKER, tribe, wx, wy, n, pid=self.pid, player=player)
             self._note_order("move", {"x": pts[-1][0], "y": pts[-1][1]}, unit_ids)
@@ -1322,6 +1321,8 @@ class Game:
         """A click on an enemy wall tile with soldiers selected: instruction 23 with the tile's index."""
         self._check_budget()
         live = self._own_army(unit_ids, player)
+        self._check(not all(live[i]["type"] in (22, 23, 70, 72, 74) for i in unit_ids),
+                    "ranged soldiers cannot damage stone walls; use melee or siege")
         t = Terrain(self.pid)
         i = t.tile(x, y) if type(x) is int and type(y) is int else None
         self._check(i is not None and t.logic[i] & L_WALL, f"({x},{y}) is not a wall tile")
