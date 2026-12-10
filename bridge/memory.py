@@ -332,7 +332,7 @@ def footprint(name):
 
 
 MAP_CHARS = {"hovel": "h", "woodcutter": "w", "market": "m", "chapel": "c", "apple_orchard": "a", "dairy_farm": "d",
-             "hunters_post": "p", "wheat_farm": "f", "mill": "n", "bakery": "k", "granary": "g", "stockpile": "s",
+             "hunters_post": "p", "wheat_farm": "W", "mill": "n", "bakery": "k", "granary": "g", "stockpile": "s",
              "quarry": "q", "brewery": "b", "inn": "i", "well": "o", "hops_farm": "j", "church": "c", "keep": "K"}
 
 try:
@@ -774,6 +774,8 @@ class Terrain:
             return "~"
         if lg & L_FARMLAND:
             return "f"
+        if view_version == 2 and lg & L_TREES:
+            return "T"
         if lg & (L_BLOCKED | L_WALL):
             return "^"
         return "," if self.logic2[i] & FARMABLE else "."
@@ -849,8 +851,24 @@ class Terrain:
                                restricted_to_region=region is not None)
         out = []
         tries = 10 * limit if probe_limit == "legacy" else probe_limit
-        while spots and len(out) < limit and (tries is None or tries > 0):  # check flatness only on candidates
-            _, x, y = heapq.heappop(spots)
+        production = {"woodcutter", "quarry", "iron_mine", "pitch_rig", "ox_tether", "hunters_post",
+                      "wheat_farm", "hops_farm", "apple_orchard", "dairy_farm", "mill", "bakery",
+                      "brewery", "fletcher", "blacksmith", "poleturner", "armourer", "tanner"}
+        deferred = []
+        clearance = building in production
+        while (spots or deferred) and len(out) < limit and (tries is None or tries > 0):
+            if not spots:
+                spots, deferred, clearance = deferred, [], False
+                heapq.heapify(spots)
+            candidate = heapq.heappop(spots)
+            _, x, y = candidate
+            if clearance and any(
+                (i := self.tile(xx, yy)) is not None and self.building[i]
+                for yy in range(y - 1, y + side + 1)
+                for xx in range(x - 1, x + side + 1)
+            ):
+                deferred.append(candidate)
+                continue
             if any(abs(x - o["x"]) < side and abs(y - o["y"]) < side for o in out):
                 if diagnostics is not None:
                     diagnostics["overlap"] += 1

@@ -941,8 +941,8 @@ class Game:
         self._check(good in GOODS and good != "gold", f"unknown good {good!r}; one of {sorted(g for g in GOODS if g != 'gold')}")
         res = GOODS[good]
         self._check(i32(self.pid, TRADEABLE + 4 * (8 if res == 7 else res)) != 0, f"{good} cannot be traded")
-        self._check(type(qty) is int and qty != 0 and qty % 5 == 0 and abs(qty) <= 500,
-                    "qty must be a non-zero multiple of 5 (at most 500): > 0 buys, < 0 sells")
+        self._check(type(qty) is int and qty != 0 and abs(qty) <= 500,
+                    "qty must be non-zero (at most 500): > 0 buys, < 0 sells")
         self._check(i32(self.pid, MARKET_ID + STRIDE * (player - 1)) > 0, "you need a market to trade")
         if getattr(self, "_mvm_paused", False) and qty > 0:
             storage = ("granary" if good in FOODS else "stockpile" if good in STORE_GOODS
@@ -953,6 +953,9 @@ class Game:
                             f"build a {storage} first; a {storage} queued this turn counts from next turn")
         buy, sell = i32(self.pid, PRICES + 8 * res), i32(self.pid, PRICES + 8 * res + 4)
         stock = self._check_stock(player)
+        have = stock[good] - self._reserved.setdefault(player, {}).get(good, 0) if qty < 0 and qty % 5 else 0
+        self._check(qty % 5 == 0 or (qty < 0 and 1 <= have < 5 and -qty == have),
+                    "qty must be a multiple of 5, except to sell all remaining stock below 5")
         if qty > 0:
             lots = qty // 5
             room = self._room(player, res)
@@ -1318,7 +1321,7 @@ class Game:
     def attack_wall(self, unit_ids, x, y, player=1):
         """A click on an enemy wall tile with soldiers selected: instruction 23 with the tile's index."""
         self._check_budget()
-        self._own_army(unit_ids, player)
+        live = self._own_army(unit_ids, player)
         t = Terrain(self.pid)
         i = t.tile(x, y) if type(x) is int and type(y) is int else None
         self._check(i is not None and t.logic[i] & L_WALL, f"({x},{y}) is not a wall tile")
@@ -1326,6 +1329,8 @@ class Game:
         self._check(owner not in (0, player) and owner not in self.allies, f"the wall at ({x},{y}) is not an enemy's (player {owner})")
         self._order(unit_ids, I_ATTACK_WALL, i, player=player)
         self._drop_orders(unit_ids)
+        self._slice_attacks.append({"player": player, "wall": (x, y),
+                                    "positions": {i: (live[i]["x"], live[i]["y"]) for i in unit_ids}})
         return {"queued": "attack_wall", "units": len(unit_ids), "x": x, "y": y}
 
     def attack(self, unit_ids, target_id=None, building_id=None, player=1):
@@ -1558,6 +1563,16 @@ class Game:
         self._resolve_pending()
         live = {u["id"]: u for u in units(self.pid)}
         for order in self._slice_attacks:
+            if "wall" in order:
+                x, y = order["wall"]
+                terrain = Terrain(self.pid)
+                tile = terrain.tile(x, y)
+                attackers = [i for i in order["positions"] if i in live and live[i]["hp"] > 0]
+                if (tile is not None and terrain.logic[tile] & L_WALL and attackers
+                        and all((live[i]["x"], live[i]["y"]) == order["positions"][i] for i in attackers)):
+                    self._emit("order_stalled", player=order["player"], reason="unreachable_target",
+                               x=x, y=y, units=attackers)
+                continue
             target = live.get(order["target_id"])
             attackers = [i for i in order["positions"] if i in live and live[i]["hp"] > 0]
             if (target and target["hp"] >= order["target_hp"] and attackers
@@ -1768,11 +1783,13 @@ class Game:
             self._check_orders(live)
         if self.lord_uid and not self.lord_died and not lord_alive(self.pid, self.lord_uid, live):  # campaign-1 has no lord
             self.lord_died = True
-            self._emit("lord_died")
+            self._emit("lord_died", player=1)
         for p, uid in self.enemy_lords.items():
             if p not in self.enemy_lords_died and not lord_alive(self.pid, uid, live, player=p):
                 self.enemy_lords_died.add(p)
                 self._emit("enemy_lord_died", player=p)
+                if self._mvm_paused and p == 2:
+                    self._emit("lord_died", player=p)
         if self.mission and not self.match_over and (i32(self.pid, GAME_OVER) or i32(self.pid, MENU) != MENU_IN_GAME):
             # The game ended the mission. Trail missions end like a skirmish (gameOver; the game's winner check 0x486600
             # marks the winners in WINNERS); a won campaign mission leaves the match for the next mission's book page.
@@ -1817,13 +1834,20 @@ class Game:
         mine, enemy = self._armies(live)
         self._last_food, self._last_eaten, self._last_tax, self._last_bribes = now, ate, tax, bribes
         self._months_done += 1
-        self._emit("month_end", month=self._months_done, food_produced=float(sum(produced.values())),
+        self._emit("month_end", player=1, month=self._months_done, food_produced=float(sum(produced.values())),
                    produced=produced, food_eaten=float(sum(ate_month.values())), eaten=ate_month,
                    tax_receipts=float(tax_month), bribes_paid=float(bribes_month), gold=float(st["stock"]["gold"]), popularity=st["popularity"],
                    population=st["population"], food_stock=float(sum(st["stock"][f] for f in FOODS)),
                    rations=RATION_NAMES[st["rations"]] if 0 <= st["rations"] <= 4 else st["rations"],
                    tax=st["tax"] - 3, game_tick=st["tick"], army=len(mine), enemy_army=len(enemy),
                    lord_alive=not self.lord_died, **self._enemy_month(live))
+        if self._mvm_paused:
+            other = read_state(self.pid, player=2)
+            self._emit("month_end", player=2, month=self._months_done,
+                       gold=float(other["stock"]["gold"]), popularity=other["popularity"],
+                       population=other["population"], food_stock=float(sum(other["stock"][f] for f in FOODS)),
+                       rations=RATION_NAMES[other["rations"]] if 0 <= other["rations"] <= 4 else other["rations"],
+                       tax=other["tax"] - 3, lord_alive=2 not in self.enemy_lords_died)
         # A bench rule for single-player tasks, not a game rule: in referee matches it would end the match for seat 1 only
         # (ladder run, 2026-11-13: castle2 in seat 1 lost its people and the match halted while the game played on).
         if (not self.game_over and not self.mission and not self._mvm_paused and st["population"] == 0

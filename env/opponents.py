@@ -254,9 +254,9 @@ def default_system_prompt(player, max_requests=6):
 
 class LLMOpponent:
     def __init__(self, model, player=2, client=None, max_messages=80, meter=None,
-                 max_input_tokens=131072, max_output_tokens=4096, max_consecutive_malformed=3,
+                 max_input_tokens=131072, max_output_tokens=12288, max_consecutive_malformed=3,
                  max_requests=6, system_prompt=None, timeout=90.0, prompt_caching=True,
-                 trim_to_messages=None, scenario=None):
+                 trim_to_messages=None, scenario=None, transcript_path=None):
         if not model or max_messages < 2:
             raise ValueError("model and at least two context messages are required")
         if trim_to_messages is None:
@@ -283,6 +283,8 @@ class LLMOpponent:
         self.timeout = timeout
         self.prompt_caching = bool(prompt_caching)
         self.scenario = scenario
+        self.transcript_path = transcript_path
+        self._turn = 0
         self.system_prompt = default_system_prompt(player, max_requests=max_requests) if system_prompt is None else system_prompt
         self.consecutive_malformed = 0
         self.parse_refusals = 0
@@ -312,13 +314,13 @@ class LLMOpponent:
                 if isinstance(item, dict):
                     seq = item.get("seq", item.get("id"))
                     if isinstance(seq, int) and seq >= self._last_event_seq:
-                        self._last_event_seq = seq + 1
+                        self._last_event_seq = seq
         if isinstance(ev, dict):
             next_since = ev.get("next_since")
             if isinstance(next_since, int) and next_since > self._last_event_seq:
                 self._last_event_seq = next_since
             elif isinstance(last_seq := ev.get("last_seq", ev.get("seq")), int):
-                self._last_event_seq = max(self._last_event_seq, last_seq + 1)
+                self._last_event_seq = max(self._last_event_seq, last_seq)
         return ev
 
     def _trim_messages(self):
@@ -338,6 +340,11 @@ class LLMOpponent:
         self.messages = prefix + body
 
     def _input_bound(self, tools):
+        import json
+        payload = json.dumps({"messages": self.messages, "tools": tools}, ensure_ascii=False).encode("utf-8")
+        return len(payload) // 3 + 2048 + 16 * (len(self.messages) + len(tools))
+
+    def _reservation_bound(self, tools):
         import json
         payload = json.dumps({"messages": self.messages, "tools": tools}, ensure_ascii=False).encode("utf-8")
         return len(payload) + 4096 + 32 * (len(self.messages) + len(tools))
@@ -407,16 +414,16 @@ class LLMOpponent:
 
         turn_had_calls = False
         turn_any_valid = False
-        for _ in range(self.max_requests):
+        self._turn += 1
+        for r in range(self.max_requests):
             self._trim_to_budget(tools)
-            # Count UTF-8 bytes plus a generous framing allowance. This requires a
-            # provider whose tokenization and tool framing fit within this bound.
+            # Estimate tokens from UTF-8 bytes with a framing allowance.
             input_bound = self._input_bound(tools)
             if input_bound > self.max_input_tokens:
                 raise ValueError("LLM request exceeds input token bound")
             reserved_charge = None
             if self.meter is not None:
-                reserved_charge = self.meter.reserve(self.model, input_bound, self.max_output_tokens)
+                reserved_charge = self.meter.reserve(self.model, self._reservation_bound(tools), self.max_output_tokens)
             req_messages, req_tools = self._prepare_request(tools)
             response = self.client.chat.completions.create(
                 model=self.model, messages=req_messages, tools=req_tools,
@@ -472,10 +479,15 @@ class LLMOpponent:
                 ]
             self.messages.append(assistant_msg)
             if not calls:
+                self._write_transcript(r, choice, message, [], [], usage)
+                if truncated and r + 1 < self.max_requests:
+                    self.messages.append({"role": "user", "content": "Response hit max_completion_tokens before emitting tool calls; emit your tool calls concisely now."})
+                    continue
                 break
             turn_had_calls = True
             req_any_valid = False
             ended = False
+            tool_results = []
             for i, call in enumerate(calls):
                 call_id = getattr(call, "id", f"call_{i}")
                 name = call.function.name
@@ -504,8 +516,13 @@ class LLMOpponent:
                             result = game._call(name, **args)
                     except CrusaderError as exc:
                         result = {"error": str(exc), "status": exc.status}
+                if not isinstance(result, dict):
+                    result = {"result": result}
+                result["round"] = f"{r + 1}/{self.max_requests}"
+                tool_results.append({"tool_call_id": call_id, "result": result})
                 self.messages.append({"role": "tool", "tool_call_id": call_id,
                                       "content": json.dumps(result, default=str)})
+            self._write_transcript(r, choice, message, assistant_msg["tool_calls"], tool_results, usage)
             if ended or not req_any_valid:
                 break
 
@@ -516,8 +533,37 @@ class LLMOpponent:
         else:
             self.consecutive_malformed = 0
 
+    def _write_transcript(self, round_index, choice, message, calls, results, usage):
+        if self.transcript_path is None:
+            return
+        import json
+        from pathlib import Path
+        extra = getattr(message, "model_extra", None) or {}
+        reasoning = (getattr(message, "reasoning_content", None) or
+                     getattr(message, "reasoning", None) or
+                     extra.get("reasoning_content") or extra.get("reasoning"))
+        details = getattr(usage, "prompt_tokens_details", None)
+        cached = details.get("cached_tokens", 0) if isinstance(details, dict) else getattr(details, "cached_tokens", 0)
+        entry = {"turn": self._turn, "round": round_index + 1, "player": self.player, "model": self.model,
+                 "finish_reason": getattr(choice, "finish_reason", None),
+                 "content": getattr(message, "content", None), "reasoning": reasoning,
+                 "tool_calls": calls, "tool_results": results, "note": self.note,
+                 "prompt_tokens": getattr(usage, "prompt_tokens", 0),
+                 "cached_tokens": cached, "completion_tokens": getattr(usage, "completion_tokens", 0)}
+        with Path(self.transcript_path).open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(entry, default=str) + "\n")
+
     def resolved(self, result):
         self._last_results = result.get("results") if isinstance(result, dict) else None
         self._last_alert = result.get("alert") if isinstance(result, dict) else None
         self._last_ticks_run = result.get("ticks_run") if isinstance(result, dict) else None
         self._last_events = result.get("events") if isinstance(result, dict) else None
+        events = self._last_events
+        if isinstance(events, dict):
+            events = events.get("events", [])
+        if isinstance(events, list):
+            for item in events:
+                if isinstance(item, dict):
+                    seq = item.get("seq", item.get("id"))
+                    if isinstance(seq, int):
+                        self._last_event_seq = max(self._last_event_seq, seq)

@@ -12,21 +12,21 @@ def test_llm_cursor_and_resolved_context():
         def state(self): return {}
         def _call(self, name, **kwargs):
             requests.append(kwargs["since"])
-            return {"events": [{"seq": 4}], "next_since": 5}
+            return {"events": [{"seq": 4}], "next_since": 4}
     class Completion:
         def create(self, **kwargs):
             self.messages = list(kwargs["messages"])
             return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(tool_calls=[], content=""), finish_reason="stop")], usage=None)
     completion = Completion()
     bot = LLMOpponent("fake", client=SimpleNamespace(chat=SimpleNamespace(completions=completion)))
-    assert (bot.max_output_tokens, bot.max_messages, bot.trim_to_messages) == (4096, 80, 40)
+    assert (bot.max_output_tokens, bot.max_messages, bot.trim_to_messages) == (12288, 80, 40)
     bot.resolved({"events": [{"type": "match_alert"}], "ticks_run": 37})
     bot.step(Game())
     obs = json.loads(completion.messages[-1]["content"])
     assert obs["last_turn_ticks_run"] == 37
     assert obs["last_turn_events"] == [{"type": "match_alert"}]
     bot.step(Game())
-    assert requests == [0, 5]
+    assert requests == [0, 4]
 
 
 @pytest.mark.parametrize("calls", [[], [SimpleNamespace(id="x", function=SimpleNamespace(name="move", arguments="{"))]])
@@ -66,7 +66,8 @@ def test_cpu_alerts_do_not_stop_slice_and_are_deduplicated():
     ref.condition = threading.Condition()
     ref.log = SimpleNamespace(write=lambda *args, **kwargs: None)
     ref._observation = lambda player: player
-    ref._alerts = lambda before, after: ["same"] if after == 2 else []
+    ref.keeps = {1: (0, 0), 2: (100, 0)}
+    ref._alerts = lambda before, after, **kwargs: ["same"] if after == 2 else []
     ref._result = lambda: None
     ref._flush_events = lambda: list(ref.game.events)
     ref._reset_seen_regions = lambda: None

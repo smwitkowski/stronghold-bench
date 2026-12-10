@@ -555,6 +555,7 @@ def openai_tools(scenario=None, *, llm=False):
     cfg = (scenario or {}).get("mvm", scenario or {})
     allowed = cfg.get("allowed_commands")
     allowed_buildings = cfg.get("allowed_buildings")
+    excluded_buildings = set(cfg.get("excluded_buildings") or ())
     reads = {"state", "find_sites", "look", "events", "report", "building_info", "ascii_map", "commands", "health", "end_turn"}
     tools = []
     for name, original in SPECS.items():
@@ -564,10 +565,11 @@ def openai_tools(scenario=None, *, llm=False):
                     (name.startswith("ally_") and not (scenario or {}).get("allies"))):
             continue
         schema = deepcopy(original)
-        if allowed_buildings is not None and name in ("build", "find_sites"):
+        if name in ("build", "find_sites"):
             prop = schema["properties"]["building"]
             siege = set(SPECS["build_siege"]["properties"]["engine"]["enum"]) if name == "find_sites" else set()
-            prop["enum"] = [v for v in prop["enum"] if v in allowed_buildings or v in siege]
+            prop["enum"] = [v for v in prop["enum"] if v in siege or
+                            (v not in excluded_buildings and (allowed_buildings is None or v in allowed_buildings))]
         if llm:
             for key, prop in schema["properties"].items():
                 if isinstance(prop.get("type"), list) and "null" in prop["type"]:
@@ -684,9 +686,9 @@ def coerce_tool_call(name, args):
 
 GAME_REFERENCE = """Time and victory: Each month is 800 ticks; each lockstep slice is 200 ticks. Each slice allows 12 orders; reads use zero orders. A lord's death decides the match. At the time cap, lord_health compares remaining health fractions: a difference greater than 5 percentage points wins; otherwise it is a draw.
 
-Map and observation: Coordinates range from 0 to 399, though not every coordinate is on the map. The minimap shows unit dots; look moves the camera and reveals enemy buildings, walls, and units in view. The ASCII map uses # for wall, . for open terrain, , for farmable grass, f for farmland, ~ for water, ^ for blocked terrain, B for a building and K for a keep. Buildings overlay terrain. Build within your own half; find_sites searches valid sites. Movement can report unreachable_target when a wall blocks the path. Ranged attacks depend on range.
+Map and observation: Coordinates range from 0 to 399, though not every coordinate is on the map. The minimap shows unit dots; look moves the camera and reveals enemy buildings, walls, and units in view. The ASCII map uses # for wall, . for open terrain, , for farmable grass, f for farmland, T for trees, ~ for water, and ^ for blocked terrain. Buildings overlay terrain: h hovel, w woodcutter, m market, c chapel or church, a apple orchard, d dairy farm, p hunters post, W wheat farm, n mill, k bakery, g granary, s stockpile, q quarry, b brewery, i inn, o well, j hops farm, K keep, and B other buildings. Build within your own half; find_sites searches valid sites. Movement can report unreachable_target when a wall blocks the path. Ranged attacks depend on range.
 
-Economy: Woodcutters gather wood; farms produce food or crops; mills and bakeries turn wheat into bread. Granaries store food, stockpiles store materials, and armories store weapons. Hovels increase housing; workers and recruits use idle peasants. Tax and rations affect popularity, and food is consumed by the population. Trade uses a market and quantities in multiples of five: positive buys and negative sells. Purchased goods need the appropriate store already built at the start of the turn.
+Economy: Woodcutters gather wood; a quarry requires an ox_tether to haul stone to the stockpile; farms produce food or crops; mills and bakeries turn wheat into bread. Granaries store food, stockpiles store materials, and armories store weapons. Hovels increase housing; workers and recruits use idle peasants. Tax and rations affect popularity, and food is consumed by the population. Trade uses a market: positive quantities buy and negative quantities sell, normally in multiples of five; a sale may liquidate an exact remaining stock of 1–4 units. Purchased goods need the appropriate store already built at the start of the turn.
 
 Building costs (w=wood, s=stone, i=iron, p=pitch, g=gold; unlisted resources are zero): stockpile and brazier free; woodcutter 3w; apple_orchard, armory, granary, hunters_post, market, ox_tether 5w; hovel 6w; bakery, brewery, dairy_farm, drawbridge, mercenary_post 10w; hops_farm, wheat_farm 15w; iron_mine, mill, pitch_rig, quarry 20w; killing_pit 6w. Barracks and defense_turret 15s; gatehouse, gatehouse_turned, lookout_tower, perimeter_tower 10s; large_gatehouse and large_gatehouse_turned 20s; square_tower 35s; round_tower 40s. Apothecary 20w 150g; armourer, fletcher, inn 20w 100g; blacksmith 20w 200g; dog_cage, engineers_guild, poleturner, tanner, tunnelers_guild 10w 100g; stables 20w 400g; oil_smelter 10i 100g; pitch_ditch 1p.
 
@@ -700,7 +702,7 @@ Engineers build mobile siege engines at 3x3 tents and automatically crew them: c
 
 Building coordinates specify the footprint's top-left tile. Footprint sides include woodcutter 3, stockpile 5, hovel 4, quarry 6, wheat_farm and hops_farm 9, apple_orchard 11, dairy_farm 10, granary and barracks 4, and market 5. build_wall supports wall, low_wall, stairs, and crenel. Stairs start next to an own wall; partial=true skips blocked tiles only for wall and low_wall.
 
-Sell lots depend on remaining stock: all below 5, then 5 below 50, 10 below 100, 20 below 200, and 50 otherwise. Workshop product switching applies to fletcher (bows or crossbows), poleturner (spears or pikes), and blacksmith (maces or swords)."""
+Sell lots depend on remaining stock: all below 5 (exactly the remaining 1–4 units), then 5 below 50, 10 below 100, 20 below 200, and 50 otherwise. Workshop product switching applies to fletcher (bows or crossbows), poleturner (spears or pikes), and blacksmith (maces or swords)."""
 
 
 def reference():
