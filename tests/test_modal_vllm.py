@@ -54,10 +54,17 @@ def test_startup_fixes_and_mtp_per_preset():
         cmd = mv.build_vllm_cmd(cfg, api_key="tok")
         assert "--speculative-config" not in cmd
 
-    # 262k/1M-native presets default to 163840 headroom; gpt-oss-120b stays at 131072.
-    for key in ("qwen38-27b", "gemma4-26b-a4b", "qwen4-35b-a3b", "qwen38-flash-next"):
+    # 262k/1M-native presets default to 163840+ headroom; gpt-oss-120b stays at 131072.
+    for key in ("qwen38-27b", "gemma4-26b-a4b", "qwen38-flash-next"):
         assert mv.resolve_config({"MODAL_VLLM_PRESET": key}).max_model_len == 163840
+    assert mv.resolve_config({"MODAL_VLLM_PRESET": "qwen4-35b-a3b"}).max_model_len == 262144
     assert mv.resolve_config({"MODAL_VLLM_PRESET": "gpt-oss-120b"}).max_model_len == 131072
+
+    # Remote container env propagates MODAL_VLLM_PRESET so non-default presets boot identically.
+    q4_cfg = mv.resolve_config({"MODAL_VLLM_PRESET": "qwen4-35b-a3b"})
+    cenv = mv.container_env(q4_cfg)
+    assert cenv["MODAL_VLLM_PRESET"] == "qwen4-35b-a3b"
+    assert cenv["VLLM_USE_FLASHINFER_SAMPLER"] == "0"
 
     # Env override can disable MTP explicitly.
     cfg_no_mtp = mv.resolve_config({"MODAL_VLLM_PRESET": "qwen38-27b", "MODAL_VLLM_MTP_TOKENS": "0"})
