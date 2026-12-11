@@ -126,7 +126,7 @@ PRESETS: dict[str, ModelPreset] = {
         model_id="Qwen/Qwen4-35B-A3B-FP8",
         gpu="H200",
         gpu_count=1,
-        max_model_len=163840,
+        max_model_len=262144,
         tool_call_parser="qwen3_coder",
         reasoning_parser="qwen3",
         mtp_tokens=3,
@@ -309,6 +309,11 @@ def build_vllm_cmd(cfg: ServerConfig, api_key: str, *, port: int = VLLM_PORT) ->
     return cmd
 
 
+def container_env(cfg: ServerConfig) -> dict[str, str]:
+    """Environment baked into the Modal container image so remote boot matches deploy preset."""
+    return {**DEFAULT_VLLM_ENV, "MODAL_VLLM_PRESET": cfg.preset.key}
+
+
 def eval_command_example(cfg: ServerConfig, endpoint_url: str = "https://<modal-endpoint>/v1") -> str:
     """Return a ready-to-run ``eval.cpu_ladder`` invocation for this preset.
 
@@ -337,11 +342,12 @@ except ImportError:  # pragma: no cover - allows offline CLI/unit tests without 
 
 if _modal is not None:  # pragma: no cover - requires Modal runtime
     _CFG = resolve_config()
+    _container_env = container_env(_CFG)
     if _CFG.docker_image:
         _image = (
-            _modal.Image.from_registry(_CFG.docker_image)
+            _modal.Image.from_registry(_CFG.docker_image, add_python="3.12")
             .entrypoint([])
-            .env(DEFAULT_VLLM_ENV)
+            .env(_container_env)
         )
     else:
         _image = (
@@ -351,7 +357,7 @@ if _modal is not None:  # pragma: no cover - requires Modal runtime
                 f"vllm=={DEFAULT_VLLM_VERSION}",
                 f"transformers>={DEFAULT_TRANSFORMERS_VERSION}",
             )
-            .env(DEFAULT_VLLM_ENV)
+            .env(_container_env)
         )
 
     _hf_cache_vol = _modal.Volume.from_name(HF_CACHE_VOLUME_NAME, create_if_missing=True)
