@@ -36,11 +36,17 @@ DEFAULT_SCALEDOWN_SECONDS = 180
 MIN_SCALEDOWN_SECONDS = 60
 MAX_SCALEDOWN_SECONDS = 600
 DEFAULT_STARTUP_TIMEOUT_SECONDS = 600
+DEFAULT_MAX_NUM_SEQS = 64
 DEFAULT_AUTH_SECRET_NAME = "stronghold-vllm-auth"
 HF_CACHE_VOLUME_NAME = "stronghold-hf-cache"
 VLLM_CACHE_VOLUME_NAME = "stronghold-vllm-cache"
 DEFAULT_VLLM_VERSION = "0.34.0"
 DEFAULT_TRANSFORMERS_VERSION = "5.8.1"
+DEFAULT_VLLM_ENV: dict[str, str] = {
+    "HF_XET_HIGH_PERFORMANCE": "1",
+    "VLLM_LOG_STATS_INTERVAL": "10",
+    "VLLM_USE_FLASHINFER_SAMPLER": "0",
+}
 
 # Verified Modal GPU hourly rates (USD/hr, modal.com/pricing, 2026-12-11).
 GPU_HOURLY_USD: dict[str, float] = {
@@ -60,6 +66,7 @@ class ModelPreset:
     max_model_len: int
     tool_call_parser: str
     reasoning_parser: str | None = None
+    mtp_tokens: int = 0
     extra_args: tuple[str, ...] = ()
     docker_image: str | None = None
     trust_remote_code: bool = False
@@ -86,9 +93,10 @@ PRESETS: dict[str, ModelPreset] = {
         max_model_len=131072,
         tool_call_parser="qwen3_coder",
         reasoning_parser="qwen3",
+        mtp_tokens=3,
         extra_args=("--limit-mm-per-prompt", '{"image":0,"video":0,"audio":0}'),
         vram_gb=30.9,
-        notes="48.0% tau3-Banking; 30.9 GB FP8 leaves ~45 GB KV cache on 1xH100.",
+        notes="48.0% tau3-Banking; 30.9 GB FP8 + MTP n=3 (~45 GB KV cache on 1xH100).",
     ),
     "gemma4-26b-a4b": ModelPreset(
         key="gemma4-26b-a4b",
@@ -121,10 +129,11 @@ PRESETS: dict[str, ModelPreset] = {
         max_model_len=131072,
         tool_call_parser="qwen3_coder",
         reasoning_parser="qwen3",
+        mtp_tokens=3,
         docker_image="vllm/vllm-openai:qwen4",
         trust_remote_code=True,
         vram_gb=60.2,
-        notes="Qwen4 MoE (35B/3B active + 20B host-RAM N-gram); needs vllm qwen4 image.",
+        notes="Qwen4 MoE (35B/3B active + 20B host-RAM N-gram + MTP n=3); needs vllm qwen4 image.",
     ),
     "qwen38-flash-next": ModelPreset(
         key="qwen38-flash-next",
@@ -134,9 +143,10 @@ PRESETS: dict[str, ModelPreset] = {
         max_model_len=131072,
         tool_call_parser="qwen3_coder",
         reasoning_parser="qwen3",
+        mtp_tokens=3,
         extra_args=("--limit-mm-per-prompt", '{"image":0,"video":0,"audio":0}'),
         vram_gb=185.5,
-        notes="Wave 2 frontier open MoE (45.4% tau3-Banking); 185.5 GB FP8 on 2xH200.",
+        notes="Wave 2 frontier open MoE (45.4% tau3-Banking + MTP n=3); 185.5 GB FP8 on 2xH200.",
     ),
 }
 
@@ -149,9 +159,12 @@ class ServerConfig:
     gpu: str
     gpu_count: int
     max_model_len: int
+    max_num_seqs: int
     tool_call_parser: str
     reasoning_parser: str | None
+    mtp_tokens: int
     scaledown_window: int
+    startup_timeout: int
     max_containers: int
     min_containers: int
     fast_boot: bool
@@ -180,13 +193,18 @@ def resolve_config(env: dict[str, str] | None = None) -> ServerConfig:
     gpu = source.get("MODAL_VLLM_GPU", preset.gpu).strip()
     gpu_count = int(source.get("MODAL_VLLM_GPU_COUNT", str(preset.gpu_count)))
     max_model_len = int(source.get("MODAL_VLLM_MAX_MODEL_LEN", str(preset.max_model_len)))
+    max_num_seqs = int(source.get("MODAL_VLLM_MAX_NUM_SEQS", str(DEFAULT_MAX_NUM_SEQS)))
     tool_parser = source.get("MODAL_VLLM_TOOL_PARSER", preset.tool_call_parser).strip()
     raw_reasoning = source.get("MODAL_VLLM_REASONING_PARSER")
     if raw_reasoning is None:
         reasoning_parser = preset.reasoning_parser
     else:
         reasoning_parser = raw_reasoning.strip() or None
+    mtp_tokens = int(source.get("MODAL_VLLM_MTP_TOKENS", str(preset.mtp_tokens)))
     scaledown = int(source.get("MODAL_VLLM_SCALEDOWN_WINDOW", str(DEFAULT_SCALEDOWN_SECONDS)))
+    startup_timeout = int(
+        source.get("MODAL_VLLM_STARTUP_TIMEOUT", str(DEFAULT_STARTUP_TIMEOUT_SECONDS))
+    )
     fast_boot = source.get("MODAL_VLLM_FAST_BOOT", "false").strip().lower() in ("1", "true", "yes")
     auth_secret = source.get("MODAL_VLLM_AUTH_SECRET", DEFAULT_AUTH_SECRET_NAME).strip()
     app_name = source.get("MODAL_VLLM_APP_NAME", f"stronghold-vllm-{preset.key}").strip()
@@ -198,9 +216,12 @@ def resolve_config(env: dict[str, str] | None = None) -> ServerConfig:
         gpu=gpu,
         gpu_count=gpu_count,
         max_model_len=max_model_len,
+        max_num_seqs=max_num_seqs,
         tool_call_parser=tool_parser,
         reasoning_parser=reasoning_parser,
+        mtp_tokens=mtp_tokens,
         scaledown_window=scaledown,
+        startup_timeout=startup_timeout,
         max_containers=1,
         min_containers=0,
         fast_boot=fast_boot,
@@ -225,12 +246,18 @@ def validate_config(cfg: ServerConfig) -> None:
         raise ValueError("gpu_count must be between 1 and 4")
     if cfg.max_model_len < MIN_CONTEXT_LEN:
         raise ValueError(f"max_model_len must be >= {MIN_CONTEXT_LEN} for Stronghold-Bench")
+    if not (1 <= cfg.max_num_seqs <= 256):
+        raise ValueError("max_num_seqs must be between 1 and 256 (avoids Mamba cache exhaustion)")
+    if not (0 <= cfg.mtp_tokens <= 8):
+        raise ValueError("mtp_tokens must be between 0 and 8")
     if not cfg.tool_call_parser:
         raise ValueError("tool_call_parser is required for Stronghold-Bench tool calling")
     if not (MIN_SCALEDOWN_SECONDS <= cfg.scaledown_window <= MAX_SCALEDOWN_SECONDS):
         raise ValueError(
             f"scaledown_window must be between {MIN_SCALEDOWN_SECONDS} and {MAX_SCALEDOWN_SECONDS}s"
         )
+    if not (120 <= cfg.startup_timeout <= 1800):
+        raise ValueError("startup_timeout must be between 120 and 1800s")
     if cfg.max_containers != 1 or cfg.min_containers != 0:
         raise ValueError("credit safety requires min_containers=0 and max_containers=1")
     if not cfg.auth_secret_name:
@@ -257,6 +284,8 @@ def build_vllm_cmd(cfg: ServerConfig, api_key: str, *, port: int = VLLM_PORT) ->
         str(cfg.gpu_count),
         "--max-model-len",
         str(cfg.max_model_len),
+        "--max-num-seqs",
+        str(cfg.max_num_seqs),
         "--enable-prefix-caching",
         "--enable-auto-tool-choice",
         "--tool-call-parser",
@@ -265,6 +294,14 @@ def build_vllm_cmd(cfg: ServerConfig, api_key: str, *, port: int = VLLM_PORT) ->
     ]
     if cfg.reasoning_parser:
         cmd += ["--reasoning-parser", cfg.reasoning_parser]
+    if cfg.mtp_tokens > 0:
+        cmd += [
+            "--speculative-config",
+            json.dumps(
+                {"method": "mtp", "num_speculative_tokens": cfg.mtp_tokens},
+                separators=(",", ":"),
+            ),
+        ]
     if cfg.trust_remote_code:
         cmd.append("--trust-remote-code")
     cmd.append("--enforce-eager" if cfg.fast_boot else "--no-enforce-eager")
@@ -304,7 +341,7 @@ if _modal is not None:  # pragma: no cover - requires Modal runtime
         _image = (
             _modal.Image.from_registry(_CFG.docker_image)
             .entrypoint([])
-            .env({"HF_XET_HIGH_PERFORMANCE": "1"})
+            .env(DEFAULT_VLLM_ENV)
         )
     else:
         _image = (
@@ -314,12 +351,7 @@ if _modal is not None:  # pragma: no cover - requires Modal runtime
                 f"vllm=={DEFAULT_VLLM_VERSION}",
                 f"transformers>={DEFAULT_TRANSFORMERS_VERSION}",
             )
-            .env(
-                {
-                    "HF_XET_HIGH_PERFORMANCE": "1",
-                    "VLLM_LOG_STATS_INTERVAL": "10",
-                }
-            )
+            .env(DEFAULT_VLLM_ENV)
         )
 
     _hf_cache_vol = _modal.Volume.from_name(HF_CACHE_VOLUME_NAME, create_if_missing=True)
@@ -334,6 +366,7 @@ if _modal is not None:  # pragma: no cover - requires Modal runtime
         min_containers=_CFG.min_containers,
         max_containers=_CFG.max_containers,
         scaledown_window=_CFG.scaledown_window,
+        startup_timeout=_CFG.startup_timeout,
         secrets=[_auth_secret],
         volumes={
             "/root/.cache/huggingface": _hf_cache_vol,
@@ -342,7 +375,7 @@ if _modal is not None:  # pragma: no cover - requires Modal runtime
     )
     @_modal.concurrent(max_inputs=64) if hasattr(_modal, "concurrent") else (lambda cls: cls)
     class VLLMServer:
-        @_modal.web_server(port=VLLM_PORT, startup_timeout=DEFAULT_STARTUP_TIMEOUT_SECONDS)
+        @_modal.web_server(port=VLLM_PORT, startup_timeout=_CFG.startup_timeout)
         def serve(self):
             api_key = os.environ.get("VLLM_API_KEY", "")
             cmd = build_vllm_cmd(_CFG, api_key=api_key, port=VLLM_PORT)
