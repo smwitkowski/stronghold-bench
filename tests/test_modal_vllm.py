@@ -27,7 +27,7 @@ def test_build_vllm_cmd_enforces_prefix_caching_parsers_and_auth():
     assert "--enable-auto-tool-choice" in cmd
     assert cmd[cmd.index("--tool-call-parser") + 1] == "qwen3_coder"
     assert cmd[cmd.index("--reasoning-parser") + 1] == "qwen3"
-    assert cmd[cmd.index("--max-model-len") + 1] == "131072"
+    assert cmd[cmd.index("--max-model-len") + 1] == "163840"
     assert cmd[cmd.index("--max-num-seqs") + 1] == "64"
     assert cmd[cmd.index("--api-key") + 1] == "test-secret-token"
     assert cmd[cmd.index("--speculative-config") + 1] == '{"method":"mtp","num_speculative_tokens":3}'
@@ -53,6 +53,11 @@ def test_startup_fixes_and_mtp_per_preset():
         assert cfg.mtp_tokens == 0
         cmd = mv.build_vllm_cmd(cfg, api_key="tok")
         assert "--speculative-config" not in cmd
+
+    # 262k/1M-native presets default to 163840 headroom; gpt-oss-120b stays at 131072.
+    for key in ("qwen38-27b", "gemma4-26b-a4b", "qwen4-35b-a3b", "qwen38-flash-next"):
+        assert mv.resolve_config({"MODAL_VLLM_PRESET": key}).max_model_len == 163840
+    assert mv.resolve_config({"MODAL_VLLM_PRESET": "gpt-oss-120b"}).max_model_len == 131072
 
     # Env override can disable MTP explicitly.
     cfg_no_mtp = mv.resolve_config({"MODAL_VLLM_PRESET": "qwen38-27b", "MODAL_VLLM_MTP_TOKENS": "0"})
