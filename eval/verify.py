@@ -81,9 +81,12 @@ def main(argv=None):
         rows = _latest_matches(read_log(args.path / "results.jsonl"))
         entries = []
         for row in rows:
-            path = args.path / (row["match_id"] + ".jsonl")
-            if path.exists():
-                entries.extend(read_log(path))
+            normal = args.path / (row["match_id"] + ".jsonl")
+            error = args.path / (row["match_id"] + ".error.jsonl")
+            if normal.exists():
+                entries.extend(read_log(normal))
+            if error.exists() and (not normal.exists() or error.read_bytes() != normal.read_bytes()):
+                entries.extend(read_log(error))
     else:
         entries = read_log(args.path)
     print(json.dumps(refusal_summary(entries), indent=2))

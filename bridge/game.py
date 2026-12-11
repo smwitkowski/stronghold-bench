@@ -1595,6 +1595,7 @@ class Game:
                 tile = terrain.tile(x, y)
                 attackers = [i for i in order["positions"] if i in live and live[i]["hp"] > 0]
                 if (tile is not None and terrain.logic[tile] & L_WALL and attackers
+                        and all(max(abs(live[i]["x"] - x), abs(live[i]["y"] - y)) > 1 for i in attackers)
                         and all((live[i]["x"], live[i]["y"]) == order["positions"][i] for i in attackers)):
                     self._emit("order_stalled", player=order["player"], reason="unreachable_target",
                                x=x, y=y, units=attackers)

@@ -155,28 +155,32 @@ def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_s
             if any(str(row.get(f"p{p}", "")).startswith("llm:") for p in (1, 2)):
                 raise ValueError("LLM matches require the metered built-in runner")
             result, key = runner(row, path)
-        audit = verify(path, key)
-        if result.get("status") == "forfeit":
-            if not audit["valid"] or audit["outcome"] is not None or result.get("forfeit_player") not in (1, 2) or result.get("winner") != 3 - result["forfeit_player"]:
-                raise ValueError(f"invalid forfeit log: {row['match_id']}")
-            return {**row, **result, "outcome": {"winner": result["winner"], "reason": "forfeit", "player": result["forfeit_player"]},
-                    "outcome_signed": False}
-        if result.get("status") == "unfinished":
-            if not audit["valid"] or audit["outcome"] is not None:
+        try:
+            audit = verify(path, key)
+            if result.get("status") == "forfeit":
+                if not audit["valid"] or audit["outcome"] is not None or result.get("forfeit_player") not in (1, 2) or result.get("winner") != 3 - result["forfeit_player"]:
+                    raise ValueError(f"invalid forfeit log: {row['match_id']}")
+                return {**row, **result, "outcome": {"winner": result["winner"], "reason": "forfeit", "player": result["forfeit_player"]},
+                        "outcome_signed": False}
+            if result.get("status") == "unfinished":
+                if not audit["valid"] or audit["outcome"] is not None:
+                    raise ValueError(f"invalid, failed or incomplete match log: {row['match_id']}")
+                if runner is not run_match and float(result.get("cost", 0)) > float(row.get("budget", 0)):
+                    raise ValueError("match exceeded reserved budget")
+                status = "budget_stopped" if result.get("unfinished_reason") == "budget" else "unfinished"
+                return {**row, **result, "status": status, "outcome": None}
+            if (not audit["valid"] or not isinstance(audit["outcome"], dict)
+                    or "winner" not in audit["outcome"] or audit["outcome"].get("error")):
                 raise ValueError(f"invalid, failed or incomplete match log: {row['match_id']}")
+            winner = audit["outcome"]["winner"]
+            if winner not in (None, 1, 2) or result.get("winner") != winner:
+                raise ValueError(f"result disagrees with signed outcome: {row['match_id']}")
             if runner is not run_match and float(result.get("cost", 0)) > float(row.get("budget", 0)):
                 raise ValueError("match exceeded reserved budget")
-            status = "budget_stopped" if result.get("unfinished_reason") == "budget" else "unfinished"
-            return {**row, **result, "status": status, "outcome": None}
-        if (not audit["valid"] or not isinstance(audit["outcome"], dict)
-                or "winner" not in audit["outcome"] or audit["outcome"].get("error")):
-            raise ValueError(f"invalid, failed or incomplete match log: {row['match_id']}")
-        winner = audit["outcome"]["winner"]
-        if winner not in (None, 1, 2) or result.get("winner") != winner:
-            raise ValueError(f"result disagrees with signed outcome: {row['match_id']}")
-        if runner is not run_match and float(result.get("cost", 0)) > float(row.get("budget", 0)):
-            raise ValueError("match exceeded reserved budget")
-        return {**row, **result, "outcome": audit["outcome"]}
+            return {**row, **result, "outcome": audit["outcome"]}
+        except Exception as exc:
+            exc.match_usage = {k: result[k] for k in ("cost", "actual_cost", "requests") if k in result}
+            raise
     from env.container import container_signal_scope
     with container_signal_scope():
         with ThreadPoolExecutor(max_workers=jobs) as pool:
@@ -188,7 +192,8 @@ def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_s
                     if not continue_on_error:
                         raise
                     row = future_to_row[future]
-                    result = {**row, "status": "error", "error": f"{type(exc).__name__}: {exc}", "winner": None, "outcome": None}
+                    result = {**row, "status": "error", "error": f"{type(exc).__name__}: {exc}", "winner": None, "outcome": None,
+                              **getattr(exc, "match_usage", {})}
                 with results.open("a", encoding="utf-8") as stream:
                     stream.write(json.dumps(result, sort_keys=True) + "\n")
     return results
@@ -225,6 +230,7 @@ def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=
         outcome = None
         forfeit_player = None
         failed = True
+        bots = {}
         try:
             active = (1,) if row.get("p2") == "cpu" else (1, 2)
             for p in active:
@@ -313,6 +319,11 @@ def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=
                 "cached_tokens": cached_tokens,
                 "seats": seat_stats,
             }, container.log_key
+        except Exception as exc:
+            exc.match_usage = {"cost": float(meter.cost) if meter else 0,
+                               "actual_cost": float(meter.actual_cost) if meter else 0,
+                               "requests": sum(getattr(b, "request_count", 0) for b in bots.values())}
+            raise
         finally:
             try:
                 with tempfile.TemporaryDirectory() as tmp:

@@ -572,7 +572,7 @@ def openai_tools(scenario=None, *, llm=False):
         schema = deepcopy(original)
         if llm and name == "report":
             schema["properties"]["page"]["enum"].remove("merit")
-        if llm and name == "set_food_allowed" and ((scenario or {}).get("mvm") is not None or (scenario or {}).get("skirmish")):
+        if llm and name == "set_food_allowed" and ((scenario or {}).get("mvm") is not None or (scenario or {}).get("skirmish") or (scenario or {}).get("save", "").startswith(("bench-skirmish", "bench-mvm"))):
             continue
         if name in ("build", "find_sites"):
             prop = schema["properties"]["building"]

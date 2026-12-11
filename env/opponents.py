@@ -415,6 +415,7 @@ class LLMOpponent:
         self.messages.append({"role": "user", "content": json.dumps(obs, sort_keys=True, default=str)})
         self._trim_messages()
         tools = [*openai_tools(self.scenario, llm=True), NOTE_TOOL]
+        allowed_tools = {tool["function"]["name"] for tool in tools}
 
         turn_had_calls = False
         turn_any_valid = False
@@ -423,7 +424,7 @@ class LLMOpponent:
         from datetime import datetime, timezone
         for r in range(self.max_requests):
             started = time.monotonic()
-            context = ({"match_id": self.match_id, "player": self.player, "slice": self._turn,
+            context = ({"match_id": self.match_id, "player": self.player, "slice": self._turn - 1,
                         "round": r + 1, "tick": self._tick, "ts": datetime.now(timezone.utc).isoformat()}
                        if self.match_id is not None else {})
             self._trim_to_budget(tools)
@@ -534,41 +535,47 @@ class LLMOpponent:
             req_any_valid = False
             ended = False
             tool_results = []
-            for i, call in enumerate(calls):
-                call_id = getattr(call, "id", f"call_{i}")
-                name = call.function.name
-                try:
-                    args = json.loads(call.function.arguments)
-                    if not isinstance(args, dict):
-                        raise ValueError("arguments must be a JSON object")
-                except (ValueError, TypeError):
-                    self.parse_refusals += 1
-                    error = "invalid JSON arguments; expected a JSON object"
-                    if truncated:
-                        error += " (response truncated)"
-                    result = {"error": error, "stage": "parse"}
-                else:
-                    req_any_valid = True
-                    turn_any_valid = True
+            try:
+                for i, call in enumerate(calls):
+                    call_id = getattr(call, "id", f"call_{i}")
+                    name = call.function.name
                     try:
-                        if name == "end_turn":
-                            ended = True
-                            result = {"ok": True, "message": "Turn ends after tool calls."}
-                        elif name == "note":
-                            self.note = str(args.get("text", ""))[:1000]
-                            result = {"ok": True, "note": self.note}
+                        args = json.loads(call.function.arguments)
+                        if not isinstance(args, dict):
+                            raise ValueError("arguments must be a JSON object")
+                    except (ValueError, TypeError):
+                        self.parse_refusals += 1
+                        error = "invalid JSON arguments; expected a JSON object"
+                        if truncated:
+                            error += " (response truncated)"
+                        result = {"error": error, "stage": "parse"}
+                    else:
+                        name, args = coerce_tool_call(name, args)
+                        if name not in allowed_tools:
+                            self.parse_refusals += 1
+                            result = {"error": f"unknown tool: {name}", "stage": "parse"}
                         else:
-                            name, args = coerce_tool_call(name, args)
-                            result = game._call(name, **args)
-                    except CrusaderError as exc:
-                        result = {"error": str(exc), "status": exc.status}
-                if not isinstance(result, dict):
-                    result = {"result": result}
-                result["round"] = f"{r + 1}/{self.max_requests}"
-                tool_results.append({"tool_call_id": call_id, "result": result})
-                self.messages.append({"role": "tool", "tool_call_id": call_id,
-                                      "content": json.dumps(result, default=str)})
-            self._write_transcript(r, choice, message, assistant_msg["tool_calls"], tool_results, usage)
+                            req_any_valid = True
+                            turn_any_valid = True
+                            try:
+                                if name == "end_turn":
+                                    ended = True
+                                    result = {"ok": True, "message": "Turn ends after tool calls."}
+                                elif name == "note":
+                                    self.note = str(args.get("text", ""))[:1000]
+                                    result = {"ok": True, "note": self.note}
+                                else:
+                                    result = game._call(name, **args)
+                            except CrusaderError as exc:
+                                result = {"error": str(exc), "status": exc.status}
+                    if not isinstance(result, dict):
+                        result = {"result": result}
+                    result["round"] = f"{r + 1}/{self.max_requests}"
+                    tool_results.append({"tool_call_id": call_id, "result": result})
+                    self.messages.append({"role": "tool", "tool_call_id": call_id,
+                                          "content": json.dumps(result, default=str)})
+            finally:
+                self._write_transcript(r, choice, message, assistant_msg["tool_calls"], tool_results, usage)
             if not req_any_valid and truncated and r + 1 < self.max_requests:
                 self.messages.append({"role": "user", "content": "Response was truncated; emit your tool calls concisely now."})
                 continue
