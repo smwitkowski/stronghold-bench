@@ -37,12 +37,21 @@ def test_match_summary_uses_deltas_and_only_live_units(monkeypatch):
     r._fort_peak, r._fort_self_removed = {1: 30, 2: 0}, {1: 5, 2: 0}
     r._enclosed, r._was_enclosed = {1: False, 2: False}, {1: True, 2: False}
     monkeypatch.setattr(memory, "units", lambda pid: [{"uid": 10, "owner": 1, "hp": 50, "type": 55}])
-    monkeypatch.setattr(memory, "read_state", lambda pid, p: {"stock": {"gold": -1, "wood": 3}, "population": 9, "popularity": 80})
-    monkeypatch.setattr(memory, "i32", lambda pid, address: 2)
+    monkeypatch.setattr(memory, "read_state", lambda pid, p: {"stock": {"gold": -1, "wood": 12, "stone": 10}, "population": 9, "popularity": 80})
+    wood_res, stone_res = memory.GOODS["wood"], memory.GOODS["stone"]
+    tradeable = {
+        memory.TRADEABLE + 4 * (8 if wood_res == 7 else wood_res): 1,
+        memory.TRADEABLE + 4 * (8 if stone_res == 7 else stone_res): 0,
+    }
+    prices = {
+        memory.PRICES + 8 * wood_res + 4: 10,   # 10g per lot of 5 -> (12 * 10) // 5 = 24
+        memory.PRICES + 8 * stone_res + 4: 35,  # untradeable -> 0
+    }
+    monkeypatch.setattr(memory, "i32", lambda pid, address: tradeable.get(address, prices.get(address, 0)))
     result = r._match_summary()
     assert result["1"] == {"lord_hp": 50, "lord_max_hp": 100, "army_gold": 0, "siege_gold": 0,
                            "kill_points": 5, "fort_gold": 7, "fort_damage_taken": 18,
-                           "enclosed": False, "was_enclosed": True, "gold": 0, "stock_sell_gold": 6,
+                           "enclosed": False, "was_enclosed": True, "gold": 0, "stock_sell_gold": 24,
                            "tax_net": 17, "food_delivered": 5, "population": 9, "popularity": 80}
     assert result["2"]["lord_hp"] == 0
 
