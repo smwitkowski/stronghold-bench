@@ -28,8 +28,35 @@ def test_build_vllm_cmd_enforces_prefix_caching_parsers_and_auth():
     assert cmd[cmd.index("--tool-call-parser") + 1] == "qwen3_coder"
     assert cmd[cmd.index("--reasoning-parser") + 1] == "qwen3"
     assert cmd[cmd.index("--max-model-len") + 1] == "131072"
+    assert cmd[cmd.index("--max-num-seqs") + 1] == "64"
     assert cmd[cmd.index("--api-key") + 1] == "test-secret-token"
+    assert cmd[cmd.index("--speculative-config") + 1] == '{"method":"mtp","num_speculative_tokens":3}'
     assert "--no-enforce-eager" in cmd
+
+
+def test_startup_fixes_and_mtp_per_preset():
+    assert mv.DEFAULT_VLLM_ENV["VLLM_USE_FLASHINFER_SAMPLER"] == "0"
+    assert mv.DEFAULT_STARTUP_TIMEOUT_SECONDS == 600
+    assert mv.DEFAULT_MAX_NUM_SEQS == 64
+
+    # Presets with verified built-in MTP heads emit --speculative-config; others omit it.
+    for key in ("qwen38-27b", "qwen4-35b-a3b", "qwen38-flash-next"):
+        cfg = mv.resolve_config({"MODAL_VLLM_PRESET": key})
+        assert cfg.mtp_tokens == 3
+        assert cfg.startup_timeout == 600
+        assert cfg.max_num_seqs == 64
+        cmd = mv.build_vllm_cmd(cfg, api_key="tok")
+        assert "--speculative-config" in cmd
+
+    for key in ("gemma4-26b-a4b", "gpt-oss-120b"):
+        cfg = mv.resolve_config({"MODAL_VLLM_PRESET": key})
+        assert cfg.mtp_tokens == 0
+        cmd = mv.build_vllm_cmd(cfg, api_key="tok")
+        assert "--speculative-config" not in cmd
+
+    # Env override can disable MTP explicitly.
+    cfg_no_mtp = mv.resolve_config({"MODAL_VLLM_PRESET": "qwen38-27b", "MODAL_VLLM_MTP_TOKENS": "0"})
+    assert "--speculative-config" not in mv.build_vllm_cmd(cfg_no_mtp, api_key="tok")
 
 
 def test_build_vllm_cmd_rejects_empty_api_key():
@@ -51,6 +78,12 @@ def test_credit_safety_and_context_bounds():
         mv.resolve_config({"MODAL_VLLM_PRESET": "qwen38-27b", "MODAL_VLLM_GPU": "T4"})
     with pytest.raises(ValueError, match="unknown MODAL_VLLM_PRESET"):
         mv.resolve_config({"MODAL_VLLM_PRESET": "nonexistent"})
+    with pytest.raises(ValueError, match="max_num_seqs"):
+        mv.resolve_config({"MODAL_VLLM_PRESET": "qwen38-27b", "MODAL_VLLM_MAX_NUM_SEQS": "1024"})
+    with pytest.raises(ValueError, match="startup_timeout"):
+        mv.resolve_config({"MODAL_VLLM_PRESET": "qwen38-27b", "MODAL_VLLM_STARTUP_TIMEOUT": "30"})
+    with pytest.raises(ValueError, match="mtp_tokens"):
+        mv.resolve_config({"MODAL_VLLM_PRESET": "qwen38-27b", "MODAL_VLLM_MTP_TOKENS": "16"})
 
 
 def test_fast_boot_and_multi_gpu_preset():
