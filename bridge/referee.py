@@ -220,8 +220,10 @@ class MatchReferee:
                 "fort_gold": fort, "fort_damage_taken": max(0, self._fort_peak[p] - self._fort_self_removed[p] - fort),
                 "enclosed": self._enclosed[p], "was_enclosed": self._was_enclosed[p],
                 "gold": max(0, stock["gold"]),
-                "stock_sell_gold": sum(max(0, amount) * memory.i32(pid, memory.PRICES + 8 * memory.GOODS[name] + 4)
-                                       for name, amount in stock.items() if name != "gold"),
+                "stock_sell_gold": sum((max(0, amount) * memory.i32(pid, memory.PRICES + 8 * res + 4)) // 5
+                                       for name, amount in stock.items()
+                                       if name != "gold"
+                                       and memory.i32(pid, memory.TRADEABLE + 4 * (8 if (res := memory.GOODS[name]) == 7 else res)) != 0),
                 "tax_net": max(0, counters["tax"] - base["tax"] - counters["bribes"] + base["bribes"]),
                 "food_delivered": max(0, counters["delivered"] - base["delivered"]),
                 "population": state["population"], "popularity": state["popularity"]}
