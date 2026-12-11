@@ -1082,6 +1082,76 @@ def save_game(name, pid=None):
     queue_command(SAVE, 0, 0, 0, pid=pid)
 
 
+TROOP_GOLD = {29: 4, 71: 5, 37: 10, 72: 12, 24: 18, 22: 27, 30: 30, 5: 30, 26: 55,
+              23: 60, 73: 60, 25: 65, 70: 75, 74: 80, 75: 80, 27: 90, 76: 100, 28: 120}
+SIEGE_GOLD = {60: 5, 41: 50, 61: 50, 39: 150, 77: 150, 40: 150, 58: 150, 59: 150}
+FORT_GOLD = {"drawbridge": 20, "lookout_tower": 140, "perimeter_tower": 140, "gatehouse": 140,
+             "gatehouse_turned": 140, "defense_turret": 210, "large_gatehouse": 280,
+             "large_gatehouse_turned": 280, "square_tower": 490, "round_tower": 560}
+
+
+def army_values(live, player):
+    army = siege = 0
+    for unit in live:
+        if unit["owner"] != player or unit["hp"] <= 0:
+            continue
+        kind = unit["type"]
+        value = TROOP_GOLD.get(kind, 0)
+        if kind in SIEGE_GOLD and unit.get("crew", 0) > 0:
+            value = SIEGE_GOLD[kind] + 30 * unit["crew"]
+        army += value
+        if kind in SIEGE_GOLD or kind in (5, 29):
+            siege += value
+    return army, siege
+
+
+def fort_building_value(building):
+    maximum = building["max_hp"]
+    if maximum <= 0:
+        return 0
+    return FORT_GOLD.get(building["type"], 0) * max(0, min(building["hp"], maximum)) / maximum
+
+
+def fort_snapshot(pid, terrain, buildings, keeps):
+    """Value owned walls and forts; flood from the keep to test access to the map edge."""
+    from collections import deque
+
+    owners = read_bytes(pid, TMS + WALL_OWNER, N_TILES)
+    forts = {p: {} for p in (1, 2)}
+    barriers = {p: set() for p in (1, 2)}
+    by_id = {b["id"]: b for b in buildings}
+    for b in buildings:
+        if b["owner"] in forts and b["type"] in FORT_GOLD:
+            forts[b["owner"]][("building", b["id"], b["uid"])] = fort_building_value(b)
+    for y in range(MAP_SIDE):
+        for i in range(terrain.row_lo[y], terrain.row_hi[y]):
+            x = i - terrain.row_start[y]
+            b = by_id.get(terrain.building[i])
+            if terrain.logic[i] & L_WALL and not (b and b["type"] == "keep"):
+                owner = (owners[i] & 7) + 1
+                if owner in forts:
+                    forts[owner][("wall", x, y)] = 7
+                    barriers[owner].add((x, y))
+            if b and b["owner"] in barriers and b["type"] in FORT_GOLD:
+                barriers[b["owner"]].add((x, y))
+    enclosed = {}
+    for player in (1, 2):
+        start = keeps[player]
+        seen, queue = {start}, deque([start])
+        enclosed[player] = True
+        while queue:
+            x, y = queue.popleft()
+            for point in ((x-1, y), (x+1, y), (x, y-1), (x, y+1)):
+                if terrain.tile(*point) is None:
+                    enclosed[player] = False
+                    queue.clear()
+                    break
+                if point not in seen and point not in barriers[player]:
+                    seen.add(point)
+                    queue.append(point)
+    return forts, enclosed
+
+
 def units(pid):
     """Every live unit (logical state 2): {id, type (game type id), owner, uid, x, y, hp}."""
     n = i32(pid, UNITS_STATE)

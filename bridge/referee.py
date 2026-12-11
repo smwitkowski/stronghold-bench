@@ -128,6 +128,12 @@ class MatchReferee:
             self.cameras = {p: view.Camera.from_game(self.game, self.keeps[p]) for p in (1, 2)}
             self._reset_seen_regions()
             self._result()
+            if not hasattr(self.game, "match_result"):
+                self._summary_baseline = {p: self._summary_counters(p) for p in (1, 2)}
+                self._fort_peak = {1: 0, 2: 0}
+                self._fort_self_removed = {1: 0, 2: 0}
+                self._was_enclosed = {1: False, 2: False}
+                self._update_forts()
         self.log = Log(self.data_dir / f"episode-{uuid.uuid4().hex}.jsonl", self.key)
         scenario_name = self.scenario.get("scenario_name")
         scenario_sha256 = self.scenario.get("scenario_sha256") or hashlib.sha256(
@@ -160,6 +166,66 @@ class MatchReferee:
             outcome["health"] = {str(p): hp[p] for p in (1, 2)}
             outcome["full_health"] = {str(p): self.start_health[p] for p in (1, 2)} if self.start_health else None
         return outcome
+
+    def _summary_counters(self, player):
+        try:
+            from . import memory
+        except ImportError:
+            import memory
+        pid = getattr(self.game, "pid", None)
+        def read(fn):
+            try:
+                return fn() if pid is not None else 0
+            except (OSError, ValueError, KeyError, RuntimeError, AttributeError, GameError):
+                return 0
+        return {"tax": read(lambda: memory.tax_receipts(pid, player)),
+                "bribes": read(lambda: memory.bribes_paid(pid, player)),
+                "delivered": read(lambda: sum(memory.delivered(pid, player).values())),
+                "kills": read(lambda: memory.i32(pid, memory.SK_KILL_POINTS + 4 * player))}
+
+    def _update_forts(self, removed=None):
+        try:
+            from . import memory
+        except ImportError:
+            import memory
+        terrain = memory.Terrain(self.game.pid)
+        buildings = memory.buildings(self.game.pid, terrain, self.game.bt_names)
+        forts, enclosed = memory.fort_snapshot(self.game.pid, terrain, buildings, self.keeps)
+        if removed:
+            for p in (1, 2):
+                self._fort_self_removed[p] += sum(self._forts[p].get(k, 0) for k in removed[p] if k not in forts[p])
+        self._forts, self._enclosed = forts, enclosed
+        for p in (1, 2):
+            self._fort_peak[p] = max(self._fort_peak[p], sum(forts[p].values()))
+            self._was_enclosed[p] |= enclosed[p]
+
+    def _match_summary(self):
+        try:
+            from . import memory
+        except ImportError:
+            import memory
+        pid = self.game.pid
+        live = memory.units(pid)
+        summary = {}
+        for p in (1, 2):
+            state = memory.read_state(pid, p)
+            counters, base = self._summary_counters(p), self._summary_baseline[p]
+            army, siege = memory.army_values(live, p)
+            lord = next((u for u in live if u["uid"] == self.lord_uids[p] and u["owner"] == p), None)
+            fort = sum(self._forts[p].values())
+            stock = state["stock"]
+            summary[str(p)] = {"lord_hp": max(0, lord["hp"]) if lord else 0,
+                "lord_max_hp": self.start_health[p] if self.start_health else 0,
+                "army_gold": army, "siege_gold": siege, "kill_points": max(0, counters["kills"] - base["kills"]),
+                "fort_gold": fort, "fort_damage_taken": max(0, self._fort_peak[p] - self._fort_self_removed[p] - fort),
+                "enclosed": self._enclosed[p], "was_enclosed": self._was_enclosed[p],
+                "gold": max(0, stock["gold"]),
+                "stock_sell_gold": sum(max(0, amount) * memory.i32(pid, memory.PRICES + 8 * memory.GOODS[name] + 4)
+                                       for name, amount in stock.items() if name != "gold"),
+                "tax_net": max(0, counters["tax"] - base["tax"] - counters["bribes"] + base["bribes"]),
+                "food_delivered": max(0, counters["delivered"] - base["delivered"]),
+                "population": state["population"], "popularity": state["popularity"]}
+        return summary
 
     def _flush_events(self):
         pending = list(self.game.events)
@@ -341,6 +407,18 @@ class MatchReferee:
                         self.log.write("command", player=player, slice=current, tick=self.game.tick,
                                        cmd=cmd, input_seq=result["input_seq"], queue_order=result["queue_order"], stage="exec", ok=result["ok"], error=result.get("error"), **details)
             self.over = self.over or self._result()
+            if hasattr(self, "_forts"):
+                removed = {1: set(), 2: set()}
+                for p in (1, 2):
+                    for cmd, _, result in self.queues[p]:
+                        if not result["ok"]:
+                            continue
+                        receipt = result["result"]
+                        if cmd == "demolish":
+                            removed[p].update(k for k in self._forts[p] if k[0] == "building" and k[1] == receipt["building_id"])
+                        elif cmd == "delete_wall":
+                            removed[p].add(("wall", receipt["x"], receipt["y"]))
+                self._update_forts(removed)
             events = self._flush_events()
             try:
                 from . import view
@@ -354,6 +432,7 @@ class MatchReferee:
             self.log.write("slice", slice=current, tick=self.game.tick, ticks_run=self.game.tick-before, fingerprint=fingerprint, match_over=self.over)
             if self.over:
                 self.log.write("match_end", tick=self.game.tick, outcome=self.over,
+                               **({"summary": self._match_summary()} if hasattr(self, "_forts") else {}),
                                **{k: self.over[k] for k in ("health", "full_health") if k in self.over})
         except Exception as exc:
             self.over = {"error": str(exc)}

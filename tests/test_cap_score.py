@@ -26,7 +26,7 @@ def test_vector_and_missing_health():
     assert result['vector']['lord_health_margin'] is None
     assert result['vector']['enemy_lord_damage_alerts'] == 1
     assert result['vector']['enemy_buildings_destroyed_alerts'] == 1
-    assert result['cap_score'] == pytest.approx((0.5 + 0 + 6 / 13) / 3)
+    assert result['cap_score'] == pytest.approx(.6 * (.45 / 16 + .20 * 6 / 27) / .9)
     assert 'final lord health and starting health' in result['missing']
 
 
@@ -38,7 +38,7 @@ def test_explicit_health_and_zero_army():
     assert result['vector']['lord_health_margin'] == pytest.approx(.4)
     assert result['vector']['army_ratio'] is None
     assert result['components']['army'] == 0
-    assert result['cap_score'] == pytest.approx((.4 + .5) / 4)
+    assert result['cap_score'] == pytest.approx(.6 * (.45 * (1.05 * .4 / .45)) / .9)
 
 
 def test_not_capped_and_no_month():
@@ -46,7 +46,7 @@ def test_not_capped_and_no_month():
     entries[-1]['tick'] = 99
     assert score_game(entries) is None
     entries[-1]['tick'] = 100
-    entries[-1]['outcome']['reason'] = 'lord dead'
+    entries[-1]['outcome']['reason'] = 'forfeit'
     assert score_game(entries) is None
     entries[-1]['outcome']['reason'] = 'tick cap'
     entries = [e for e in entries if e.get('type') != 'month_end']
@@ -69,3 +69,46 @@ def test_results_and_cli(tmp_path):
     (tmp_path / 'results.jsonl').write_text(json.dumps(rows[0]) + '\n')
     with pytest.raises(ValueError, match='outcomes differ'):
         score_results(tmp_path)
+
+
+def test_summary_formula_and_outcome_bands():
+    p1 = dict(lord_hp=90, lord_max_hp=100, army_gold=300, siege_gold=100,
+              kill_points=10, fort_gold=500, fort_damage_taken=20, enclosed=True,
+              was_enclosed=True, gold=500, stock_sell_gold=300, tax_net=20,
+              food_delivered=10, population=20, popularity=75)
+    p2 = dict(p1, lord_hp=40, army_gold=100, siege_gold=0, kill_points=2,
+              fort_damage_taken=100, enclosed=False, gold=100, stock_sell_gold=0,
+              tax_net=0, food_delivered=0, population=10, popularity=40)
+    e = episode()
+    e[-1]['summary'] = {'1': p1, '2': p2}
+    a1, a2 = 8*10 + 1.5*100 + 250, 8*2 + 1.5*20
+    econ1, econ2 = 20+30+100+200, 25
+    b = .45*(1.05*.5/.55) + .25*((a1-a2)/(a1+a2+800)) + .20*(200/1000) + .10*((econ1-econ2)/(econ1+econ2+500))
+    for winner, expected in [(1, .725+.225*b), (2, -.725+.225*b), (None, .6*b)]:
+        e[-1]['outcome']['winner'] = winner
+        r = score_game(e)
+        assert r['balance'] == pytest.approx(b)
+        assert r['cap_score'] == pytest.approx(expected)
+        assert r['match_score'] == r['cap_score']
+
+
+def test_knockouts_and_double_death():
+    e = episode()
+    e[-1]['tick'] = 25
+    e[-1]['outcome'] = {'reason': 'lord dead', 'winner': 1}
+    r = score_game(e)
+    assert r['cap_score'] is None
+    assert r['match_score'] == pytest.approx(.9875)
+    e[-1]['outcome']['winner'] = 2
+    assert score_game(e)['match_score'] == pytest.approx(-.9875)
+    e[-1]['outcome'] = {'reason': 'both lords dead', 'winner': None}
+    assert score_game(e)['match_score'] == 0
+
+
+def test_legacy_uses_damage_not_destroyed_and_excludes_lord():
+    e = episode()
+    e[2]['enemy_lords_alive'] = 1
+    e.insert(-1, {'kind': 'event', 'type': 'match_alert', 'player': 2, 'text': 'Own building damaged'})
+    c = score_game(e)['scoring_components']
+    assert c['attrition'] == pytest.approx(1/16)
+    assert c['army'] == pytest.approx(7/26)

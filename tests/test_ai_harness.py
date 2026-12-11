@@ -83,6 +83,7 @@ def test_referee_multi_front_seen_regions(tmp_path, monkeypatch):
     monkeypatch.setattr(memory, "i32", lambda *a, **k: 1)
     monkeypatch.setattr(memory, "Terrain", lambda pid: SimpleNamespace(tile=lambda x, y: None, building=[], logic=[]))
     monkeypatch.setattr(memory, "buildings", lambda *a, **k: fake_buildings)
+    monkeypatch.setattr(memory, "fort_snapshot", lambda *a, **k: ({1: {}, 2: {}}, {1: False, 2: False}))
     monkeypatch.setattr(memory, "units", lambda *a, **k: fake_units)
     monkeypatch.setattr(world, "units", lambda *a, **k: fake_units)
     monkeypatch.setattr(world, "lord_alive", lambda *a, **k: True)
