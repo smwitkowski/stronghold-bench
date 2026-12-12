@@ -103,12 +103,14 @@ class CrusaderParallelEnv(ParallelEnv):
         outcomes = {a: result[a].get('match_over') for a in agents}
         terms = {a: bool(outcomes[a]) for a in agents}
         truncs = {a: bool(self.max_cycles and self.cycles >= self.max_cycles and not terms[a]) for a in agents}
+        # Both shapers read the same pair of observations from opposite perspectives.
+        states = {a: json.loads(obs) for a, obs in observations.items()} if self.shaping else {}
         rewards, infos = {}, {}
         for a in agents:
             other = next((b for b in agents if b != a), None)
             shaped = self.shapers[a].step(
-                json.loads(observations[a]), terms[a] or truncs[a], player=self.seats[a],
-                opponent_state=json.loads(observations[other]) if other else None,
+                states[a], terms[a] or truncs[a], player=self.seats[a],
+                opponent_state=states[other] if other else None,
                 opponent_player=self.seats[other] if other else None,
             ) if self.shaping else 0.0
             rewards[a] = terminal_reward(outcomes[a], self.seats[a], self.zero_one) + shaped
