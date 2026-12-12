@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import json
+from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from types import SimpleNamespace
 
@@ -13,6 +14,10 @@ from pathlib import Path
 from bridge.commands import GAME_REFERENCE
 
 _SCENARIO_DIR = Path(__file__).resolve().parent.parent / "bridge" / "scenarios"
+_JSON_ORDERS_SYSTEM_PROMPT = (
+    GAME_REFERENCE + '\n\nPlay Stronghold. Reply with JSON orders: '
+    '[{"cmd": "set_tax", "args": {"level": 1}}]. Use [] to pass.'
+)
 
 
 def discover_scenarios():
@@ -65,7 +70,7 @@ class CrusaderTaskset(vf.Taskset[CrusaderTask, CrusaderTasksetConfig]):
             scenario = self.config.scenarios[i % len(self.config.scenarios)]
             seed = self.config.seed + i
             yield CrusaderTask(CrusaderTaskData(name=f"{scenario}#{seed}", scenario=scenario, seed=seed,
-                system_prompt=GAME_REFERENCE + "\n\nPlay Stronghold. Reply with JSON orders: [{\"cmd\": \"set_tax\", \"args\": {\"level\": 1}}]. Use [] to pass."), self.config.task)
+                system_prompt=_JSON_ORDERS_SYSTEM_PROMPT), self.config.task)
 
 
 class CrusaderSingleEnvConfig(vf.EnvConfig):
@@ -210,29 +215,40 @@ class CrusaderMatchEnv(_CrusaderEnv, vf.Env[CrusaderMatchEnvConfig]):
         await self._play(task, {"seat_1": agents.seat_1, "seat_2": agents.seat_2})
 
 
+class _RolloutTrace:
+    def __init__(self):
+        self.rewards: dict[str, float] = {}
+        self.info: dict[str, object] = {}
+
+    def record_reward(self, name: str, value: float, weight: float = 1.0) -> None:
+        self.rewards[name] = value
+
+
+class _RolloutAgent:
+    """Adapt a local text policy to the Verifiers interaction interface."""
+
+    def __init__(self, reply: Callable[[str], Awaitable[str]]):
+        self.reply = reply
+
+    @asynccontextmanager
+    async def interaction(self, task):
+        self.trace = _RolloutTrace()
+        yield self
+
+    async def turn(self, message: str) -> SimpleNamespace:
+        return SimpleNamespace(terminated=False, last_reply=await self.reply(message), messages=[])
+
+
 async def run_local_rollout(scenario="cpu-rat", seed=0, max_slices=5, *, backend_factory=None):
     """Run a zero-cost policy through the same interaction-driven single environment."""
-    class Trace:
-        def __init__(self):
-            self.rewards = {}
-            self.info = {}
-        def record_reward(self, name, value, weight=1.0):
-            self.rewards[name] = value
-    class Interaction:
-        def __init__(self):
-            self.trace = Trace()
-        async def turn(self, message):
-            return SimpleNamespace(terminated=False, last_reply="[]", messages=[])
-    class Agent:
-        @asynccontextmanager
-        async def interaction(self, task):
-            self.current = Interaction()
-            yield self.current
+    async def pass_turn(_message: str) -> str:
+        return "[]"
+
     config = CrusaderSingleEnvConfig(max_slices=max_slices)
     env = CrusaderSingleEnv(config)
     if backend_factory is not None:
         env.backend_factory = backend_factory
-    agent = Agent()
+    agent = _RolloutAgent(pass_turn)
     task = CrusaderTask(CrusaderTaskData(scenario=scenario, seed=seed))
     await env.run(task, SimpleNamespace(player=agent))
-    return agent.current.trace
+    return agent.trace

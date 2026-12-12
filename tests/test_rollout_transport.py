@@ -1,5 +1,7 @@
 import asyncio
+import json
 
+from env.verifiers_env import CrusaderTaskset, CrusaderTasksetConfig
 from rl.rollout import OpenAIPolicy, rollout, run_batch
 
 
@@ -20,27 +22,39 @@ class Backend:
 
 def test_offline_client_batch_and_trajectory():
     backends = []
+    tasks = []
     seen = []
+    completion = '[{"cmd":"set_tax","args":{"level":1}}]'
+
     def backend_factory(task, opponent):
+        tasks.append(task)
         backend = Backend()
         backends.append(backend)
         return backend
     def policy_factory(**kwargs):
         async def policy(messages):
             seen.append(messages)
-            return '[{"cmd":"set_tax","args":{"level":1}}]'
+            return completion
         return policy
     def transport(url, request):
         assert url == "http://fake/rollout"
         return asyncio.run(run_batch(request, policy_factory=policy_factory, backend_factory=backend_factory))
+
     result = rollout("http://fake", {"seeds": [3, 4], "policy": {}}, transport=transport)
     assert [episode["seed"] for episode in result["episodes"]] == [3, 4]
-    ep = result["episodes"][0]
-    assert ep["turns"][0]["messages"] == seen[0]
-    assert ep["turns"][0]["completion"].startswith("[")
-    assert ep["rewards"] == {"game_reward": 1.0, "shaped_reward": .25}
-    assert ep["metadata"]["game_info"]["outcome"] == "win"
-    assert all(b.closed and b.orders[0]["seat_1"][0]["cmd"] == "set_tax" for b in backends)
+    taskset = CrusaderTaskset(CrusaderTasksetConfig(scenarios=["cpu-rat"]))
+    prompt = next(taskset.load()).data.system_prompt
+    for episode, task, messages, backend in zip(result["episodes"], tasks, seen, backends, strict=True):
+        assert (episode["scenario"], task.data.scenario) == ("cpu-rat", "cpu-rat")
+        assert episode["seed"] == task.data.seed
+        assert task.data.system_prompt == prompt
+        assert messages[0] == {"role": "system", "content": prompt}
+        assert messages[1]["role"] == "user"
+        assert json.loads(messages[1]["content"])["observation"] == {"seed": episode["seed"]}
+        assert episode["turns"] == [{"messages": messages, "completion": completion}]
+        assert episode["rewards"] == {"game_reward": 1.0, "shaped_reward": .25}
+        assert episode["metadata"] == {"game_info": {"shaped_reward": .25, "outcome": "win"}}
+        assert backend.closed and backend.orders == [{"seat_1": json.loads(completion)}]
 
 
 def test_openai_policy_offline():
@@ -56,7 +70,6 @@ def test_openai_policy_offline():
 
 def test_http_handler_without_socket(monkeypatch):
     import io
-    import json
     import rl.rollout as module
 
     captured = {}

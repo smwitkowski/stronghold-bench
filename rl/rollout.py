@@ -8,13 +8,18 @@ from __future__ import annotations
 
 import asyncio
 import json
-from contextlib import asynccontextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from urllib.request import Request, urlopen
 
-from bridge.commands import GAME_REFERENCE
-from env.verifiers_env import CrusaderSingleEnv, CrusaderSingleEnvConfig, CrusaderTask, CrusaderTaskData
+from env.verifiers_env import (
+    _JSON_ORDERS_SYSTEM_PROMPT,
+    _RolloutAgent,
+    CrusaderSingleEnv,
+    CrusaderSingleEnvConfig,
+    CrusaderTask,
+    CrusaderTaskData,
+)
 
 
 def post_json(url, data):
@@ -45,40 +50,26 @@ class OpenAIPolicy:
 
 async def run_rollout(scenario="cpu-rat", seed=0, max_slices=100, shaping=False, *, policy, backend_factory=None):
     """Run one CPU episode. policy(messages) is an async callable returning text."""
-    system = GAME_REFERENCE + '\n\nPlay Stronghold. Reply with JSON orders: [{"cmd": "set_tax", "args": {"level": 1}}]. Use [] to pass.'
     turns = []
 
-    class Trace:
-        def __init__(self):
-            self.rewards = {}
-            self.info = {}
-        def record_reward(self, name, value, weight=1.0):
-            self.rewards[name] = value
-
-    class Interaction:
-        def __init__(self):
-            self.trace = Trace()
-        async def turn(self, message):
-            messages = [{"role": "system", "content": system}, {"role": "user", "content": message}]
-            completion = await policy(messages)
-            turns.append({"messages": messages, "completion": completion})
-            return SimpleNamespace(terminated=False, last_reply=completion, messages=[])
-
-    class Agent:
-        @asynccontextmanager
-        async def interaction(self, task):
-            self.current = Interaction()
-            yield self.current
+    async def reply(message: str) -> str:
+        messages = [
+            {"role": "system", "content": _JSON_ORDERS_SYSTEM_PROMPT},
+            {"role": "user", "content": message},
+        ]
+        completion = await policy(messages)
+        turns.append({"messages": messages, "completion": completion})
+        return completion
 
     config = CrusaderSingleEnvConfig(taskset={"scenarios": [scenario]}, max_slices=max_slices, shaping=shaping)
     env = CrusaderSingleEnv(config)
     if backend_factory is not None:
         env.backend_factory = backend_factory
-    task = CrusaderTask(CrusaderTaskData(scenario=scenario, seed=seed, system_prompt=system))
-    agent = Agent()
+    task = CrusaderTask(CrusaderTaskData(scenario=scenario, seed=seed, system_prompt=_JSON_ORDERS_SYSTEM_PROMPT))
+    agent = _RolloutAgent(reply)
     await env.run(task, SimpleNamespace(player=agent))
     return {"scenario": scenario, "seed": seed, "turns": turns,
-            "rewards": agent.current.trace.rewards, "metadata": agent.current.trace.info}
+            "rewards": agent.trace.rewards, "metadata": agent.trace.info}
 
 
 async def run_batch(request, *, policy_factory=OpenAIPolicy, backend_factory=None):

@@ -107,8 +107,19 @@ def test_single_and_match_interactions():
 def test_orders_tool_call_and_local_rollout():
     message = {'tool_calls': [{'function': {'name':'set_tax', 'arguments':'{"level":1}'}}]}
     assert _orders(SimpleNamespace(messages=[message], last_reply='')) == [{'cmd':'set_tax', 'args':{'level':1}}]
-    trace = asyncio.run(run_local_rollout(backend_factory=Backend))
-    assert trace.rewards['game_reward'] == .75
+    backends = []
+
+    def factory(task, opponent):
+        assert (task.data.scenario, task.data.seed, opponent) == ('cpu-rat', 7, 'cpu')
+        backend = Backend(task, opponent)
+        backends.append(backend)
+        return backend
+
+    trace = asyncio.run(run_local_rollout(seed=7, backend_factory=factory))
+    assert trace.rewards == {'game_reward': .75, 'shaped_reward': .25}
+    assert trace.info == {'game_info': {'shaped_reward': .25}}
+    assert backends[0].orders == [{'seat_1': []}]
+    assert backends[0].closed
 
 import pytest
 
