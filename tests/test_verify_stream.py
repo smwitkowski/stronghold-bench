@@ -40,6 +40,41 @@ def test_file_audit_releases_events_and_still_checks_their_signatures(tmp_path, 
     assert audit["slices"][0]["tick"] == 12
 
 
+def test_audit_rejects_spliced_logs_even_when_each_row_is_signed(tmp_path):
+    def match(seed):
+        path = tmp_path / f"match-{seed}.jsonl"
+        with closing(Log(path, b"offline")) as log:
+            log.write("start", scenario={}, seed=seed, tick=0, scenario_name="cpu", scenario_sha256="hash")
+            log.write("event", tick=1)
+            log.write("slice", slice=0, tick=2, fingerprint="a", match_over={"winner": 1})
+            log.write("match_end", outcome={"winner": 1})
+        assert verify.verify_file(path, b"offline")
+        return path.read_bytes().splitlines(keepends=True)
+
+    # Same key and sequence numbers; only the link across the splice is wrong.
+    path = tmp_path / "spliced.jsonl"
+    path.write_bytes(b"".join(match(1)[:2] + match(2)[2:]))
+    audit = verify.verify(path, b"offline")
+    assert audit == verify.verify(verify.read_log(path), b"offline")
+    assert not audit["valid"]
+    assert audit["errors"] == ["broken chain at entry 2"]
+
+
+@pytest.mark.parametrize("seq", [pytest.param(0, id="repeated"), pytest.param(2, id="skipped")])
+def test_audit_checks_sequence_even_when_signatures_and_links_are_valid(tmp_path, seq):
+    path = tmp_path / "match.jsonl"
+    with closing(Log(path, b"offline")) as log:
+        log.write("start", scenario={}, seed=1, tick=0, scenario_name="cpu", scenario_sha256="hash")
+        # Override the event number before signing, not by editing the exported file.
+        log.write("event", tick=1, seq=seq)
+        log.write("slice", slice=0, tick=2, fingerprint="a", match_over=None)
+
+    audit = verify.verify(path, b"offline")
+    assert audit == verify.verify(verify.read_log(path), b"offline")
+    assert not audit["valid"]
+    assert audit["errors"] == ["broken chain at entry 1"]
+
+
 @pytest.mark.parametrize(("before", "after", "errors"), [
     (False, False, []),
     (True, False, ["expected one initial start record"]),
