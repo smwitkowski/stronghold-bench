@@ -22,10 +22,27 @@ from env.verifiers_env import (
 )
 
 
+def _post_json(url, data, *, api_key=None):
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = "Bearer " + api_key
+    request = Request(url, data=json.dumps(data).encode(), headers=headers, method="POST")
+    response = urlopen(request, timeout=300)
+    try:
+        result = json.load(response)
+    except BaseException as error:
+        # Keep the read or decode failure primary if closing also fails.
+        try:
+            response.close()
+        except OSError as close_error:
+            raise error from close_error
+        raise
+    response.close()
+    return result
+
+
 def post_json(url, data):
-    request = Request(url, data=json.dumps(data).encode(), headers={"Content-Type": "application/json"}, method="POST")
-    with urlopen(request, timeout=300) as response:
-        return json.load(response)
+    return _post_json(url, data)
 
 
 class OpenAIPolicy:
@@ -36,12 +53,7 @@ class OpenAIPolicy:
         self.transport = transport or self._send
 
     def _send(self, payload):
-        headers = {"Content-Type": "application/json"}
-        if self.api_key:
-            headers["Authorization"] = "Bearer " + self.api_key
-        request = Request(self.url, data=json.dumps(payload).encode(), headers=headers, method="POST")
-        with urlopen(request, timeout=300) as response:
-            return json.load(response)
+        return _post_json(self.url, payload, api_key=self.api_key)
 
     async def __call__(self, messages):
         result = await asyncio.to_thread(self.transport, {"model": self.model, "messages": messages, "max_tokens": 1024, "stream": False})

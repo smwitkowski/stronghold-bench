@@ -238,6 +238,39 @@ def test_default_client_closes_truncated_json_response(monkeypatch, client):
     assert response.closed
 
 
+@pytest.mark.parametrize("client", ["rollout", "policy"])
+@pytest.mark.parametrize("failure", [TimeoutError, json.JSONDecodeError, None])
+def test_default_client_response_close_error(monkeypatch, client, failure):
+    close_error = OSError("response close failed")
+
+    class Response(BytesIO):
+        def close(self):
+            super().close()
+            raise close_error
+
+    response = Response(b'{' if failure is json.JSONDecodeError else b'{}')
+    if failure is TimeoutError:
+        monkeypatch.setattr(response, "read", Mock(side_effect=TimeoutError("response read timed out")))
+    opener = Mock(return_value=response)
+    monkeypatch.setattr("rl.rollout.urlopen", opener)
+
+    with pytest.raises(failure or OSError) as exc:
+        if client == "rollout":
+            rollout("https://worker.invalid", {"seeds": []})
+        else:
+            policy = OpenAIPolicy("https://model.invalid/v1", "demo")
+            asyncio.run(policy([]))
+    assert response.closed
+    opener.assert_called_once()
+    if failure is TimeoutError:
+        # asyncio can reconstruct TimeoutError at the worker thread boundary.
+        assert str(exc.value) == "response read timed out"
+    elif failure is json.JSONDecodeError:
+        assert exc.value.__cause__ is close_error
+    else:
+        assert exc.value is close_error
+
+
 def _post(monkeypatch, runner, body, *, path="/rollout", length=None):
     """Exercise the real HTTP parser and response writer without binding a port."""
     import rl.rollout as module
