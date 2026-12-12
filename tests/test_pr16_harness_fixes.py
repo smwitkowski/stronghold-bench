@@ -27,19 +27,42 @@ def test_unknown_tool_is_not_dispatched_and_transcript_has_zero_slice(tmp_path):
     assert row["tool_results"][0]["result"]["stage"] == "parse"
 
 
-def test_transcript_keeps_partial_round_on_dispatch_error(tmp_path):
+def _run_state_round(path, dispatch_error=None):
     call = NS(id="1", function=NS(name="state", arguments="{}"))
     response = NS(choices=[NS(message=NS(content=None, tool_calls=[call]), finish_reason="tool_calls")], usage=None)
     client = NS(chat=NS(completions=NS(create=lambda **kwargs: response)))
-    path = tmp_path / "messages.jsonl"
-    bot = LLMOpponent("model", client=client, transcript_path=path)
+    bot = LLMOpponent("model", client=client, transcript_path=path, max_requests=1)
+
     class Game:
         def state(self): return {}
         def _call(self, name, **kwargs):
             if name == "events": return {}
-            raise RuntimeError("dispatch failed")
-    with pytest.raises(RuntimeError): bot.step(Game())
+            assert name == "state"
+            if dispatch_error is not None:
+                raise dispatch_error
+            return {}
+
+    bot.step(Game())
+
+
+def test_transcript_keeps_partial_round_on_dispatch_error(tmp_path):
+    path = tmp_path / "messages.jsonl"
+    with pytest.raises(RuntimeError, match="dispatch failed"):
+        _run_state_round(path, RuntimeError("dispatch failed"))
     assert json.loads(path.read_text())["tool_calls"][0]["function"]["name"] == "state"
+
+
+@pytest.mark.parametrize("error_type", [RuntimeError, KeyboardInterrupt])
+def test_transcript_failure_preserves_dispatch_error(tmp_path, error_type):
+    error = error_type("dispatch failed")
+    with pytest.raises(error_type) as caught:
+        _run_state_round(tmp_path, error)  # A directory cannot be opened for append.
+    assert caught.value is error
+
+
+def test_transcript_failure_propagates_after_successful_dispatch(tmp_path):
+    with pytest.raises(IsADirectoryError):
+        _run_state_round(tmp_path)
 
 
 def test_food_filter_uses_actual_scenario_save():

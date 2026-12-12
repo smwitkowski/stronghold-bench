@@ -1,5 +1,6 @@
 """SDK-only rush and economy-then-rush players for referee matches."""
 import math
+from contextlib import nullcontext, suppress
 
 from crusader import CrusaderError
 
@@ -607,6 +608,7 @@ class LLMOpponent:
             req_any_valid = False
             ended = False
             tool_results = []
+            dispatch_complete = False
             try:
                 for i, call in enumerate(calls):
                     call_id = getattr(call, "id", f"call_{i}")
@@ -646,8 +648,11 @@ class LLMOpponent:
                     tool_results.append({"tool_call_id": call_id, "result": result})
                     self.messages.append({"role": "tool", "tool_call_id": call_id,
                                           "content": json.dumps(result, default=str)})
+                dispatch_complete = True
             finally:
-                self._write_transcript(r, choice, message, assistant_msg["tool_calls"], tool_results, usage)
+                # A partial transcript must not replace the error that interrupted dispatch.
+                with nullcontext() if dispatch_complete else suppress(Exception):
+                    self._write_transcript(r, choice, message, assistant_msg["tool_calls"], tool_results, usage)
             if not req_any_valid and truncated and r + 1 < self.max_requests:
                 self.messages.append({"role": "user", "content": "Response was truncated; emit your tool calls concisely now."})
                 continue
