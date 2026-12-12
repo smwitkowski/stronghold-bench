@@ -2,10 +2,13 @@
 import argparse
 import html
 import json
+from contextlib import closing
+from itertools import chain
 from pathlib import Path
 
 from env.container import BridgeContainer
 
+from . import verify
 from .replay import _episode, _play_slices
 from .verify import read_log
 
@@ -86,14 +89,22 @@ def capture_frames(episode_path, out_frames_path, *, key=None, container_factory
     return timeline
 
 
+def _viewer_json(path):
+    encoder = json.JSONEncoder(ensure_ascii=True, separators=(",", ":"))
+    with closing(verify._iter_log(path)) as rows:
+        try:
+            first = next(rows)
+        except StopIteration:
+            raise ValueError("empty replay") from None
+        if isinstance(first, dict) and first.get("kind") == "header":
+            # Captures already contain complete frames. Keep only their encoded text.
+            return "[" + ",".join(map(encoder.encode, chain((first,), rows))) + "]"
+        return encoder.encode(_frames_from_rows([first, *rows]))
+
+
 def render_viewer_html(frames_or_log_path, output_html_path, *, title=None):
-    rows = read_log(frames_or_log_path)
-    if not rows:
-        raise ValueError("empty replay")
-    if rows[0].get("kind") != "header":
-        rows = _frames_from_rows(rows)
-    data = json.dumps(rows, ensure_ascii=True, separators=(",", ":")).replace("<", "\\u003c")
-    page = _HTML.replace("__TITLE__", html.escape(title or "Stronghold replay")) .replace("__DATA__", data)
+    data = _viewer_json(frames_or_log_path).replace("<", "\\u003c")
+    page = _HTML.replace("__TITLE__", html.escape(title or "Stronghold replay")).replace("__DATA__", data)
     Path(output_html_path).write_text(page, encoding="utf-8")
 
 

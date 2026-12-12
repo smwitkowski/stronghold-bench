@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from env.container import BridgeContainer
 from eval.replay import replay_watch
 from eval.replay_viewer import capture_frames, extract_log_frames, render_viewer_html
@@ -44,6 +46,43 @@ def test_render_uses_initial_episode(tmp_path, monkeypatch):
     replace_after_read(monkeypatch, path)
     render_viewer_html(path, out)
     assert '"tick":20' in out.read_text()
+
+
+def test_render_encodes_captured_frames_as_read(tmp_path, monkeypatch):
+    from eval import verify
+
+    rows = [
+        {"kind": "header", "source": "capture"},
+        {"kind": "frame", "tick": 1, "events": ["</script> café"]},
+        {"kind": "frame", "tick": 2, "units": [[1, 2, "worker", 3, 4, 5]]},
+    ]
+
+    def frames(path):
+        yield rows[0]
+        for row in rows[1:]:
+            frame = row.copy()
+            yield frame
+            frame.clear()  # The renderer must have encoded it before requesting more.
+
+    monkeypatch.setattr(verify, "_iter_log", frames)
+    out = tmp_path / "viewer.html"
+    render_viewer_html(tmp_path / "frames.jsonl", out)
+    data = out.read_text().split('type="application/json">', 1)[1].split("</script>", 1)[0]
+    assert data == json.dumps(rows, separators=(",", ":")).replace("<", "\\u003c")
+
+
+@pytest.mark.parametrize(("content", "error"), [
+    (" \n", ValueError),
+    ('{"kind":"header"}\n{"kind":"frame"}\n{', json.JSONDecodeError),
+])
+def test_render_invalid_input_preserves_output(tmp_path, content, error):
+    source = tmp_path / "frames.jsonl"
+    source.write_text(content)
+    out = tmp_path / "viewer.html"
+    out.write_text("previous replay")
+    with pytest.raises(error):
+        render_viewer_html(source, out)
+    assert out.read_text() == "previous replay"
 
 
 def test_vnc_options():
