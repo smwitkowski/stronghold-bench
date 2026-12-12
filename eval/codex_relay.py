@@ -77,7 +77,7 @@ def codex_startup_metadata():
     try:
         result = subprocess.run(["codex", "--version"], capture_output=True, text=True, timeout=10)
         version = result.stdout.strip() if result.returncode == 0 else None
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
         version = None
     try:
         with open(os.path.expanduser("~/.codex/config.toml"), "rb") as source:
@@ -85,7 +85,7 @@ def codex_startup_metadata():
         reasoning = config.get("model_reasoning_effort")
         if not isinstance(reasoning, str):
             reasoning = None
-    except (OSError, tomllib.TOMLDecodeError):
+    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
         reasoning = None
     return version or None, reasoning
 

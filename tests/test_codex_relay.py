@@ -50,6 +50,25 @@ def test_no_calls_preserves_assistant_text():
     )
 
 
+@pytest.mark.parametrize("version, config, expected", [
+    (b"codex 1.0\n", b'model_reasoning_effort = "high"', ("codex 1.0", "high")),
+    (b"\xff", b'model_reasoning_effort = "high"', (None, "high")),
+    (b"codex 1.0\n", b"\xff", ("codex 1.0", None)),
+])
+def test_startup_metadata_decodes_sources_independently(monkeypatch, tmp_path, version, config, expected):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    config_path = tmp_path / ".codex" / "config.toml"
+    config_path.parent.mkdir()
+    config_path.write_bytes(config)
+
+    def fake_version(cmd, **kwargs):
+        assert cmd == ["codex", "--version"]
+        return CompletedProcess(cmd, 0, stdout=version.decode())
+
+    monkeypatch.setattr(relay.subprocess, "run", fake_version)
+    assert relay.codex_startup_metadata() == expected
+
+
 @pytest.mark.parametrize("model, requested, served, reported", [
     ("codex/alias", "alias", "actual", "actual"),
     ("codex/alias", "alias", None, "alias"),
