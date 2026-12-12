@@ -2,6 +2,8 @@
 
 Stronghold-Bench is an unofficial multi-agent reinforcement-learning and model-versus-model evaluation environment for Stronghold Crusader. It is not affiliated with or endorsed by FireFly Studios. You must supply your own licensed game files; the game installation is supplied by the operator. The repository contains scenario save fixtures under `bridge/saves/`. Stronghold Crusader and other product names are their owners’ trademarks.
 
+[Developer setup and offline tests](CONTRIBUTING.md) · [Live evaluation](#evaluation)
+
 ## Pilot results
 
 The static site in [site/](site/) presents the four-model head-to-head pilot and includes a downloadable [match and usage summary](site/data/pilot.json). Serve only that directory when previewing or deploying the site:
@@ -20,12 +22,7 @@ The private game image runs the game under Wine, with UCP3 and a unified lockste
 
 ## Setup
 
-Use Python 3.12 and install `pettingzoo`, `gymnasium`, `verifiers` 0.4.1, and the SDK in your environment:
-
-```sh
-python -m pip install ./sdk pytest pettingzoo gymnasium 'verifiers==0.4.1'
-python -m pytest tests/ -q
-```
+Follow the [developer setup](CONTRIBUTING.md#setup) for Python dependencies. The examples below are separate from the offline test suite: the SDK example connects to a running referee, and the PettingZoo and `verifiers.v1` rollouts use Docker and the private game image by default.
 
 Build the private image only on a suitably configured host with your legally obtained game and UCP3 files. `scripts/build-real-image.sh` expects the paths described in that script and builds `crusader-base:rl-v2` by default; set `IMAGE_TAG` to change the tag. Never publish game files, the private image, or log keys without the necessary rights.
 
@@ -61,7 +58,7 @@ finally:
 
 ## Prime Intellect verifiers v1
 
-The integration uses `import verifiers.v1 as vf`, not the top-level legacy API. `env.verifiers_env` provides `CrusaderTaskset`, `CrusaderSingleEnv` and `CrusaderMatchEnv` with their config classes. The taskset cycles through seeded CPU and PvP scenarios. Choose a CPU scenario for the `cpu` opponent, and a PvP scenario for scripted opponents or two-agent matches. A zero-cost local policy can exercise the single-agent rollout:
+The integration uses `import verifiers.v1 as vf`, not the top-level legacy API. `env.verifiers_env` provides `CrusaderTaskset`, `CrusaderSingleEnv` and `CrusaderMatchEnv` with their config classes. The taskset cycles through seeded CPU and PvP scenarios. Choose a CPU scenario for the `cpu` opponent, and a PvP scenario for scripted opponents or two-agent matches. A local policy can exercise the single-agent rollout without paid model calls. This example still runs the game in Docker:
 
 ```python
 import asyncio
