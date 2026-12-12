@@ -129,6 +129,43 @@ def test_second_disconnect_propagates_and_next_call_recovers(server, disconnect_
     assert [r[0] for r in requests] == ["/api/events", "/api/events", "/health"]
 
 
+@pytest.mark.parametrize("env_token, explicit_token, expected_auth", [
+    ("seat", None, "Bearer seat"),
+    ("seat", "other", "Bearer other"),
+    (None, None, None),
+])
+def test_reset_override_is_request_scoped(
+    server, replies, monkeypatch, env_token, explicit_token, expected_auth
+):
+    httpd, requests = server
+    monkeypatch.setenv("CRUSADER_URL", f"http://127.0.0.1:{httpd.server_port}")
+    if env_token is None:
+        monkeypatch.delenv("CRUSADER_TOKEN", raising=False)
+    else:
+        monkeypatch.setenv("CRUSADER_TOKEN", env_token)
+
+    game = Game.connect(token=explicit_token)
+    try:
+        game.state()
+        game.reset(admin_token="admin")
+        game.state()
+        replies["/reset"] = 403, b'{"error":"denied"}'
+        with pytest.raises(CrusaderError, match="denied"):
+            game.reset(admin_token="rejected")
+        game.state()
+    finally:
+        game.close()
+
+    assert [(path, auth) for path, _, auth, _ in requests] == [
+        ("/api/state", expected_auth),
+        ("/reset", "Bearer admin"),
+        ("/api/state", expected_auth),
+        ("/reset", "Bearer rejected"),
+        ("/api/state", expected_auth),
+    ]
+    assert len({r[3] for r in requests}) == 1
+
+
 def test_keepalive_and_commands(server):
     httpd, requests = server
     game = Game(f"http://127.0.0.1:{httpd.server_port}", "seat")
