@@ -80,6 +80,37 @@ def test_actual_settlement_charges_overage_and_guards_zero_cost(tmp_path):
         league.BudgetMeter(path, 1, {"m": [1, 1]}).reserve("m", 900_000, 0)
 
 
+@pytest.mark.parametrize("reserved_tokens, actual_tokens, allowed", [
+    pytest.param(750_000, 500_000, True, id="refund-makes-exact-fit"),
+    pytest.param(500_000, 500_001, False, id="overage-exceeds-cap"),
+])
+def test_reservation_sees_settlement_before_lock_acquisition(
+    tmp_path, monkeypatch, reserved_tokens, actual_tokens, allowed,
+):
+    path = tmp_path / "spend.jsonl"
+    first = league.BudgetMeter(path, 1, {"m": [1, 1]})
+    waiting = league.BudgetMeter(path, 1, {"m": [1, 1]})
+    reserved = first.reserve("m", reserved_tokens, 0)
+
+    def settle_before_lock(stream, operation):
+        # Let the other meter finish between opening the ledger and acquiring
+        # its lock. Restore real locking first so settlement cannot recurse.
+        monkeypatch.setattr(league, "fcntl", fcntl)
+        first.record_actual("m", actual_tokens, 0, reserved_charge=reserved)
+        fcntl.flock(stream, operation)
+
+    monkeypatch.setattr(league, "fcntl", SimpleNamespace(flock=settle_before_lock, LOCK_EX=fcntl.LOCK_EX))
+    if allowed:
+        assert waiting.reserve("m", 500_000, 0) == Decimal("0.5")
+    else:
+        with pytest.raises(ValueError, match="budget exceeded"):
+            waiting.reserve("m", 500_000, 0)
+    assert waiting.cost == (Decimal("0.5") if allowed else 0)
+    actual = Decimal(actual_tokens) / 1_000_000
+    charges = [Decimal(json.loads(line)["charge"]) for line in path.read_text().splitlines()]
+    assert charges == [reserved, actual - reserved] + ([waiting.cost] if allowed else [])
+
+
 def test_reservation_sync_failure_stops_before_dispatch(tmp_path, monkeypatch):
     def fail_sync(fd):
         raise OSError("reservation sync failed")
