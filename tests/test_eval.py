@@ -113,7 +113,10 @@ def test_upstream_status_and_message_survive_http(monkeypatch, status):
     class Handler(relay.Handler):
         token = "test-token"
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    # shutdown() waits for the next poll; the default can add 0.5s per case.
+    thread = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+    )
     thread.start()
     try:
         request = Request(f"http://127.0.0.1:{server.server_port}/chat/completions",
