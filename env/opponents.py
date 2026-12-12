@@ -98,19 +98,23 @@ class NopBot(RushBot):
         self.turn += 1
 
 
+def _order_economy(bot: RushBot, game, building: str) -> None:
+    if bot.turn == 0:
+        bot.order(game, "set_tax", 1)
+    elif bot.turn == 1:
+        bot.order(game, "set_rations", "normal")
+    else:
+        sites = game.find_sites(building, limit=1)
+        if sites:
+            bot.order(game, "build", building, sites[0]["x"], sites[0]["y"])
+
+
 class TurtleBot(RushBot):
     """Develop the economy without issuing military orders."""
     def step(self, game):
         try:
-            if self.turn == 0:
-                self.order(game, "set_tax", 1)
-            elif self.turn == 1:
-                self.order(game, "set_rations", "normal")
-            else:
-                building = ("woodcutter", "apple_orchard")[self.turn % 2]
-                sites = game.find_sites(building, limit=1)
-                if sites:
-                    self.order(game, "build", building, sites[0]["x"], sites[0]["y"])
+            building = ("woodcutter", "apple_orchard")[self.turn % 2]
+            _order_economy(self, game, building)
         finally:
             self.turn += 1
 
@@ -122,14 +126,7 @@ class EconomyBot(RushBot):
             return super().step(game)
         try:
             game.state()
-            if self.turn == 0:
-                self.order(game, "set_tax", 1)
-            elif self.turn == 1:
-                self.order(game, "set_rations", "normal")
-            else:
-                sites = game.find_sites("woodcutter", limit=1)
-                if sites:
-                    self.order(game, "build", "woodcutter", sites[0]["x"], sites[0]["y"])
+            _order_economy(self, game, "woodcutter")
         finally:
             self.turn += 1
 
