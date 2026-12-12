@@ -171,6 +171,41 @@ def test_extract_preserves_order_and_defers_other_slices(tmp_path):
     assert second["markers"] == [{"x": 3, "y": 4, "player": None, "type": "move"}]
 
 
+def test_capture_preserves_unit_precedence_and_order(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+
+    states = {
+        1: {
+            "lord_hp": 91,
+            "units": [{"id": 5, "type": "lord", "hp": 0}],
+            "unit_groups": [{"unit_ids": [99]}],  # ignored when own units are present
+            "enemy": {
+                "units": [{"id": 3, "type": "archer", "hp": 7}, {"id": 2, "type": "lord"}],
+                "unit_groups": [{"unit_ids": [3, 4], "type": "archer", "x": 8, "y": 9}],
+            },
+        },
+        2: {
+            "lord_hp": 42,
+            "unit_groups": [{"unit_ids": [4], "type": "Lord", "owner": 1, "x": 6, "y": 7}],
+        },
+    }
+
+    def play(entries, start, slices, container, capture):
+        capture(slices[0], states)
+
+    monkeypatch.setattr("eval.replay_viewer._play_slices", play)
+    output = tmp_path / "frames.jsonl"
+    frames = capture_frames(episode(tmp_path / "episode.jsonl"), output, container_factory=lambda *_: nullcontext())
+    # Later observations replace a row without moving it in the timeline.
+    assert frames[1]["units"] == [
+        [5, 1, "lord", None, None, 0],
+        [3, 2, "archer", 8, 9, None],
+        [2, 2, "lord", None, None, None],
+        [4, 1, "Lord", 6, 7, 42],
+    ]
+    assert json.loads(output.read_text().splitlines()[1])["units"] == frames[1]["units"]
+
+
 def test_watch_and_capture(tmp_path, monkeypatch):
     calls, seen, delays = [], [], []
     class Player:

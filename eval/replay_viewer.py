@@ -66,6 +66,27 @@ def _frames_from_rows(rows, *, encode=lambda frame: frame):
     return [encode(header), *frames]
 
 
+def _capture_units(units, view, owner, *, own):
+    observed = view.get("units") or []
+    for unit in observed:
+        hp = unit.get("hp")
+        if hp is None and own and str(unit.get("type", "")).lower() == "lord":
+            hp = view.get("lord_hp")
+        uid = unit["id"]
+        units[uid] = [uid, unit.get("owner", owner), unit.get("type"), unit.get("x"), unit.get("y"), hp]
+
+    # Own groups are a fallback; enemy groups supplement or replace individual sightings.
+    if own and observed:
+        return
+    for group in view.get("unit_groups", []):
+        kind = group.get("type")
+        hp = view.get("lord_hp") if own and str(kind).lower() == "lord" else None
+        group_owner = group.get("owner", owner)
+        x, y = group.get("x"), group.get("y")
+        for uid in group.get("unit_ids", []):
+            units[uid] = [uid, group_owner, kind, x, y, hp]
+
+
 def capture_frames(episode_path, out_frames_path, *, key=None, container_factory=None):
     entries, start, slices = _episode(episode_path, key)
     timeline = _frames_from_rows(entries)
@@ -79,19 +100,8 @@ def capture_frames(episode_path, out_frames_path, *, key=None, container_factory
             for seat, state in states.items():
                 frame["players"][seat] = {k: state.get(k) for k in ("gold", "population", "popularity", "idle_peasants", "stock", "lord_hp")}
                 enemy = state.get("enemy") or {}
-                for view, owner in ((state, seat), (enemy, 3 - int(seat))):
-                    observed = list(view.get("units") or [])
-                    if view is enemy or not observed:
-                        observed += [
-                            {"id": uid, "owner": group.get("owner", owner), "type": group.get("type"), "x": group.get("x"), "y": group.get("y")}
-                            for group in view.get("unit_groups", []) for uid in group.get("unit_ids", [])
-                        ]
-                    for unit in observed:
-                        unit_owner = unit.get("owner", owner)
-                        hp = unit.get("hp")
-                        if hp is None and view is state and str(unit.get("type", "")).lower() == "lord":
-                            hp = state.get("lord_hp")
-                        units[unit["id"]] = [unit["id"], unit_owner, unit.get("type"), unit.get("x"), unit.get("y"), hp]
+                _capture_units(units, state, seat, own=True)
+                _capture_units(units, enemy, 3 - int(seat), own=False)
                 for building in state.get("buildings", []) + enemy.get("buildings", []):
                     buildings[building["id"]] = [building["id"], building.get("owner", seat), building.get("type"), building.get("x"), building.get("y")]
             frame["units"], frame["buildings"] = list(units.values()), list(buildings.values())
