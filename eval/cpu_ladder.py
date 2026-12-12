@@ -10,14 +10,18 @@ SCENARIOS.update(saladin='cpu-saladin-arnon', wolf='cpu-wolf-height')
 
 
 def schedule(players, seeds, lords=DEFAULT_LORDS):
+    return list(_iter_schedule(players, seeds, lords))
+
+
+def _iter_schedule(players, seeds, lords):
     if any(seed < 1 for seed in seeds) or any(lord not in LORDS for lord in lords):
         raise ValueError('expected positive seeds and supported lords')
     if any(len(set(values)) != len(values) for values in (players, seeds, lords)):
         raise ValueError('duplicate player, seed or lord')
     if len(seeds) == 0 or len(lords) == 0:
-        return []
+        return iter(())
     encoded_players = [(player, quote(player, safe='')) for player in players]
-    return [
+    return (
         {
             'match_id': f'{encoded}-vs-{SCENARIOS[lord]}-s{seed}',
             'p1': player,
@@ -28,7 +32,7 @@ def schedule(players, seeds, lords=DEFAULT_LORDS):
         for seed in seeds
         for lord in lords
         for player, encoded in encoded_players
-    ]
+    )
 
 
 def main(argv=None):
@@ -49,11 +53,11 @@ def main(argv=None):
     parser.add_argument('--continue-on-error', action='store_true',
                         help='Record per-match exceptions as error rows instead of aborting')
     args = parser.parse_args(argv)
-    rows = schedule(args.players, args.seeds, args.lords)
     if not args.run:
-        for row in rows:
+        for row in _iter_schedule(args.players, args.seeds, args.lords):
             print(json.dumps(row))
         return
+    rows = schedule(args.players, args.seeds, args.lords)
     if not args.output:
         parser.error('--run requires --output')
     from .league import run_league, run_match

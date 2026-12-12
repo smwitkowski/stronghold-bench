@@ -1,3 +1,4 @@
+import json
 from unittest.mock import patch
 
 import pytest
@@ -27,3 +28,30 @@ def test_empty_schedule_validates_inputs_without_encoding_players():
         with pytest.raises(ValueError, match='duplicate'):
             cpu_ladder.schedule(['rush', 'rush'], [])
         quote.assert_not_called()
+
+
+def test_dry_run_streams_the_same_json_lines_as_the_public_schedule(capsys):
+    players = ['llm:team/a b', 'rush']
+    rows = cpu_ladder.schedule(players, [3, 1], ['wolf', 'rat'])
+    assert isinstance(rows, list)
+
+    cpu_ladder.main(['--players', *players, '--seeds', '3', '1', '--lords', 'wolf', 'rat'])
+
+    assert capsys.readouterr().out == ''.join(json.dumps(row) + '\n' for row in rows)
+
+
+def test_dry_run_prints_before_requesting_the_next_row(capsys):
+    def rows():
+        yield {'seed': 1}
+        assert capsys.readouterr().out == '{"seed": 1}\n'
+        yield {'seed': 2}
+
+    with patch.object(cpu_ladder, '_iter_schedule', return_value=rows()):
+        cpu_ladder.main([])
+    assert capsys.readouterr().out == '{"seed": 2}\n'
+
+
+def test_dry_run_rejects_duplicate_seeds_before_printing(capsys):
+    with pytest.raises(ValueError, match='duplicate'):
+        cpu_ladder.main(['--seeds', '1', '2', '1'])
+    assert capsys.readouterr().out == ''
