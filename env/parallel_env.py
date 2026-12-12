@@ -74,9 +74,13 @@ class CrusaderParallelEnv(ParallelEnv):
         else:
             try: self.container.reset(scenario=scenario, seed=game_seed)
             except Exception:
+                # If replacement fails, the next reset must take the cold-start path.
+                self._started = False
                 self.container.close()
+                self.container = None
                 self.container = self.container_factory(scenario=scenario, seed=game_seed)
                 self.container.start()
+                self._started = True
         # Keep ownership local until every seat has an initial observation.
         with ExitStack() as pending:
             games = {}

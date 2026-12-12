@@ -165,6 +165,38 @@ def test_failed_cpu_start_has_no_active_agents_until_retry():
         env.close()
 
 
+@pytest.mark.parametrize("failure", ["factory", "start"])
+def test_warm_reset_retries_failed_replacement_from_cold_start(failure):
+    original = Mock(owned=False)
+    original.client.return_value.state.return_value = {}
+    original.reset.side_effect = [None, RuntimeError("warm reset failed")]
+    replacement = Mock(owned=False)
+    replacement.client.return_value.state.return_value = {"slice": 0}
+    factory = Mock(return_value=replacement)
+    error = TimeoutError("replacement unavailable")
+    if failure == "factory":
+        factory.side_effect = [error, replacement]
+    else:
+        replacement.start.side_effect = [error, None]
+
+    env = CrusaderParallelEnv(container=original, container_factory=factory, scenarios=["cpu-rat"])
+    try:
+        env.reset(seed=1)
+        with pytest.raises(TimeoutError) as caught:
+            env.reset(seed=2)
+        assert caught.value is error
+        replacement.client.assert_not_called()
+        replacement.reset_mock()
+
+        observations, _ = env.reset(seed=3)
+        original.close.assert_called_once_with()
+        replacement.start.assert_called_once_with()
+        replacement.reset.assert_called_once_with(scenario="cpu-rat", seed=3)
+        assert json.loads(observations["seat_1"]) == {"slice": 0}
+    finally:
+        env.close()
+
+
 @pytest.mark.parametrize("failure", ["client", "observation"])
 def test_failed_reset_closes_acquired_clients_before_retry(failure):
     container = Mock(owned=False)
