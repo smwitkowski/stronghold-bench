@@ -75,6 +75,11 @@ class Game:
                 self.close()
                 if attempt:
                     raise
+            except (OSError, http.client.HTTPException):
+                # http.client can stay in Request-sent. Reconnect on the next call,
+                # but don't replay a command that may already have taken effect.
+                self.close()
+                raise
         try:
             out = json.loads(raw)
             valid_json = True

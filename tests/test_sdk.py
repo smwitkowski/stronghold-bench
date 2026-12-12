@@ -1,6 +1,6 @@
 import json
 import threading
-from http.client import IncompleteRead, RemoteDisconnected
+from http.client import BadStatusLine, IncompleteRead, RemoteDisconnected
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
@@ -145,6 +145,36 @@ def test_short_response_does_not_replay_turn(server, replies, truncate_on, parti
         ("/api/end_turn", {"max_ticks": 17}),
         ("/health", None),
     ]
+
+
+def test_bad_status_does_not_replay_turn_or_block_next_call(server, replies):
+    httpd, requests = server
+    # A two-digit status is invalid HTTP, not a disconnect before headers.
+    replies["/api/end_turn"] = (99, b"")
+    game = Game(f"http://127.0.0.1:{httpd.server_port}")
+    try:
+        with pytest.raises(BadStatusLine, match="99"):
+            game.end_turn(max_ticks=17)
+        assert game.health() == {"ok": True}
+    finally:
+        game.close()
+
+    assert [path for path, *_ in requests] == ["/api/end_turn", "/health"]
+
+
+def test_connect_failure_does_not_block_next_call(server):
+    httpd, requests = server
+    game = Game(f"http://127.0.0.1:{httpd.server_port}")
+    try:
+        with patch("http.client.HTTPConnection.connect", side_effect=ConnectionRefusedError) as connect:
+            with pytest.raises(ConnectionRefusedError):
+                game.health()
+            connect.assert_called_once()
+        assert game.health() == {"ok": True}
+    finally:
+        game.close()
+
+    assert [path for path, *_ in requests] == ["/health"]
 
 
 def test_second_disconnect_propagates_and_next_call_recovers(server, disconnect_on):
