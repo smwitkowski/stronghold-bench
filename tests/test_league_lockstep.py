@@ -2,7 +2,7 @@
 
 from contextlib import closing, nullcontext
 from pathlib import Path
-from threading import Barrier
+from threading import Barrier, current_thread
 from unittest.mock import MagicMock, Mock, call
 
 import pytest
@@ -18,6 +18,7 @@ def test_pvp_feedback_only_after_joint_turn(tmp_path, monkeypatch, failure):
     outcome = {"winner": 2, "reason": "elimination"}
     clients = {p: Mock(spec=["end_turn", "close"]) for p in (1, 2)}
     bots = {p: Mock(spec=["step", "resolved"]) for p in (1, 2)}
+    workers = set()
     planning = Barrier(2, timeout=5)
     submitting = Barrier(2, timeout=5)
 
@@ -33,6 +34,7 @@ def test_pvp_feedback_only_after_joint_turn(tmp_path, monkeypatch, failure):
             turn = bot.step.call_count
             assert turn <= 2
             assert all(b.resolved.call_count == turn - 1 for b in bots.values())
+            workers.add(current_thread())
             planning.wait()
             if failure == "step" and player == 2 and turn == 2:
                 raise RuntimeError("failed step")
@@ -40,6 +42,7 @@ def test_pvp_feedback_only_after_joint_turn(tmp_path, monkeypatch, failure):
         def end_turn():
             turn = client.end_turn.call_count
             assert all(b.step.call_count == turn for b in bots.values())
+            workers.add(current_thread())
             submitting.wait()
             if failure == "end_turn" and player == 2 and turn == 2:
                 raise RuntimeError("failed end_turn")
@@ -50,6 +53,9 @@ def test_pvp_feedback_only_after_joint_turn(tmp_path, monkeypatch, failure):
         return bot
 
     def export(directory):
+        # The same pair handles both phases across turns and joins before log export.
+        assert len(workers) == 2
+        assert not any(worker.is_alive() for worker in workers)
         with closing(Log(Path(directory) / "episode.jsonl", bridge.log_key)) as log:
             log.write("start", scenario={}, scenario_name=row["scenario"],
                       scenario_sha256="offline", seed=row["seed"], tick=0)

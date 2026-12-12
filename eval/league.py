@@ -302,23 +302,23 @@ def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=
             start = time.monotonic()
             unfinished_reason = None
             forfeit_player = None
-            while True:
-                if max_seconds is not None and time.monotonic() - start >= max_seconds:
-                    unfinished_reason = "wall_clock"
-                    break
-                if len(active) == 1:
-                    try:
-                        bots[active[0]].step(clients[active[0]])
-                    except MalformedTurnForfeit:
-                        forfeit_player = active[0]
+            with ThreadPoolExecutor(max_workers=len(active)) as pool:
+                while True:
+                    if max_seconds is not None and time.monotonic() - start >= max_seconds:
+                        unfinished_reason = "wall_clock"
                         break
-                    except ValueError as exc:
-                        if str(exc).startswith("league budget exceeded"):
-                            unfinished_reason = "budget"
+                    if len(active) == 1:
+                        try:
+                            bots[active[0]].step(clients[active[0]])
+                        except MalformedTurnForfeit:
+                            forfeit_player = active[0]
                             break
-                        raise
-                else:
-                    with ThreadPoolExecutor(max_workers=len(active)) as pool:
+                        except ValueError as exc:
+                            if str(exc).startswith("league budget exceeded"):
+                                unfinished_reason = "budget"
+                                break
+                            raise
+                    else:
                         step_futures = {p: pool.submit(bots[p].step, clients[p]) for p in active}
                         for p, future in step_futures.items():
                             try:
@@ -330,16 +330,15 @@ def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=
                                     unfinished_reason = "budget"
                                 else:
                                     raise
-                if unfinished_reason is not None or forfeit_player is not None:
-                    break
-                with ThreadPoolExecutor(max_workers=len(active)) as pool:
+                    if unfinished_reason is not None or forfeit_player is not None:
+                        break
                     futures = {p: pool.submit(clients[p].end_turn) for p in active}
                     responses = {p: future.result() for p, future in futures.items()}
-                for p in active:
-                    bots[p].resolved(responses[p])
-                outcome = responses[1].get("match_over")
-                if outcome:
-                    break
+                    for p in active:
+                        bots[p].resolved(responses[p])
+                    outcome = responses[1].get("match_over")
+                    if outcome:
+                        break
             failed = False
             cost = float(meter.cost) if meter else 0
             actual_cost = float(meter.actual_cost) if meter else 0
