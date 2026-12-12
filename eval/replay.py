@@ -17,7 +17,10 @@ from .verify import _iter_log, _verify_rows, read_log, verify
 
 
 def compare(original, replayed, key, replay_key=None):
-    left, right = verify(original, key), verify(replayed, replay_key or key)
+    return _compare_audits(verify(original, key), verify(replayed, replay_key or key))
+
+
+def _compare_audits(left, right):
     if not left["valid"] or not right["valid"]:
         raise ValueError("REPLAY-DIFF: invalid log")
     for field in ("scenario", "seed", "scenario_sha256", "tick", "tick_budget",
@@ -55,14 +58,23 @@ def _replay_file(path, key):
     return entries, audit
 
 
-def replay(original, players, key):
-    """Submit logged inputs to fresh players, resolving each end-turn concurrently."""
+def _prepare_replay(original, key):
     if isinstance(original, (str, Path)):
         original, audit = _replay_file(original, key)
     else:
         audit = verify(original, key)
     if not audit["valid"] or not audit["slices"]:
         raise ValueError("invalid or empty replay log")
+    return original, audit
+
+
+def replay(original, players, key):
+    """Submit logged inputs to fresh players, resolving each end-turn concurrently."""
+    entries, audit = _prepare_replay(original, key)
+    _play_audited(entries, players, audit)
+
+
+def _play_audited(original, players, audit):
     if any(e.get("kind") == "timeout" for e in original):
         raise ValueError("cannot replay timed-out turns")
     start = audit["start"]
@@ -74,11 +86,10 @@ def replay(original, players, key):
 
 def replay_verified(original, key, *, container_factory=None):
     """Replay a signed episode in a fresh container and compare its canonical log."""
-    if isinstance(original, (str, Path)):
-        original = read_log(original)
-    audit = verify(original, key)
-    if not audit["valid"] or not audit["slices"]:
-        raise ValueError("invalid or empty replay log")
+    # Files yield a private snapshot. Caller-owned rows can change in container
+    # callbacks and must still be verified again before playback and comparison.
+    from_file = isinstance(original, (str, Path))
+    entries, audit = _prepare_replay(original, key)
     start = audit["start"]
     active = _active_seats(start)
     factory = container_factory or BridgeContainer
@@ -87,7 +98,10 @@ def replay_verified(original, key, *, container_factory=None):
         try:
             for seat in active:
                 players[seat] = container.client(seat)
-            replay(original, players, key)
+            if from_file:
+                _play_audited(entries, players, audit)
+            else:
+                replay(original, players, key)
         finally:
             for player in players.values():
                 player.close()
@@ -96,6 +110,8 @@ def replay_verified(original, key, *, container_factory=None):
             paths = list(Path(directory).rglob("episode-*.jsonl"))
             if len(paths) != 1:
                 raise ValueError("REPLAY-DIFF: expected exactly one canonical log")
+            if from_file:
+                return _compare_audits(audit, verify(paths[0], container.log_key or key))
             return compare(original, paths[0], key, container.log_key)
 
 

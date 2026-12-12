@@ -59,8 +59,43 @@ def test_partial_replay_closes_acquired_clients_without_export(original, failure
     factory.return_value.__exit__.assert_called_once()
 
 
-def test_streamed_export_must_be_signed_by_fresh_container(original, monkeypatch):
+def test_streamed_source_compares_initial_snapshot(original, monkeypatch):
+    factory = MagicMock()
+    container = factory.return_value.__enter__.return_value
+    players = [Mock(), Mock()]
+    container.client.side_effect = players
+    container.log_key = b"fresh"
+
+    def export(directory):
+        original.write_text("source replaced after playback")
+        episode(Path(directory) / "episode-test.jsonl", b"fresh")
+
+    container.logs.side_effect = export
+    monkeypatch.setattr("eval.replay.read_log", Mock(side_effect=AssertionError("eager source read")))
+    assert replay_verified(original, b"original", container_factory=factory) == "REPLAY-SAME"
+    for player in players:
+        player._call.assert_called_once_with("end_turn")
+
+
+def test_mutable_source_is_still_rechecked_after_playback(original):
     entries = read_log(original)
+    factory = MagicMock()
+    container = factory.return_value.__enter__.return_value
+    container.client.side_effect = [Mock(), Mock()]
+    container.log_key = b"fresh"
+
+    def export(directory):
+        entries[1]["args"]["max_ticks"] = 1
+        episode(Path(directory) / "episode-test.jsonl", b"fresh")
+
+    container.logs.side_effect = export
+    with pytest.raises(ValueError, match="REPLAY-DIFF: invalid log"):
+        replay_verified(entries, b"original", container_factory=factory)
+
+
+@pytest.mark.parametrize("from_file", [False, True])
+def test_streamed_export_must_be_signed_by_fresh_container(original, monkeypatch, from_file):
+    entries = original if from_file else read_log(original)
     factory = MagicMock()
     container = factory.return_value.__enter__.return_value
     container.client.side_effect = [Mock(), Mock()]
