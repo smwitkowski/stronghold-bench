@@ -1,5 +1,8 @@
 import asyncio
 import json
+from http.client import parse_headers
+from io import BytesIO
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -143,29 +146,66 @@ def test_openai_policy_offline():
     assert requests[0]["model"] == "model"
 
 
-def test_http_handler_without_socket(monkeypatch):
-    import io
-
+def _post(monkeypatch, runner, body, *, path="/rollout", length=None):
+    """Exercise the real HTTP parser and response writer without binding a port."""
     import rl.rollout as module
 
-    captured = {}
-    class FakeServer:
-        def __init__(self, address, handler):
-            captured["handler"] = handler
-    monkeypatch.setattr(module, "ThreadingHTTPServer", FakeServer)
-    async def runner(payload):
-        return {"episodes": [{"seed": payload["seeds"][0]}]}
-    module.create_server(runner=runner)
-    handler = captured["handler"].__new__(captured["handler"])
-    body = json.dumps({"seeds": [7]}).encode()
-    handler.path = "/rollout"
-    handler.headers = {"Content-Length": str(len(body))}
-    handler.rfile = io.BytesIO(body)
-    handler.wfile = io.BytesIO()
-    handler.send_response = lambda status: captured.update(status=status)
-    handler.send_header = lambda key, value: None
-    handler.end_headers = lambda: None
-    handler.do_POST()
-    assert captured["status"] == 200
-    assert json.loads(handler.wfile.getvalue()) == {"episodes": [{"seed": 7}]}
+    monkeypatch.setattr(module, "ThreadingHTTPServer", lambda address, handler: handler)
+    handler = module.create_server(runner=runner)
+    if length is None:
+        length = len(body)
+    request = f"POST {path} HTTP/1.0\r\nContent-Length: {length}\r\n\r\n".encode()
+    connection = Mock()
+    connection.makefile.return_value = BytesIO(request + body)
+    response = BytesIO()
+    connection.sendall.side_effect = response.write
+    handler(connection, ("127.0.0.1", 1), None)
 
+    response.seek(0)
+    status = int(response.readline().split()[1])
+    headers = parse_headers(response)
+    data = response.read()
+    assert int(headers["Content-Length"]) == len(data)
+    if status == 404:
+        return status, None  # Standard library HTML error page.
+    assert headers["Content-Type"] == "application/json"
+    return status, json.loads(data)
+
+
+def test_http_handler_accepts_limit_and_reads_only_declared_bytes(monkeypatch):
+    result = {"episodes": [{"seed": 7}]}
+    runner = AsyncMock(return_value=result)
+    body = b'{"seeds":[7]}'.ljust(1_000_000)
+    assert _post(monkeypatch, runner, body + b"extra", length=len(body)) == (200, result)
+    runner.assert_awaited_once_with({"seeds": [7]})
+
+
+@pytest.mark.parametrize("length", [0, -1, 1_000_001])
+def test_http_handler_rejects_invalid_sizes_before_dispatch(monkeypatch, length):
+    runner = AsyncMock()
+    assert _post(monkeypatch, runner, b"{}", length=length) == (400, {"error": "invalid request size"})
+    runner.assert_not_called()
+
+
+def test_http_handler_rejects_invalid_json_before_dispatch(monkeypatch):
+    runner = AsyncMock()
+    status, result = _post(monkeypatch, runner, b"{")
+    assert status == 400
+    assert result["error"]
+    runner.assert_not_called()
+
+
+def test_http_handler_rejects_unknown_route_before_dispatch(monkeypatch):
+    runner = AsyncMock()
+    assert _post(monkeypatch, runner, b"{}", path="/other") == (404, None)
+    runner.assert_not_called()
+
+
+@pytest.mark.parametrize(("failure", "status", "error"), [
+    (ValueError("invalid scenario"), 400, "invalid scenario"),
+    (RuntimeError("internal backend detail"), 500, "rollout failed"),
+])
+def test_http_handler_only_reports_runner_validation_details(monkeypatch, failure, status, error):
+    runner = AsyncMock(side_effect=failure)
+    assert _post(monkeypatch, runner, b"{}") == (status, {"error": error})
+    runner.assert_awaited_once_with({})
