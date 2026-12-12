@@ -6,13 +6,17 @@ import http.client
 import json
 import tempfile
 import time
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 from crusader import CrusaderError, Game
+
 from env.container import BridgeContainer
 from env.opponents import NopBot, RushBot
-from .verify import read_log, verify
+
+from ._clients import close_clients
 from .replay import replay_verified
+from .verify import read_log, verify
 
 
 def _logs(container, directory):
@@ -22,9 +26,19 @@ def _logs(container, directory):
     return [read_log(path) for path in paths]
 
 
-def _run_match(container, bots, slices=3):
-    games = {p: container.client(p) for p in bots}
+@contextmanager
+def _player_games(container, players):
+    games = {}
     try:
+        for player in players:
+            games[player] = container.client(player)
+        yield games
+    finally:
+        close_clients(games.values())
+
+
+def _run_match(container, bots, slices=3):
+    with _player_games(container, bots) as games:
         for _ in range(slices):
             for p, bot in bots.items():
                 bot.step(games[p])
@@ -35,9 +49,6 @@ def _run_match(container, bots, slices=3):
                 bot.resolved(results[p])
             if any(result.get("match_over") for result in results.values()):
                 break
-    finally:
-        for game in games.values():
-            game.close()
 
 
 def cpu():
@@ -51,8 +62,6 @@ def cpu():
 
 
 def trade():
-    from contextlib import closing
-
     with BridgeContainer("cpu-rat", 1) as container, closing(container.client(1)) as game:
         for building in ("granary", "market"):
             if not any(b["type"] == building for b in game.state()["buildings"]):
@@ -87,13 +96,10 @@ def pvp_replay():
 
 
 def _snapshot(container):
-    games = [container.client(p) for p in (1, 2)]
-    try:
-        states = [game.state() for game in games]
+    with _player_games(container, (1, 2)) as games:
+        states = [game.state() for game in games.values()]
         assert all(state["tick"] == 0 for state in states)
         return hashlib.sha256(json.dumps(states, sort_keys=True).encode()).hexdigest()
-    finally:
-        for game in games: game.close()
 
 
 def reset():
@@ -116,8 +122,10 @@ def reset():
 def negative():
     with BridgeContainer("cpu-rat", 1) as container:
         bad = Game.connect(container.url, "invalid")
-        game = container.client(1)
+        clients = [bad]
         try:
+            game = container.client(1)
+            clients.append(game)
             for call, status in ((bad.state, 401), (lambda: game._call("build", building="invalid"), 400),
                                  (lambda: game.reset(admin_token="invalid"), 401)):
                 try: call()
@@ -133,7 +141,7 @@ def negative():
             finally: conn.close()
             assert isinstance(game.state(), dict)
         finally:
-            game.close(); bad.close()
+            close_clients(reversed(clients))
     print("LIVE-NEGATIVE PASS")
 
 
