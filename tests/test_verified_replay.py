@@ -8,6 +8,7 @@ import pytest
 
 from bridge.referee import Log
 from eval.replay import replay_verified
+from eval.verify import read_log
 
 
 def episode(path, key):
@@ -55,6 +56,24 @@ def test_partial_replay_closes_acquired_clients_without_export(original, failure
         second._call.assert_called_once_with("end_turn")
         second.close.assert_called_once_with()
     container.logs.assert_not_called()
+    factory.return_value.__exit__.assert_called_once()
+
+
+def test_streamed_export_must_be_signed_by_fresh_container(original, monkeypatch):
+    entries = read_log(original)
+    factory = MagicMock()
+    container = factory.return_value.__enter__.return_value
+    container.client.side_effect = [Mock(), Mock()]
+    container.log_key = b"fresh"
+
+    def export(directory):
+        # Matching slices, but signed with the original key instead of the fresh one.
+        episode(Path(directory) / "episode-test.jsonl", b"original")
+
+    container.logs.side_effect = export
+    monkeypatch.setattr("eval.replay.read_log", Mock(side_effect=AssertionError("eager export read")))
+    with pytest.raises(ValueError, match="REPLAY-DIFF: invalid log"):
+        replay_verified(entries, b"original", container_factory=factory)
     factory.return_value.__exit__.assert_called_once()
 
 

@@ -74,7 +74,7 @@ def replay_verified(original, key, *, container_factory=None):
             paths = list(Path(directory).rglob("episode-*.jsonl"))
             if len(paths) != 1:
                 raise ValueError("REPLAY-DIFF: expected exactly one canonical log")
-            return compare(original, read_log(paths[0]), key, container.log_key)
+            return compare(original, paths[0], key, container.log_key)
 
 
 def _episode(original, key):
