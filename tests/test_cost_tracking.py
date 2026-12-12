@@ -180,6 +180,39 @@ def test_charges_are_flushed_and_exclusively_locked_at_sync(tmp_path, monkeypatc
     ]
 
 
+@pytest.mark.parametrize(("failed_entry", "prompt_tokens", "remaining"), [
+    pytest.param("actual_adjustment", 250_000, 500_000, id="refund-not-written"),
+    pytest.param("actual", 250_000, 750_000, id="usage-failed-after-refund"),
+    pytest.param("actual", 750_000, 250_000, id="usage-failed-after-overage"),
+])
+def test_resume_after_interrupted_settlement(tmp_path, monkeypatch, failed_entry, prompt_tokens, remaining):
+    spend = tmp_path / "spend.jsonl"
+    usage = tmp_path / "usage.jsonl"
+    prices = {"m": [1, 1]}
+    meter = league.BudgetMeter(spend, 1, prices)
+    reserved = meter.reserve("m", 500_000, 0)
+    append = league._append_charge
+
+    def interrupt(stream, entry):
+        if entry["kind"] == failed_entry:
+            raise OSError("settlement write failed")
+        append(stream, entry)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(league, "_append_charge", interrupt)
+        with pytest.raises(OSError, match="settlement write failed"):
+            meter.record_actual("m", prompt_tokens, 0, reserved_charge=reserved)
+
+    # Only a completed spend adjustment changes the budget, even if usage is missing.
+    assert not usage.exists() or not usage.read_bytes()
+    assert meter.actual_cost == 0
+    assert meter.cost == 1 - Decimal(remaining) / 1_000_000
+    resumed = league.BudgetMeter(spend, 1, prices)
+    with pytest.raises(ValueError, match="budget"):
+        resumed.reserve("m", remaining + 1, 0)
+    assert resumed.reserve("m", remaining, 0) == 1 - meter.cost
+
+
 def _end_turn_response(usage):
     end = SimpleNamespace(id="end", function=SimpleNamespace(name="end_turn", arguments="{}"))
     choice = SimpleNamespace(message=SimpleNamespace(content="", tool_calls=[end]))
