@@ -118,7 +118,8 @@ def rate(rows: Iterable[_Row], anchor: str = "lord:rat", resamples: int = 2000,
                 stats[player]["games"] += 1
                 result = "draws" if winner is None else "wins" if winner == seat else "losses"
                 stats[player][result] += 1
-        unit_counts.append(dict(counts))
+        # Compare contributions in order: _fit sums opponents in insertion order.
+        unit_counts.append(tuple(counts.items()))
 
     # Head-to-head resamples often repeat the same total. Keep the cache
     # local to this player list and avoid building keys for larger leagues.
@@ -129,7 +130,7 @@ def rate(rows: Iterable[_Row], anchor: str = "lord:rat", resamples: int = 2000,
     def fit(selected):
         total = defaultdict(lambda: [0, 0.0])
         for unit in selected:
-            for pair, (games, score) in unit.items():
+            for pair, (games, score) in unit:
                 total[pair][0] += games
                 total[pair][1] += score
         if len(total) == 1:
@@ -143,7 +144,7 @@ def rate(rows: Iterable[_Row], anchor: str = "lord:rat", resamples: int = 2000,
     point = fit(unit_counts)
     rng = random.Random(seed)
     draws = range(resamples)
-    if len(unit_counts) <= 1:
+    if all(unit == unit_counts[0] for unit in unit_counts):
         # Every possible resample is identical to the point estimate's input.
         samples = [[value] for value in point]
     else:

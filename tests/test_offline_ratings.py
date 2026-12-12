@@ -83,6 +83,45 @@ def test_single_surviving_unit_needs_no_bootstrap_draws(monkeypatch):
     assert player["low"] == player["rating"] == player["high"] > 1000
 
 
+def test_distinct_units_with_equal_pair_totals_need_no_bootstrap_draws(monkeypatch):
+    from eval import ratings
+
+    # A split and two draws both give each player one point from two games.
+    rows = [
+        dict(row, winner=1 if row["seed"] == 1 else None)
+        for row in schedule(["a", "b"], [1, 2])
+    ]
+
+    def unexpected_draw(self, units):
+        pytest.fail("both units contribute the same games and score")
+
+    monkeypatch.setattr(ratings.random.Random, "choice", unexpected_draw)
+    player = rate(rows, anchor="b")["players"]["a"]
+    assert player == {
+        "rating": 1000, "low": 1000, "high": 1000,
+        "games": 4, "wins": 1, "draws": 2, "losses": 1,
+    }
+
+
+def test_equal_unit_counts_in_different_orders_preserve_bootstrap_fit_order(monkeypatch):
+    from eval import ratings
+
+    rows = [
+        {"unit_id": unit, "p1": "a", "p2": opponent, "winner": 1}
+        for unit, opponents in enumerate(["bc", "cb"])
+        for opponent in opponents
+    ]
+    orders = set()
+
+    def record(players, counts):
+        orders.add(tuple(counts))
+        return [0.0] * len(players)
+
+    monkeypatch.setattr(ratings, "_fit", record)
+    rate(rows, anchor="a", resamples=1000)
+    assert orders == {((0, 1), (0, 2)), ((0, 2), (0, 1))}
+
+
 def test_unplayed_default_anchor_centers_a_decisive_pair_on_the_prior():
     rows = [{"unit_id": 1, "p1": "a", "p2": "b", "winner": 1}]
     players = rate(rows, resamples=1000)["players"]
