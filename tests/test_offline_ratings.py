@@ -1,0 +1,40 @@
+"""Regression cases for append-only league results and paired sampling."""
+
+import pytest
+
+from eval.league import schedule
+from eval.ratings import paired_sign_test, rate
+
+
+def test_seeded_bootstrap_resamples_swapped_games_together():
+    rows = schedule(["a", "b"], range(8))
+    winners = [1, 2, 1, None, 2, 1, 1, 1, None, None, 1, 2, 1, 2, 1, 2]
+    for row, winner in zip(rows, winners, strict=True):
+        row["winner"] = winner
+
+    result = rate(iter(rows), anchor="b", resamples=1000, seed=23)
+    assert result["players"]["a"] == pytest.approx({
+        "rating": 1157.06909899, "low": 957.68330047, "high": 1425.34282374,
+        "games": 16, "wins": 10, "draws": 3, "losses": 3,
+    }, abs=1e-7)
+    assert result["players"]["b"]["rating"] == 1000
+    assert paired_sign_test(rows, "a", "b") == {
+        "positive": 5, "negative": 1, "ties": 2, "p_value": 0.21875,
+    }
+
+
+def test_latest_attempt_precedes_filtering_and_sign_test_needs_swapped_seats():
+    rows = [dict(row, winner=1) for row in schedule(["a", "b"], range(4))]
+    rows.extend([
+        dict(rows[0], error="failed"),
+        dict(rows[2], status="budget_stopped"),
+        dict(rows[4], status="unfinished", unfinished_reason="wall_clock"),
+        dict(rows[7], p1="a", p2="b"),
+    ])
+    result = rate(rows, anchor="a", resamples=1000, unfinished_as_draws=True)
+    assert (result["errors"], result["unfinished"]) == (1, 1)
+    assert result["players"]["a"]["games"] == 6
+    assert result["players"]["a"]["draws"] == 1
+    assert paired_sign_test(rows, "a", "b") == {
+        "positive": 0, "negative": 0, "ties": 0, "p_value": 1.0,
+    }

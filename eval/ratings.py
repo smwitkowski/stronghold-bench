@@ -1,9 +1,17 @@
-"""Bradley-Terry ratings and unit-level bootstrap intervals for MVM matches."""
+"""Score decoded league results.jsonl rows with Bradley-Terry ratings.
+
+Each scored row needs p1, p2, winner (seat 1, seat 2 or null) and unit_id.
+Use rate(rows) for ratings and paired_sign_test(rows, a, b) for swapped pairs.
+"""
 
 import math
 import random
 from collections import defaultdict
+from collections.abc import Iterable, Mapping
+from typing import Any
 
+_Row = Mapping[str, Any]
+_UNFINISHED = ("unfinished", "budget_stopped")
 ELO_PER_LOGIT = 400.0 / math.log(10.0)
 
 
@@ -41,7 +49,8 @@ def _percentile(values, fraction):
     return values[lower] + (values[upper] - values[lower]) * (pos - lower)
 
 
-def _latest_matches(rows):
+def _latest_matches(rows: Iterable[_Row]) -> list[_Row]:
+    """Keep the last attempt in first-seen order. Anonymous rows stay distinct."""
     latest = {}
     for i, row in enumerate(rows):
         key = ("match", row["match_id"]) if "match_id" in row else ("row", i)
@@ -49,7 +58,8 @@ def _latest_matches(rows):
     return list(latest.values())
 
 
-def rate(rows, anchor="lord:rat", resamples=2000, seed=1, unfinished_as_draws=False):
+def rate(rows: Iterable[_Row], anchor: str = "lord:rat", resamples: int = 2000,
+         seed: int = 1, unfinished_as_draws: bool = False) -> dict[str, Any]:
     """Fit ratings; bootstrap whole unit_id groups, preserving paired matches.
 
     Error rows are excluded before grouping. The anchor is included even if it
@@ -68,7 +78,7 @@ def rate(rows, anchor="lord:rat", resamples=2000, seed=1, unfinished_as_draws=Fa
         if "error" in row:
             errors += 1
             continue
-        if row.get("status") in ("unfinished", "budget_stopped"):
+        if row.get("status") in _UNFINISHED:
             if not (unfinished_as_draws and row.get("unfinished_reason") == "wall_clock"):
                 unfinished += 1
                 continue
@@ -111,7 +121,7 @@ def rate(rows, anchor="lord:rat", resamples=2000, seed=1, unfinished_as_draws=Fa
     samples = [[] for _ in players]
     rng = random.Random(seed)
     for _ in range(resamples):
-        sampled = [rng.choice(unit_counts) for _ in unit_counts] if unit_counts else []
+        sampled = [rng.choice(unit_counts) for _ in unit_counts]
         for bucket, value in zip(samples, fit(sampled)):
             bucket.append(value)
     result = {}
@@ -121,19 +131,36 @@ def rate(rows, anchor="lord:rat", resamples=2000, seed=1, unfinished_as_draws=Fa
     return {"players": result, "errors": errors, "unfinished": unfinished}
 
 
-def paired_sign_test(rows, player_a, player_b):
-    """Exact two-sided sign test over complete side-swapped seed pairs."""
+def _score_for(row: _Row, player: str) -> float:
+    if row["winner"] is None:
+        return 0.5
+    return float(row["winner"] == 1) if row["p1"] == player else float(row["winner"] != 1)
+
+
+def paired_sign_test(rows: Iterable[_Row], player_a: str, player_b: str) -> dict[str, int | float]:
+    """Test complete side-swapped units. Report ties but omit them from the test."""
+    players = {player_a, player_b}
     groups = defaultdict(list)
     for row in _latest_matches(rows):
-        if "error" not in row and row.get("status") not in ("unfinished", "budget_stopped") and {row.get("p1"), row.get("p2")} == {player_a, player_b}:
-            groups[row["unit_id"]].append(row)
-    positive = negative = 0
-    for pair in groups.values():
-        if len(pair) != 2 or {r["p1"] for r in pair} != {player_a, player_b}:
+        if "error" in row or row.get("status") in _UNFINISHED:
             continue
-        score = sum(0.5 if r["winner"] is None else float((r["winner"] == 1) == (r["p1"] == player_a)) for r in pair)
-        positive += score > 1
-        negative += score < 1
+        if {row.get("p1"), row.get("p2")} == players:
+            groups[row["unit_id"]].append(row)
+
+    positive = negative = ties = 0
+    for pair in groups.values():
+        if len(pair) != 2 or {row["p1"] for row in pair} != players:
+            continue
+        score = sum(_score_for(row, player_a) for row in pair)
+        if score > 1:
+            positive += 1
+        elif score < 1:
+            negative += 1
+        else:
+            ties += 1
+
+    # Exact two-sided binomial tail, capped at one (including no decisive pairs).
     n = positive + negative
-    p = min(1.0, 2 * sum(math.comb(n, i) for i in range(min(positive, negative) + 1)) / 2**n) if n else 1.0
-    return {"positive": positive, "negative": negative, "ties": sum(len(v) == 2 and {r["p1"] for r in v} == {player_a, player_b} for v in groups.values()) - n, "p_value": p}
+    tail = sum(math.comb(n, i) for i in range(min(positive, negative) + 1))
+    p_value = min(1.0, 2 * tail / 2**n)
+    return {"positive": positive, "negative": negative, "ties": ties, "p_value": p_value}
