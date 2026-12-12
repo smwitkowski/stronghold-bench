@@ -103,7 +103,7 @@ def test_distinct_units_with_equal_pair_totals_need_no_bootstrap_draws(monkeypat
     }
 
 
-def test_equal_unit_counts_in_different_orders_preserve_bootstrap_fit_order(monkeypatch):
+def test_bootstrap_fits_each_distinct_order_of_equal_pair_totals_once(monkeypatch):
     from eval import ratings
 
     rows = [
@@ -111,15 +111,15 @@ def test_equal_unit_counts_in_different_orders_preserve_bootstrap_fit_order(monk
         for unit, opponents in enumerate(["bc", "cb"])
         for opponent in opponents
     ]
-    orders = set()
+    orders = []
 
     def record(players, counts):
-        orders.add(tuple(counts))
+        orders.append(tuple(counts))
         return [0.0] * len(players)
 
     monkeypatch.setattr(ratings, "_fit", record)
     rate(rows, anchor="a", resamples=1000)
-    assert orders == {((0, 1), (0, 2)), ((0, 2), (0, 1))}
+    assert sorted(orders) == [((0, 1), (0, 2)), ((0, 2), (0, 1))]
 
 
 def test_unplayed_default_anchor_centers_a_decisive_pair_on_the_prior():

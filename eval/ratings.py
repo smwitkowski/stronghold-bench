@@ -121,11 +121,11 @@ def rate(rows: Iterable[_Row], anchor: str = "lord:rat", resamples: int = 2000,
         # Compare contributions in order: _fit sums opponents in insertion order.
         unit_counts.append(tuple(counts.items()))
 
-    # Head-to-head resamples often repeat the same total. Keep the cache
-    # local to this player list and avoid building keys for larger leagues.
+    # Small leagues often repeat totals. Preserve pair order in the cache
+    # key because it controls the order of floating-point sums in _fit.
     @lru_cache(maxsize=128)
-    def fit_pair(pair, games, score):
-        return _fit(players, {pair: (games, score)})
+    def fit_small(items):
+        return _fit(players, dict(items))
 
     def fit(selected):
         total = defaultdict(lambda: [0, 0.0])
@@ -133,9 +133,8 @@ def rate(rows: Iterable[_Row], anchor: str = "lord:rat", resamples: int = 2000,
             for pair, (games, score) in unit:
                 total[pair][0] += games
                 total[pair][1] += score
-        if len(total) == 1:
-            pair, (games, score) = next(iter(total.items()))
-            values = fit_pair(pair, games, score)
+        if len(total) <= 3:  # Up to a three-player round robin.
+            values = fit_small(tuple((pair, tuple(counts)) for pair, counts in total.items()))
         else:
             values = _fit(players, total)
         shift = values[index[anchor]]
