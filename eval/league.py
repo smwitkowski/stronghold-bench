@@ -1,17 +1,32 @@
-"""Side-swapped league scheduling and bounded concurrent match execution."""
+"""Side-swapped league scheduling and bounded concurrent match execution.
+
+python -m eval.league --players rush nop --seeds 1 2 --output league-results
+appends results.jsonl in completion order. Keep spend.jsonl on resume: it
+tracks reservations and adjustments, while usage.jsonl records settled usage.
+"""
+
 import argparse
-from concurrent.futures import ThreadPoolExecutor, as_completed
+import fcntl
 import itertools
 import json
-from pathlib import Path
-
-from .verify import verify, read_log
-
-from decimal import Decimal, InvalidOperation
-import fcntl
 import os
 import threading
 import time
+from collections.abc import Iterable, Sequence
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from urllib.parse import quote
+
+from .verify import read_log, verify
+
+
+def _append_charge(stream, entry: dict) -> None:
+    """Persist a ledger entry while the caller holds the exclusive file lock."""
+    stream.seek(0, 2)
+    stream.write(json.dumps(entry) + "\n")
+    stream.flush()
+    os.fsync(stream.fileno())
 
 
 class BudgetMeter:
@@ -47,11 +62,10 @@ class BudgetMeter:
             spent = sum((Decimal(json.loads(line)["charge"]) for line in stream if line.strip()), Decimal(0))
             if spent + charge > self.budget:
                 raise ValueError("league budget exceeded before LLM dispatch")
-            stream.seek(0, 2)
-            stream.write(json.dumps({"model": model, "charge": str(charge), "input_tokens": input_tokens,
-                                     "output_tokens": output_tokens, **context}) + "\n")
-            stream.flush()
-            os.fsync(stream.fileno())
+            _append_charge(stream, {
+                "model": model, "charge": str(charge), "input_tokens": input_tokens,
+                "output_tokens": output_tokens, **context,
+            })
             self.cost += charge
         return charge
 
@@ -73,9 +87,10 @@ class BudgetMeter:
             if adjustment:
                 with self._lock, self.path.open("a+", encoding="utf-8") as stream:
                     fcntl.flock(stream, fcntl.LOCK_EX)
-                    stream.write(json.dumps({"model": model, "charge": str(adjustment), "kind": "actual_adjustment", **context}) + "\n")
-                    stream.flush()
-                    os.fsync(stream.fileno())
+                    _append_charge(stream, {
+                        "model": model, "charge": str(adjustment),
+                        "kind": "actual_adjustment", **context,
+                    })
                     self.cost += adjustment
         usage_path = self.path.parent / "usage.jsonl"
         entry = {
@@ -98,27 +113,59 @@ class BudgetMeter:
             entry["cached_tokens"] = int(cached_tokens)
         with self._lock, usage_path.open("a+", encoding="utf-8") as stream:
             fcntl.flock(stream, fcntl.LOCK_EX)
-            stream.seek(0, 2)
-            stream.write(json.dumps(entry) + "\n")
-            stream.flush()
-            os.fsync(stream.fileno())
+            _append_charge(stream, entry)
             self.actual_cost += charge
         return charge
 
 
-
-def schedule(players, seeds, scenario="pvp-ltn-fast"):
+def schedule(players: Iterable[str], seeds: Sequence[int], scenario: str = "pvp-ltn-fast") -> list[dict]:
+    """Each pairing and seed shares one unit_id across two distinct match_ids."""
     rows = []
     for a, b in itertools.combinations(players, 2):
         for seed in seeds:
-            from urllib.parse import quote
             unit = f"{quote(a, safe='')}-vs-{quote(b, safe='')}-s{seed}"
             for seat, (p1, p2) in enumerate(((a, b), (b, a)), 1):
                 rows.append(dict(match_id=f"{unit}-{seat}", unit_id=unit, p1=p1, p2=p2, seed=seed, scenario=scenario))
     return rows
 
 
-def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_seconds=None, continue_on_error=False, max_output_tokens=12288, max_input_tokens=114688, timeout=180.0):
+def _audited_result(row: dict, result: dict, audit: dict, *, metered: bool) -> dict:
+    """Reconcile the runner's report with a signed outcome or valid open log."""
+    match_id = row["match_id"]
+    outcome = audit["outcome"]
+    if result.get("status") == "forfeit":
+        # Forfeits are adjudicated outside the referee and have no signed winner.
+        player = result.get("forfeit_player")
+        if (not audit["valid"] or outcome is not None or player not in (1, 2)
+                or result.get("winner") != 3 - player):
+            raise ValueError(f"invalid forfeit log: {match_id}")
+        outcome = {"winner": result["winner"], "reason": "forfeit", "player": player}
+        return {**row, **result, "outcome": outcome, "outcome_signed": False}
+
+    invalid_log = f"invalid, failed or incomplete match log: {match_id}"
+    if result.get("status") == "unfinished":
+        if not audit["valid"] or outcome is not None:
+            raise ValueError(invalid_log)
+        if result.get("unfinished_reason") == "budget":
+            result = {**result, "status": "budget_stopped"}
+    else:
+        if (not audit["valid"] or not isinstance(outcome, dict)
+                or "winner" not in outcome or outcome.get("error")):
+            raise ValueError(invalid_log)
+        winner = outcome["winner"]
+        if winner not in (None, 1, 2) or result.get("winner") != winner:
+            raise ValueError(f"result disagrees with signed outcome: {match_id}")
+
+    if not metered and float(result.get("cost", 0)) > float(row.get("budget", 0)):
+        raise ValueError("match exceeded reserved budget")
+    return {**row, **result, "outcome": outcome}
+
+
+def run_league(
+    rows: Iterable[dict], directory: str | Path, runner, *, jobs: int = 1, budget: float = 25,
+    prices=None, max_seconds: float | None = None, continue_on_error: bool = False,
+    max_output_tokens: int = 12288, max_input_tokens: int = 114688, timeout: float = 180.0,
+) -> Path:
     """Run matches via runner(row, log_path) -> (result, HMAC key).
 
     Runner owns its container and must close it before returning or raising.
@@ -129,8 +176,10 @@ def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_s
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     results = directory / "results.jsonl"
-    # budget_stopped matches were cut off by the budget, not played out: re-run on resume.
-    completed = {r["match_id"] for r in read_log(results) if r.get("status") != "budget_stopped"} if results.exists() else set()
+    # Any non-budget attempt suppresses retries, including errors and wall-clock stops.
+    completed = set()
+    if results.exists():
+        completed = {r["match_id"] for r in read_log(results) if r.get("status") != "budget_stopped"}
     pending = [r for r in rows if r["match_id"] not in completed]
     if runner is run_match:
         for row in pending:
@@ -139,13 +188,12 @@ def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_s
                     raise ValueError(f"missing explicit pricing for {player[4:]}")
     # Require a declared upper bound for any paid work; zero is for scripted bots.
     reserved = 0.0
-    selected = []
     for row in pending:
         cost = float(row.get("budget", 0))
         if cost < 0 or reserved + cost > budget:
             raise ValueError("league budget exceeded")
         reserved += cost
-        selected.append(row)
+
     def execute(row):
         path = directory / (row["match_id"] + ".jsonl")
         if runner is run_match:
@@ -159,34 +207,15 @@ def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_s
             result, key = runner(row, path)
         try:
             audit = verify(path, key)
-            if result.get("status") == "forfeit":
-                if not audit["valid"] or audit["outcome"] is not None or result.get("forfeit_player") not in (1, 2) or result.get("winner") != 3 - result["forfeit_player"]:
-                    raise ValueError(f"invalid forfeit log: {row['match_id']}")
-                return {**row, **result, "outcome": {"winner": result["winner"], "reason": "forfeit", "player": result["forfeit_player"]},
-                        "outcome_signed": False}
-            if result.get("status") == "unfinished":
-                if not audit["valid"] or audit["outcome"] is not None:
-                    raise ValueError(f"invalid, failed or incomplete match log: {row['match_id']}")
-                if runner is not run_match and float(result.get("cost", 0)) > float(row.get("budget", 0)):
-                    raise ValueError("match exceeded reserved budget")
-                status = "budget_stopped" if result.get("unfinished_reason") == "budget" else "unfinished"
-                return {**row, **result, "status": status, "outcome": None}
-            if (not audit["valid"] or not isinstance(audit["outcome"], dict)
-                    or "winner" not in audit["outcome"] or audit["outcome"].get("error")):
-                raise ValueError(f"invalid, failed or incomplete match log: {row['match_id']}")
-            winner = audit["outcome"]["winner"]
-            if winner not in (None, 1, 2) or result.get("winner") != winner:
-                raise ValueError(f"result disagrees with signed outcome: {row['match_id']}")
-            if runner is not run_match and float(result.get("cost", 0)) > float(row.get("budget", 0)):
-                raise ValueError("match exceeded reserved budget")
-            return {**row, **result, "outcome": audit["outcome"]}
+            return _audited_result(row, result, audit, metered=runner is run_match)
         except Exception as exc:
             exc.match_usage = {k: result[k] for k in ("cost", "actual_cost", "requests") if k in result}
             raise
+
     from env.container import container_signal_scope
     with container_signal_scope():
         with ThreadPoolExecutor(max_workers=jobs) as pool:
-            future_to_row = {pool.submit(execute, row): row for row in selected}
+            future_to_row = {pool.submit(execute, row): row for row in pending}
             for future in as_completed(future_to_row):
                 try:
                     result = future.result()
@@ -202,7 +231,7 @@ def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_s
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--players", nargs="+", required=True)
     parser.add_argument("--seeds", nargs="+", type=int, default=[1])
     parser.add_argument("--scenario", default="pvp-ltn-fast")
