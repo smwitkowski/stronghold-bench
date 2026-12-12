@@ -6,7 +6,6 @@ import json
 from collections import Counter
 from collections.abc import Iterator
 from contextlib import closing
-from itertools import zip_longest
 from pathlib import Path
 
 
@@ -106,9 +105,15 @@ def refusal_summary(entries):
 
 
 def _same_log(first, second):
-    """Compare raw JSONL lines, including line endings and any trailing records."""
+    """Compare exact bytes without buffering entire JSONL records."""
+    block_size = 64 * 1024
     with first.open("rb") as left, second.open("rb") as right:
-        return all(a == b for a, b in zip_longest(left, right))
+        while True:
+            block = left.read(block_size)
+            if block != right.read(block_size):
+                return False
+            if not block:
+                return True
 
 
 def _directory_entries(directory):

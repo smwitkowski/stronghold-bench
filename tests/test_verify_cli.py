@@ -37,6 +37,17 @@ def test_summary_skips_only_byte_identical_error_logs(tmp_path, capsys):
     assert json.loads(capsys.readouterr().out)["events"]["trade_refused"] == 6
 
 
+@pytest.mark.parametrize(("suffix", "count"), [(b'a"}\n', 1), (b'b"}\n', 2), (b'a"}', 2)])
+def test_summary_compares_long_rows_through_the_last_byte(tmp_path, capsys, suffix, count):
+    (tmp_path / "results.jsonl").write_text('{"match_id":"m"}\n')
+    prefix = b'{"kind":"event","type":"order_stalled","detail":"' + b'x' * (128 * 1024)
+    (tmp_path / "m.jsonl").write_bytes(prefix + b'a"}\n')
+    (tmp_path / "m.error.jsonl").write_bytes(prefix + suffix)
+
+    verify.main([str(tmp_path)])
+    assert json.loads(capsys.readouterr().out)["events"]["order_stalled"] == count
+
+
 def test_directory_drops_result_payloads_but_keeps_first_seen_order(tmp_path, monkeypatch):
     class Payload:
         pass
