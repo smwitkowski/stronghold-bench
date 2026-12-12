@@ -40,6 +40,51 @@ def test_finished_match_still_requires_winner_with_unfinished_as_draws():
         rate([row], anchor="b", resamples=1000, unfinished_as_draws=True)
 
 
+def test_only_anchor_remains_when_no_games_are_scorable():
+    rows = [
+        {"p1": "a", "p2": "b", "error": "timeout"},
+        {"p1": "a", "p2": "c", "status": "budget_stopped"},
+    ]
+    assert rate(rows, anchor="a", resamples=1000) == {
+        "players": {"a": {
+            "rating": 1000, "low": 1000, "high": 1000,
+            "games": 0, "wins": 0, "draws": 0, "losses": 0,
+        }},
+        "errors": 1, "unfinished": 1,
+    }
+
+
+def test_unplayed_default_anchor_centers_a_decisive_pair_on_the_prior():
+    rows = [{"unit_id": 1, "p1": "a", "p2": "b", "winner": 1}]
+    players = rate(rows, resamples=1000)["players"]
+    assert players["lord:rat"] == {
+        "rating": 1000, "low": 1000, "high": 1000,
+        "games": 0, "wins": 0, "draws": 0, "losses": 0,
+    }
+    winner, loser = players["a"]["rating"], players["b"]["rating"]
+    assert winner > 1000 > loser
+    assert winner + loser == pytest.approx(2000, abs=1e-6)
+    # One win plus one virtual draw: expected points must sum to 1.5.
+    vs_loser = 1 / (1 + 10 ** ((loser - winner) / 400))
+    vs_prior = 1 / (1 + 10 ** ((1000 - winner) / 400))
+    assert vs_loser + vs_prior == pytest.approx(1.5, abs=1e-9)
+
+
+def test_disconnected_pairs_are_reanchored_in_each_bootstrap_sample():
+    rows = [
+        {"unit_id": 1, "p1": "a", "p2": "b", "winner": 1},
+        {"unit_id": 2, "p1": "c", "p2": "d", "winner": 1},
+    ]
+    players = rate(rows, anchor="a", resamples=1000, seed=7)["players"]
+    anchor, other = players["a"], players["c"]
+    assert anchor["low"] == anchor["rating"] == anchor["high"] == 1000
+    assert other["rating"] == pytest.approx(1000)
+    # Each pair can be sampled twice while the other is absent. Swapping
+    # which pair repeats reverses the gap between the two winners.
+    assert other["low"] < 1000 < other["high"]
+    assert other["low"] + other["high"] == pytest.approx(2000, abs=1e-6)
+
+
 def test_seeded_bootstrap_resamples_swapped_games_together():
     rows = schedule(["a", "b"], range(8))
     winners = [1, 2, 1, None, 2, 1, 1, 1, None, None, 1, 2, 1, 2, 1, 2]
