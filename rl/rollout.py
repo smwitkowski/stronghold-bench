@@ -118,4 +118,5 @@ def rollout(base_url, request, *, transport=post_json):
 
 
 if __name__ == "__main__":
-    create_server().serve_forever()
+    with create_server() as server:
+        server.serve_forever()

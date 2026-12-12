@@ -211,4 +211,5 @@ if __name__ == "__main__":
         print(f"codex relay on http://127.0.0.1:{a.port}/chat/completions, {a.jobs} at a time", flush=True)
         if not os.environ.get("CODEX_RELAY_TOKEN"):
             print(f"relay token (pass as OPENROUTER_API_KEY): {Handler.token}", flush=True)
-        ThreadingHTTPServer(("127.0.0.1", a.port), Handler).serve_forever()
+        with ThreadingHTTPServer(("127.0.0.1", a.port), Handler) as server:
+            server.serve_forever()
