@@ -6,6 +6,7 @@ import json
 import threading
 import time
 import uuid
+from contextlib import suppress
 from pathlib import Path
 
 try:
@@ -113,7 +114,6 @@ class MatchReferee:
         self.game_factory, self.scenario_loader = game_factory, scenario_loader
         self.condition = threading.Condition(threading.RLock())
         self.tokens = {p: hmac.new(key, f"mvm-player-{p}".encode(), hashlib.sha256).hexdigest() for p in (1, 2)}
-        self.log = None
         self._initialize()
 
     def _initialize(self):
@@ -156,12 +156,18 @@ class MatchReferee:
                 self._was_enclosed = {1: False, 2: False}
                 self._update_forts()
         self.log = Log(self.data_dir / f"episode-{uuid.uuid4().hex}.jsonl", self.key)
-        scenario_name = self.scenario.get("scenario_name")
-        scenario_sha256 = self.scenario.get("scenario_sha256") or hashlib.sha256(
-            json.dumps(self.scenario, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-        self.log.write("start", scenario=self.scenario, seed=self.seed, tick=self.game.tick,
-                       tick_budget=self.game.budget, scenario_name=scenario_name, scenario_sha256=scenario_sha256,
-                       **(self.game.pins() if hasattr(self.game, "pins") else {}))
+        try:
+            scenario_name = self.scenario.get("scenario_name")
+            scenario_sha256 = self.scenario.get("scenario_sha256") or hashlib.sha256(
+                json.dumps(self.scenario, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+            self.log.write("start", scenario=self.scenario, seed=self.seed, tick=self.game.tick,
+                           tick_budget=self.game.budget, scenario_name=scenario_name, scenario_sha256=scenario_sha256,
+                           **(self.game.pins() if hasattr(self.game, "pins") else {}))
+        except BaseException:
+            # A failed flush can also fail on close. Keep the original error.
+            with suppress(OSError):
+                self.log.close()
+            raise
 
     def player(self, request):
         auth = request.headers.get("authorization", "")

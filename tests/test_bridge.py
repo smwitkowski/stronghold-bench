@@ -236,6 +236,46 @@ def test_start_log_has_scenario_provenance_and_pins(tmp_path):
     ref.log.close()
 
 
+def test_failed_start_write_closes_log_and_preserves_error(tmp_path, monkeypatch):
+    from bridge.referee import Log
+
+    files = []
+    failure = OSError("start write failed")
+
+    def fail_write(log, kind, **data):
+        files.append(log.f)
+        raise failure
+
+    def fail_close(log):
+        log.f.close()
+        raise OSError("close failed")
+
+    monkeypatch.setattr(Log, "write", fail_write)
+    monkeypatch.setattr(Log, "close", fail_close)
+    with pytest.raises(OSError) as caught:
+        MatchReferee(FakeGame(), {}, 1, b"test", tmp_path)
+    assert caught.value is failure
+    assert len(files) == 1 and files[0].closed
+
+
+def test_failed_start_pins_close_reset_log_before_retry(match):
+    class BrokenPinsGame(FakeGame):
+        def pins(self):
+            raise GameError("pins unavailable")
+
+    match.game_factory = lambda game, scenario, seed: BrokenPinsGame() if seed == 2 else FakeGame()
+    old_log = match.log
+    with pytest.raises(GameError, match="pins unavailable"):
+        match.reset(seed=2)
+    failed_log = match.log
+    assert old_log.f.closed and failed_log.f.closed
+    assert failed_log.path != old_log.path
+    assert match.reset(seed=3) == {"ok": True, "seed": 3}
+    assert not match.log.f.closed and match.log.path != failed_log.path
+    (start,) = entries(match)
+    assert (start["kind"], start["seq"], start["prev"], start["seed"]) == ("start", 0, "", 3)
+
+
 def test_find_sites_uses_home_half_and_default_keep(match):
     def sites(building, limit=5, near=None, player=1, region=None, probe_limit="legacy"):
         return {"near": near, "region": region, "probe_limit": probe_limit}
