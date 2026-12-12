@@ -106,9 +106,45 @@ def test_failed_turn_drains_pending_peer_before_teardown(match, error_type):
         assert agent.trace.info == {}
 
 
-def test_cancelling_match_stops_both_turns_before_teardown(match):
+def test_backend_close_error_does_not_mask_reset_failure(match, caplog):
+    env, task, agents, backend, _ = match
+    error = RuntimeError("reset failed")
+    backend.reset.side_effect = error
+    backend.close.side_effect = OSError("cleanup failed")
+
+    with pytest.raises(RuntimeError) as caught:
+        asyncio.run(env.run(task, agents))
+
+    assert caught.value is error
+    backend.close.assert_called_once_with()
+    assert "cleanup failed" in caplog.text
+
+
+def test_backend_close_error_propagates_after_completed_match(match):
+    env, task, agents, backend, _ = match
+    error = OSError("cleanup failed")
+    backend.close.side_effect = error
+
+    with pytest.raises(OSError) as caught:
+        asyncio.run(env.run(task, agents))
+
+    assert caught.value is error
+    backend.close.assert_called_once_with()
+    for agent in (agents.seat_1, agents.seat_2):
+        assert agent.trace.record_reward.call_count == 2
+
+
+@pytest.mark.parametrize("close_fails", [False, True])
+def test_cancelling_match_stops_both_turns_before_teardown(match, close_fails):
     env, task, agents, backend, events = match
     both_started = asyncio.Event()
+
+    if close_fails:
+        def fail_close():
+            events.append("close")
+            raise OSError("cleanup failed")
+
+        backend.close.side_effect = fail_close
 
     async def pending_turn(message):
         if agents.seat_1.turn.await_count and agents.seat_2.turn.await_count:

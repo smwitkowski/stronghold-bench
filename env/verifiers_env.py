@@ -4,13 +4,15 @@ from __future__ import annotations
 import asyncio
 import itertools
 import json
+import logging
 from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
+from pathlib import Path
 from types import SimpleNamespace
 
 import verifiers.v1 as vf
 from pydantic import Field, model_validator
-from pathlib import Path
+
 from bridge.commands import GAME_REFERENCE
 
 _SCENARIO_DIR = Path(__file__).resolve().parent.parent / "bridge" / "scenarios"
@@ -216,7 +218,13 @@ class _CrusaderEnv:
                     interaction.trace.record_reward("game_reward", totals[seat], 1.0)
                     interaction.trace.record_reward("shaped_reward", shaped[seat], 1.0)
                     interaction.trace.info["game_info"] = infos.get(seat, {})
-        finally:
+        except BaseException:
+            try:
+                await asyncio.to_thread(backend.close)
+            except OSError as exc:
+                logging.getLogger(__name__).warning("Failed to close backend after match failure: %s", exc)
+            raise
+        else:
             await asyncio.to_thread(backend.close)
 
 
