@@ -1,5 +1,6 @@
 """Streaming and duplicate handling for the offline refusal summary."""
 import json
+import weakref
 
 import pytest
 
@@ -34,3 +35,36 @@ def test_summary_skips_only_byte_identical_error_logs(tmp_path, capsys):
 
     verify.main([str(tmp_path)])
     assert json.loads(capsys.readouterr().out)["events"]["trade_refused"] == 6
+
+
+def test_directory_drops_result_payloads_but_keeps_first_seen_order(tmp_path, monkeypatch):
+    class Payload:
+        pass
+
+    payloads = weakref.WeakSet()
+
+    def records(path):
+        if path.name == "results.jsonl":
+            for name in ("z", "a", "z"):
+                payload = Payload()
+                payloads.add(payload)
+                yield {"match_id": name, "stats": payload}
+        else:
+            assert not payloads, "result metadata retained while reading match logs"
+            yield {"source": path.name}
+
+    monkeypatch.setattr(verify, "_iter_log", records)
+    (tmp_path / "z.jsonl").touch()
+    (tmp_path / "a.jsonl").touch()
+    assert list(verify._directory_entries(tmp_path)) == [
+        {"source": "z.jsonl"}, {"source": "a.jsonl"},
+    ]
+
+
+def test_missing_id_fails_at_its_position_after_indexing(tmp_path):
+    (tmp_path / "results.jsonl").write_text('{"match_id":"m"}\n{}\n')
+    (tmp_path / "m.jsonl").write_text('{"kind":"start"}\n')
+    entries = verify._directory_entries(tmp_path)
+    assert next(entries) == {"kind": "start"}
+    with pytest.raises(KeyError, match="match_id"):
+        next(entries)

@@ -99,11 +99,14 @@ def _same_log(first, second):
 
 
 def _directory_entries(directory):
-    from .ratings import _latest_matches
-
-    for row in _latest_matches(_iter_log(directory / "results.jsonl")):
-        normal = directory / (row["match_id"] + ".jsonl")
-        error = directory / (row["match_id"] + ".error.jsonl")
+    # Only paths depend on results. Keep first-seen order without retaining payloads.
+    missing = object()
+    match_ids = dict.fromkeys(row.get("match_id", missing) for row in _iter_log(directory / "results.jsonl"))
+    for match_id in match_ids:
+        if match_id is missing:  # Fail at the same position as a full-row index.
+            raise KeyError("match_id")
+        normal = directory / (match_id + ".jsonl")
+        error = directory / (match_id + ".error.jsonl")
         if normal.exists():
             yield from _iter_log(normal)
         if error.exists() and (not normal.exists() or not _same_log(error, normal)):
