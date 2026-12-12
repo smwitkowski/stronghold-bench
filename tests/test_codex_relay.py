@@ -1,4 +1,4 @@
-"""Offline checks for relay prompt translation, CLI responses and HTTP errors."""
+"""Offline checks for relay prompt translation, CLI responses and HTTP request handling."""
 
 import json
 from contextlib import closing
@@ -6,6 +6,7 @@ from http.client import HTTPConnection
 from http.server import HTTPServer
 from pathlib import Path
 from subprocess import CompletedProcess, TimeoutExpired
+from threading import BoundedSemaphore
 
 import pytest
 
@@ -90,7 +91,7 @@ def test_cli_model_attribution_and_usage(monkeypatch, recwarn, model, requested,
     assert calls[0]["function"] == {"name": "wait", "arguments": "{}"}
 
 
-def _post_failure():
+def _post():
     class Handler(relay.Handler):
         token = "test-token"
 
@@ -111,15 +112,54 @@ def test_upstream_status_and_message_survive_http(monkeypatch, status):
     detail = f"HTTP status {status}: upstream quota or credentials error"
     result = CompletedProcess(["codex"], 1, stdout="", stderr=detail)
     monkeypatch.setattr(relay.subprocess, "run", lambda *a, **kw: result)
-    assert _post_failure() == (status, {"error": detail})
+    assert _post() == (status, {"error": detail})
 
 
-def test_cli_timeout_is_a_gateway_timeout(monkeypatch):
-    def timeout(cmd, **kwargs):
-        raise TimeoutExpired(cmd, kwargs["timeout"])
+@pytest.mark.parametrize("outcome", ["success", "timeout", "invalid-json", "missing-cli"])
+def test_cli_releases_slot_and_workspace_before_reply(monkeypatch, outcome):
+    gate = BoundedSemaphore(1)
+    monkeypatch.setattr(relay.Handler, "gate", gate)
+    reply = relay.Handler.reply
+    workspace = None
+    observations = []
 
-    monkeypatch.setattr(relay.subprocess, "run", timeout)
-    assert _post_failure() == (504, {"error": "codex timed out"})
+    def observe(stage):
+        # Probe without waiting for another request: even a leaked slot must not hang the test.
+        available = gate.acquire(blocking=False)
+        if available:
+            gate.release()
+        assert workspace is not None
+        observations.append((stage, available, workspace.exists()))
+
+    def fake_exec(cmd, **kwargs):
+        nonlocal workspace
+        workspace = Path(kwargs["cwd"])
+        observe("exec")
+        if outcome == "timeout":
+            raise TimeoutExpired(cmd, kwargs["timeout"])
+        if outcome == "missing-cli":
+            raise FileNotFoundError("codex")
+        output = Path(cmd[cmd.index("-o") + 1])
+        output.write_text("{" if outcome == "invalid-json" else '{"calls": []}')
+        return CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    def observed_reply(self, body, status):
+        observe("reply")
+        reply(self, body, status)
+
+    monkeypatch.setattr(relay.subprocess, "run", fake_exec)
+    monkeypatch.setattr(relay.Handler, "reply", observed_reply)
+    status, body = _post()
+    assert observations == [("exec", False, True), ("reply", True, False)]
+    if outcome == "success":
+        assert status == 200
+        assert body["choices"][0]["message"] == message([])
+    elif outcome == "timeout":
+        assert (status, body) == (504, {"error": "codex timed out"})
+    else:
+        assert status == 502
+        error_type = "JSONDecodeError" if outcome == "invalid-json" else "FileNotFoundError"
+        assert body["error"].startswith(error_type + ":")
 
 
 @pytest.mark.parametrize(
@@ -133,4 +173,4 @@ def test_cli_timeout_is_a_gateway_timeout(monkeypatch):
 def test_local_cli_failures_are_bad_gateway(monkeypatch, exit_code, stdout, stderr, expected):
     result = CompletedProcess(["codex"], exit_code, stdout=stdout, stderr=stderr)
     monkeypatch.setattr(relay.subprocess, "run", lambda *a, **kw: result)
-    assert _post_failure() == (502, {"error": f"RuntimeError: codex exit {exit_code}: {expected}"})
+    assert _post() == (502, {"error": f"RuntimeError: codex exit {exit_code}: {expected}"})
