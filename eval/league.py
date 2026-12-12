@@ -18,7 +18,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from urllib.parse import quote
 
-from .verify import read_log, verify
+from .verify import _iter_log, read_log, verify  # noqa: F401 - keep league.read_log importable
 
 
 def _append_charge(stream, entry: dict) -> None:
@@ -179,7 +179,7 @@ def run_league(
     # Any non-budget attempt suppresses retries, including errors and wall-clock stops.
     completed = set()
     if results.exists():
-        completed = {r["match_id"] for r in read_log(results) if r.get("status") != "budget_stopped"}
+        completed = {r["match_id"] for r in _iter_log(results) if r.get("status") != "budget_stopped"}
     pending = [r for r in rows if r["match_id"] not in completed]
     if runner is run_match:
         for row in pending:

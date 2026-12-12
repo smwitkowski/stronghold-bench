@@ -21,6 +21,20 @@ def test_schedule_encodes_player_names_and_keeps_seat_order():
     ]
 
 
+def test_resume_rejects_truncated_history_before_dispatch(tmp_path):
+    rows = league.schedule(["a", "b"], [1])
+    path = tmp_path / "results.jsonl"
+    history = json.dumps(rows[0]) + '\n\n{"match_id":'
+    path.write_text(history)
+
+    def runner(row, log_path):
+        pytest.fail("dispatched a match before reading the entire history")
+
+    with pytest.raises(json.JSONDecodeError):
+        league.run_league(rows, tmp_path, runner, continue_on_error=True)
+    assert path.read_text() == history
+
+
 def test_resume_skips_any_prior_non_budget_attempt(tmp_path, monkeypatch):
     rows = league.schedule(["a", "b"], [1, 2])
     prior = [dict(row, status=status) for row, status in zip(
