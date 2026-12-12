@@ -1,0 +1,83 @@
+"""Offline failure boundaries for replay in a fresh container."""
+
+from contextlib import closing
+from pathlib import Path
+from unittest.mock import MagicMock, Mock
+
+import pytest
+
+from bridge.referee import Log
+from eval.replay import replay_verified
+
+
+def episode(path, key):
+    with closing(Log(path, key)) as log:
+        log.write("start", scenario={}, scenario_name="pvp", scenario_sha256="test", seed=1, tick=0)
+        for seat in (1, 2):
+            log.write("input", slice=0, player=seat, cmd="end_turn", args={})
+        log.write("slice", slice=0, tick=10, ticks_run=10, fingerprint="test", match_over=None)
+    return path
+
+
+@pytest.fixture
+def original(tmp_path):
+    return episode(tmp_path / "original.jsonl", b"original")
+
+
+def test_invalid_signature_never_starts_container(original):
+    factory = Mock()
+    with pytest.raises(ValueError, match="invalid or empty replay log"):
+        replay_verified(original, b"wrong", container_factory=factory)
+    factory.assert_not_called()
+
+
+@pytest.mark.parametrize("failure", ["connect", "end_turn"])
+def test_partial_replay_closes_acquired_clients_without_export(original, failure):
+    factory = MagicMock()
+    container = factory.return_value.__enter__.return_value
+    first, second = Mock(), Mock()
+    error = ConnectionError("seat two failed")
+    if failure == "connect":
+        container.client.side_effect = [first, error]
+    else:
+        container.client.side_effect = [first, second]
+        second._call.side_effect = error
+
+    with pytest.raises(ConnectionError) as caught:
+        replay_verified(original, b"original", container_factory=factory)
+
+    assert caught.value is error
+    first.close.assert_called_once_with()
+    if failure == "connect":
+        first._call.assert_not_called()
+    else:
+        first._call.assert_called_once_with("end_turn")
+        second._call.assert_called_once_with("end_turn")
+        second.close.assert_called_once_with()
+    container.logs.assert_not_called()
+    factory.return_value.__exit__.assert_called_once()
+
+
+@pytest.mark.parametrize("count", [0, 1, 2])
+def test_requires_one_canonical_episode_across_export_tree(original, count):
+    factory = MagicMock()
+    container = factory.return_value.__enter__.return_value
+    container.client.side_effect = [Mock(), Mock()]
+    container.log_key = b"fresh"
+
+    def export(directory):
+        root = Path(directory)
+        (root / "debug.jsonl").write_text("not a referee log")
+        for index in range(count):
+            folder = root / str(index)
+            folder.mkdir()
+            episode(folder / "episode-test.jsonl", b"fresh")
+
+    container.logs.side_effect = export
+    if count == 1:
+        assert replay_verified(original, b"original", container_factory=factory) == "REPLAY-SAME"
+    else:
+        with pytest.raises(ValueError, match="expected exactly one canonical log"):
+            replay_verified(original, b"original", container_factory=factory)
+    container.logs.assert_called_once()
+    factory.return_value.__exit__.assert_called_once()
