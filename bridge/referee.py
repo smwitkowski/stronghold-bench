@@ -494,7 +494,7 @@ class MatchReferee:
                 if set(args) - {"since", "limit"}:
                     raise GameError("invalid events pagination")
                 view = _view()
-                return view.paginate_events(self.log.events, player, args.get("since", 0), args.get("limit", 50))
+                return view.paginate_log_events(self.log.events, player, args.get("since", 0), args.get("limit", 50))
             if cmd == "commands":
                 try:
                     from .commands import catalog

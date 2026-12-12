@@ -1,8 +1,9 @@
 """Per-player cameras and bounded, private observations."""
 import heapq
 import struct
+from bisect import bisect_right
 from collections import Counter, defaultdict
-from itertools import chain
+from itertools import chain, islice
 
 VRS = 0x021AEBD8
 MAP_SIZE = 0x1FE7AA4
@@ -225,15 +226,31 @@ def redact_event(event, player):
     return {k: v for k, v in event.items() if k in allowed}
 
 
-def paginate_events(events, player, since=0, limit=50):
+def _validate_event_page(since, limit):
     if type(since) is not int or since < 0 or type(limit) is not int or not 1 <= limit <= MAX_EVENTS:
         raise _error(f"since must be non-negative and limit must be 1..{MAX_EVENTS}")
+
+
+def _event_page(earliest, since, limit):
+    page = earliest[:limit]
+    return {"events": page, "next_since": page[-1]["seq"] if page else since, "has_more": len(earliest) > limit}
+
+
+def paginate_log_events(events, player, since=0, limit=50):
+    """Read the referee's append-only event list, ordered by log sequence with gaps."""
+    _validate_event_page(since, limit)
+    start = bisect_right(events, since, key=lambda event: event["seq"])
+    visible = (e for i in range(start, len(events)) if (e := redact_event(events[i], player)) is not None)
+    return _event_page(list(islice(visible, limit + 1)), since, limit)
+
+
+def paginate_events(events, player, since=0, limit=50):
+    _validate_event_page(since, limit)
     visible = (e for event in events if event.get("seq", 0) > since
                if (e := redact_event(event, player)) is not None)
     # Keep one extra visible event for has_more, even when the input is unordered.
     earliest = heapq.nsmallest(limit + 1, visible, key=lambda e: e["seq"])
-    page = earliest[:limit]
-    return {"events": page, "next_since": page[-1]["seq"] if page else since, "has_more": len(earliest) > limit}
+    return _event_page(earliest, since, limit)
 
 
 def ascii_map(terrain, camera, names=None, x0=None, y0=None, x1=None, y1=None):
