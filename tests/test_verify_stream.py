@@ -1,0 +1,83 @@
+"""Offline checks for streaming signed referee audits."""
+import weakref
+from contextlib import closing
+
+import pytest
+
+from bridge.referee import Log
+from eval import verify
+
+
+def test_file_audit_releases_events_and_still_checks_their_signatures(tmp_path, monkeypatch):
+    path = tmp_path / "match.jsonl"
+    with closing(Log(path, b"offline")) as log:
+        log.write("start", scenario={}, seed=1, tick=0, scenario_name="cpu", scenario_sha256="hash")
+        log.write("event", tick=11)
+        log.write("submission", stage="parse", player=1, ok=False)
+        log.write("slice", slice=0, tick=12, fingerprint="a", match_over=None)
+    path.write_text(path.read_text().replace('"tick": 11', '"tick": 10'))
+
+    class Event(dict):
+        pass
+
+    read = verify._iter_log
+
+    def tracked_rows(path):
+        rows = read(path)
+        yield next(rows)
+        event = Event(next(rows))
+        ref = weakref.ref(event)
+        yield event
+        del event
+        yield next(rows)
+        assert ref() is None, "audit retained a past event"
+        yield from rows
+
+    monkeypatch.setattr(verify, "_iter_log", tracked_rows)
+    audit = verify.verify(path, b"offline")
+    assert audit["errors"] == ["invalid MAC at entry 1"]
+    assert audit["refusals"]["parse"] == {1: 1}
+    assert audit["slices"][0]["tick"] == 12
+
+
+@pytest.mark.parametrize(("before", "after", "errors"), [
+    (False, False, []),
+    (True, False, ["expected one initial start record"]),
+    (False, True, ["inconsistent match_end"]),
+])
+def test_file_audit_counts_nonstructural_rows_at_boundaries(tmp_path, before, after, errors):
+    path = tmp_path / "match.jsonl"
+    with closing(Log(path, b"offline")) as log:
+        if before:
+            log.write("event", tick=0)
+        log.write("start", scenario={}, seed=1, tick=0, scenario_name="cpu", scenario_sha256="hash")
+        log.write("slice", slice=0, tick=1, fingerprint="a", match_over={"winner": 1})
+        log.write("match_end", outcome={"winner": 1})
+        if after:
+            log.write("event", tick=1)
+
+    audit = verify.verify(str(path), "offline")
+    assert audit["errors"] == errors
+    assert audit == verify.verify(verify.read_log(path), b"offline")
+
+
+def test_file_audit_closes_stream_when_row_processing_raises(tmp_path, monkeypatch):
+    path = tmp_path / "match.jsonl"
+    path.write_text("null\n{}\n")
+    rows = verify._iter_log(path)
+    monkeypatch.setattr(verify, "_iter_log", lambda path: rows)
+    with pytest.raises(TypeError):
+        verify.verify(path, b"offline")
+    assert list(rows) == []
+
+
+def test_caller_supplied_one_shot_iterator_still_fails_validation(tmp_path):
+    path = tmp_path / "match.jsonl"
+    with closing(Log(path, b"offline")) as log:
+        log.write("start", scenario={}, seed=1, tick=0, scenario_name="cpu", scenario_sha256="hash")
+        log.write("submission", stage="parse", player=1, ok=False)
+    rows = verify.read_log(path)
+    assert verify.verify(rows, b"offline")["valid"]
+    audit = verify.verify(iter(rows), b"offline")
+    assert audit["errors"] == ["expected one initial start record"]
+    assert audit["refusals"]["parse"] == {1: 1}
