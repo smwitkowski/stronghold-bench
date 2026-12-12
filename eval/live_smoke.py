@@ -19,11 +19,25 @@ from .replay import replay_verified
 from .verify import read_log, verify
 
 
-def _logs(container, directory):
+def _log_paths(container, directory):
     container.logs(directory)
     paths = list(Path(directory).rglob("episode-*.jsonl"))
     assert paths, "no canonical episode logs"
-    return [read_log(path) for path in paths]
+    return paths
+
+
+def _logs(container, directory):
+    return [read_log(path) for path in _log_paths(container, directory)]
+
+
+def _audit_episodes(container, directory):
+    """Verify every export once; at least one episode must have advanced."""
+    has_slices = False
+    for path in _log_paths(container, directory):
+        audit = verify(path, container.log_key)
+        assert audit["valid"]
+        has_slices = has_slices or bool(audit["slices"])
+    assert has_slices
 
 
 def _run_match(container, bots, slices=3):
@@ -44,9 +58,7 @@ def cpu():
     with BridgeContainer("cpu-rat", 1) as container:
         _run_match(container, {1: RushBot(1)})
         with tempfile.TemporaryDirectory() as directory:
-            logs = _logs(container, directory)
-            assert all(verify(log, container.log_key)["valid"] for log in logs)
-            assert any(verify(log, container.log_key)["slices"] for log in logs)
+            _audit_episodes(container, directory)
     print("LIVE-CPU PASS")
 
 
@@ -162,9 +174,7 @@ def env():
                     target = Path(directory) / str(len(captured))
                     target.mkdir()
                     try:
-                        logs = _logs(self, target)
-                        assert all(verify(log, self.log_key)["valid"] for log in logs)
-                        assert any(verify(log, self.log_key)["slices"] for log in logs)
+                        _audit_episodes(self, target)
                         captured.append(True)
                     finally:
                         super().close()

@@ -1,7 +1,8 @@
 """Exercise the environment smoke audit without Docker or a game image."""
 
 import subprocess
-from contextlib import closing
+from contextlib import closing, nullcontext
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -75,9 +76,34 @@ def assert_both_closed(smoke):
         container.game.close.assert_called_once_with()
 
 
-def test_env_audits_both_rollouts_and_accepts_reordered_inventory(smoke, capsys):
+def test_cpu_audits_each_export_once_and_accepts_a_prefix_without_slices(monkeypatch, capsys):
+    container = SimpleNamespace(scenario="cpu-rat", seed=1, log_key=b"offline", game=Mock())
+    container.game.end_turn()
+
+    def export(directory):
+        path = Path(directory)
+        write_episode(path / "episode-prefix.jsonl", container, slices=False)
+        (path / "nested").mkdir()
+        write_episode(path / "nested" / "episode-played.jsonl", container)
+
+    container.logs = export
+    monkeypatch.setattr(live_smoke, "BridgeContainer", Mock(return_value=nullcontext(container)))
+    monkeypatch.setattr(live_smoke, "_run_match", Mock())
+    verify = Mock(wraps=live_smoke.verify)
+    monkeypatch.setattr(live_smoke, "verify", verify)
+    live_smoke.cpu()
+    assert verify.call_count == 2
+    assert {call.args[0].name for call in verify.call_args_list} == {"episode-prefix.jsonl", "episode-played.jsonl"}
+    assert "LIVE-CPU PASS" in capsys.readouterr().out
+
+
+def test_env_audits_both_rollouts_and_accepts_reordered_inventory(smoke, capsys, monkeypatch):
+    verify = Mock(wraps=live_smoke.verify)
+    monkeypatch.setattr(live_smoke, "verify", verify)
     live_smoke.env()
     assert_both_closed(smoke)
+    assert verify.call_count == 2
+    assert all(isinstance(call.args[0], Path) for call in verify.call_args_list)
     assert "LIVE-ENV PASS" in capsys.readouterr().out
 
 
