@@ -164,6 +164,10 @@ def paired_sign_test(rows: Iterable[_Row], player_a: str, player_b: str) -> dict
 
     # Exact two-sided binomial tail, capped at one (including no decisive pairs).
     n = positive + negative
-    tail = sum(math.comb(n, i) for i in range(min(positive, negative) + 1))
+    # Generate successive C(n, i) from C(n, 0) without recomputing each term.
+    coefficient = tail = 1
+    for i in range(1, min(positive, negative) + 1):
+        coefficient = coefficient * (n - i + 1) // i
+        tail += coefficient
     p_value = min(1.0, 2 * tail / 2**n)
     return {"positive": positive, "negative": negative, "ties": ties, "p_value": p_value}

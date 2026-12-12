@@ -1,5 +1,7 @@
 """Regression cases for append-only league results and paired sampling."""
 
+import math
+
 import pytest
 
 from eval.league import schedule
@@ -41,6 +43,21 @@ def test_seeded_ratings_with_multiple_opponents_and_reversed_seats():
         "rating": 710.92574400, "low": 362.81848495, "high": 929.85740871,
         "games": 4, "wins": 0, "draws": 1, "losses": 3,
     }, abs=1e-7)
+
+
+@pytest.mark.parametrize("positive,negative", [(0, 8), (4, 4), (3, 8), (625, 575)])
+def test_paired_sign_test_matches_exact_binomial_tail(positive, negative):
+    n = positive + negative
+    rows = schedule(["a", "b"], range(n))
+    for row in rows:
+        winner = "a" if row["seed"] < positive else "b"
+        row["winner"] = 1 if row["p1"] == winner else 2
+
+    tail = sum(math.comb(n, i) for i in range(min(positive, negative) + 1))
+    assert paired_sign_test(rows, "a", "b") == {
+        "positive": positive, "negative": negative, "ties": 0,
+        "p_value": min(1.0, 2 * tail / 2**n),
+    }
 
 
 def test_latest_attempt_precedes_filtering_and_sign_test_needs_swapped_seats():
