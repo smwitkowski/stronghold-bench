@@ -155,6 +155,12 @@ def test_charges_are_flushed_and_exclusively_locked_at_sync(tmp_path, monkeypatc
     ]
 
 
+def _end_turn_response(usage):
+    end = SimpleNamespace(id="end", function=SimpleNamespace(name="end_turn", arguments="{}"))
+    choice = SimpleNamespace(message=SimpleNamespace(content="", tool_calls=[end]))
+    return SimpleNamespace(choices=[choice], usage=usage)
+
+
 @pytest.mark.parametrize("usage, expected", [
     pytest.param(SimpleNamespace(prompt_tokens=1000, completion_tokens=100, cost="0.02"),
                  Decimal("0.02"), id="reported-cost"),
@@ -175,9 +181,7 @@ def test_transient_retries_share_one_reservation_and_settle_once(tmp_path, monke
         assert not actual.exists()
         if len(attempts) < 3:
             raise json.JSONDecodeError("incomplete response", "", 0)
-        end = SimpleNamespace(id="end", function=SimpleNamespace(name="end_turn", arguments="{}"))
-        choice = SimpleNamespace(message=SimpleNamespace(content="", tool_calls=[end]))
-        return SimpleNamespace(choices=[choice], usage=usage)
+        return _end_turn_response(usage)
 
     client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
     bot = LLMOpponent("m", client=client, meter=meter)
@@ -198,3 +202,32 @@ def test_transient_retries_share_one_reservation_and_settle_once(tmp_path, monke
         assert adjustment["kind"] == "actual_adjustment"
         assert Decimal(adjustment["charge"]) == expected - reserved
     assert Decimal(json.loads(actual.read_text())["charge"]) == meter.actual_cost == meter.cost == expected
+
+
+@pytest.mark.parametrize("fields", [
+    pytest.param({"cost": "-0.01"}, id="negative"),
+    pytest.param({"model_extra": {"cost": "NaN"}}, id="nan-in-extra"),
+    pytest.param({"cost": "Infinity", "model_extra": {"is_byok": True}}, id="infinite-byok"),
+])
+def test_invalid_provider_cost_keeps_and_settles_original_reservation(tmp_path, fields):
+    spend = tmp_path / "spend.jsonl"
+    meter = league.BudgetMeter(spend, 1, {"m": [2, 10]})
+    usage = SimpleNamespace(prompt_tokens=1000, completion_tokens=100, **fields)
+    reservations = []
+
+    def create(**kwargs):
+        reservations.append(json.loads(spend.read_text()))
+        return _end_turn_response(usage)
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    bot = LLMOpponent("m", client=client, meter=meter, match_id="match-1", player=1)
+    with pytest.raises(ValueError, match="invalid reported cost"):
+        bot.step(SimpleNamespace(state=dict))
+
+    # No retry or refund: the request was dispatched but its cost is untrusted.
+    assert reservations == [json.loads(spend.read_text())]
+    reserved = Decimal(reservations[0]["charge"])
+    assert reserved > 0
+    actual = json.loads((tmp_path / "usage.jsonl").read_text())
+    assert (actual["match_id"], actual["player"]) == ("match-1", 1)
+    assert Decimal(actual["charge"]) == meter.actual_cost == meter.cost == reserved
