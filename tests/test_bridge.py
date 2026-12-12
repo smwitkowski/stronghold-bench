@@ -365,6 +365,72 @@ def test_http_auth_malformed_and_reset(tmp_path):
         ref.log.close()
 
 
+def test_reset_rejected_while_human_waits_preserves_turn(match, monkeypatch):
+    from threading import Event
+    from unittest.mock import Mock
+
+    waiting = Event()
+    wait = match.condition.wait
+
+    def signal_wait(timeout):
+        waiting.set()
+        return wait(timeout)
+
+    monkeypatch.setattr(match.condition, "wait", signal_wait)
+    match.timeout = 5
+    match.scenario_loader = Mock()
+    match.game_factory = Mock()
+    old_log = match.log
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(match.call, 2, "end_turn", {"max_ticks": 4})
+        assert waiting.wait(timeout=2)
+        with pytest.raises(GameError, match="player is waiting"):
+            match.reset(scenario="cpu", seed=42)
+        second = match.call(1, "end_turn", {})
+        assert first.result(timeout=2)["ticks_run"] == second["ticks_run"] == 4
+
+    match.scenario_loader.assert_not_called()
+    match.game_factory.assert_not_called()
+    assert match.log is old_log and match.seed == 1
+    assert [row["kind"] for row in entries(match) if row["kind"] in {"timeout", "slice"}] == ["slice"]
+
+
+@pytest.mark.parametrize("failure", ["loader", "factory"])
+def test_failed_reset_preserves_episode_for_retry(match, failure):
+    from unittest.mock import Mock
+
+    old_game, old_log, old_scenario = match.game, match.log, match.scenario
+    match.call(1, "build", {"building": "hovel", "x": 10, "y": 10})
+    before = entries(match)
+    cpu = {"ai_seat": 2, "slice_ticks": 6}
+    match.scenario_loader = Mock(return_value=cpu)
+    match.game_factory = Mock(return_value=FakeGame())
+    failing = match.scenario_loader if failure == "loader" else match.game_factory
+    failing.side_effect = GameError("reload failed")
+
+    with pytest.raises(GameError, match="reload failed"):
+        match.reset(scenario="cpu", seed=42)
+    if failure == "loader":
+        match.game_factory.assert_not_called()
+    assert match.game is old_game and match.log is old_log
+    assert match.scenario is old_scenario and match.seed == 1
+    assert entries(match) == before
+    assert match.call(1, "build", {"building": "hovel", "x": 20, "y": 20})["queue_order"] == 1
+
+    failing.side_effect = None
+    assert match.reset(scenario="cpu", seed=42) == {"ok": True, "seed": 42}
+    match.scenario_loader.assert_called_with("cpu")
+    match.game_factory.assert_called_with(old_game, cpu, 42)
+    assert match.game is match.game_factory.return_value
+    assert old_log.f.closed and match.log.path != old_log.path
+    (start,) = entries(match)
+    assert (start["kind"], start["seq"], start["prev"]) == ("start", 0, "")
+    assert start["scenario"] == cpu and start["seed"] == 42
+    assert match.ready == {2}
+    result = match.call(1, "end_turn", {})
+    assert result["ticks_run"] == 6 and result["results"] == []
+
+
 def test_peace_movement_and_build_footprint_are_rejected_and_logged(tmp_path):
     ref = MatchReferee(FakeGame(), {"ai_seat": 2, "peace_ticks": 20}, 1, b"secret", tmp_path)
     try:
