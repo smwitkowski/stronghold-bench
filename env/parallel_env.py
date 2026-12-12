@@ -86,7 +86,11 @@ class CrusaderParallelEnv(ParallelEnv):
     def step(self, actions):
         if set(actions) != set(self.agents): raise ValueError('actions must cover active agents')
         if any(not self.action_space(a).contains(v) for a, v in actions.items()): raise ValueError('invalid action')
-        return self.step_orders({a: ([] if ACTIONS[int(v)] is None else [{"name": ACTIONS[int(v)][0], "arguments": ACTIONS[int(v)][1]}]) for a, v in actions.items()})
+        orders = {}
+        for agent, value in actions.items():
+            action = ACTIONS[int(value)]
+            orders[agent] = [] if action is None else [{"name": action[0], "arguments": action[1]}]
+        return self.step_orders(orders)
     def step_orders(self, orders_by_agent):
         agents = self.agents[:]
         if set(orders_by_agent) != set(agents): raise ValueError('orders must cover active agents')
@@ -115,9 +119,14 @@ class CrusaderParallelEnv(ParallelEnv):
                         raise
                     refusals[a].append({'name': name, 'status': exc.status, 'stage': exc.stage,
                                         'message': str(exc), 'raw_body': exc.raw_body})
-        with ThreadPoolExecutor(max_workers=len(agents)) as pool:
-            futures = {a: pool.submit(self.games[a].end_turn) for a in agents}
-            result = {a: f.result() for a, f in futures.items()}
+        if len(agents) == 1:
+            agent = agents[0]
+            result = {agent: self.games[agent].end_turn()}
+        else:
+            # In PvP the bridge waits for both submissions before returning either result.
+            with ThreadPoolExecutor(max_workers=len(agents)) as pool:
+                futures = {a: pool.submit(self.games[a].end_turn) for a in agents}
+                result = {a: f.result() for a, f in futures.items()}
         self.cycles += 1
         observations = {a: self._obs(self.games[a]) for a in agents}
         outcomes = {a: result[a].get('match_over') for a in agents}

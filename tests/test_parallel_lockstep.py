@@ -1,14 +1,49 @@
-"""Offline checks for the two-player bridge turn boundary."""
+"""Offline checks for the PettingZoo bridge turn boundary."""
 
 import json
 from functools import partial
-from threading import Barrier
+from threading import Barrier, current_thread
 from unittest.mock import Mock
 
 import pytest
 from crusader import CrusaderError
 
 from env.parallel_env import CrusaderParallelEnv
+
+
+def test_cpu_turn_runs_inline_and_only_success_advances_the_cycle():
+    container = Mock(owned=False)
+    game = container.client.return_value
+    game.state.side_effect = [{"slice": 0}, {"slice": 1}]
+    caller = current_thread()
+    error = CrusaderError("bridge unavailable", status=503, stage="end_turn")
+
+    def end_turn():
+        assert current_thread() is caller
+        if game.end_turn.call_count == 1:
+            raise error
+        return {"match_over": {"winner": 1}}
+
+    game.end_turn.side_effect = end_turn
+    env = CrusaderParallelEnv(container=container, scenarios=["cpu-rat"], max_cycles=1)
+    try:
+        env.reset(seed=0)
+        with pytest.raises(CrusaderError) as caught:
+            env.step({"seat_1": 0})
+        assert caught.value is error
+        assert env.cycles == 0
+        game.state.assert_called_once_with()
+
+        obs, rewards, terms, truncs, _ = env.step({"seat_1": 12})
+        game._call.assert_called_once_with("set_tax", level=8)
+        assert game.end_turn.call_count == 2
+        assert json.loads(obs["seat_1"]) == {"slice": 1}
+        assert rewards == {"seat_1": 1}
+        assert terms == {"seat_1": True}
+        assert truncs == {"seat_1": False}
+        assert env.cycles == 1 and not env.agents
+    finally:
+        env.close()
 
 
 @pytest.fixture
