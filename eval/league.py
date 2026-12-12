@@ -167,6 +167,15 @@ def _audited_result(row: dict, result: dict, audit: dict, *, metered: bool) -> d
     return {**row, **result, "outcome": outcome}
 
 
+_MATCH_USAGE_ATTR = "match_usage"
+
+
+def _attach_match_usage(exc: Exception, result: dict) -> None:
+    """Carry usage across the worker boundary without wrapping the original exception."""
+    usage = {k: result[k] for k in ("cost", "actual_cost", "requests") if k in result}
+    setattr(exc, _MATCH_USAGE_ATTR, usage)
+
+
 def run_league(
     rows: Iterable[dict], directory: str | Path, runner, *, jobs: int = 1, budget: float = 25,
     prices=None, max_seconds: float | None = None, continue_on_error: bool = False,
@@ -215,7 +224,7 @@ def run_league(
             audit = verify(path, key)
             return _audited_result(row, result, audit, metered=runner is run_match)
         except Exception as exc:
-            exc.match_usage = {k: result[k] for k in ("cost", "actual_cost", "requests") if k in result}
+            _attach_match_usage(exc, result)
             raise
 
     from env.container import container_signal_scope
@@ -230,7 +239,7 @@ def run_league(
                         raise
                     row = future_to_row[future]
                     result = {**row, "status": "error", "error": f"{type(exc).__name__}: {exc}", "winner": None, "outcome": None,
-                              **getattr(exc, "match_usage", {})}
+                              **getattr(exc, _MATCH_USAGE_ATTR, {})}
                 with results.open("a", encoding="utf-8") as stream:
                     stream.write(json.dumps(result, sort_keys=True) + "\n")
     return results
@@ -360,9 +369,11 @@ def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=
                 "seats": seat_stats,
             }, container.log_key
         except Exception as exc:
-            exc.match_usage = {"cost": float(meter.cost) if meter else 0,
-                               "actual_cost": float(meter.actual_cost) if meter else 0,
-                               "requests": sum(getattr(b, "request_count", 0) for b in bots.values())}
+            _attach_match_usage(exc, {
+                "cost": float(meter.cost) if meter else 0,
+                "actual_cost": float(meter.actual_cost) if meter else 0,
+                "requests": sum(getattr(b, "request_count", 0) for b in bots.values()),
+            })
             raise
         finally:
             try:

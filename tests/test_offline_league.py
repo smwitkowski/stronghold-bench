@@ -94,6 +94,31 @@ def test_custom_runner_overrun_preserves_usage_on_error(tmp_path, monkeypatch, s
 
 
 @pytest.mark.parametrize("continue_on_error", [False, True], ids=["abort", "continue"])
+def test_audit_failure_preserves_only_reported_usage(tmp_path, monkeypatch, continue_on_error):
+    row = {"match_id": "m"}
+    usage = {"cost": 0, "requests": 1}  # Zero is reported; actual_cost is unknown.
+    failure = OSError("log unreadable")
+
+    def runner(row, path):
+        return dict(usage, status="finished", winner=1, seats={"1": {}}), b"test"
+
+    def fail_verify(path, key):
+        raise failure
+
+    monkeypatch.setattr(league, "verify", fail_verify)
+    if continue_on_error:
+        path = league.run_league([row], tmp_path, runner, continue_on_error=True)
+        assert read_log(path) == [dict(row, **usage, status="error", winner=None, outcome=None,
+                                       error="OSError: log unreadable")]
+    else:
+        with pytest.raises(OSError) as caught:
+            league.run_league([row], tmp_path, runner)
+        assert caught.value is failure
+        assert getattr(caught.value, "match_usage", None) == usage
+        assert not (tmp_path / "results.jsonl").exists()
+
+
+@pytest.mark.parametrize("continue_on_error", [False, True], ids=["abort", "continue"])
 def test_parallel_failure_preserves_completed_match_on_resume(
     tmp_path, monkeypatch, continue_on_error
 ):
