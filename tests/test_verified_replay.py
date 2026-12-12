@@ -33,11 +33,14 @@ def test_invalid_signature_never_starts_container(original):
 
 
 @pytest.mark.parametrize("failure", ["connect", "end_turn"])
-def test_partial_replay_closes_acquired_clients_without_export(original, failure):
+@pytest.mark.parametrize("close_fails", [False, True])
+def test_partial_replay_closes_acquired_clients_without_export(original, failure, close_fails):
     factory = MagicMock()
     container = factory.return_value.__enter__.return_value
     first, second = Mock(), Mock()
     error = ConnectionError("seat two failed")
+    if close_fails:
+        first.close.side_effect = OSError("close failed")
     if failure == "connect":
         container.client.side_effect = [first, error]
     else:

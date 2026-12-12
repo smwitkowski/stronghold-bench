@@ -6,7 +6,7 @@ import http.client
 import json
 import tempfile
 import time
-from contextlib import closing, contextmanager
+from contextlib import closing
 from pathlib import Path
 
 from crusader import CrusaderError, Game
@@ -14,7 +14,7 @@ from crusader import CrusaderError, Game
 from env.container import BridgeContainer
 from env.opponents import NopBot, RushBot
 
-from ._clients import close_clients
+from ._clients import close_clients, player_clients
 from .replay import replay_verified
 from .verify import read_log, verify
 
@@ -26,19 +26,8 @@ def _logs(container, directory):
     return [read_log(path) for path in paths]
 
 
-@contextmanager
-def _player_games(container, players):
-    games = {}
-    try:
-        for player in players:
-            games[player] = container.client(player)
-        yield games
-    finally:
-        close_clients(games.values())
-
-
 def _run_match(container, bots, slices=3):
-    with _player_games(container, bots) as games:
+    with player_clients(container, bots) as games:
         for _ in range(slices):
             for p, bot in bots.items():
                 bot.step(games[p])
@@ -96,7 +85,7 @@ def pvp_replay():
 
 
 def _snapshot(container):
-    with _player_games(container, (1, 2)) as games:
+    with player_clients(container, (1, 2)) as games:
         states = [game.state() for game in games.values()]
         assert all(state["tick"] == 0 for state in states)
         return hashlib.sha256(json.dumps(states, sort_keys=True).encode()).hexdigest()

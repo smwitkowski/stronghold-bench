@@ -7,13 +7,13 @@ watch mode trusts the file. Only watch and frame capture tolerate failed reads.
 """
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager, nullcontext
+from contextlib import closing, nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from env.container import BridgeContainer
 
-from ._clients import close_clients as _close_clients
+from ._clients import player_clients
 from .verify import _iter_log, _verify_rows, read_log, verify
 
 
@@ -96,17 +96,6 @@ def _play_audited(original, players, audit):
             _play_turn(original, indices, players, active, start["scenario"], pool=pool, watch=False)
 
 
-@contextmanager
-def _replay_clients(container, active):
-    players = {}
-    try:
-        for seat in active:
-            players[seat] = container.client(seat)
-        yield players
-    finally:
-        _close_clients(players.values())
-
-
 def replay_verified(original, key, *, container_factory=None):
     """Replay a signed episode in a fresh container and compare its canonical log."""
     # Files yield a private snapshot. Caller-owned rows can change in container
@@ -117,7 +106,7 @@ def replay_verified(original, key, *, container_factory=None):
     active = _active_seats(start)
     factory = container_factory or BridgeContainer
     with factory(start["scenario_name"], start["seed"]) as container:
-        with _replay_clients(container, active) as players:
+        with player_clients(container, active) as players:
             if from_file:
                 _play_audited(entries, players, audit)
             else:
@@ -236,7 +225,7 @@ def _play_turn(entries, indices, players, active, scenario, *, pool: ThreadPoolE
 
 def _play_slices(entries, start, slices, container, callback):
     active = _active_seats(start)
-    with _replay_clients(container, active) as players:
+    with player_clients(container, active) as players:
         with _turn_pool(active) as pool:
             for slice_entry, indices in _slice_inputs(entries, slices):
                 responses = _play_turn(entries, indices, players, active, start["scenario"], pool=pool, watch=True)

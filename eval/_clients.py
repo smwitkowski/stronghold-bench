@@ -1,5 +1,23 @@
 """Cleanup for evaluation-owned player clients."""
 
+from contextlib import contextmanager, suppress
+
+
+@contextmanager
+def player_clients(container, seats):
+    """Close each acquired client without masking setup or play failures."""
+    clients = {}
+    try:
+        for seat in seats:
+            clients[seat] = container.client(seat)
+        yield clients
+    except BaseException:
+        with suppress(Exception):
+            close_clients(clients.values())
+        raise
+    else:
+        close_clients(clients.values())
+
 
 def close_clients(clients):
     """Attempt each close in seat order, then raise the first failure."""

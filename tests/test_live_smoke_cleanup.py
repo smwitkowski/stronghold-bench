@@ -43,6 +43,22 @@ def test_first_close_failure_does_not_skip_second_seat(run):
     second.close.assert_called_once_with()
 
 
+@pytest.mark.parametrize("run", [match, live_smoke._snapshot])
+def test_close_error_does_not_mask_interrupt(run):
+    container, first, second = Mock(), Mock(), Mock()
+    container.client.side_effect = [first, second]
+    interrupt = KeyboardInterrupt()
+    first.state.side_effect = first.end_turn.side_effect = interrupt
+    first.close.side_effect = OSError("close failed")
+
+    with pytest.raises(KeyboardInterrupt) as raised:
+        run(container)
+
+    assert raised.value is interrupt
+    first.close.assert_called_once_with()
+    second.close.assert_called_once_with()
+
+
 @pytest.fixture
 def negative_clients(monkeypatch):
     container = MagicMock()
