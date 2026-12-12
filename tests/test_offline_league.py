@@ -167,12 +167,42 @@ def test_audit_failure_preserves_only_reported_usage(tmp_path, monkeypatch, cont
         assert not (tmp_path / "results.jsonl").exists()
 
 
+def test_resume_releases_completed_ids_before_dispatch(tmp_path, monkeypatch):
+    class MatchId(str):
+        pass
+
+    completed = []
+
+    def history(path):
+        match_id = MatchId("done")
+        completed.append(weakref.ref(match_id))
+        yield {"match_id": match_id}
+
+    def runner(row, path):
+        assert row["match_id"] == "new"
+        assert completed[0]() is None
+        return {"winner": 1}, b"test"
+
+    (tmp_path / "results.jsonl").touch()
+    monkeypatch.setattr(league, "_iter_log", history)
+    monkeypatch.setattr(league, "verify", lambda *_: {"valid": True, "outcome": {"winner": 1}})
+    path = league.run_league([{"match_id": "done"}, {"match_id": "new"}], tmp_path, runner)
+    assert [r["match_id"] for r in read_log(path)] == ["new"]
+
+
 @pytest.mark.parametrize("fail", [False, True], ids=["results", "tracebacks"])
 def test_consumed_matches_are_collectible_during_league(tmp_path, monkeypatch, fail):
     class Payload(dict):
         pass
 
     payloads = []
+    inputs = []
+
+    def schedule():
+        for item in league.schedule(["a", "b"], [1, 2]):
+            row = Payload(item)
+            inputs.append(weakref.ref(row))
+            yield row
 
     def runner(row, log_path):
         payload = Payload()
@@ -186,12 +216,12 @@ def test_consumed_matches_are_collectible_during_league(tmp_path, monkeypatch, f
         # The consumer and the single worker may each still hold their last match.
         gc.collect()
         assert sum(ref() is not None for ref in payloads) <= 2
+        assert sum(ref() is not None for ref in inputs) <= 2
 
     monkeypatch.setattr(league, "as_completed", completions)
     monkeypatch.setattr(league, "verify", lambda *_: {"valid": True, "outcome": {"winner": 1}})
-    rows = league.schedule(["a", "b"], [1, 2])
-    path = league.run_league(rows, tmp_path, runner, continue_on_error=True)
-    assert len(read_log(path)) == len(payloads) == len(rows)
+    path = league.run_league(schedule(), tmp_path, runner, continue_on_error=True)
+    assert len(read_log(path)) == len(payloads) == len(inputs) == 4
 
 
 @pytest.mark.parametrize("continue_on_error", [False, True], ids=["abort", "continue"])

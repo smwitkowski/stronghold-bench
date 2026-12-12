@@ -201,6 +201,7 @@ def run_league(
     if results.exists():
         completed = {r["match_id"] for r in _iter_log(results) if r.get("status") != "budget_stopped"}
     pending = [r for r in rows if r["match_id"] not in completed]
+    del completed  # Avoid carrying the resume index into match execution.
     if runner is run_match:
         for row in pending:
             for player in (row.get("p1", ""), row.get("p2", "")):
@@ -236,6 +237,7 @@ def run_league(
     with container_signal_scope():
         with ThreadPoolExecutor(max_workers=jobs) as pool:
             future_to_row = {pool.submit(execute, row): row for row in pending}
+            del pending  # Let each row go when its future is consumed.
             for future in as_completed(future_to_row):
                 # Release consumed results and exception tracebacks as the league progresses.
                 row = future_to_row.pop(future)
