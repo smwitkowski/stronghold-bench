@@ -7,7 +7,7 @@ watch mode trusts the file. Only watch and frame capture tolerate failed reads.
 """
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -95,6 +95,26 @@ def _play_audited(original, players, audit):
             _play_turn(original, indices, players, active, start["scenario"], pool=pool, watch=False)
 
 
+@contextmanager
+def _replay_clients(container, active):
+    players = {}
+    try:
+        for seat in active:
+            players[seat] = container.client(seat)
+        yield players
+    finally:
+        # Attempt every close in seat order, but still surface the first failure.
+        first_error = None
+        for player in players.values():
+            try:
+                player.close()
+            except Exception as exc:
+                if first_error is None:
+                    first_error = exc
+        if first_error is not None:
+            raise first_error
+
+
 def replay_verified(original, key, *, container_factory=None):
     """Replay a signed episode in a fresh container and compare its canonical log."""
     # Files yield a private snapshot. Caller-owned rows can change in container
@@ -105,17 +125,11 @@ def replay_verified(original, key, *, container_factory=None):
     active = _active_seats(start)
     factory = container_factory or BridgeContainer
     with factory(start["scenario_name"], start["seed"]) as container:
-        players = {}
-        try:
-            for seat in active:
-                players[seat] = container.client(seat)
+        with _replay_clients(container, active) as players:
             if from_file:
                 _play_audited(entries, players, audit)
             else:
                 replay(original, players, key)
-        finally:
-            for player in players.values():
-                player.close()
         with TemporaryDirectory() as directory:
             container.logs(directory)
             paths = list(Path(directory).rglob("episode-*.jsonl"))
@@ -230,10 +244,7 @@ def _play_turn(entries, indices, players, active, scenario, *, pool: ThreadPoolE
 
 def _play_slices(entries, start, slices, container, callback):
     active = _active_seats(start)
-    players = {}
-    try:
-        for seat in active:
-            players[seat] = container.client(seat)
+    with _replay_clients(container, active) as players:
         with _turn_pool(active) as pool:
             for slice_entry, indices in _slice_inputs(entries, slices):
                 responses = _play_turn(entries, indices, players, active, start["scenario"], pool=pool, watch=True)
@@ -242,9 +253,6 @@ def _play_slices(entries, start, slices, container, callback):
                 else:
                     states = {p: players[p].state() for p in active}
                 callback(slice_entry, states)
-    finally:
-        for player in players.values():
-            player.close()
 
 
 def replay_watch(original, *, key=None, vnc_port=5900, slice_delay=0.0, start_slice=0, speed=60, container_factory=None, on_slice=None):

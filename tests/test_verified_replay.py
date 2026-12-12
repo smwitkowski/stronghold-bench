@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, Mock
 import pytest
 
 from bridge.referee import Log
-from eval.replay import replay_verified
+from eval.replay import replay_verified, replay_watch
 from eval.verify import read_log
 
 
@@ -57,6 +57,31 @@ def test_partial_replay_closes_acquired_clients_without_export(original, failure
         second.close.assert_called_once_with()
     container.logs.assert_not_called()
     factory.return_value.__exit__.assert_called_once()
+
+
+@pytest.mark.parametrize("play", [replay_verified, replay_watch])
+@pytest.mark.parametrize("both_fail", [False, True])
+def test_replay_closes_both_clients_before_exit_on_close_error(original, play, both_fail):
+    factory = MagicMock()
+    container = factory.return_value.__enter__.return_value
+    first, second = Mock(), Mock()
+    container.client.side_effect = [first, second]
+    error = OSError("first close failed")
+    first.close.side_effect = error
+    if both_fail:
+        second.close.side_effect = OSError("second close failed")
+
+    def check_exit(*args):
+        first.close.assert_called_once_with()
+        second.close.assert_called_once_with()
+
+    factory.return_value.__exit__.side_effect = check_exit
+    with pytest.raises(OSError) as caught:
+        play(original, key=b"original", container_factory=factory)
+
+    assert caught.value is error
+    factory.return_value.__exit__.assert_called_once()
+    container.logs.assert_not_called()
 
 
 def test_streamed_source_compares_initial_snapshot(original, monkeypatch):
