@@ -394,7 +394,7 @@ def test_llm_note_tool_persists_across_turns():
 
 
 def test_llm_resolved_surfaces_last_turn_results():
-    script = [[], []]
+    script = [[_make_call("e1", "end_turn", {})], [_make_call("e2", "end_turn", {})]]
     client, requests = _scripted_client(script)
     game = SimpleNamespace(state=lambda: {"tick": 10}, _call=lambda name, **kw: [])
     bot = LLMOpponent("m", client=client)
@@ -447,7 +447,7 @@ def test_cpu_ladder_cli_passes_budget_and_prices_for_llm(monkeypatch, tmp_path):
 
     captured = {}
 
-    def fake_run_league(rows, output, runner, *, jobs=1, budget=25, prices=None, max_output_tokens=4096):
+    def fake_run_league(rows, output, runner, *, jobs=1, budget=25, prices=None, max_output_tokens=4096, **_):
         captured.update(rows=rows, output=output, runner=runner, jobs=jobs, budget=budget, prices=prices, max_output_tokens=max_output_tokens)
 
     monkeypatch.setattr(league, "run_league", fake_run_league)
@@ -501,7 +501,7 @@ def test_llm_reserves_actual_input_bound_and_records_actual_usage(tmp_path):
             idx += 1
             return SimpleNamespace(
                 id=f"gen-{idx}",
-                choices=[SimpleNamespace(message=SimpleNamespace(content=None, tool_calls=[]))],
+                choices=[SimpleNamespace(message=SimpleNamespace(content=None, tool_calls=[_make_call(f"e{idx}", "end_turn", {})]))],
                 usage=usage,
             )
 

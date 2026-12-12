@@ -31,7 +31,7 @@ def test_truncation_retry_transcript_and_event_cursor(tmp_path):
 def test_token_estimate_and_defaults():
     bot = LLMOpponent("test", client=object())
     payload = json.dumps({"messages": bot.messages, "tools": []}, ensure_ascii=False).encode()
-    assert bot._input_bound([]) == len(payload) * 2 // 5 + 2048 + 16 * len(bot.messages)
+    assert bot._input_bound([]) == (len(payload) * 11) // 20 + 4096 + 24 * len(bot.messages)
     assert bot.max_output_tokens == 12288
     assert league.run_league.__kwdefaults__["max_output_tokens"] == 12288
     assert league.run_match.__kwdefaults__["max_output_tokens"] == 12288

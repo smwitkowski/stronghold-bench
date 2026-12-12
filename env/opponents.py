@@ -257,14 +257,14 @@ class MalformedTurnForfeit(ValueError):
 
 
 class LLMOpponent:
-    def __init__(self, model, player=2, client=None, max_messages=80, meter=None,
-                 max_input_tokens=131072, max_output_tokens=12288, max_consecutive_malformed=3,
-                 max_requests=6, system_prompt=None, timeout=90.0, prompt_caching=True,
+    def __init__(self, model, player=2, client=None, max_messages=48, meter=None,
+                 max_input_tokens=114688, max_output_tokens=12288, max_consecutive_malformed=3,
+                 max_requests=6, system_prompt=None, timeout=180.0, prompt_caching=True,
                  trim_to_messages=None, scenario=None, transcript_path=None, match_id=None):
         if not model or max_messages < 2:
             raise ValueError("model and at least two context messages are required")
         if trim_to_messages is None:
-            trim_to_messages = min(40, max_messages)
+            trim_to_messages = min(24, max_messages)
         if trim_to_messages < 2 or trim_to_messages > max_messages:
             raise ValueError("trim_to_messages must be between 2 and max_messages")
         if max_input_tokens <= 0 or max_output_tokens <= 0:
@@ -347,10 +347,38 @@ class LLMOpponent:
     def _input_bound(self, tools):
         import json
         payload = json.dumps({"messages": self.messages, "tools": tools}, ensure_ascii=False).encode("utf-8")
-        return len(payload) * 2 // 5 + 2048 + 16 * (len(self.messages) + len(tools))
+        return (len(payload) * 11) // 20 + 4096 + 24 * (len(self.messages) + len(tools))
 
     def _reservation_bound(self, tools):
         return int(self._input_bound(tools) * 1.5)
+
+    def _aggressive_trim(self):
+        """Drop oldest turns (keeping system + recent half, or system + last user turn)."""
+        has_system = bool(self.messages) and self.messages[0].get("role") == "system"
+        start = 1 if has_system else 0
+        user_indices = [i for i in range(start, len(self.messages)) if self.messages[i].get("role") == "user"]
+        if len(user_indices) <= 1:
+            return False
+        # Drop at least the oldest half of user turns, always preserving the latest user turn.
+        drop_to = user_indices[max(1, len(user_indices) // 2)]
+        self.messages = self.messages[:start] + self.messages[drop_to:]
+        return True
+
+    @staticmethod
+    def _is_context_length_error(exc):
+        status = getattr(exc, "status_code", None)
+        name = type(exc).__name__
+        if name != "BadRequestError" and status != 400:
+            return False
+        msg = str(exc).lower()
+        return any(k in msg for k in (
+            "maximum context length",
+            "context length",
+            "input length",
+            "too many tokens",
+            "exceeds the limit",
+            "token limit",
+        ))
 
     def _trim_to_budget(self, tools):
         if self._input_bound(tools) <= self.max_input_tokens:
@@ -437,27 +465,49 @@ class LLMOpponent:
                 reserved_charge = self.meter.reserve(self.model, self._reservation_bound(tools), self.max_output_tokens, **context)
             settled = False
             try:
-                req_messages, req_tools = self._prepare_request(tools)
                 import time
                 retryable = [json.JSONDecodeError]
+                non_retryable = []
                 try:
                     import openai
                 except ImportError:
                     pass
                 else:
-                    for name in ("APIConnectionError", "APITimeoutError", "InternalServerError", "RateLimitError"):
+                    timeout_exc = getattr(openai, "APITimeoutError", None)
+                    if isinstance(timeout_exc, type) and issubclass(timeout_exc, Exception):
+                        non_retryable.append(timeout_exc)
+                    for name in ("APIConnectionError", "InternalServerError", "RateLimitError"):
                         exc_type = getattr(openai, name, None)
                         if isinstance(exc_type, type) and issubclass(exc_type, Exception):
                             retryable.append(exc_type)
-                for attempt in range(3):
+                ctx_retried = False
+                while True:
+                    req_messages, req_tools = self._prepare_request(tools)
                     try:
-                        response = self.client.chat.completions.create(
-                            model=self.model, messages=req_messages, tools=req_tools,
-                            max_completion_tokens=self.max_output_tokens)
+                        for attempt in range(3):
+                            try:
+                                response = self.client.chat.completions.create(
+                                    model=self.model, messages=req_messages, tools=req_tools,
+                                    max_completion_tokens=self.max_output_tokens)
+                                break
+                            except Exception as exc:
+                                if (not isinstance(exc, tuple(non_retryable))
+                                        and isinstance(exc, tuple(retryable)) and attempt < 2):
+                                    time.sleep(2 ** attempt)
+                                    continue
+                                raise
                         break
                     except Exception as exc:
-                        if isinstance(exc, tuple(retryable)) and attempt < 2:
-                            time.sleep(2 ** attempt)
+                        if not ctx_retried and self._is_context_length_error(exc) and self._aggressive_trim():
+                            ctx_retried = True
+                            if self.meter is not None and reserved_charge is not None:
+                                if hasattr(self.meter, "record_actual"):
+                                    self.meter.record_actual(
+                                        self.model, 0, 0, cost=0, reserved_charge=reserved_charge, **context
+                                    )
+                                reserved_charge = self.meter.reserve(
+                                    self.model, self._reservation_bound(tools), self.max_output_tokens, **context
+                                )
                             continue
                         raise
                 self.request_count += 1
@@ -524,9 +574,16 @@ class LLMOpponent:
             if not calls:
                 self._write_transcript(r, choice, message, [], [], usage)
                 if truncated and r + 1 < self.max_requests:
-                    if assistant_msg["content"]:
-                        self.messages.append(assistant_msg)
+                    if not assistant_msg["content"]:
+                        assistant_msg["content"] = "[response truncated before emitting tool calls]"
+                    self.messages.append(assistant_msg)
                     self.messages.append({"role": "user", "content": "Response hit max_completion_tokens before emitting tool calls; emit your tool calls concisely now."})
+                    continue
+                if not truncated and r == 0 and r + 1 < self.max_requests:
+                    if not assistant_msg["content"]:
+                        assistant_msg["content"] = "[empty response]"
+                    self.messages.append(assistant_msg)
+                    self.messages.append({"role": "user", "content": "No tool call was parsed; invoke tools directly (or call end_turn) rather than writing instructions or JSON in text."})
                     continue
                 self.messages.append(assistant_msg)
                 break
@@ -595,9 +652,16 @@ class LLMOpponent:
         import json
         from pathlib import Path
         extra = getattr(message, "model_extra", None) or {}
-        reasoning = (getattr(message, "reasoning_content", None) or
-                     getattr(message, "reasoning", None) or
-                     extra.get("reasoning_content") or extra.get("reasoning"))
+        reasoning = None
+        for candidate in (
+            getattr(message, "reasoning_content", None),
+            getattr(message, "reasoning", None),
+            extra.get("reasoning_content"),
+            extra.get("reasoning"),
+        ):
+            if candidate is not None:
+                reasoning = candidate
+                break
         details = getattr(usage, "prompt_tokens_details", None)
         cached = details.get("cached_tokens", 0) if isinstance(details, dict) else getattr(details, "cached_tokens", 0)
         entry = {**self._request_context, "turn": self._turn, "round": round_index + 1, "player": self.player, "model": self.model,

@@ -54,11 +54,16 @@ def test_startup_fixes_and_mtp_per_preset():
         cmd = mv.build_vllm_cmd(cfg, api_key="tok")
         assert "--speculative-config" not in cmd
 
-    # 262k/1M-native presets default to 163840+ headroom; gpt-oss-120b stays at 131072.
-    for key in ("qwen38-27b", "gemma4-26b-a4b", "qwen38-flash-next"):
+    # 262k/1M-native presets default to 163840/262144 headroom; gpt-oss-120b stays at 131072.
+    for key in ("qwen38-27b", "gemma4-26b-a4b"):
         assert mv.resolve_config({"MODAL_VLLM_PRESET": key}).max_model_len == 163840
-    assert mv.resolve_config({"MODAL_VLLM_PRESET": "qwen4-35b-a3b"}).max_model_len == 262144
+    for key in ("qwen4-35b-a3b", "qwen38-flash-next"):
+        assert mv.resolve_config({"MODAL_VLLM_PRESET": key}).max_model_len == 262144
     assert mv.resolve_config({"MODAL_VLLM_PRESET": "gpt-oss-120b"}).max_model_len == 131072
+
+    # Gemma-4 enables thinking in its chat template kwargs.
+    g4_cmd = mv.build_vllm_cmd(mv.resolve_config({"MODAL_VLLM_PRESET": "gemma4-26b-a4b"}), api_key="tok")
+    assert g4_cmd[g4_cmd.index("--default-chat-template-kwargs") + 1] == '{"enable_thinking":true}'
 
     # Remote container env propagates MODAL_VLLM_PRESET so non-default presets boot identically.
     q4_cfg = mv.resolve_config({"MODAL_VLLM_PRESET": "qwen4-35b-a3b"})
