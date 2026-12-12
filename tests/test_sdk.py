@@ -198,6 +198,42 @@ def test_reset_override_is_request_scoped(
     assert len({r[3] for r in requests}) == 1
 
 
+@pytest.mark.parametrize("override", ["url", "token"])
+def test_connect_isolates_players_across_close_and_reuse(server, monkeypatch, override):
+    httpd, requests = server
+    base = f"http://127.0.0.1:{httpd.server_port}"
+    monkeypatch.setenv("CRUSADER_URL", f"{base}/first")
+    monkeypatch.setenv("CRUSADER_TOKEN", "first")
+    first = Game.connect()
+
+    # Override one setting and inherit the other from the updated environment.
+    if override == "url":
+        monkeypatch.setenv("CRUSADER_TOKEN", "second")
+        second = Game.connect(url=f"{base}/second")
+    else:
+        monkeypatch.setenv("CRUSADER_URL", f"{base}/second")
+        second = Game.connect(token="second")
+
+    try:
+        first.state()
+        second.state()
+        first.close()
+        first.close()
+        first.state()
+        second.state()
+    finally:
+        first.close()
+        second.close()
+
+    assert [(path, auth) for path, _, auth, _ in requests] == [
+        ("/first/api/state", "Bearer first"),
+        ("/second/api/state", "Bearer second"),
+    ] * 2
+    original, peer, reopened, peer_again = [r[3] for r in requests]
+    assert len({original, peer, reopened}) == 3
+    assert peer_again == peer
+
+
 def test_keepalive_and_commands(server):
     httpd, requests = server
     game = Game(f"http://127.0.0.1:{httpd.server_port}", "seat")
