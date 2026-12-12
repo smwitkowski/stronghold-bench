@@ -228,12 +228,11 @@ def paginate_events(events, player, since=0, limit=50):
 
 
 def ascii_map(terrain, camera, names=None, x0=None, y0=None, x1=None, y1=None):
-    bounds = (x0, y0, x1, y1)
-    if all(v is None for v in bounds):
+    if x0 is None and y0 is None and x1 is None and y1 is None:
         cx, cy = camera.info()["center"]
         x0, y0 = cx - DEFAULT_MAP_SIDE // 2, cy - DEFAULT_MAP_SIDE // 2
         x1, y1 = x0 + DEFAULT_MAP_SIDE - 1, y0 + DEFAULT_MAP_SIDE - 1
-    elif any(type(v) is not int for v in bounds):
+    elif type(x0) is not int or type(y0) is not int or type(x1) is not int or type(y1) is not int:
         raise _error("supply all four integer map bounds")
     if x1 < x0 or y1 < y0:
         raise _error("map bounds are reversed")

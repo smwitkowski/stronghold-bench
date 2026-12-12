@@ -1,4 +1,33 @@
-from bridge.view import redact_state
+import pytest
+
+from bridge.errors import GameError
+from bridge.view import ascii_map, redact_state
+
+
+@pytest.mark.parametrize("bounds", [
+    (None, 0, 2, 2),
+    (0, False, 2, 2),
+    (0, 0, 2.0, 2),
+    (0, 0, 2, "2"),
+])
+def test_ascii_map_requires_four_strict_integers_for_explicit_bounds(bounds):
+    with pytest.raises(GameError, match="supply all four integer map bounds"):
+        ascii_map(None, None, None, *bounds)
+
+
+@pytest.mark.parametrize("bounds", [(401, 0, 400, 2), (0, 4, 2, 3)])
+def test_ascii_map_rejects_reversed_bounds_before_clipping(bounds):
+    with pytest.raises(GameError, match="map bounds are reversed"):
+        ascii_map(None, None, None, *bounds)
+
+
+def test_ascii_map_clips_inclusive_bounds_and_renders_in_row_order():
+    class Terrain:
+        def char(self, x, y, names, view_version):
+            return names[x, y]
+
+    names = {(0, 398): "a", (1, 398): "b", (0, 399): "c", (1, 399): "d"}
+    assert ascii_map(Terrain(), None, names, x0=-3, y0=398, x1=1, y1=405) == "ab\ncd"
 
 
 class Camera:
