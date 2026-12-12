@@ -33,23 +33,29 @@ MAX_BODY = 2_000_000
 TIMEOUT = float(os.environ.get("CODEX_RELAY_TIMEOUT", "85"))  # keep below the seat's MVM_LLM_HTTP_TIMEOUT (default 90)
 
 
+def _format_tool(tool: dict) -> str:
+    function = tool.get("function", tool)
+    parameters = json.dumps(function.get("parameters", {}), separators=(",", ":"))
+    return f"- {function['name']}: {function.get('description', '')} parameters: {parameters}"
+
+
+def _format_message(turn: dict) -> str:
+    role = turn.get("role")
+    if role == "tool":
+        return f"[tool result {turn.get('tool_call_id')}] {turn.get('content')}"
+    if role == "assistant" and turn.get("tool_calls"):
+        calls = []
+        for call in turn["tool_calls"]:
+            function = call["function"]
+            calls.append(f"{call['id']}: {function['name']}({function['arguments']})")
+        return "[assistant called] " + "; ".join(calls)
+    return f"[{role}] {turn.get('content')}"
+
+
 def prompt(payload):
     """The whole request as one Codex prompt."""
-    tools = []
-    for t in payload.get("tools") or []:
-        f = t.get("function", t)
-        tools.append(f"- {f['name']}: {f.get('description', '')} parameters: "
-                     f"{json.dumps(f.get('parameters', {}), separators=(',', ':'))}")
-    lines = []
-    for m in payload.get("messages", []):
-        role = m.get("role")
-        if role == "tool":
-            lines.append(f"[tool result {m.get('tool_call_id')}] {m.get('content')}")
-        elif role == "assistant" and m.get("tool_calls"):
-            calls = "; ".join(f"{c['id']}: {c['function']['name']}({c['function']['arguments']})" for c in m["tool_calls"])
-            lines.append(f"[assistant called] {calls}")
-        else:
-            lines.append(f"[{role}] {m.get('content')}")
+    tools = [_format_tool(tool) for tool in payload.get("tools") or []]
+    lines = [_format_message(turn) for turn in payload.get("messages", [])]
     return ("You are the decision model for one seat in a game, reached through a tool-calling API. Do not run shell "
             "commands or read files: answer only from the conversation below. Return the tool calls to make next, in "
             "order, as JSON {\"calls\": [{\"name\": ..., \"arguments\": \"<JSON-encoded object>\"}]}. Call several tools "
