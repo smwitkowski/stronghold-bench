@@ -46,8 +46,9 @@ def replay(original, players, key):
         raise ValueError("cannot replay timed-out turns")
     start = audit["start"]
     active = _active_seats(start)
-    for _, indices in _slice_inputs(original, audit["slices"]):
-        _play_turn(original, indices, players, active, start["scenario"], watch=False)
+    with ThreadPoolExecutor(max_workers=len(active)) as pool:
+        for _, indices in _slice_inputs(original, audit["slices"]):
+            _play_turn(original, indices, players, active, start["scenario"], pool=pool, watch=False)
 
 
 def replay_verified(original, key, *, container_factory=None):
@@ -144,7 +145,7 @@ def _slice_inputs(entries, slices):
             yield slice_entry, inputs[number]
 
 
-def _play_turn(entries, indices, players, active, scenario, *, watch: bool) -> dict:
+def _play_turn(entries, indices, players, active, scenario, *, pool: ThreadPoolExecutor, watch: bool) -> dict:
     """Submit each seat's commands before resolving end_turn concurrently."""
     ends = {}
     for index in indices:
@@ -159,16 +160,16 @@ def _play_turn(entries, indices, players, active, scenario, *, watch: bool) -> d
             _submit_input(players[player], entry, following, watch=watch)
     if set(ends) != set(active):
         raise ValueError("missing end_turn")
-    with ThreadPoolExecutor(max_workers=len(active)) as pool:
-        futures = {}
-        for seat in active:
-            client = players[seat]
-            if watch or hasattr(client, "_call"):
-                futures[seat] = pool.submit(client._call, "end_turn", **ends[seat])
-            else:
-                ticks = scenario.get("mvm", scenario).get("slice_ticks", 200)
-                futures[seat] = pool.submit(client.end_turn, ends[seat].get("max_ticks", ticks))
-        return {seat: future.result() for seat, future in futures.items()}
+
+    futures = {}
+    for seat in active:
+        client = players[seat]
+        if watch or hasattr(client, "_call"):
+            futures[seat] = pool.submit(client._call, "end_turn", **ends[seat])
+        else:
+            ticks = scenario.get("mvm", scenario).get("slice_ticks", 200)
+            futures[seat] = pool.submit(client.end_turn, ends[seat].get("max_ticks", ticks))
+    return {seat: future.result() for seat, future in futures.items()}
 
 
 def _play_slices(entries, start, slices, container, callback):
@@ -177,13 +178,14 @@ def _play_slices(entries, start, slices, container, callback):
     try:
         for seat in active:
             players[seat] = container.client(seat)
-        for slice_entry, indices in _slice_inputs(entries, slices):
-            responses = _play_turn(entries, indices, players, active, start["scenario"], watch=True)
-            if any(isinstance(r, dict) and r.get("match_over") for r in responses.values()):
-                states = {p: (responses[p].get("state") if isinstance(responses[p], dict) else None) or {} for p in active}
-            else:
-                states = {p: players[p].state() for p in active}
-            callback(slice_entry, states)
+        with ThreadPoolExecutor(max_workers=len(active)) as pool:
+            for slice_entry, indices in _slice_inputs(entries, slices):
+                responses = _play_turn(entries, indices, players, active, start["scenario"], pool=pool, watch=True)
+                if any(isinstance(r, dict) and r.get("match_over") for r in responses.values()):
+                    states = {p: (responses[p].get("state") if isinstance(responses[p], dict) else None) or {} for p in active}
+                else:
+                    states = {p: players[p].state() for p in active}
+                callback(slice_entry, states)
     finally:
         for player in players.values():
             player.close()

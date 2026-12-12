@@ -1,7 +1,7 @@
 """Exercise strict and viewer playback with synthetic inputs and no container."""
 
 from contextlib import contextmanager, nullcontext
-from threading import Barrier
+from threading import Barrier, current_thread
 from types import SimpleNamespace
 from unittest.mock import Mock, call
 
@@ -54,11 +54,19 @@ def test_strict_replay_mixed_clients_resolve_ticks_concurrently(tmp_path, scenar
     ready = Barrier(2, timeout=5)
     first_player = Mock(spec=["end_turn"])
     second_player = Mock(spec=["_call"])
-    first_player.end_turn.side_effect = lambda ticks: ready.wait()
-    second_player._call.side_effect = lambda cmd, **args: ready.wait()
+    workers = []
+
+    def end_turn(*args, **kwargs):
+        workers.append(current_thread())
+        ready.wait()
+
+    first_player.end_turn.side_effect = end_turn
+    second_player._call.side_effect = end_turn
 
     replay(path, {1: first_player, 2: second_player}, b"test")
 
+    assert len(set(workers)) == 2
+    assert not any(worker.is_alive() for worker in workers)
     assert first_player.end_turn.call_args_list == [call(default_ticks), call(4)]
     assert second_player._call.call_args_list == [call("end_turn", max_ticks=7), call("end_turn")]
 
@@ -150,6 +158,32 @@ def test_viewer_ignores_inputs_outside_recorded_slices():
     player = Mock()
     watch(entries, player)
     player._call.assert_called_once_with("end_turn")
+
+
+def test_watch_joins_reused_worker_before_closing_client_on_later_failure():
+    entries = [{"kind": "start", "scenario": {"ai_seat": 1}, "scenario_name": "cpu", "seed": 1}]
+    for number in (0, 1):
+        entries.append({"kind": "input", "slice": number, "player": 2, "cmd": "end_turn", "args": {}})
+        entries.append({"kind": "slice", "slice": number})
+
+    workers = []
+
+    def end_turn(cmd):
+        workers.append(current_thread())
+        if len(workers) == 2:
+            raise RuntimeError("second turn")
+        return {}
+
+    def close():
+        assert not any(worker.is_alive() for worker in workers)
+
+    player = Mock()
+    player._call.side_effect = end_turn
+    player.close.side_effect = close
+    with pytest.raises(RuntimeError, match="second turn"):
+        watch(entries, player)
+    player.close.assert_called_once_with()
+    assert workers[0] is workers[1]
 
 
 @pytest.mark.parametrize("failure", ["connect", "end_turn", "state", "observer"])
