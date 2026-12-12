@@ -198,12 +198,15 @@ def test_warm_reset_retries_failed_replacement_from_cold_start(failure):
 
 
 @pytest.mark.parametrize("failure", ["client", "observation"])
-def test_failed_reset_closes_acquired_clients_before_retry(failure):
+@pytest.mark.parametrize("close_fails", [False, True])
+def test_failed_reset_closes_acquired_clients_before_retry(failure, close_fails):
     container = Mock(owned=False)
     env = CrusaderParallelEnv(container=container)
     first, second = Mock(), Mock()
     first.state.return_value = {"player": 1}
     error = RuntimeError("second seat unavailable")
+    if failure == "observation" and close_fails:
+        error = KeyboardInterrupt()
     if failure == "client":
         container.client.side_effect = [first, error]
         acquired = [first]
@@ -212,11 +215,14 @@ def test_failed_reset_closes_acquired_clients_before_retry(failure):
         container.client.side_effect = [first, second]
         acquired = [first, second]
 
+    if close_fails:
+        acquired[-1].close.side_effect = OSError("close failed")
+
     fresh = [Mock(), Mock()]
     for seat, game in enumerate(fresh, start=1):
         game.state.return_value = {"player": seat}
     try:
-        with pytest.raises(RuntimeError) as caught:
+        with pytest.raises(type(error)) as caught:
             env.reset(seed=1)
         assert caught.value is error
         assert env.agents == []

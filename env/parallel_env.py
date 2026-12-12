@@ -1,5 +1,6 @@
 """PettingZoo interface to the lockstep bridge."""
 import json
+import logging
 import random
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
@@ -16,6 +17,15 @@ from .rewards import RewardShaper, terminal_reward
 
 # Stable, bounded economy actions; zero always passes.
 ACTIONS = [None] + [("set_tax", {"level": level}) for level in range(-3, 9)]
+
+
+def _close_pending_client(game):
+    """Report socket cleanup failures without replacing the reset exception."""
+    try:
+        game.close()
+    except OSError as exc:
+        logging.getLogger(__name__).warning("Client close failed during reset rollback: %s", exc)
+
 
 class CrusaderParallelEnv(ParallelEnv):
     metadata = {"name": "crusader_v0", "is_parallelizable": True}
@@ -86,7 +96,7 @@ class CrusaderParallelEnv(ParallelEnv):
             games = {}
             for agent in agents:
                 game = self.container.client(self.seats[agent])
-                pending.callback(game.close)
+                pending.callback(_close_pending_client, game)
                 games[agent] = game
             observations = {a: self._obs(g) for a, g in games.items()}
             self.shapers = {a: RewardShaper() for a in agents}
