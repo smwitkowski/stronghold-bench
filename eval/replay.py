@@ -1,10 +1,18 @@
-"""Strict replay of the referee's signed input stream."""
+"""Replay canonical referee JSONL in slice order.
+
+compare checks two signed logs offline. replay uses caller-owned clients and
+replay_verified creates a container, replays and compares the resulting log.
+Run python -m eval.replay --watch EPISODE for VNC playback. Without --key,
+watch mode trusts the file. Only watch and frame capture tolerate failed reads.
+"""
+from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from .verify import read_log, verify
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from env.container import BridgeContainer
+
+from .verify import read_log, verify
 
 
 def compare(original, replayed, key, replay_key=None):
@@ -36,40 +44,10 @@ def replay(original, players, key):
         raise ValueError("invalid or empty replay log")
     if any(e.get("kind") == "timeout" for e in original):
         raise ValueError("cannot replay timed-out turns")
-    scenario = audit["start"]["scenario"]
-    ai = scenario.get("mvm", scenario).get("ai_seat")
-    active = {1, 2} - ({ai} if ai in (1, 2) else set())
-    for slice_entry in audit["slices"]:
-        inputs = [e for e in original if e.get("kind") == "input" and e.get("slice") == slice_entry["slice"]]
-        ends = {}
-        for entry in inputs:
-            player, cmd, args = entry.get("player"), entry.get("cmd"), entry.get("args")
-            if player not in active or not isinstance(cmd, str) or not isinstance(args, dict) or player in ends:
-                raise ValueError("malformed or out-of-order input")
-            if cmd == "end_turn":
-                ends[player] = args
-            else:
-                # Referee writes a submission immediately after its input, under the lock.
-                index = entry["seq"]
-                following = original[index + 1] if index + 1 < len(original) else {}
-                refused = (following.get("kind") == "submission" and
-                           following.get("player") == player and
-                           following.get("cmd") == cmd and following.get("ok") is False)
-                try:
-                    players[player]._call(cmd, **args)
-                except Exception:
-                    if not refused:
-                        raise
-                else:
-                    if refused:
-                        raise ValueError("REPLAY-DIFF: expected refusal")
-        if set(ends) != active:
-            raise ValueError("missing end_turn")
-        with ThreadPoolExecutor(max_workers=len(active)) as pool:
-            futures = [pool.submit(players[p]._call, "end_turn", **ends[p]) if hasattr(players[p], "_call")
-                       else pool.submit(players[p].end_turn, ends[p].get("max_ticks", scenario.get("mvm", scenario).get("slice_ticks", 200))) for p in sorted(active)]
-            for future in futures:
-                future.result()
+    start = audit["start"]
+    active = _active_seats(start)
+    for _, indices in _slice_inputs(original, audit["slices"]):
+        _play_turn(original, indices, players, active, start["scenario"], watch=False)
 
 
 def replay_verified(original, key, *, container_factory=None):
@@ -80,14 +58,12 @@ def replay_verified(original, key, *, container_factory=None):
     if not audit["valid"] or not audit["slices"]:
         raise ValueError("invalid or empty replay log")
     start = audit["start"]
-    scenario = start["scenario"]
-    ai = scenario.get("mvm", scenario).get("ai_seat")
-    active = {1, 2} - ({ai} if ai in (1, 2) else set())
+    active = _active_seats(start)
     factory = container_factory or BridgeContainer
     with factory(start["scenario_name"], start["seed"]) as container:
         players = {}
         try:
-            for seat in sorted(active):
+            for seat in active:
                 players[seat] = container.client(seat)
             replay(original, players, key)
         finally:
@@ -122,41 +98,77 @@ def _episode(original, key):
 _READ_ONLY_CMDS = frozenset({"state", "events", "report", "building_info", "ascii_map", "find_sites", "look", "commands", "health"})
 
 
-def _play_slices(entries, start, slices, container, callback):
+def _active_seats(start: dict) -> list[int]:
     scenario = start["scenario"]
     ai = scenario.get("mvm", scenario).get("ai_seat")
-    active = sorted({1, 2} - ({ai} if ai in (1, 2) else set()))
+    return [seat for seat in (1, 2) if seat != ai]
+
+
+def _submit_input(client, entry, following, *, watch: bool) -> None:
+    # Only the immediately following submission can record this input's refusal.
+    cmd = entry["cmd"]
+    refused = (
+        following.get("kind") == "submission"
+        and following.get("player") == entry["player"]
+        and following.get("cmd") == cmd
+        and following.get("ok") is False
+    )
+    try:
+        client._call(cmd, **entry["args"])
+    except Exception:
+        if not refused and not (watch and cmd in _READ_ONLY_CMDS):
+            raise
+    else:
+        if refused:
+            raise ValueError("REPLAY-DIFF: expected refusal")
+
+
+def _slice_inputs(entries, slices):
+    """Index once, preserving input order and adjacency to submission records."""
+    inputs = defaultdict(list)
+    for index, entry in enumerate(entries):
+        if entry.get("kind") == "input":
+            inputs[entry.get("slice")].append(index)
+
+    for slice_entry in slices:
+        yield slice_entry, inputs[slice_entry["slice"]]
+
+
+def _play_turn(entries, indices, players, active, scenario, *, watch: bool) -> dict:
+    """Submit each seat's commands before resolving end_turn concurrently."""
+    ends = {}
+    for index in indices:
+        entry = entries[index]
+        player, cmd, args = entry.get("player"), entry.get("cmd"), entry.get("args")
+        if player not in active or not isinstance(cmd, str) or not isinstance(args, dict) or player in ends:
+            raise ValueError("malformed or out-of-order input")
+        if cmd == "end_turn":
+            ends[player] = args
+        else:
+            following = entries[index + 1] if index + 1 < len(entries) else {}
+            _submit_input(players[player], entry, following, watch=watch)
+    if set(ends) != set(active):
+        raise ValueError("missing end_turn")
+    with ThreadPoolExecutor(max_workers=len(active)) as pool:
+        futures = {}
+        for seat in active:
+            client = players[seat]
+            if watch or hasattr(client, "_call"):
+                futures[seat] = pool.submit(client._call, "end_turn", **ends[seat])
+            else:
+                ticks = scenario.get("mvm", scenario).get("slice_ticks", 200)
+                futures[seat] = pool.submit(client.end_turn, ends[seat].get("max_ticks", ticks))
+        return {seat: future.result() for seat, future in futures.items()}
+
+
+def _play_slices(entries, start, slices, container, callback):
+    active = _active_seats(start)
     players = {}
     try:
         for seat in active:
             players[seat] = container.client(seat)
-        for slice_entry in slices:
-            number = slice_entry["slice"]
-            ends = {}
-            for index, entry in enumerate(entries):
-                if entry.get("kind") != "input" or entry.get("slice") != number:
-                    continue
-                player, cmd, args = entry.get("player"), entry.get("cmd"), entry.get("args")
-                if player not in players or not isinstance(cmd, str) or not isinstance(args, dict) or player in ends:
-                    raise ValueError("malformed or out-of-order input")
-                if cmd == "end_turn":
-                    ends[player] = args
-                    continue
-                following = entries[index + 1] if index + 1 < len(entries) else {}
-                refused = following.get("kind") == "submission" and following.get("player") == player and following.get("cmd") == cmd and following.get("ok") is False
-                try:
-                    players[player]._call(cmd, **args)
-                except Exception:
-                    if not refused and cmd not in _READ_ONLY_CMDS:
-                        raise
-                else:
-                    if refused:
-                        raise ValueError("REPLAY-DIFF: expected refusal")
-            if set(ends) != set(active):
-                raise ValueError("missing end_turn")
-            with ThreadPoolExecutor(max_workers=len(active)) as pool:
-                futures = {p: pool.submit(players[p]._call, "end_turn", **ends[p]) for p in active}
-                responses = {p: future.result() for p, future in futures.items()}
+        for slice_entry, indices in _slice_inputs(entries, slices):
+            responses = _play_turn(entries, indices, players, active, start["scenario"], watch=True)
             if any(isinstance(r, dict) and r.get("match_over") for r in responses.values()):
                 states = {p: (responses[p].get("state") if isinstance(responses[p], dict) else None) or {} for p in active}
             else:
