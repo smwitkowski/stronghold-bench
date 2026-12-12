@@ -82,6 +82,22 @@ def test_not_capped_and_no_month():
     assert 'last month army counts' in score_game(entries)['missing']
 
 
+def test_results_validate_past_early_match_end(tmp_path):
+    entries = episode()
+    entries[3]['text'] = []  # Unusable legacy telemetry is irrelevant to a knockout.
+    entries[-1].update(tick=25, outcome={'reason': 'lord dead', 'winner': 2})
+    row = {'match_id': 'early', 'p1': 'bot', 'p2': 'cpu', 'outcome': entries[-1]['outcome']}
+    (tmp_path / 'results.jsonl').write_text(json.dumps(row) + '\n')
+    log = tmp_path / 'early.jsonl'
+    log.write_text(''.join(json.dumps(e) + '\n' for e in entries))
+    assert score_results(tmp_path)['games'][0]['match_score'] == pytest.approx(-.9875)
+
+    with log.open('a') as stream:
+        print(json.dumps(entries[-1]), file=stream)
+    with pytest.raises(ValueError, match='expected one start and one match_end'):
+        score_results(tmp_path)
+
+
 def test_results_and_cli(tmp_path):
     entries = episode()
     (tmp_path / 'game.jsonl').write_text(''.join(json.dumps(e) + '\n' for e in entries))

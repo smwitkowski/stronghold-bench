@@ -8,26 +8,33 @@ ratings. Logs are read without HMAC authentication; verify them separately.
 """
 import argparse
 import json
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 from .ratings import _latest_matches
-from .verify import read_log
+from .verify import _iter_log, read_log
 
 
-def _legacy_events(entries):
-    """Count alerts and keep the last month per seat. Unlabelled months belong to seat 1."""
-    alerts = {1: defaultdict(int), 2: defaultdict(int)}
+def _score_inputs(entries):
+    """Keep only scoring data, scanning to EOF to catch duplicate starts or ends."""
+    starts, ends = [], []
+    texts = {1: [], 2: []}
     months = {}
     for e in entries:
-        if e.get('kind') != 'event':
-            continue
-        player = e.get('player')
-        if e.get('type') == 'match_alert' and player in (1, 2):
-            alerts[player][e.get('text')] += 1
-        if e.get('type') == 'month_end' and player in (None, 1, 2):
-            months[player or 1] = e
-    return alerts, months
+        kind = e.get('kind')
+        if kind == 'start':
+            starts.append(e)
+        elif kind == 'match_end':
+            ends.append(e)
+        elif kind == 'event':
+            player = e.get('player')
+            if e.get('type') == 'match_alert' and player in (1, 2):
+                texts[player].append(e.get('text'))
+            if e.get('type') == 'month_end' and player in (None, 1, 2):
+                months[player or 1] = e  # Unlabelled months belong to seat 1.
+    if len(starts) != 1 or len(ends) != 1:
+        raise ValueError('expected one start and one match_end')
+    return starts[0], ends[0], texts, months
 
 
 def _legacy_details(end, alerts, months):
@@ -115,11 +122,10 @@ def _legacy_components(vector, alerts, months):
 
 def score_game(entries):
     """Score a completed match from seat 1; cap_score is absent for early endings."""
-    starts = [e for e in entries if e.get('kind') == 'start']
-    ends = [e for e in entries if e.get('kind') == 'match_end']
-    if len(starts) != 1 or len(ends) != 1:
-        raise ValueError('expected one start and one match_end')
-    start, end = starts[0], ends[0]
+    return _score_game(*_score_inputs(entries))
+
+
+def _score_game(start, end, texts, months):
     outcome = end.get('outcome') or {}
     budget, tick = start.get('tick_budget'), end.get('tick')
     if not isinstance(budget, (int, float)) or budget <= 0 or not isinstance(tick, (int, float)):
@@ -133,7 +139,7 @@ def score_game(entries):
         else:
             return None
         return {'vector': None, 'components': {}, 'cap_score': None, 'match_score': match, 'missing': []}
-    alerts, months = _legacy_events(entries)
+    alerts = {player: Counter(values) for player, values in texts.items()}
     details = _legacy_details(end, alerts, months)
     summary = end.get('summary')
     if summary is not None:
@@ -158,11 +164,11 @@ def score_results(results_dir):
         if row.get('status') in ('unfinished', 'budget_stopped', 'error') or row.get('error'):
             continue
         match_id = row['match_id']
-        entries = read_log(directory / (match_id + '.jsonl'))
-        result = score_game(entries)
+        start, end, texts, months = _score_inputs(_iter_log(directory / (match_id + '.jsonl')))
+        result = _score_game(start, end, texts, months)
         if result is None:
             continue
-        if (row.get('outcome') or {}) != next(e['outcome'] for e in entries if e.get('kind') == 'match_end'):
+        if (row.get('outcome') or {}) != end['outcome']:
             raise ValueError(f'{match_id}: result and log outcomes differ')
         games.append({'match_id': match_id, 'p1': row['p1'], 'p2': row['p2'], **result})
         for player, sign in ((row['p1'], 1), (row['p2'], -1)):
