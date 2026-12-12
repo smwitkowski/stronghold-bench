@@ -1,5 +1,6 @@
 """Check live-smoke client ownership without Docker or a game image."""
 
+from io import BytesIO
 from unittest.mock import MagicMock, Mock
 
 import pytest
@@ -42,13 +43,19 @@ def test_first_close_failure_does_not_skip_second_seat(run):
     second.close.assert_called_once_with()
 
 
-@pytest.mark.parametrize("failure", ["setup", "close"])
-def test_negative_always_closes_invalid_client(monkeypatch, failure):
+@pytest.fixture
+def negative_clients(monkeypatch):
     container = MagicMock()
     container.__enter__.return_value = container
     monkeypatch.setattr(live_smoke, "BridgeContainer", Mock(return_value=container))
     bad = Mock()
     monkeypatch.setattr(live_smoke.Game, "connect", Mock(return_value=bad))
+    return container, bad
+
+
+@pytest.mark.parametrize("failure", ["setup", "close"])
+def test_negative_always_closes_invalid_client(negative_clients, failure):
+    container, bad = negative_clients
     error = OSError(failure)
     if failure == "setup":
         container.client.side_effect = error
@@ -61,5 +68,38 @@ def test_negative_always_closes_invalid_client(monkeypatch, failure):
         live_smoke.negative()
 
     assert raised.value is error
+    bad.close.assert_called_once_with()
+    container.__exit__.assert_called_once()
+
+
+@pytest.mark.parametrize("failure", [None, ConnectionResetError, KeyboardInterrupt])
+def test_negative_closes_detached_response(negative_clients, monkeypatch, failure):
+    container, bad = negative_clients
+    game = container.client.return_value
+    bad.state.side_effect = live_smoke.CrusaderError("invalid", status=401)
+    game._call.side_effect = live_smoke.CrusaderError("invalid", status=400)
+    game.reset.side_effect = live_smoke.CrusaderError("invalid", status=401)
+    game.state.return_value = {}
+    game._parsed.hostname, game._parsed.port = "offline.invalid", 80
+    container.tokens = {1: "offline"}
+
+    # HTTP/1.0 detaches the response from the connection before the body is read.
+    stream = BytesIO(b'HTTP/1.0 400 Bad Request\r\n\r\n{"stage":"parse"}')
+    sock = Mock()
+    sock.makefile.return_value = stream
+    monkeypatch.setattr(live_smoke.http.client.HTTPConnection, "connect", lambda conn: setattr(conn, "sock", sock))
+    if failure is None:
+        live_smoke.negative()
+        game.state.assert_called_once_with()
+    else:
+        error = failure()
+        monkeypatch.setattr(stream, "read", Mock(side_effect=error))
+        with pytest.raises(failure) as raised:
+            live_smoke.negative()
+        assert raised.value is error
+        game.state.assert_not_called()
+
+    assert stream.closed
+    game.close.assert_called_once_with()
     bad.close.assert_called_once_with()
     container.__exit__.assert_called_once()

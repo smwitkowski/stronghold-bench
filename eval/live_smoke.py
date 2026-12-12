@@ -135,9 +135,9 @@ def negative():
             conn = http.client.HTTPConnection(parsed.hostname, parsed.port)
             try:
                 conn.request("POST", "/api/state", b"{", {"Authorization": "Bearer " + container.tokens[1]})
-                response = conn.getresponse()
-                body = json.loads(response.read())
-                assert response.status == 400 and body.get("stage") == "parse"
+                with conn.getresponse() as response:
+                    body = json.loads(response.read())
+                    assert response.status == 400 and body.get("stage") == "parse"
             finally: conn.close()
             assert isinstance(game.state(), dict)
         finally:
