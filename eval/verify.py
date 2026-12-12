@@ -4,12 +4,19 @@ import hashlib
 import hmac
 import json
 from collections import Counter
+from itertools import zip_longest
 from pathlib import Path
 
 
-def read_log(path):
+def _iter_log(path):
     with Path(path).open(encoding="utf-8") as stream:
-        return [json.loads(line) for line in stream if line.strip()]
+        for line in stream:
+            if line.strip():
+                yield json.loads(line)
+
+
+def read_log(path):
+    return list(_iter_log(path))
 
 
 def _match_records(entries):
@@ -85,23 +92,29 @@ def refusal_summary(entries):
             "events": {name: events[name] for name in ("order_stalled", "trade_refused")}}
 
 
+def _same_log(first, second):
+    """Compare raw JSONL lines, including line endings and any trailing records."""
+    with first.open("rb") as left, second.open("rb") as right:
+        return all(a == b for a, b in zip_longest(left, right))
+
+
+def _directory_entries(directory):
+    from .ratings import _latest_matches
+
+    for row in _latest_matches(_iter_log(directory / "results.jsonl")):
+        normal = directory / (row["match_id"] + ".jsonl")
+        error = directory / (row["match_id"] + ".error.jsonl")
+        if normal.exists():
+            yield from _iter_log(normal)
+        if error.exists() and (not normal.exists() or not _same_log(error, normal)):
+            yield from _iter_log(error)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Summarize unauthenticated referee refusals and events")
     parser.add_argument("path", type=Path, help="match JSONL or results directory")
     args = parser.parse_args(argv)
-    if args.path.is_dir():
-        from .ratings import _latest_matches
-        rows = _latest_matches(read_log(args.path / "results.jsonl"))
-        entries = []
-        for row in rows:
-            normal = args.path / (row["match_id"] + ".jsonl")
-            error = args.path / (row["match_id"] + ".error.jsonl")
-            if normal.exists():
-                entries.extend(read_log(normal))
-            if error.exists() and (not normal.exists() or error.read_bytes() != normal.read_bytes()):
-                entries.extend(read_log(error))
-    else:
-        entries = read_log(args.path)
+    entries = _directory_entries(args.path) if args.path.is_dir() else _iter_log(args.path)
     print(json.dumps(refusal_summary(entries), indent=2))
 
 
