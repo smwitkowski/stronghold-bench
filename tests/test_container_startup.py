@@ -155,6 +155,31 @@ def test_restart_after_failed_removal_does_not_reuse_stale_url(ready_bridge):
     assert [call.args[0][1] for call in docker.call_args_list] == ["run", "port", "rm"] * 2
 
 
+@pytest.mark.parametrize("error", [OSError("cannot install"), KeyboardInterrupt()])
+def test_failed_signal_scope_restores_handlers_before_retry(ready_bridge, monkeypatch, error):
+    _, _, signals, _ = ready_bridge
+    watched = (signals.SIGTERM, signals.SIGINT, signals.SIGHUP)
+    original = {sig: signals.getsignal(sig) for sig in watched}
+    install = signals.signal
+
+    def fail_on_interrupt(sig, handler):
+        if sig == signals.SIGINT and handler is bridge._reap_on_signal:
+            if isinstance(error, KeyboardInterrupt):
+                install(sig, handler)  # Interrupted just after the handler changed.
+            raise error
+        install(sig, handler)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(signals, "signal", fail_on_interrupt)
+        with pytest.raises(type(error)) as caught, bridge.container_signal_scope():
+            pytest.fail("scope entered despite incomplete signal setup")
+        assert caught.value is error
+
+    assert {sig: signals.getsignal(sig) for sig in watched} == original
+    with bridge.container_signal_scope():
+        assert all(signals.getsignal(sig) is bridge._reap_on_signal for sig in watched)
+
+
 def test_interrupt_reaps_worker_containers_before_chaining(ready_bridge):
     first, docker, signals, process = ready_bridge
     second = bridge.BridgeContainer()

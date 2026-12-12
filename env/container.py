@@ -43,13 +43,26 @@ def _reap_on_signal(signum, frame):
             os.kill(os.getpid(), signum)
 
 
+def _restore_signal_handlers(signals):
+    for sig in signals:
+        if signal.getsignal(sig) is _reap_on_signal:
+            signal.signal(sig, _previous_handlers[sig])
+        del _previous_handlers[sig]
+
+
 def _install_signal_handlers():
     if threading.current_thread() is not threading.main_thread():
         raise RuntimeError("signal handlers require the main thread")
-    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-        if sig not in _previous_handlers:
-            _previous_handlers[sig] = signal.getsignal(sig)
-            signal.signal(sig, _reap_on_signal)
+    existing = set(_previous_handlers)
+    try:
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            if sig not in _previous_handlers:
+                _previous_handlers[sig] = signal.getsignal(sig)
+                signal.signal(sig, _reap_on_signal)
+    except BaseException:
+        # Scope entry failed, so its normal exit cleanup will not run.
+        _restore_signal_handlers(_previous_handlers.keys() - existing)
+        raise
 
 
 def _register_signals(container):
@@ -61,10 +74,7 @@ def _register_signals(container):
 def _unregister_signals(container):
     _active.discard(container)
     if not _active and not _signal_scopes and threading.current_thread() is threading.main_thread():
-        for sig, previous in list(_previous_handlers.items()):
-            if signal.getsignal(sig) is _reap_on_signal:
-                signal.signal(sig, previous)
-            del _previous_handlers[sig]
+        _restore_signal_handlers(list(_previous_handlers))
 
 
 @contextmanager
