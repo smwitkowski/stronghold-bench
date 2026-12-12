@@ -7,7 +7,7 @@ watch mode trusts the file. Only watch and frame capture tolerate failed reads.
 """
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -75,9 +75,14 @@ def _prepare_replay(original, key):
 
 
 def replay(original, players, key):
-    """Submit logged inputs to fresh players, resolving each end-turn concurrently."""
+    """Submit logged inputs to fresh players, resolving PvP end-turns concurrently."""
     entries, audit = _prepare_replay(original, key)
     _play_audited(entries, players, audit)
+
+
+def _turn_pool(active):
+    # Only PvP needs simultaneous submissions to unblock the referee.
+    return ThreadPoolExecutor(max_workers=len(active)) if len(active) > 1 else nullcontext()
 
 
 def _play_audited(original, players, audit):
@@ -85,7 +90,7 @@ def _play_audited(original, players, audit):
         raise ValueError("cannot replay timed-out turns")
     start = audit["start"]
     active = _active_seats(start)
-    with ThreadPoolExecutor(max_workers=len(active)) as pool:
+    with _turn_pool(active) as pool:
         for _, indices in _slice_inputs(original, audit["slices"]):
             _play_turn(original, indices, players, active, start["scenario"], pool=pool, watch=False)
 
@@ -193,8 +198,8 @@ def _slice_inputs(entries, slices):
             yield slice_entry, inputs[number]
 
 
-def _play_turn(entries, indices, players, active, scenario, *, pool: ThreadPoolExecutor, watch: bool) -> dict:
-    """Submit each seat's commands before resolving end_turn concurrently."""
+def _play_turn(entries, indices, players, active, scenario, *, pool: ThreadPoolExecutor | None, watch: bool) -> dict:
+    """Submit each seat's commands before resolving end_turn for all active seats."""
     ends = {}
     for index in indices:
         entry = entries[index]
@@ -213,10 +218,13 @@ def _play_turn(entries, indices, players, active, scenario, *, pool: ThreadPoolE
     for seat in active:
         client = players[seat]
         if watch or hasattr(client, "_call"):
-            futures[seat] = pool.submit(client._call, "end_turn", **ends[seat])
+            submit, arg, kwargs = client._call, "end_turn", ends[seat]
         else:
             ticks = scenario.get("mvm", scenario).get("slice_ticks", 200)
-            futures[seat] = pool.submit(client.end_turn, ends[seat].get("max_ticks", ticks))
+            submit, arg, kwargs = client.end_turn, ends[seat].get("max_ticks", ticks), {}
+        if pool is None:
+            return {seat: submit(arg, **kwargs)}
+        futures[seat] = pool.submit(submit, arg, **kwargs)
     return {seat: future.result() for seat, future in futures.items()}
 
 
@@ -226,7 +234,7 @@ def _play_slices(entries, start, slices, container, callback):
     try:
         for seat in active:
             players[seat] = container.client(seat)
-        with ThreadPoolExecutor(max_workers=len(active)) as pool:
+        with _turn_pool(active) as pool:
             for slice_entry, indices in _slice_inputs(entries, slices):
                 responses = _play_turn(entries, indices, players, active, start["scenario"], pool=pool, watch=True)
                 if any(isinstance(r, dict) and r.get("match_over") for r in responses.values()):

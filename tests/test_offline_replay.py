@@ -223,30 +223,53 @@ def test_viewer_ignores_inputs_outside_recorded_slices():
     player._call.assert_called_once_with("end_turn")
 
 
-def test_watch_joins_reused_worker_before_closing_client_on_later_failure():
-    entries = [{"kind": "start", "scenario": {"ai_seat": 1}, "scenario_name": "cpu", "seed": 1}]
+@pytest.mark.parametrize("play,method,expected", [
+    (strict, "end_turn", call(12)),
+    (strict, "_call", call("end_turn")),
+    (watch, "_call", call("end_turn")),
+])
+def test_cpu_end_turn_runs_on_caller_thread(tmp_path, play, method, expected):
+    player = Mock(spec=[method, "state", "close"])
+    submit = getattr(player, method)
+    threads = []
+    submit.side_effect = lambda *args: threads.append(current_thread())
+
+    play(episode(tmp_path / "episode", ["end_turn"]), player)
+
+    assert submit.call_args_list == [expected]
+    assert threads == [current_thread()]
+
+
+def test_pvp_watch_joins_reused_workers_before_closing_clients_on_later_failure():
+    entries = [{"kind": "start", "scenario": {}, "scenario_name": "pvp", "seed": 1}]
     for number in (0, 1):
-        entries.append({"kind": "input", "slice": number, "player": 2, "cmd": "end_turn", "args": {}})
+        for seat in (1, 2):
+            entries.append({"kind": "input", "slice": number, "player": seat, "cmd": "end_turn", "args": {}})
         entries.append({"kind": "slice", "slice": number})
 
+    ready = Barrier(2, timeout=5)
     workers = []
 
     def end_turn(cmd):
         workers.append(current_thread())
-        if len(workers) == 2:
+        ready.wait()
+        if len(workers) == 4:
             raise RuntimeError("second turn")
         return {}
 
     def close():
         assert not any(worker.is_alive() for worker in workers)
 
-    player = Mock()
-    player._call.side_effect = end_turn
-    player.close.side_effect = close
+    players = {1: Mock(), 2: Mock()}
+    for player in players.values():
+        player._call.side_effect = end_turn
+        player.close.side_effect = close
+    container = SimpleNamespace(client=players.__getitem__)
     with pytest.raises(RuntimeError, match="second turn"):
-        watch(entries, player)
-    player.close.assert_called_once_with()
-    assert workers[0] is workers[1]
+        replay_watch(entries, container_factory=lambda *args, **kwargs: nullcontext(container))
+    for player in players.values():
+        player.close.assert_called_once_with()
+    assert len(workers) == 4 and len(set(workers)) == 2
 
 
 @pytest.mark.parametrize("failure", ["connect", "end_turn", "state", "observer"])
