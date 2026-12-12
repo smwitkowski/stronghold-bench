@@ -1,5 +1,6 @@
 import pytest
 
+from bridge import view
 from bridge.errors import GameError
 from bridge.view import ascii_map, redact_state
 
@@ -28,6 +29,24 @@ def test_ascii_map_clips_inclusive_bounds_and_renders_in_row_order():
 
     names = {(0, 398): "a", (1, 398): "b", (0, 399): "c", (1, 399): "d"}
     assert ascii_map(Terrain(), None, names, x0=-3, y0=398, x1=1, y1=405) == "ab\ncd"
+
+
+def test_camera_look_merges_sparse_grid_cells_into_inclusive_world_rows():
+    # Grid order need not match the order of either world coordinate.
+    at = {(0, 0): (8, 7), (0, 1): (2, 7), (1, 0): (5, 3),
+          (2, 0): (12, 7), (2, 1): (6, 7)}
+    camera = view.Camera({xy: rc for rc, xy in at.items()}, at, (5, 3))
+    assert camera.info() == {"center": [5, 3], "rows": [[3, 5, 5], [7, 2, 12]]}
+    assert all(camera.contains(x, 7) for x in (2, 4, 12))
+    assert not camera.contains(1, 7) and not camera.contains(13, 7)
+
+
+def test_camera_look_replaces_previous_region_at_map_edge():
+    at = {(y, x): (x, y) for y in range(100) for x in range(100)}
+    camera = view.Camera({xy: rc for rc, xy in at.items()}, at, (50, 50))
+    assert camera.contains(50, 50)
+    assert camera.look(0, 0) == {"center": [0, 0], "rows": [[y, 0, 15] for y in range(40)]}
+    assert not camera.contains(50, 50)
 
 
 class Camera:

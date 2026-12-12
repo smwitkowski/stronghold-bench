@@ -70,10 +70,17 @@ class Camera:
         r0, c0 = self._origin
         for row in range(r0, r0 + VIEW_ROWS):
             for col in range(c0, c0 + VIEW_COLS):
-                if (row, col) in self._at:
-                    tx, ty = self._at[(row, col)]
-                    a, b = region.get(ty, (tx, tx))
-                    region[ty] = min(a, tx), max(b, tx)
+                tile = self._at.get((row, col))
+                if tile is None:
+                    continue
+                tx, ty = tile
+                bounds = region.get(ty)
+                if bounds is None:
+                    region[ty] = tx, tx
+                elif tx < bounds[0]:
+                    region[ty] = tx, bounds[1]
+                elif tx > bounds[1]:
+                    region[ty] = bounds[0], tx
         self.region = region
         return self.info()
 
