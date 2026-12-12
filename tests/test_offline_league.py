@@ -61,6 +61,52 @@ def test_resume_rejects_truncated_history_before_dispatch(tmp_path):
     assert path.read_text() == history
 
 
+@pytest.mark.parametrize("opponent,cost,error", [
+    ("llm:unpriced", 1, "missing explicit pricing for unpriced"),
+    ("rush", 2, "league budget exceeded"),  # Each row fits alone, but not together.
+    ("rush", -1, "league budget exceeded"),
+])
+def test_invalid_retry_blocks_entire_pending_batch(tmp_path, monkeypatch, opponent, cost, error):
+    first = {"match_id": "new", "p1": "llm:model", "p2": "rush", "budget": 1}
+    retry = dict(first, match_id="retry", p2=opponent, budget=cost)
+    path = tmp_path / "results.jsonl"
+    history = json.dumps(dict(retry, status="budget_stopped")) + "\n"
+    path.write_text(history)
+    calls = []
+
+    def runner(row, log_path, **kwargs):
+        calls.append(row)
+        pytest.fail("match started before the full batch was checked")
+
+    monkeypatch.setattr(league, "run_match", runner)
+    with pytest.raises(ValueError, match=error):
+        league.run_league(iter([first, retry]), tmp_path, runner, jobs=2, budget=2,
+                          prices={"model": [1, 1]}, continue_on_error=True)
+    assert calls == []
+    assert path.read_text() == history
+    assert not (tmp_path / "spend.jsonl").exists()
+
+
+def test_resume_excludes_completed_matches_from_pricing_and_budget_checks(tmp_path, monkeypatch):
+    done = {"match_id": "done", "p1": "llm:retired", "p2": "rush", "budget": 1}
+    retry = dict(done, match_id="retry", p1="llm:current", budget=2)
+    prior = [dict(done, status="finished"), dict(retry, status="budget_stopped")]
+    path = tmp_path / "results.jsonl"
+    path.write_text("".join(json.dumps(row) + "\n" for row in prior))
+    calls = []
+
+    def runner(row, log_path, **kwargs):
+        calls.append(row)
+        return {"winner": 1}, b"test"
+
+    outcome = {"winner": 1}
+    monkeypatch.setattr(league, "run_match", runner)
+    monkeypatch.setattr(league, "verify", lambda *_: {"valid": True, "outcome": outcome})
+    league.run_league(iter([done, retry]), tmp_path, runner, budget=2, prices={"current": [1, 1]})
+    assert calls == [retry]
+    assert read_log(path) == prior + [dict(retry, winner=1, outcome=outcome)]
+
+
 def test_resume_skips_any_prior_non_budget_attempt(tmp_path, monkeypatch):
     rows = league.schedule(["a", "b"], [1, 2])
     prior = [dict(row, status=status) for row, status in zip(
