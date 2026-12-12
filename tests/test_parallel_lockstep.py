@@ -182,3 +182,40 @@ def test_failed_reset_closes_acquired_clients_before_retry(failure):
 
     for game in acquired + fresh:
         game.close.assert_called_once_with()
+
+
+@pytest.mark.parametrize("boundary", ["reset", "close"])
+def test_client_close_error_does_not_strand_other_resources(boundary):
+    container = Mock(owned=False)
+    env = CrusaderParallelEnv(container=container)
+    first, second, fresh1, fresh2 = Mock(), Mock(), Mock(), Mock()
+    games = [first, second, fresh1, fresh2]
+    container.client.side_effect = games
+    for game in games:
+        game.state.return_value = {}
+    env.reset(seed=1)
+    error = OSError("first close failed")
+    first.close.side_effect = error
+    if boundary == "close":
+        second.close.side_effect = OSError("second close failed")
+
+    with pytest.raises(OSError) as caught:
+        if boundary == "close":
+            env.close()
+        else:
+            env.reset(seed=2)
+    assert caught.value is error
+    second.close.assert_called_once_with()
+    assert not env.agents
+    if boundary == "close":
+        container.close.assert_called_once_with()
+    else:
+        container.close.assert_not_called()
+        container.reset.assert_called_once_with(scenario="pvp-ltn-fast", seed=1)
+
+    # A warm reset reuses the container; an explicit close requires a new start.
+    env.reset(seed=3)
+    assert container.start.call_count == (2 if boundary == "close" else 1)
+    env.close()
+    for game in games:
+        game.close.assert_called_once_with()

@@ -27,6 +27,7 @@ class CrusaderParallelEnv(ParallelEnv):
         self.container, self.container_factory, self.max_cycles = container, container_factory, max_cycles
         self.agents = []
         self._started = False
+        self.games = {}
         self._rng = random.Random()
         self._turn_pool = None
         # Spaces carry RNG state across resets, but must not keep discarded envs alive.
@@ -59,13 +60,11 @@ class CrusaderParallelEnv(ParallelEnv):
         game_seed = seed if seed is not None else self._rng.randrange(2**31)
         scenario_file = Path(__file__).resolve().parent.parent / 'bridge' / 'scenarios' / (scenario + '.json')
         ai = json.loads(scenario_file.read_text()).get('ai_seat') == 2
-        self.agents = ['seat_1'] if ai else self.possible_agents[:]
         swap = self.swap_seats and not ai and bool(self._rng.getrandbits(1))
         self.seats = {'seat_1': 2 if swap else 1, 'seat_2': 1 if swap else 2}
         if self.container is None: self.container = self.container_factory(scenario=scenario, seed=game_seed)
-        for game in getattr(self, 'games', {}).values():
-            game.close()
-        self.games = {}
+        self._close_episode(close_container=False)
+        self.agents = ['seat_1'] if ai else self.possible_agents[:]
         if not self._started:
             self.container.start(); self._started = True
             if (not getattr(self.container, 'owned', False)
@@ -167,9 +166,26 @@ class CrusaderParallelEnv(ParallelEnv):
             self._shutdown_turn_pool()
         return observations, rewards, terms, truncs, infos
 
+    def _close_episode(self, *, close_container):
+        # Detach old seats before closing so a retry never revisits stale clients.
+        resources = list(self.games.values())
+        self.games = {}
+        self.agents = []
+        if close_container:
+            self._started = False
+            if self.container:
+                resources.append(self.container)
+
+        first_error = None
+        for resource in resources:
+            try:
+                resource.close()
+            except Exception as exc:
+                if first_error is None:
+                    first_error = exc
+        if first_error is not None:
+            raise first_error
+
     def close(self):
         self._shutdown_turn_pool()
-        for game in getattr(self, 'games', {}).values(): game.close()
-        if self.container: self.container.close()
-        self._started = False
-        self.agents = []
+        self._close_episode(close_container=True)
