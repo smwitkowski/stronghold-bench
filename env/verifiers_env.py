@@ -139,6 +139,21 @@ def _feedback(observation, info=None):
     return json.dumps({"observation": observation, "feedback": info or {}, "instruction": "Return JSON orders or [] to pass."}, separators=(",", ":"), default=str)
 
 
+async def _collect_turns(interactions, observations, infos):
+    turns = []
+    try:
+        for seat, interaction in interactions.items():
+            message = _feedback(observations[seat], infos.get(seat))
+            turns.append(asyncio.ensure_future(interaction.turn(message)))
+        return await asyncio.gather(*turns)
+    except BaseException:
+        # gather propagates the first failure while peers can still be using their interactions.
+        for turn in turns:
+            turn.cancel()
+        await asyncio.gather(*turns, return_exceptions=True)
+        raise
+
+
 class _CrusaderEnv:
     # Replace in offline tests to inject an in-memory bridge.
     backend_factory = None
@@ -172,7 +187,7 @@ class _CrusaderEnv:
                 shaped = {seat: 0.0 for seat in participants}
                 for _ in range(self.config.max_slices):
                     seats = list(interactions)
-                    segments = await asyncio.gather(*(interactions[s].turn(_feedback(observations[s], infos.get(s))) for s in seats))
+                    segments = await _collect_turns(interactions, observations, infos)
                     terminated = [seat for seat, segment in zip(seats, segments) if segment.terminated]
                     if terminated:
                         # A single quitter forfeits; simultaneous quits are a draw.

@@ -72,6 +72,40 @@ def test_failed_match_unwinds_only_entered_agents_without_settlement(match, fail
         assert agent.trace.info == {}
 
 
+@pytest.mark.parametrize("error_type", [RuntimeError, asyncio.CancelledError])
+def test_failed_turn_drains_pending_peer_before_teardown(match, error_type):
+    env, task, agents, backend, events = match
+    peer_started = asyncio.Event()
+    error = error_type("turn failed")
+
+    async def fail_turn(message):
+        await peer_started.wait()
+        raise error
+
+    async def pending_turn(message):
+        peer_started.set()
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            await asyncio.sleep(0)  # Cancellation alone is not enough; wait for cleanup.
+            events.append("peer stopped")
+            raise OSError("peer cleanup failed") from None
+
+    async def run():
+        agents.seat_1.turn.side_effect = fail_turn
+        agents.seat_2.turn.side_effect = pending_turn
+        with pytest.raises(error_type) as caught:
+            await asyncio.wait_for(env.run(task, agents), timeout=5)
+        assert caught.value is error
+        assert events == ["enter 1", "enter 2", "peer stopped", "exit 2", "exit 1", "close"]
+
+    asyncio.run(run())
+    backend.step_orders.assert_not_called()
+    for agent in (agents.seat_1, agents.seat_2):
+        agent.trace.record_reward.assert_not_called()
+        assert agent.trace.info == {}
+
+
 def test_cancelling_match_stops_both_turns_before_teardown(match):
     env, task, agents, backend, events = match
     both_started = asyncio.Event()
