@@ -1,7 +1,7 @@
 import fcntl
 import json
 import os
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from types import SimpleNamespace
 
 import pytest
@@ -109,6 +109,31 @@ def test_reservation_sees_settlement_before_lock_acquisition(
     actual = Decimal(actual_tokens) / 1_000_000
     charges = [Decimal(json.loads(line)["charge"]) for line in path.read_text().splitlines()]
     assert charges == [reserved, actual - reserved] + ([waiting.cost] if allowed else [])
+
+
+@pytest.mark.parametrize(("tail", "error"), [
+    pytest.param(b'{"charge":', json.JSONDecodeError, id="truncated"),
+    pytest.param(b'{"model":"m"}\n', KeyError, id="missing-charge"),
+    pytest.param(b'{"charge":"unknown"}\n', InvalidOperation, id="invalid-charge"),
+])
+def test_corrupt_prior_spend_stops_before_dispatch(tmp_path, tail, error):
+    def unexpected_request(**kwargs):
+        pytest.fail("LLM dispatched with unreadable prior spend")
+
+    spend = tmp_path / "spend.jsonl"
+    original = b'{"model":"m","charge":"0.01"}\n' + tail
+    spend.write_bytes(original)
+    meter = league.BudgetMeter(spend, 1, {"m": [1, 1]})
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=unexpected_request)))
+    bot = LLMOpponent("m", client=client, meter=meter)
+
+    with pytest.raises(error):
+        bot.step(SimpleNamespace(state=dict))
+    assert meter.cost == meter.actual_cost == 0
+    assert spend.read_bytes() == original
+    assert not (tmp_path / "usage.jsonl").exists()
+    with spend.open("r+") as reader:
+        fcntl.flock(reader, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
 def test_reservation_sync_failure_stops_before_dispatch(tmp_path, monkeypatch):
