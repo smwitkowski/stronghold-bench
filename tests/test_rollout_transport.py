@@ -1,6 +1,8 @@
 import asyncio
 import json
 
+import pytest
+
 from env.verifiers_env import CrusaderTaskset, CrusaderTasksetConfig
 from rl.rollout import OpenAIPolicy, rollout, run_batch
 
@@ -57,6 +59,79 @@ def test_offline_client_batch_and_trajectory():
         assert backend.closed and backend.orders == [{"seat_1": json.loads(completion)}]
 
 
+@pytest.mark.parametrize("failure", ["reset", "policy", "step"])
+def test_batch_closes_failed_episode_and_stops_before_next_seed(failure):
+    events = []
+    error = RuntimeError(failure)
+
+    def record(seed, stage):
+        events.append((seed, stage))
+        if seed == 4 and stage == failure:
+            raise error
+
+    class TrackedBackend(Backend):
+        def __init__(self, task, opponent):
+            super().__init__()
+            self.seed = task.data.seed
+            record(self.seed, "open")
+
+        def reset(self, seed):
+            record(seed, "reset")
+            return super().reset(seed)
+
+        def step_orders(self, orders):
+            record(self.seed, "step")
+            return super().step_orders(orders)
+
+        def close(self):
+            super().close()
+            record(self.seed, "close")
+
+    async def policy(messages):
+        record(json.loads(messages[1]["content"])["observation"]["seed"], "policy")
+        return "[]"
+
+    request = {"seeds": [3, 4, 5], "policy": {}}
+    with pytest.raises(RuntimeError) as caught:
+        asyncio.run(run_batch(request, policy_factory=lambda: policy, backend_factory=TrackedBackend))
+
+    assert caught.value is error
+    stages = ["open", "reset", "policy", "step", "close"]
+    assert events == (
+        [(3, stage) for stage in stages]
+        + [(4, stage) for stage in stages[: stages.index(failure) + 1]]
+        + [(4, "close")]
+    )
+
+
+def test_cancelling_batch_during_policy_closes_backend_without_submitting_orders():
+    backend = Backend()
+    started = []
+
+    def backend_factory(task, opponent):
+        started.append(task.data.seed)
+        return backend
+
+    async def cancel_during_turn():
+        waiting = asyncio.Event()
+
+        async def policy(messages):
+            waiting.set()
+            await asyncio.Future()
+
+        request = {"seeds": [3, 4], "policy": {}}
+        batch = asyncio.create_task(run_batch(request, policy_factory=lambda: policy, backend_factory=backend_factory))
+        await asyncio.wait_for(waiting.wait(), timeout=5)
+        batch.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await batch
+        assert backend.closed
+        assert not backend.orders
+        assert started == [3]
+
+    asyncio.run(cancel_during_turn())
+
+
 def test_openai_policy_offline():
     requests = []
     def transport(payload):
@@ -70,6 +145,7 @@ def test_openai_policy_offline():
 
 def test_http_handler_without_socket(monkeypatch):
     import io
+
     import rl.rollout as module
 
     captured = {}
