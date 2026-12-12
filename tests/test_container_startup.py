@@ -138,6 +138,23 @@ def test_owned_bridge_keeps_exit_cleanup_across_repeated_start(ready_bridge, exi
     assert [call.args[0][1] for call in docker.call_args_list] == ["run", "port", "rm"]
 
 
+def test_restart_after_failed_removal_does_not_reuse_stale_url(ready_bridge):
+    container, docker, _, _ = ready_bridge
+    container.start()
+    docker.side_effect = OSError("cannot launch docker")
+    with pytest.raises(OSError, match="cannot launch docker"):
+        container.close()
+    assert not container.owned
+    assert container.url is None
+
+    docker.side_effect = None
+    docker.return_value.stdout = "127.0.0.1:41002\n"
+    with container:
+        assert container.owned
+        assert container.url == "http://127.0.0.1:41002"
+    assert [call.args[0][1] for call in docker.call_args_list] == ["run", "port", "rm"] * 2
+
+
 def test_interrupt_reaps_worker_containers_before_chaining(ready_bridge):
     first, docker, signals, process = ready_bridge
     second = bridge.BridgeContainer()

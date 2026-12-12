@@ -145,8 +145,8 @@ class BridgeContainer:
         _unregister_signals(self)
         if self.owned:
             self.owned = False
-            subprocess.run(["docker", "rm", "-f", self.name], check=False, capture_output=True)
             self.url = None
+            subprocess.run(["docker", "rm", "-f", self.name], check=False, capture_output=True)
 
     def __enter__(self): return self.start()
     def __exit__(self, *args): self.close()
