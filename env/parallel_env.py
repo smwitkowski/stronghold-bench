@@ -2,14 +2,17 @@
 import json
 import random
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from pathlib import Path
-import numpy as np
+
+from crusader import CrusaderError
 from gymnasium import spaces
 from pettingzoo import ParallelEnv
+
+from bridge.commands import coerce_tool_call
+
 from .container import BridgeContainer
 from .rewards import RewardShaper, terminal_reward
-from crusader import CrusaderError
-from bridge.commands import coerce_tool_call
 
 # Stable, bounded economy actions; zero always passes.
 ACTIONS = [None] + [("set_tax", {"level": level}) for level in range(-3, 9)]
@@ -67,9 +70,17 @@ class CrusaderParallelEnv(ParallelEnv):
                 self.container.close()
                 self.container = self.container_factory(scenario=scenario, seed=game_seed)
                 self.container.start()
-        self.games = {a: self.container.client(self.seats[a]) for a in self.agents}
-        observations = {a: self._obs(g) for a, g in self.games.items()}
-        self.shapers = {a: RewardShaper() for a in self.agents}
+        # Keep ownership local until every seat has an initial observation.
+        with ExitStack() as pending:
+            games = {}
+            for agent in self.agents:
+                game = self.container.client(self.seats[agent])
+                pending.callback(game.close)
+                games[agent] = game
+            observations = {a: self._obs(g) for a, g in games.items()}
+            self.shapers = {a: RewardShaper() for a in self.agents}
+            self.games = games
+            pending.pop_all()
         self.cycles = 0
         return observations, {a: {'scenario': scenario, 'seat': self.seats[a]} for a in self.agents}
     def step(self, actions):

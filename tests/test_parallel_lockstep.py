@@ -71,3 +71,41 @@ def test_failed_end_turn_does_not_count_a_partial_cycle(swapped_match):
     for game in games.values():
         game.end_turn.assert_called_once_with()
         game.state.assert_called_once_with()  # Only the initial reset observation.
+
+
+@pytest.mark.parametrize("failure", ["client", "observation"])
+def test_failed_reset_closes_acquired_clients_before_retry(failure):
+    container = Mock(owned=False)
+    env = CrusaderParallelEnv(container=container)
+    first, second = Mock(), Mock()
+    first.state.return_value = {"player": 1}
+    error = RuntimeError("second seat unavailable")
+    if failure == "client":
+        container.client.side_effect = [first, error]
+        acquired = [first]
+    else:
+        second.state.side_effect = error
+        container.client.side_effect = [first, second]
+        acquired = [first, second]
+
+    fresh = [Mock(), Mock()]
+    for seat, game in enumerate(fresh, start=1):
+        game.state.return_value = {"player": seat}
+    try:
+        with pytest.raises(RuntimeError) as caught:
+            env.reset(seed=1)
+        assert caught.value is error
+        for game in acquired:
+            game.close.assert_called_once_with()
+        container.close.assert_not_called()
+
+        container.client.side_effect = fresh
+        observations, _ = env.reset(seed=2)
+        assert {a: json.loads(obs)["player"] for a, obs in observations.items()} == {"seat_1": 1, "seat_2": 2}
+        for game in fresh:
+            game.close.assert_not_called()
+    finally:
+        env.close()
+
+    for game in acquired + fresh:
+        game.close.assert_called_once_with()
