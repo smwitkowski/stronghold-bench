@@ -64,7 +64,7 @@ class CrusaderParallelEnv(ParallelEnv):
         self.seats = {'seat_1': 2 if swap else 1, 'seat_2': 1 if swap else 2}
         if self.container is None: self.container = self.container_factory(scenario=scenario, seed=game_seed)
         self._close_episode(close_container=False)
-        self.agents = ['seat_1'] if ai else self.possible_agents[:]
+        agents = ['seat_1'] if ai else self.possible_agents[:]
         if not self._started:
             self.container.start(); self._started = True
             if (not getattr(self.container, 'owned', False)
@@ -80,15 +80,16 @@ class CrusaderParallelEnv(ParallelEnv):
         # Keep ownership local until every seat has an initial observation.
         with ExitStack() as pending:
             games = {}
-            for agent in self.agents:
+            for agent in agents:
                 game = self.container.client(self.seats[agent])
                 pending.callback(game.close)
                 games[agent] = game
             observations = {a: self._obs(g) for a, g in games.items()}
-            self.shapers = {a: RewardShaper() for a in self.agents}
+            self.shapers = {a: RewardShaper() for a in agents}
             self.games = games
             pending.pop_all()
         self.cycles = 0
+        self.agents = agents
         return observations, {a: {'scenario': scenario, 'seat': self.seats[a]} for a in self.agents}
     def step(self, actions):
         if set(actions) != set(self.agents): raise ValueError('actions must cover active agents')

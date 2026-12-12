@@ -146,6 +146,25 @@ def test_failed_end_turn_does_not_count_a_partial_cycle(swapped_match):
         game.state.assert_called_once_with()  # Only the initial reset observation.
 
 
+def test_failed_cpu_start_has_no_active_agents_until_retry():
+    container = Mock(owned=False)
+    container.start.side_effect = [TimeoutError(), None]
+    container.client.return_value.state.return_value = {}
+    env = CrusaderParallelEnv(container=container, scenarios=["cpu-rat"])
+    try:
+        with pytest.raises(TimeoutError):
+            env.reset(seed=1)
+        assert env.agents == []
+        with pytest.raises(ValueError):
+            env.step({"seat_1": 0})
+        container.client.assert_not_called()
+
+        observations, _ = env.reset(seed=2)
+        assert env.agents == list(observations) == ["seat_1"]
+    finally:
+        env.close()
+
+
 @pytest.mark.parametrize("failure", ["client", "observation"])
 def test_failed_reset_closes_acquired_clients_before_retry(failure):
     container = Mock(owned=False)
@@ -168,12 +187,14 @@ def test_failed_reset_closes_acquired_clients_before_retry(failure):
         with pytest.raises(RuntimeError) as caught:
             env.reset(seed=1)
         assert caught.value is error
+        assert env.agents == []
         for game in acquired:
             game.close.assert_called_once_with()
         container.close.assert_not_called()
 
         container.client.side_effect = fresh
         observations, _ = env.reset(seed=2)
+        assert env.agents == list(observations)
         assert {a: json.loads(obs)["player"] for a, obs in observations.items()} == {"seat_1": 1, "seat_2": 2}
         for game in fresh:
             game.close.assert_not_called()
