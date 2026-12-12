@@ -147,6 +147,35 @@ def test_short_response_does_not_replay_turn(server, replies, truncate_on, parti
     ]
 
 
+@pytest.mark.parametrize("server_closes", [False, True])
+def test_interrupted_turn_closes_response_without_replay(server, replies, truncate_on, server_closes):
+    httpd, requests = server
+    body = b'{"ok":true}'
+    replies["/api/end_turn"] = (200, body)
+    if server_closes:
+        truncate_on[1] = len(body)  # Send Connection: close but keep the full body.
+    game = Game(f"http://127.0.0.1:{httpd.server_port}")
+
+    def interrupt(response):
+        assert response.readline(1) == b"{"
+        raise KeyboardInterrupt
+
+    try:
+        with (
+            patch("http.client.HTTPResponse.read", autospec=True, side_effect=interrupt) as read,
+            pytest.raises(KeyboardInterrupt),
+        ):
+            game.end_turn(max_ticks=17)
+        assert read.call_args.args[0].isclosed()
+        assert game.health() == {"ok": True}
+    finally:
+        game.close()
+
+    turn, health = requests
+    assert (turn[0], health[0]) == ("/api/end_turn", "/health")
+    assert turn[3] != health[3]
+
+
 def test_bad_status_does_not_replay_turn_or_block_next_call(server, replies):
     httpd, requests = server
     # A two-digit status is invalid HTTP, not a disconnect before headers.

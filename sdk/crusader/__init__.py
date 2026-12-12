@@ -69,15 +69,17 @@ class Game:
             try:
                 self._connection.request(method, self._parsed.path.rstrip("/") + path, body, headers)
                 response = self._connection.getresponse()
-                raw = response.read().decode("utf-8", errors="replace")
+                # With Connection: close, the response owns the remaining socket.
+                with response:
+                    raw = response.read().decode("utf-8", errors="replace")
                 break
             except http.client.RemoteDisconnected:
                 self.close()
                 if attempt:
                     raise
-            except (OSError, http.client.HTTPException, ValueError):
-                # Even a rejected header can leave http.client in Request-started.
-                # Reconnect on the next call without replaying a possible command.
+            except BaseException:
+                # A partial request or interrupted read leaves the connection unsafe
+                # to reuse. Reconnect on the next call without replaying a command.
                 self.close()
                 raise
         try:
