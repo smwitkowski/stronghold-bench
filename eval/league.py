@@ -20,6 +20,7 @@ from functools import cache
 from pathlib import Path
 from urllib.parse import quote
 
+from ._clients import close_clients as _close_clients
 from .verify import _iter_log, read_log, verify  # noqa: F401 - keep league.read_log importable
 
 
@@ -398,8 +399,7 @@ def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=
                         if forfeit_player is not None:
                             shutil.copyfile(candidates[0], Path(log_path).with_suffix(".error.jsonl"))
             finally:
-                for client in clients.values():
-                    client.close()
+                _close_clients(clients.values())
 
 
 if __name__ == "__main__":

@@ -13,6 +13,7 @@ from tempfile import TemporaryDirectory
 
 from env.container import BridgeContainer
 
+from ._clients import close_clients as _close_clients
 from .verify import _iter_log, _verify_rows, read_log, verify
 
 
@@ -103,16 +104,7 @@ def _replay_clients(container, active):
             players[seat] = container.client(seat)
         yield players
     finally:
-        # Attempt every close in seat order, but still surface the first failure.
-        first_error = None
-        for player in players.values():
-            try:
-                player.close()
-            except Exception as exc:
-                if first_error is None:
-                    first_error = exc
-        if first_error is not None:
-            raise first_error
+        _close_clients(players.values())
 
 
 def replay_verified(original, key, *, container_factory=None):

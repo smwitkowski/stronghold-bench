@@ -15,11 +15,13 @@ from eval.verify import verify
 OUTCOME = {"winner": 2, "reason": "elimination"}
 
 
-def run_export(tmp_path, monkeypatch, *, copies=1, lost_response=False):
+def run_export(tmp_path, monkeypatch, *, copies=1, lost_response=False, broken_closes=()):
     row = {"match_id": "m", "seed": 7, "scenario": "pvp-ltn-fast", "p1": "nop", "p2": "nop"}
     clients = {p: Mock(spec=["end_turn", "close"]) for p in (1, 2)}
     for client in clients.values():
         client.end_turn.side_effect = [{"match_over": OUTCOME, "results": []}]
+    for seat in broken_closes:
+        clients[seat].close.side_effect = OSError(f"seat {seat} close failed")
     if lost_response:
         clients[2].end_turn.side_effect = ConnectionError("lost terminal response")
 
@@ -70,6 +72,15 @@ def test_no_unique_signed_log_rejects_terminal_result(tmp_path, monkeypatch, cop
     assert result["winner"] is result["outcome"] is None
     assert not (tmp_path / "m.jsonl").exists()
     assert not (tmp_path / "m.error.jsonl").exists()
+
+
+@pytest.mark.parametrize("broken_closes", [(1,), (1, 2)], ids=["first", "both"])
+def test_close_failure_still_closes_peer_and_reports_first_error(tmp_path, monkeypatch, broken_closes):
+    result = run_export(tmp_path, monkeypatch, broken_closes=broken_closes)
+    assert result["status"] == "error"
+    assert "seat 1 close failed" in result["error"]
+    assert result["winner"] is result["outcome"] is None
+    assert verify(tmp_path / "m.jsonl", b"offline")["valid"]
 
 
 def test_lost_response_keeps_signed_outcome_for_diagnostics_only(tmp_path, monkeypatch):
