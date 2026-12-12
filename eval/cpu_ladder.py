@@ -14,9 +14,21 @@ def schedule(players, seeds, lords=DEFAULT_LORDS):
         raise ValueError('expected positive seeds and supported lords')
     if any(len(set(values)) != len(values) for values in (players, seeds, lords)):
         raise ValueError('duplicate player, seed or lord')
-    return [dict(match_id=f'{quote(player, safe="")}-vs-{SCENARIOS[lord]}-s{seed}',
-                 p1=player, p2='cpu', scenario=SCENARIOS[lord], seed=seed)
-            for seed in seeds for lord in lords for player in players]
+    if len(seeds) == 0 or len(lords) == 0:
+        return []
+    encoded_players = [(player, quote(player, safe='')) for player in players]
+    return [
+        {
+            'match_id': f'{encoded}-vs-{SCENARIOS[lord]}-s{seed}',
+            'p1': player,
+            'p2': 'cpu',
+            'scenario': SCENARIOS[lord],
+            'seed': seed,
+        }
+        for seed in seeds
+        for lord in lords
+        for player, encoded in encoded_players
+    ]
 
 
 def main(argv=None):
