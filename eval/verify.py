@@ -12,6 +12,20 @@ def read_log(path):
         return [json.loads(line) for line in stream if line.strip()]
 
 
+def _match_records(entries):
+    """Collect structural records in log order, retaining duplicates for validation."""
+    starts, slices, ends = [], [], []
+    for entry in entries:
+        kind = entry.get("kind")
+        if kind == "start":
+            starts.append(entry)
+        elif kind == "slice":
+            slices.append(entry)
+        elif kind == "match_end":
+            ends.append(entry)
+    return starts, slices, ends
+
+
 def verify(entries, key):
     """Return an audit summary; a valid prefix cannot prove log completeness."""
     if isinstance(entries, (str, Path)):
@@ -31,16 +45,15 @@ def verify(entries, key):
         previous = mac
         if entry.get("kind") in ("submission", "command") and entry.get("ok") is False:
             refusals[(entry.get("stage"), entry.get("player"))] += 1
-    starts = [e for e in entries if e.get("kind") == "start"]
+
+    starts, slices, ends = _match_records(entries)
     if len(starts) != 1 or not entries or entries[0].get("kind") != "start":
         errors.append("expected one initial start record")
     elif any(k not in starts[0] for k in ("scenario", "seed", "tick", "scenario_name", "scenario_sha256")):
         errors.append("start record missing pins")
-    slices = [e for e in entries if e.get("kind") == "slice"]
     for i, entry in enumerate(slices):
         if entry.get("slice") != i or not entry.get("fingerprint") or any(k not in entry for k in ("tick", "match_over")):
             errors.append(f"invalid slice {i}")
-    ends = [e for e in entries if e.get("kind") == "match_end"]
     if len(ends) > 1 or (ends and entries[-1] is not ends[-1]):
         errors.append("inconsistent match_end")
     if ends and slices and ends[-1].get("outcome") != slices[-1].get("match_over"):

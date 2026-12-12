@@ -40,6 +40,29 @@ def test_chain_and_refusals():
         rows = episode(); rows[1][field] = value
         assert not verify(rows, KEY)["valid"]
 
+
+def test_audit_preserves_record_order_and_duplicate_diagnostics():
+    rows = signed([
+        {"kind": "start", "seed": 1},
+        {"kind": "slice", "slice": 0, "tick": 1, "fingerprint": "a", "match_over": None},
+        {"kind": "start", "seed": 2},
+        {"kind": "match_end", "outcome": {"winner": 2}},
+        {"kind": "slice", "slice": 3, "tick": 2, "fingerprint": "b", "match_over": {"winner": 1}},
+        {"kind": "match_end", "outcome": {"winner": 1}},
+    ])
+    rows[2]["seed"] = 3  # Tampering must be reported before structural errors.
+    audit = verify(rows, KEY)
+    assert audit["errors"] == [
+        "invalid MAC at entry 2",
+        "expected one initial start record",
+        "invalid slice 1",
+        "inconsistent match_end",
+    ]
+    assert audit["start"] is rows[0]
+    assert audit["slices"] == [rows[1], rows[4]]
+    assert audit["outcome"] == {"winner": 1}
+
+
 def test_replay():
     assert compare(episode(), episode(), KEY) == "REPLAY-SAME"
     with pytest.raises(ValueError, match="REPLAY-DIFF"):
