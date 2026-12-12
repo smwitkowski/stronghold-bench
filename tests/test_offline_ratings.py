@@ -85,6 +85,28 @@ def test_disconnected_pairs_are_reanchored_in_each_bootstrap_sample():
     assert other["low"] + other["high"] == pytest.approx(2000, abs=1e-6)
 
 
+def test_bootstrap_fits_each_distinct_head_to_head_total_once(monkeypatch):
+    from eval import ratings
+
+    rows = [
+        {"unit_id": 1, "p1": "a", "p2": "b", "winner": 1},
+        {"unit_id": 2, "p1": "b", "p2": "a", "winner": 1},
+        {"unit_id": 2, "p1": "a", "p2": "b", "winner": 1},
+    ]
+    fitted = []
+    original = ratings._fit
+
+    def record(players, counts):
+        fitted.append(tuple(counts[(0, 1)]))
+        return original(players, counts)
+
+    monkeypatch.setattr(ratings, "_fit", record)
+    player = rate(rows, anchor="b", resamples=1000)["players"]["a"]
+    # Both units contribute one win for a, but only the second includes a loss.
+    assert sorted(fitted) == [(2, 2), (3, 2), (4, 2)]
+    assert player["low"] == 1000 < player["rating"] < player["high"]
+
+
 def test_seeded_bootstrap_resamples_swapped_games_together():
     rows = schedule(["a", "b"], range(8))
     winners = [1, 2, 1, None, 2, 1, 1, 1, None, None, 1, 2, 1, 2, 1, 2]

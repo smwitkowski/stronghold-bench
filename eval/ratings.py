@@ -8,6 +8,7 @@ import math
 import random
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
+from functools import lru_cache
 from typing import Any
 
 _Row = Mapping[str, Any]
@@ -111,13 +112,23 @@ def rate(rows: Iterable[_Row], anchor: str = "lord:rat", resamples: int = 2000,
                 stats[player][result] += 1
         unit_counts.append(dict(counts))
 
+    # Head-to-head resamples often repeat the same total. Keep the cache
+    # local to this player list and avoid building keys for larger leagues.
+    @lru_cache(maxsize=128)
+    def fit_pair(pair, games, score):
+        return _fit(players, {pair: (games, score)})
+
     def fit(selected):
         total = defaultdict(lambda: [0, 0.0])
         for unit in selected:
             for pair, (games, score) in unit.items():
                 total[pair][0] += games
                 total[pair][1] += score
-        values = _fit(players, total)
+        if len(total) == 1:
+            pair, (games, score) = next(iter(total.items()))
+            values = fit_pair(pair, games, score)
+        else:
+            values = _fit(players, total)
         shift = values[index[anchor]]
         return [1000.0 + ELO_PER_LOGIT * (value - shift) for value in values]
 
