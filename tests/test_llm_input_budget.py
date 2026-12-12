@@ -20,7 +20,7 @@ def opponent(system_prompt):
 
     def create(*, messages, tools, **kwargs):
         # The opponent appends the response to this same list after dispatch.
-        requests.append((list(messages), bot._input_bound(tools)))
+        requests.append((list(messages), LLMOpponent._input_bound(bot, tools)))
         end = NS(name="end_turn", arguments="{}")
         call = NS(id=f"end-{len(requests)}", function=end)
         message = NS(content="", tool_calls=[call])
@@ -31,6 +31,44 @@ def opponent(system_prompt):
         "offline", client=client, meter=meter, system_prompt=system_prompt
     )
     return bot, requests, meter
+
+
+def test_metered_request_measures_each_history_only_once(monkeypatch):
+    bot, requests, meter = opponent("SYS")
+    measure = Mock(wraps=bot._input_bound)
+    monkeypatch.setattr(bot, "_input_bound", measure)
+
+    bot.step(game(1))
+    measure.assert_called_once()
+    single_turn_bound = requests[0][1]
+    bot.max_input_tokens = single_turn_bound
+    measure.reset_mock()
+
+    bot.step(game(2))
+    # Measure the oversized history once, then the remaining turn once.
+    assert measure.call_count == 2
+    assert requests[1][1] == single_turn_bound
+    assert meter.reserve.call_args.args[1] == int(single_turn_bound * 1.5)
+
+
+def test_context_retry_reserves_against_the_shortened_history():
+    bot, requests, meter = opponent("SYS")
+    bot.step(game(1))
+    create = bot.client.chat.completions.create
+
+    class BadRequestError(Exception):
+        pass
+
+    def reject_long_history(**kwargs):
+        if len(kwargs["messages"]) > 2:
+            raise BadRequestError("maximum context length")
+        return create(**kwargs)
+
+    bot.client.chat.completions.create = reject_long_history
+    bot.step(game(2))
+    first, rejected, retried = meter.reserve.call_args_list
+    assert rejected.args[1] > first.args[1]
+    assert retried.args[1] == first.args[1] == int(requests[1][1] * 1.5)
 
 
 @pytest.mark.parametrize("system_prompt", ["SYS", ""])

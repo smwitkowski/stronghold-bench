@@ -346,8 +346,10 @@ class LLMOpponent:
         payload = json.dumps({"messages": self.messages, "tools": tools}, ensure_ascii=False).encode("utf-8")
         return (len(payload) * 11) // 20 + 4096 + 24 * (len(self.messages) + len(tools))
 
-    def _reservation_bound(self, tools):
-        return int(self._input_bound(tools) * 1.5)
+    def _reservation_bound(self, tools, *, input_bound=None):
+        if input_bound is None:
+            input_bound = self._input_bound(tools)
+        return int(input_bound * 1.5)
 
     def _aggressive_trim(self):
         """Drop oldest turns (keeping system + recent half, or system + last user turn)."""
@@ -378,12 +380,14 @@ class LLMOpponent:
         ))
 
     def _trim_to_budget(self, tools):
-        if self._input_bound(tools) <= self.max_input_tokens:
-            return
+        """Return the input bound for the retained history, even if it still exceeds the limit."""
+        bound = self._input_bound(tools)
+        if bound <= self.max_input_tokens:
+            return bound
         has_system = bool(self.messages) and self.messages[0].get("role") == "system"
         start = 1 if has_system else 0
         target = int(self.max_input_tokens * 0.75)
-        while self._input_bound(tools) > target:
+        while bound > target:
             next_user = next(
                 (i for i in range(start + 1, len(self.messages)) if self.messages[i]["role"] == "user"),
                 None,
@@ -391,6 +395,8 @@ class LLMOpponent:
             if next_user is None:
                 break
             self.messages = self.messages[:start] + self.messages[next_user:]
+            bound = self._input_bound(tools)
+        return bound
 
     def _uses_explicit_cache_control(self):
         if not self.prompt_caching:
@@ -452,14 +458,14 @@ class LLMOpponent:
             context = ({"match_id": self.match_id, "player": self.player, "slice": self._turn - 1,
                         "round": r + 1, "tick": self._tick, "ts": datetime.now(timezone.utc).isoformat()}
                        if self.match_id is not None else {})
-            self._trim_to_budget(tools)
-            # Estimate tokens from UTF-8 bytes with a framing allowance.
-            input_bound = self._input_bound(tools)
+            input_bound = self._trim_to_budget(tools)
             if input_bound > self.max_input_tokens:
                 raise ValueError("LLM request exceeds input token bound")
             reserved_charge = None
             if self.meter is not None:
-                reserved_charge = self.meter.reserve(self.model, self._reservation_bound(tools), self.max_output_tokens, **context)
+                reserved_charge = self.meter.reserve(
+                    self.model, self._reservation_bound(tools, input_bound=input_bound), self.max_output_tokens, **context
+                )
             settled = False
             try:
                 import time
