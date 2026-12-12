@@ -23,6 +23,26 @@ def test_seeded_bootstrap_resamples_swapped_games_together():
     }
 
 
+def test_seeded_ratings_with_multiple_opponents_and_reversed_seats():
+    rows = [
+        {"unit_id": unit, "p1": p1, "p2": p2, "winner": winner}
+        for unit, (p1, p2, winner) in enumerate([
+            ("c", "b", 2), ("a", "c", 1), ("b", "a", None),
+            ("a", "b", 2), ("c", "a", 2), ("b", "c", None),
+        ])
+    ]
+
+    players = rate(rows, anchor="b", resamples=1000, seed=17)["players"]
+    assert players["a"] == pytest.approx({
+        "rating": 943.04931920, "low": 695.01491799, "high": 1243.41549846,
+        "games": 4, "wins": 2, "draws": 1, "losses": 1,
+    }, abs=1e-7)
+    assert players["c"] == pytest.approx({
+        "rating": 710.92574400, "low": 362.81848495, "high": 929.85740871,
+        "games": 4, "wins": 0, "draws": 1, "losses": 3,
+    }, abs=1e-7)
+
+
 def test_latest_attempt_precedes_filtering_and_sign_test_needs_swapped_seats():
     rows = [dict(row, winner=1) for row in schedule(["a", "b"], range(4))]
     rows.extend([

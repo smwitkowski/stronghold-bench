@@ -16,6 +16,12 @@ ELO_PER_LOGIT = 400.0 / math.log(10.0)
 
 
 def _fit(players, counts):
+    # Keep each player's original summation order without scanning unrelated pairs.
+    opponents = [[] for _ in players]
+    for (a, b), (games, score) in counts.items():
+        opponents[a].append((b, games, score))
+        opponents[b].append((a, games, games - score))
+
     # Each player has one virtual draw against a fixed zero-strength reference.
     ratings = [0.0] * len(players)
     for _ in range(200):
@@ -25,13 +31,10 @@ def _fit(players, counts):
             p = 1.0 / (1.0 + math.exp(-max(-40.0, min(40.0, x))))
             gradient = 0.5 - p
             curvature = p * (1.0 - p)
-            for (a, b), (games, score) in counts.items():
-                if i != a and i != b:
-                    continue
-                other = b if i == a else a
+            for other, games, score in opponents[i]:
                 diff = max(-40.0, min(40.0, x - ratings[other]))
                 p = 1.0 / (1.0 + math.exp(-diff))
-                gradient += (score if i == a else games - score) - games * p
+                gradient += score - games * p
                 curvature += games * p * (1.0 - p)
             step = max(-2.0, min(2.0, gradient / curvature))
             ratings[i] += step
