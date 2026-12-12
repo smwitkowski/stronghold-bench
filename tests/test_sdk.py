@@ -1,6 +1,6 @@
 import json
 import threading
-from http.client import RemoteDisconnected
+from http.client import IncompleteRead, RemoteDisconnected
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
@@ -21,7 +21,13 @@ def replies():
 
 
 @pytest.fixture
-def server(disconnect_on, replies):
+def truncate_on():
+    """One-based request number to body bytes sent before closing the connection."""
+    return {}
+
+
+@pytest.fixture
+def server(disconnect_on, replies, truncate_on):
     requests = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -45,6 +51,9 @@ def server(disconnect_on, replies):
                 status, body = replies[self.path]
             self.send_response(status)
             self.send_header("Content-Length", str(len(body)))
+            if len(requests) in truncate_on:
+                self.send_header("Connection", "close")
+                body = body[:truncate_on[len(requests)]]
             self.end_headers()
             self.wfile.write(body)
 
@@ -113,6 +122,29 @@ def test_disconnect_replays_read_once_and_reuses_new_connection(server, disconne
     assert first[3] == dropped[3]
     assert dropped[3] != retry[3]
     assert retry[3] == last[3]
+
+
+@pytest.mark.parametrize("partial", [b'', b'{"result":', b'{"result":{"ok":true}}'])
+def test_short_response_does_not_replay_turn(server, replies, truncate_on, partial):
+    httpd, requests = server
+    # Even a parseable JSON prefix is not a complete HTTP response.
+    body = b'{"result":{"ok":true}}\n'
+    replies["/api/end_turn"] = (200, body)
+    truncate_on[1] = len(partial)
+    game = Game(f"http://127.0.0.1:{httpd.server_port}")
+    try:
+        with pytest.raises(IncompleteRead) as exc:
+            game.end_turn(max_ticks=17)
+        assert exc.value.partial == partial
+        assert exc.value.expected == len(body) - len(partial)
+        assert game.health() == {"ok": True}
+    finally:
+        game.close()
+
+    assert [(path, payload) for path, payload, *_ in requests] == [
+        ("/api/end_turn", {"max_ticks": 17}),
+        ("/health", None),
+    ]
 
 
 def test_second_disconnect_propagates_and_next_call_recovers(server, disconnect_on):
