@@ -1,6 +1,8 @@
 """League persistence tests with local runners and synthetic audit summaries."""
 
 import json
+from concurrent.futures import as_completed
+from threading import Event
 
 import pytest
 
@@ -52,3 +54,59 @@ def test_custom_runner_overrun_preserves_usage_on_error(tmp_path, monkeypatch, s
     path = league.run_league([row], tmp_path, runner, continue_on_error=True)
     assert read_log(path) == [dict(row, **usage, status="error", winner=None, outcome=None,
                                    error="ValueError: match exceeded reserved budget")]
+
+
+@pytest.mark.parametrize("continue_on_error", [False, True], ids=["abort", "continue"])
+def test_parallel_failure_preserves_completed_match_on_resume(
+    tmp_path, monkeypatch, continue_on_error
+):
+    rows = league.schedule(["a", "b"], [1])
+    slow, fast = rows
+    path = tmp_path / "results.jsonl"
+    outcome = {"winner": 1}
+    finished = {"status": "finished", "winner": 1}
+    first_result = dict(fast, **finished, outcome=outcome)
+    first_processed = Event()
+
+    # Hold the first scheduled match until the consumer requests its next result.
+    def completions(futures):
+        for future in as_completed(futures):
+            yield future
+            first_processed.set()
+
+    def runner(row, log_path):
+        if row == slow:
+            assert first_processed.wait(timeout=5)
+            assert read_log(path) == [first_result]
+            raise RuntimeError("runner stopped")
+        return finished, b"test"
+
+    monkeypatch.setattr(league, "as_completed", completions)
+    monkeypatch.setattr(
+        league, "verify", lambda *_: {"valid": True, "outcome": outcome}
+    )
+    if continue_on_error:
+        league.run_league(rows, tmp_path, runner, jobs=2, continue_on_error=True)
+        last_result = dict(
+            slow,
+            status="error",
+            error="RuntimeError: runner stopped",
+            winner=None,
+            outcome=None,
+        )
+        assert read_log(path) == [first_result, last_result]
+    else:
+        with pytest.raises(RuntimeError, match="runner stopped"):
+            league.run_league(rows, tmp_path, runner, jobs=2)
+        assert read_log(path) == [first_result]
+        last_result = dict(slow, **finished, outcome=outcome)
+
+    retries = []
+
+    def retry(row, log_path):
+        retries.append(row)
+        return finished, b"test"
+
+    league.run_league(rows, tmp_path, retry)
+    assert retries == ([] if continue_on_error else [slow])
+    assert read_log(path) == [first_result, last_result]
