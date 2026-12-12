@@ -15,7 +15,13 @@ def disconnect_on():
 
 
 @pytest.fixture
-def server(disconnect_on):
+def replies():
+    """Per-path (HTTP status, raw body) overrides for this test."""
+    return {}
+
+
+@pytest.fixture
+def server(disconnect_on, replies):
     requests = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -35,14 +41,8 @@ def server(disconnect_on):
             if self.path == "/api/commands":
                 assert payload is not None
                 body = b'{"commands":{"state":[]},"enums":{}}' if payload.get("format") == "compact" else b'[{"type":"function","function":{"name":"state"}}]'
-            elif self.path == "/api/bad":
-                status, body = 400, b'{"error":"bad", "stage":"submit"}'
-            elif self.path == "/api/auth":
-                status, body = 401, b'{"error":"denied"}'
-            elif self.path == "/api/html":
-                status, body = 502, b'<html>gateway</html>'
-            elif self.path == "/api/empty":
-                status, body = 500, b''
+            elif self.path in replies:
+                status, body = replies[self.path]
             self.send_response(status)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -167,17 +167,45 @@ def test_optional_selection_ids_on_wire(server, ids):
         game.close()
 
 
-@pytest.mark.parametrize("endpoint,status,stage,body", [
-    ("bad", 400, "submit", '{"error":"bad", "stage":"submit"}'),
-    ("auth", 401, None, '{"error":"denied"}'),
-    ("html", 502, None, '<html>gateway</html>'),
-    ("empty", 500, None, ''),
+@pytest.mark.parametrize("status, body, stage, message", [
+    (400, b'{"error":"bad", "stage":"submit"}', "submit", "bad"),
+    (401, b'{"error":"denied"}', None, "denied"),
+    (502, b'<html>gateway</html>', None, "<html>gateway</html>"),
+    (500, b'', None, "Internal Server Error"),
+    (200, b'{"error":{"message":"busy","stage":"submit"},"stage":"outer"}', "submit", "busy"),
+    (200, b'{"error":{"message":"late"},"stage":"execute"}', "execute", "late"),
+    (200, b'{"result":', None, "Invalid bridge response"),
 ])
-def test_errors(server, endpoint, status, stage, body):
+def test_errors(server, replies, status, body, stage, message):
     httpd, requests = server
+    replies["/api/events"] = status, body
     game = Game(f"http://127.0.0.1:{httpd.server_port}")
-    with pytest.raises(CrusaderError) as exc:
-        game._call(endpoint)
-    assert len(requests) == 1  # An HTTP error is not a disconnect.
-    assert (exc.value.status, exc.value.stage, exc.value.raw_body) == (status, stage, body)
-    game.close()
+    try:
+        with pytest.raises(CrusaderError) as exc:
+            game.events()
+        assert str(exc.value) == message
+        assert (exc.value.status, exc.value.stage, exc.value.raw_body) == (status, stage, body.decode())
+        assert game.health() == {"ok": True}
+    finally:
+        game.close()
+
+    # A complete error response requires neither a retry nor a new connection.
+    failed, recovered = requests
+    assert (failed[0], recovered[0]) == ("/api/events", "/health")
+    assert failed[3] == recovered[3]
+
+
+@pytest.mark.parametrize("body, expected", [
+    (b'null', None),
+    (b'{"result":null}', None),
+    (b'[{"tick":7}]', [{"tick": 7}]),
+    (b'{"result":{"error":"event detail"}}', {"error": "event detail"}),
+])
+def test_success_response_shapes(server, replies, body, expected):
+    httpd, _ = server
+    replies["/api/events"] = 200, body
+    game = Game(f"http://127.0.0.1:{httpd.server_port}")
+    try:
+        assert game.events() == expected
+    finally:
+        game.close()
