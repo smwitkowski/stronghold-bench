@@ -26,9 +26,9 @@ def main():
     start = time.monotonic()
     try:
         with container, closing(container.client(1)) as game:
-            signal.signal(signal.SIGALRM, expired)
-            signal.alarm(max(1, 900 - int(time.monotonic() - start)))
+            previous = signal.signal(signal.SIGALRM, expired)
             try:
+                signal.alarm(max(1, 900 - int(time.monotonic() - start)))
                 while True:
                     bot.step(game)
                     response = game.end_turn()
@@ -38,6 +38,7 @@ def main():
                         break
             finally:
                 signal.alarm(0)
+                signal.signal(signal.SIGALRM, previous if previous is not None else signal.SIG_DFL)
             with tempfile.TemporaryDirectory() as tmp:
                 container.logs(tmp)
                 path, = Path(tmp).rglob("episode-*.jsonl")

@@ -44,9 +44,25 @@ def baseline(monkeypatch, tmp_path):
     return SimpleNamespace(container=container, game=game, bot=bot, signals=signals, docker=docker)
 
 
+def assert_deadline_released(signals):
+    assert signals.method_calls[-2:] == [call.alarm(0), call.signal(signals.SIGALRM, signals.signal.return_value)]
+
+
+def test_interrupted_alarm_setup_releases_deadline(baseline):
+    baseline.signals.alarm.side_effect = [KeyboardInterrupt, 0]
+    with pytest.raises(KeyboardInterrupt):
+        cpu_baseline.main()
+
+    assert_deadline_released(baseline.signals)
+    baseline.bot.step.assert_not_called()
+    baseline.game.close.assert_called_once_with()
+    baseline.container.__exit__.assert_called_once()
+
+
 def test_baseline_publishes_verified_terminal_result(baseline, capsys):
     cpu_baseline.main()
 
+    assert_deadline_released(baseline.signals)
     result = json.loads(capsys.readouterr().out)
     assert result == {"outcome": {"winner": 1}, "slices": 2, "tick": 20, "seconds": 12.5,
                       "log": "logs/episode-test.jsonl", "container_removed": True}
@@ -84,6 +100,7 @@ def test_deadline_includes_startup_and_closes_without_export(baseline):
         cpu_baseline.main()
 
     assert baseline.signals.alarm.call_args_list == [call(893), call(0)]
+    assert_deadline_released(baseline.signals)
     baseline.game.close.assert_called_once_with()
     baseline.container.__exit__.assert_called_once()
     baseline.container.logs.assert_not_called()
