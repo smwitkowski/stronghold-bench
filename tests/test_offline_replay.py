@@ -126,8 +126,12 @@ def strict(path, player):
     replay(path, {2: player}, b"test")
 
 
-@pytest.mark.parametrize("mode", ["valid", "tampered", "timeout"])
-def test_strict_file_replay_checks_events_without_retaining_them(tmp_path, monkeypatch, mode):
+@pytest.mark.parametrize(("playback", "mode"), [
+    ("strict", "valid"), ("strict", "tampered"), ("strict", "timeout"),
+    ("signed-watch", "valid"), ("signed-watch", "tampered"), ("signed-watch", "timeout"),
+    ("watch", "valid"), ("watch", "timeout"),
+])
+def test_file_replay_checks_events_without_retaining_them(tmp_path, monkeypatch, playback, mode):
     path = tmp_path / "episode.jsonl"
     with closing(Log(path, b"test")) as log:
         log.write("start", scenario={"ai_seat": 1}, scenario_name="cpu", scenario_sha256="test", seed=1, tick=0)
@@ -142,11 +146,24 @@ def test_strict_file_replay_checks_events_without_retaining_them(tmp_path, monke
     if mode == "tampered":
         path.write_text(path.read_text().replace("original", "modified"))
 
-    player = Mock(spec=["_call"])
-    if mode != "valid":
-        message = "invalid or empty" if mode == "tampered" else "timed-out"
-        with pytest.raises(ValueError, match=message):
+    player = Mock(spec=["_call", "state", "close"])
+    container = SimpleNamespace(client=lambda seat: player)
+    factory = Mock(return_value=nullcontext(container))
+
+    def play():
+        if playback == "strict":
             strict(path, player)
+        else:
+            key = b"test" if playback == "signed-watch" else None
+            replay_watch(str(path), key=key, container_factory=factory)
+
+    if mode != "valid":
+        message = "timed-out"
+        if mode == "tampered":
+            message = "invalid or empty" if playback == "strict" else "invalid MAC at entry 2"
+        with pytest.raises(ValueError, match=message):
+            play()
+        factory.assert_not_called()
         player._call.assert_not_called()
         return
 
@@ -166,7 +183,7 @@ def test_strict_file_replay_checks_events_without_retaining_them(tmp_path, monke
         return row
 
     monkeypatch.setattr(json, "loads", track)
-    strict(path, player)
+    play()
     assert player._call.call_args_list == [call("state"), call("end_turn")]
 
 

@@ -39,8 +39,8 @@ def _compare_audits(left, right):
     return "REPLAY-SAME"
 
 
-def _replay_file(path, key):
-    """Audit every row, retaining only those needed for strict playback."""
+def _replay_file(path, key, *, watch=False):
+    """Keep playback rows, auditing the entire file except for unkeyed watch."""
     entries = []
 
     def capture(rows):
@@ -54,6 +54,12 @@ def _replay_file(path, key):
             yield entry
 
     with closing(_iter_log(path)) as rows:
+        if watch and key is None:
+            # Without an audit the viewer needs the original start and slice rows.
+            for entry in capture(rows):
+                if entry.get("kind") in ("start", "slice"):
+                    entries.append(entry)
+            return entries, None
         audit = _verify_rows(capture(rows), key)
     return entries, audit
 
@@ -115,10 +121,15 @@ def replay_verified(original, key, *, container_factory=None):
             return compare(original, paths[0], key, container.log_key)
 
 
-def _episode(original, key):
-    entries = read_log(original) if isinstance(original, (str, Path)) else original
-    if key is not None:
-        audit = verify(entries, key)
+def _episode(original, key, *, playback_only=False):
+    from_file = isinstance(original, (str, Path))
+    if from_file and playback_only:
+        entries, audit = _replay_file(original, key, watch=True)
+    else:
+        # Frame capture needs the full event history for its timeline.
+        entries = read_log(original) if from_file else original
+        audit = verify(entries, key) if key is not None else None
+    if audit is not None:
         if not audit["valid"]:
             raise ValueError("invalid replay log: " + "; ".join(audit["errors"]))
         start, slices = audit["start"], audit["slices"]
@@ -233,7 +244,7 @@ def replay_watch(original, *, key=None, vnc_port=5900, slice_delay=0.0, start_sl
     import time
     if start_slice < 0 or slice_delay < 0:
         raise ValueError("start_slice and slice_delay must be non-negative")
-    entries, start, slices = _episode(original, key)
+    entries, start, slices = _episode(original, key, playback_only=True)
     factory = container_factory or BridgeContainer
     kwargs = {"vnc": True, "vnc_port": vnc_port}
     if factory is BridgeContainer:
