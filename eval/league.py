@@ -232,12 +232,13 @@ def run_league(
         with ThreadPoolExecutor(max_workers=jobs) as pool:
             future_to_row = {pool.submit(execute, row): row for row in pending}
             for future in as_completed(future_to_row):
+                # Release consumed results and exception tracebacks as the league progresses.
+                row = future_to_row.pop(future)
                 try:
                     result = future.result()
                 except Exception as exc:
                     if not continue_on_error:
                         raise
-                    row = future_to_row[future]
                     result = {**row, "status": "error", "error": f"{type(exc).__name__}: {exc}", "winner": None, "outcome": None,
                               **getattr(exc, _MATCH_USAGE_ATTR, {})}
                 with results.open("a", encoding="utf-8") as stream:

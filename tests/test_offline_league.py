@@ -1,6 +1,8 @@
 """League persistence tests with local runners and synthetic audit summaries."""
 
+import gc
 import json
+import weakref
 from concurrent.futures import as_completed
 from threading import Event
 
@@ -116,6 +118,33 @@ def test_audit_failure_preserves_only_reported_usage(tmp_path, monkeypatch, cont
         assert caught.value is failure
         assert getattr(caught.value, "match_usage", None) == usage
         assert not (tmp_path / "results.jsonl").exists()
+
+
+@pytest.mark.parametrize("fail", [False, True], ids=["results", "tracebacks"])
+def test_consumed_matches_are_collectible_during_league(tmp_path, monkeypatch, fail):
+    class Payload(dict):
+        pass
+
+    payloads = []
+
+    def runner(row, log_path):
+        payload = Payload()
+        payloads.append(weakref.ref(payload))
+        if fail:
+            raise RuntimeError("runner stopped")
+        return {"winner": 1, "details": payload}, b"test"
+
+    def completions(futures):
+        yield from as_completed(futures)
+        # The consumer and the single worker may each still hold their last match.
+        gc.collect()
+        assert sum(ref() is not None for ref in payloads) <= 2
+
+    monkeypatch.setattr(league, "as_completed", completions)
+    monkeypatch.setattr(league, "verify", lambda *_: {"valid": True, "outcome": {"winner": 1}})
+    rows = league.schedule(["a", "b"], [1, 2])
+    path = league.run_league(rows, tmp_path, runner, continue_on_error=True)
+    assert len(read_log(path)) == len(payloads) == len(rows)
 
 
 @pytest.mark.parametrize("continue_on_error", [False, True], ids=["abort", "continue"])
