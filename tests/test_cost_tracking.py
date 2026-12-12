@@ -1,8 +1,12 @@
+import fcntl
 import json
+import os
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 
+from env.opponents import LLMOpponent
 from eval import league
 
 
@@ -74,3 +78,47 @@ def test_actual_settlement_charges_overage_and_guards_zero_cost(tmp_path):
     assert meter.cost == Decimal("0.2")
     with pytest.raises(ValueError, match="budget"):
         league.BudgetMeter(path, 1, {"m": [1, 1]}).reserve("m", 900_000, 0)
+
+
+def test_reservation_sync_failure_stops_before_dispatch(tmp_path, monkeypatch):
+    def fail_sync(fd):
+        raise OSError("reservation sync failed")
+
+    def unexpected_request(**kwargs):
+        pytest.fail("LLM dispatched without a synced reservation")
+
+    monkeypatch.setattr(league, "os", SimpleNamespace(fsync=fail_sync))
+    meter = league.BudgetMeter(tmp_path / "spend.jsonl", 1, {"m": [1, 1]})
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=unexpected_request)))
+    bot = LLMOpponent("m", client=client, meter=meter)
+    with pytest.raises(OSError, match="reservation sync failed"):
+        bot.step(SimpleNamespace(state=dict))
+    assert meter.cost == 0
+    assert not (tmp_path / "usage.jsonl").exists()
+
+
+def test_charges_are_flushed_and_exclusively_locked_at_sync(tmp_path, monkeypatch):
+    spend = tmp_path / "spend.jsonl"
+    usage = tmp_path / "usage.jsonl"
+    synced = []
+
+    def check_sync(fd):
+        path = spend if os.path.samefile(fd, spend) else usage
+        with path.open() as reader:
+            assert os.path.sameopenfile(fd, reader.fileno())
+            # An independent reader must see the new row but cannot take a shared lock yet.
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(reader, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            rows = [json.loads(line) for line in reader]
+            synced.append((path.name, [Decimal(row["charge"]) for row in rows]))
+        os.fsync(fd)
+
+    monkeypatch.setattr(league, "os", SimpleNamespace(fsync=check_sync))
+    meter = league.BudgetMeter(spend, 1, {"m": [1, 1]})
+    reserved = meter.reserve("m", 1_000_000, 0)
+    assert synced == [("spend.jsonl", [1])]
+    meter.record_actual("m", 250_000, 0, reserved_charge=reserved)
+    assert synced[1:] == [
+        ("spend.jsonl", [1, Decimal("-0.75")]),
+        ("usage.jsonl", [Decimal("0.25")]),
+    ]
