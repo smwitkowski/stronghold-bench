@@ -1347,8 +1347,11 @@ BT_OF.update({n: 66 for n in ("small_garden", "medium_garden", "large_garden")})
 RATION_NAMES = ["none", "half", "normal", "extra", "double"]
 def _sha256(path):
     import hashlib
+    digest = hashlib.sha256()
     with open(path, "rb") as f:
-        return hashlib.sha256(f.read()).hexdigest()
+        while chunk := f.read(128 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def pins(pid, save):
