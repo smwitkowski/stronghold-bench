@@ -1,16 +1,18 @@
 """Lifecycle of one isolated bridge container."""
 import atexit
-from contextlib import contextmanager
 import hashlib
 import hmac
+import logging
 import os
 import secrets
 import signal
-import threading
 import socket
 import subprocess
+import threading
 import time
 import uuid
+from contextlib import contextmanager
+
 from crusader import Game
 
 _active = set()
@@ -138,7 +140,11 @@ class BridgeContainer:
                 finally:
                     game.close()
         except BaseException:
-            self.close(); raise
+            try:
+                self.close()
+            except OSError as exc:
+                logging.getLogger(__name__).warning("Failed to clean up %s after startup failure: %s", self.name, exc)
+            raise
         return self
 
     def reset(self, scenario=None, seed=None):

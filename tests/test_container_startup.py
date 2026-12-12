@@ -78,6 +78,21 @@ def test_docker_failure_removes_only_an_owned_container(startup, failure):
     assert commands == expected
 
 
+@pytest.mark.parametrize("failure", [RuntimeError("port lookup failed"), KeyboardInterrupt()])
+def test_failed_removal_does_not_mask_startup_failure(startup, caplog, failure):
+    container, docker, _ = startup
+    docker.side_effect = [None, failure, OSError("docker unavailable")]
+
+    with pytest.raises(type(failure)) as caught:
+        container.start()
+
+    assert caught.value is failure
+    assert [call.args[0][1] for call in docker.call_args_list] == ["run", "port", "rm"]
+    assert not container.owned and container.url is None
+    assert container.name in caplog.text
+    assert "docker unavailable" in caplog.text
+
+
 def test_health_deadline_releases_probes_and_allows_fresh_start(startup):
     container, docker, clock = startup
     docker.return_value.stdout = "127.0.0.1:41001\n"
