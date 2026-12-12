@@ -80,4 +80,22 @@ python -m eval.league --players rush nop --seeds 1 2 --output ./league-results -
 
 On the droplet, `scripts/on-droplet.sh` syncs the repo and activates `crusader-bench/.venv` when it exists. Create it once with `uv venv -p 3.12 .venv && uv pip install -p .venv/bin/python -e sdk pettingzoo gymnasium numpy verifiers`, then run for example `BENCH_HOST=your-bench-host sh scripts/on-droplet.sh "BENCH_IMAGE=crusader-base:rl-v2 python3 -m eval.live_smoke --mode cpu"`.
 
-The league schedules each seed twice with swapped seats. For LLM opponents use `llm:<model>` and provide `--prices` as JSON mapping each model to input and output USD per million tokens. The runner reserves a conservative charge before every request in `spend.jsonl`, including failed requests. Do not remove that ledger when resuming. The cap depends on accurate all-inclusive prices and a provider that respects the output-token limit and whose input tokenization and framing fit the documented byte-based bound in `env/opponents.py`; it is not a hard guarantee for arbitrary providers. `--budget` defaults to 25 USD. Standalone verifiers LLM opponents are not covered by this league budget. The audit and replay modules verify signed canonical logs and compare slice fingerprints, ticks and outcomes. Ratings use Bradley–Terry estimates and paired sign tests. Keep log keys private; a key is needed to verify its episode logs.
+The league schedules each seed twice with swapped seats. For LLM opponents use `llm:<model>` and provide `--prices` as JSON mapping each model to input and output USD per million tokens. The runner reserves a conservative charge before every request in `spend.jsonl`, including failed requests. Do not remove that ledger when resuming. The cap depends on accurate all-inclusive prices and a provider that respects the output-token limit and whose input tokenization and framing fit the documented byte-based bound in `env/opponents.py`; it is not a hard guarantee for arbitrary providers. The `eval.league` CLI defaults to `--budget 0`; the Python `run_league` function defaults to 25 USD. Standalone verifiers LLM opponents are not covered by this league budget. The audit and replay modules verify signed canonical logs and compare slice fingerprints, ticks and outcomes. Ratings use Bradley–Terry estimates and paired sign tests. Keep log keys private; a key is needed to verify its episode logs.
+
+### Optional Codex relay
+
+Run `python -m eval.codex_relay --self-test` from the repo root to check message translation offline. Expect `CODEX-RELAY-OFFLINE PASS`. This does not start a server, call Codex or require the game image.
+
+For **unrated testing only**, the relay runs `codex exec` for each request. Codex adds its own prompt and reasoning. The relay reports zero cost for subscription use, so the league budget does **not** limit subscription usage. Never use zero prices for a metered provider.
+
+1. On a Mac with a signed-in Codex CLI, run `python -m eval.codex_relay --port 18080 --jobs 2`. Set `CODEX_RELAY_TOKEN` privately beforehand or use the generated token printed at startup. Keep it private: anyone with access to the relay and token can invoke Codex on this Mac.
+2. If the league runs remotely, keep the relay on loopback and run `ssh -N -R 127.0.0.1:18080:127.0.0.1:18080 your-bench-host` from the Mac in another terminal.
+3. On the league host, set `CODEX_RELAY_TOKEN` privately to the same value. The following **live** example uses the CLI's default model and requires the private game image. Use the base URL shown: the OpenAI client adds `/chat/completions`.
+
+```sh
+OPENAI_BASE_URL=http://127.0.0.1:18080 OPENAI_API_KEY="${CODEX_RELAY_TOKEN:?set the relay token}" \
+  python -m eval.league --players llm:codex nop --seeds 1 --output ./relay-results \
+  --prices '{"codex":[0,0]}' --budget 0
+```
+
+To request a specific model, use `llm:codex/<model>` and change the price key to `codex/<model>` as well.
