@@ -136,6 +136,26 @@ def ready_bridge(startup, monkeypatch):
     return container, docker, bridge.signal, process
 
 
+@pytest.mark.parametrize("failure", [RuntimeError("match failed"), KeyboardInterrupt()])
+def test_failed_removal_does_not_mask_match_failure(ready_bridge, caplog, failure):
+    container, docker, _, _ = ready_bridge
+    with pytest.raises(type(failure)) as caught, container:
+        docker.side_effect = OSError("docker unavailable")
+        raise failure
+
+    assert caught.value is failure
+    assert [call.args[0][1] for call in docker.call_args_list] == ["run", "port", "rm"]
+    assert not container.owned and container.url is None
+    assert container.name in caplog.text
+    assert "docker unavailable" in caplog.text
+
+
+def test_failed_removal_propagates_after_successful_match(ready_bridge):
+    container, docker, _, _ = ready_bridge
+    with pytest.raises(OSError, match="docker unavailable"), container:
+        docker.side_effect = OSError("docker unavailable")
+
+
 def test_non_owning_bridges_do_not_leave_exit_hooks(exit_hooks):
     bridge.BridgeContainer()
     bridge.BridgeContainer(url="http://offline.invalid").start()

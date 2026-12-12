@@ -140,10 +140,7 @@ class BridgeContainer:
                 finally:
                     game.close()
         except BaseException:
-            try:
-                self.close()
-            except OSError as exc:
-                logging.getLogger(__name__).warning("Failed to clean up %s after startup failure: %s", self.name, exc)
+            self._close_after_failure("startup")
             raise
         return self
 
@@ -164,5 +161,16 @@ class BridgeContainer:
             self.url = None
             subprocess.run(["docker", "rm", "-f", self.name], check=False, capture_output=True)
 
+    def _close_after_failure(self, phase):
+        try:
+            self.close()
+        except OSError as exc:
+            logging.getLogger(__name__).warning("Failed to clean up %s after %s failure: %s", self.name, phase, exc)
+
     def __enter__(self): return self.start()
-    def __exit__(self, *args): self.close()
+
+    def __exit__(self, exc_type=None, *args):
+        if exc_type is not None:
+            self._close_after_failure("match")
+        else:
+            self.close()
