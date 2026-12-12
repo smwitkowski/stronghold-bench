@@ -9,6 +9,24 @@ class Camera:
         return {}
 
 
+def test_visible_enemies_push_own_units_over_detail_limit():
+    own = [{"id": i, "owner": 1, "type": "worker", "x": 1, "y": 2} for i in range(99)]
+    visible = {"id": 101, "owner": 2, "type": 1, "x": 10, "y": 10, "hp": 20}
+    hidden = {**visible, "id": 102, "x": 200}
+    state = {"units": [*own, hidden]}
+    detail = redact_state(state, 1, Camera(), [visible, hidden], [], {1: "worker"}, set())
+    assert detail["units"][:-1] == own
+    assert detail["units"][-1] == {"id": 101, "owner": 2, "type": "worker", "x": 10, "y": 10, "health": 100}
+    detail["units"][0]["x"] = 50
+    assert own[0]["x"] == 1
+
+    grouped = redact_state(state, 1, Camera(), [visible, {**hidden, "x": 10}], [], {1: "worker"}, set())
+    assert grouped["units"] == []
+    assert grouped["unit_count"] == 101
+    assert grouped["unit_groups"][0]["unit_ids"] == list(range(99))
+    assert [u["id"] for u in grouped["enemy"]["units"]] == [101, 102]
+
+
 def test_large_army_keeps_visible_enemy_ids_and_groups_overflow():
     own = [{"id": i, "type": "archer", "owner": 1, "x": 1, "y": 1} for i in range(101)]
     enemies = [{"id": i, "type": 1, "owner": 2, "x": 10, "y": 10, "hp": 20} for i in range(200, 245)]

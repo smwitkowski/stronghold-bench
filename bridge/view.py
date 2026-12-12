@@ -2,6 +2,7 @@
 import heapq
 import struct
 from collections import Counter, defaultdict
+from itertools import chain
 
 VRS = 0x021AEBD8
 MAP_SIZE = 0x1FE7AA4
@@ -149,7 +150,8 @@ def _unit_groups(units, *, enemy: bool) -> list[dict]:
 def redact_state(state, player, camera, live_units, live_buildings, unit_names, seen_buildings, full_hp=None, walls=None):
     full_hp = full_hp if full_hp is not None else {}
     out = {k: state[k] for k in OWN_STATE_FIELDS if k in state}
-    shown = [dict(u) for u in state.get("units", []) if u.get("owner") == player]
+    own = [u for u in state.get("units", []) if u.get("owner") == player]
+    enemies = []
     lord_type = next((kind for kind, name in unit_names.items() if name == "lord"), None)
     own_lord_full_hp = full_hp.get(lord_type)
     dots = set()
@@ -158,34 +160,35 @@ def redact_state(state, player, camera, live_units, live_buildings, unit_names, 
             continue
         if camera.contains(u["x"], u["y"]):
             full = full_hp[u["type"]] = max(full_hp.get(u["type"], 0), u["hp"])
-            shown.append({"id": u["id"], "type": unit_names[u["type"]], "owner": u["owner"],
-                          "x": u["x"], "y": u["y"], "health": bar(u["hp"], full)})
+            enemies.append({"id": u["id"], "type": unit_names[u["type"]], "owner": u["owner"],
+                            "x": u["x"], "y": u["y"], "health": bar(u["hp"], full)})
         else:
             dots.add((u["x"] // DOT * DOT, u["y"] // DOT * DOT, u["owner"]))
-    own_lord = next((u for u in shown if u.get("owner") == player and u.get("type") == "lord"), None)
+    own_lord = next((u for u in own if u.get("type") == "lord"), None)
     if own_lord is not None and own_lord.get("hp") is not None:
         maximum = own_lord.get("max_hp", own_lord_full_hp)
         if maximum is not None:
             out["lord_hp"] = own_lord["hp"]
             out["lord_max_hp"] = maximum
-    if len(shown) > MAX_UNITS:
-        counts = Counter((str(u.get("type", "unknown")), u.get("owner")) for u in shown)
+    unit_count = len(own) + len(enemies)
+    if unit_count > MAX_UNITS:
+        counts = Counter((str(u.get("type", "unknown")), u.get("owner")) for u in chain(own, enemies))
         out["units"] = []
         out["unit_summary"] = [{"type": kind, "owner": owner, "count": count}
                                for (kind, owner), count in sorted(counts.items(), key=lambda item: (item[0][0], str(item[0][1])))]
-        out["unit_count"] = len(shown)
-        own = (u for u in shown if u.get("owner") == player and "id" in u)
-        out["unit_groups"] = _unit_groups(own, enemy=False)
+        out["unit_count"] = unit_count
+        out["unit_groups"] = _unit_groups((u for u in own if "id" in u), enemy=False)
     else:
-        out["units"] = shown
+        # Only detailed observations expose own unit records; keep them independent of state.
+        out["units"] = [dict(u) for u in own]
+        out["units"].extend(enemies)
     out["minimap"] = [list(d) for d in sorted(dots)]
     out["view"] = camera.info()
     out["enemy"] = {"buildings": [
         {**{k: b[k] for k in ("id", "type", "x", "y", "owner")},
          **({"health": bar(b["hp"], b["max_hp"])} if b["max_hp"] > 0 else {})}
         for b in live_buildings if b["owner"] != player and b["id"] in seen_buildings]}
-    if len(shown) > MAX_UNITS:
-        enemies = [u for u in shown if u.get("owner") != player]
+    if unit_count > MAX_UNITS:
         enemies.sort(key=lambda u: u.get("type") != "lord")
         out["enemy"]["units"] = enemies[:40]
         out["enemy"]["unit_groups"] = _unit_groups(enemies[40:], enemy=True)
