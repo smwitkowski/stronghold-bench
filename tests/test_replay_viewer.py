@@ -190,6 +190,41 @@ def test_extract_preserves_order_and_defers_other_slices(tmp_path):
     assert second["markers"] == [{"x": 3, "y": 4, "player": None, "type": "move"}]
 
 
+def test_extract_does_not_rescan_deferred_events_at_each_slice():
+    from eval.replay_viewer import _frames_from_rows
+
+    lookups = 0
+
+    class Event(dict):
+        def get(self, key, default=None):
+            nonlocal lookups
+            if key == "slice":
+                lookups += 1
+            return super().get(key, default)
+
+    events = [Event(kind="event", slice=i) for i in range(100)]
+    slices = [{"kind": "slice", "slice": i} for i in range(len(events))]
+    frames = _frames_from_rows([{"kind": "start"}, *reversed(events), *slices])
+    assert [frame["events"] for frame in frames[1:]] == [[event] for event in events]
+    assert lookups <= 2 * len(events)  # Once to defer, once at the matching slice.
+
+
+@pytest.mark.parametrize("target", [2, None, [2], {"id": 2}])
+def test_extract_consumes_deferred_records_once_in_log_order(tmp_path, target):
+    early = {"kind": "event", "slice": target}
+    later = {"kind": "timeout", "slice": target}
+    unnumbered = {"kind": "end_turn"}
+    boundary = {"kind": "slice", "slice": target}
+    rows = [
+        {"kind": "start"}, early, {"kind": "slice", "slice": 0},
+        later, {"kind": "slice", "slice": 1}, unnumbered, boundary, boundary,
+    ]
+    path = tmp_path / "repeated.jsonl"
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    frames = extract_log_frames(path)
+    assert [f["events"] for f in frames[1:]] == [[], [], [early, later, unnumbered], []]
+
+
 def test_capture_preserves_unit_precedence_and_order(tmp_path, monkeypatch):
     from contextlib import nullcontext
 

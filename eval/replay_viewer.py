@@ -23,6 +23,7 @@ def _frames_from_rows(rows, *, encode=lambda frame: frame):
     last_frame: dict | None = None
     command_kinds = ("input", "submission", "command")
     frames, pending = [], []
+    deferred = {}
     for row in rows:
         kind = row.get("kind")
         if kind == "start":
@@ -33,16 +34,24 @@ def _frames_from_rows(rows, *, encode=lambda frame: frame):
             pending.append(row)
         elif kind == "slice":
             number = row["slice"]
-            commands, events, deferred = [], [], []
+            # Earlier batches precede all records since the last slice boundary.
+            if deferred and not isinstance(number, (list, dict)):
+                pending[:0] = deferred.pop(number, ())
+            commands, events, unindexed = [], [], []
             for record in pending:
                 # Unnumbered records belong to the next slice in log order.
-                if record.get("slice", number) != number:
-                    deferred.append(record)
+                target = record.get("slice", number)
+                if target != number:
+                    if isinstance(target, (list, dict)):
+                        # Noncanonical JSON labels support equality but not hashing.
+                        unindexed.append(record)
+                    else:
+                        deferred.setdefault(target, []).append(record)
                 elif record["kind"] in command_kinds:
                     commands.append(record)
                 else:
                     events.append(record)
-            pending = deferred
+            pending = unindexed
 
             markers = []
             for command in commands:
