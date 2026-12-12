@@ -229,6 +229,51 @@ def test_transient_retries_share_one_reservation_and_settle_once(tmp_path, monke
     assert Decimal(json.loads(actual.read_text())["charge"]) == meter.actual_cost == meter.cost == expected
 
 
+@pytest.mark.parametrize("status, message, prior_turns, attempts", [
+    pytest.param(400, "maximum context length", 4, 2, id="second-rejection"),
+    pytest.param(400, "maximum context length", 0, 1, id="nothing-to-trim"),
+    pytest.param(400, "invalid tool schema", 4, 1, id="unrelated-bad-request"),
+    pytest.param(403, "maximum context length", 4, 1, id="wrong-status"),
+])
+def test_context_retry_failure_keeps_only_final_reservation(tmp_path, status, message, prior_turns, attempts):
+    class ProviderError(Exception):
+        status_code = status
+
+    spend = tmp_path / "spend.jsonl"
+    meter = league.BudgetMeter(spend, 1, {"m": [2, 10]})
+    requests = []
+
+    def create(*, messages, **kwargs):
+        requests.append(list(messages))
+        raise ProviderError(f"{message} on attempt {len(requests)}")
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    bot = LLMOpponent("m", client=client, meter=meter)
+    for i in range(prior_turns):
+        bot.messages.extend([{"role": "user", "content": f"turn {i}"}, {"role": "assistant", "content": "ok"}])
+
+    with pytest.raises(ProviderError, match=f"on attempt {attempts}$"):
+        bot.step(SimpleNamespace(state=dict))
+
+    assert len(requests) == attempts
+    assert bot.request_count == 0
+    rows = [json.loads(line) for line in spend.read_text().splitlines()]
+    usage = [json.loads(line) for line in (tmp_path / "usage.jsonl").read_text().splitlines()]
+    if attempts == 2:
+        assert len(requests[1]) < len(requests[0])
+        assert requests[1][-1] == requests[0][-1]
+        original, refund, final = rows
+        assert refund["kind"] == "actual_adjustment"
+        assert Decimal(refund["charge"]) == -Decimal(original["charge"])
+        assert final["input_tokens"] < original["input_tokens"]
+    else:
+        final, = rows
+    reserved = Decimal(final["charge"])
+    assert reserved > 0
+    assert [Decimal(row["charge"]) for row in usage] == [0] * (attempts - 1) + [reserved]
+    assert meter.cost == meter.actual_cost == reserved
+
+
 @pytest.mark.parametrize("fields", [
     pytest.param({"cost": "-0.01"}, id="negative"),
     pytest.param({"model_extra": {"cost": "NaN"}}, id="nan-in-extra"),
