@@ -62,6 +62,48 @@ def test_offline_client_batch_and_trajectory():
         assert backend.closed and backend.orders == [{"seat_1": json.loads(completion)}]
 
 
+@pytest.mark.parametrize("stop", ["terminated", "truncated", "slice_limit"])
+def test_multi_turn_batch_preserves_feedback_and_reward_breakdown(monkeypatch, stop):
+    first_info = {"shaped_reward": 0.25, "read_results": [{"name": "state", "result": {"gold": 100}}]}
+    # Only the outer slice limit leaves the backend mid-episode with residual shaping.
+    final_delta = -0.125 if stop == "slice_limit" else -0.25
+    final_info = {"shaped_reward": final_delta, "read_results": []}
+    game_reward = 1.0 if stop == "terminated" else 0.0
+
+    class TwoTurnBackend(Backend):
+        def step_orders(self, orders):
+            self.orders.append(orders)
+            if len(self.orders) == 1:
+                return ({"seat_1": {"tick": 1}}, {"seat_1": 0.25}, {"seat_1": False},
+                        {"seat_1": False}, {"seat_1": first_info})
+            return ({"seat_1": {}}, {"seat_1": game_reward + final_delta},
+                    {"seat_1": stop == "terminated"}, {"seat_1": stop == "truncated"},
+                    {"seat_1": final_info})
+
+    backend = TwoTurnBackend()
+    factory = Mock(return_value=backend)
+    monkeypatch.setattr("env.parallel_env.CrusaderParallelEnv", factory)
+    limit = 2 if stop == "slice_limit" else 5
+    request = {"seeds": [7], "policy": {}, "max_slices": limit, "shaping": True}
+    read = {"cmd": "state", "args": {}}
+    adjust = {"cmd": "set_tax", "args": {"level": 1}}
+    replies = [json.dumps([read]), json.dumps({"orders": [adjust]})]
+    policy = AsyncMock(side_effect=replies)
+
+    result = asyncio.run(run_batch(request, policy_factory=lambda: policy))
+
+    factory.assert_called_once_with(scenarios=["cpu-rat"], shaping=True, max_cycles=limit)
+    assert backend.closed and backend.orders == [{"seat_1": [read]}, {"seat_1": [adjust]}]
+    episode, = result["episodes"]
+    assert [turn["completion"] for turn in episode["turns"]] == replies
+    assert [turn["messages"] for turn in episode["turns"]] == [call.args[0] for call in policy.await_args_list]
+    first, second = [json.loads(turn["messages"][1]["content"]) for turn in episode["turns"]]
+    assert first["observation"] == {"seed": 7} and first["feedback"] == {}
+    assert second["observation"] == {"tick": 1} and second["feedback"] == first_info
+    assert episode["metadata"] == {"game_info": final_info}
+    assert episode["rewards"] == {"game_reward": game_reward, "shaped_reward": 0.25 + final_delta}
+
+
 @pytest.mark.parametrize("failure", ["reset", "policy", "step"])
 def test_batch_closes_failed_episode_and_stops_before_next_seed(failure):
     events = []
