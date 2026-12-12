@@ -81,12 +81,13 @@ def rate(rows: Iterable[_Row], anchor: str = "lord:rat", resamples: int = 2000,
         if "error" in row:
             errors += 1
             continue
-        if row.get("status") in _UNFINISHED:
-            if not (unfinished_as_draws and row.get("unfinished_reason") == "wall_clock"):
-                unfinished += 1
-                continue
-            row = {**row, "winner": None}
-        p1, p2, winner, unit = (row[k] for k in ("p1", "p2", "winner", "unit_id"))
+        is_unfinished = row.get("status") in _UNFINISHED
+        if is_unfinished and not (unfinished_as_draws and row.get("unfinished_reason") == "wall_clock"):
+            unfinished += 1
+            continue
+        p1, p2 = row["p1"], row["p2"]
+        winner = None if is_unfinished else row["winner"]
+        unit = row["unit_id"]
         if p1 == p2 or winner not in (1, 2, None) or unit is None:
             raise ValueError("invalid match row")
         names.update((p1, p2))

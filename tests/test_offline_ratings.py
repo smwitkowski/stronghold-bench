@@ -19,6 +19,27 @@ def test_latest_matches_distinguishes_missing_ids_from_explicit_ids():
     assert _latest_matches(iter(rows)) == [rows[0], rows[4], rows[2], rows[3]]
 
 
+def test_wall_clock_draws_ignore_missing_or_stale_winners_without_mutating_rows():
+    stopped = {"status": "unfinished", "unfinished_reason": "wall_clock", "unit_id": 1}
+    rows = [
+        dict(stopped, p1="a", p2="b"),
+        dict(stopped, p1="b", p2="a", winner=1),
+        {"unit_id": 2, "p1": "a", "p2": "b", "winner": 1},
+    ]
+    original = [row.copy() for row in rows]
+    explicit = [dict(row, status="finished", winner=None) for row in rows[:2]]
+    expected = rate([*explicit, rows[2]], anchor="b", resamples=1000)
+
+    assert rate(iter(rows), anchor="b", resamples=1000, unfinished_as_draws=True) == expected
+    assert rows == original
+
+
+def test_finished_match_still_requires_winner_with_unfinished_as_draws():
+    row = {"status": "finished", "unit_id": 1, "p1": "a", "p2": "b"}
+    with pytest.raises(KeyError, match="winner"):
+        rate([row], anchor="b", resamples=1000, unfinished_as_draws=True)
+
+
 def test_seeded_bootstrap_resamples_swapped_games_together():
     rows = schedule(["a", "b"], range(8))
     winners = [1, 2, 1, None, 2, 1, 1, 1, None, None, 1, 2, 1, 2, 1, 2]
