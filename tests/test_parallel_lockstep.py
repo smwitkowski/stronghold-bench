@@ -91,6 +91,44 @@ def test_both_players_end_turn_together_and_receive_their_own_results(swapped_ma
     assert env.agents == []
 
 
+@pytest.mark.parametrize("boundary", ["reset", "close", "terminal", "truncation", "failure"])
+def test_pvp_workers_are_reused_only_within_an_episode(swapped_match, boundary):
+    env, games = swapped_match
+    env.max_cycles = 2 if boundary == "truncation" else None
+    ready = Barrier(2, timeout=5)
+    workers = set()
+
+    def end_turn(seat):
+        workers.add(current_thread())
+        ready.wait()
+        if env.cycles == 1:
+            if boundary == "failure" and seat == 2:
+                raise RuntimeError("turn failed")
+            if boundary == "terminal":
+                return {"match_over": {"winner": 1}}
+        return {}
+
+    for seat, game in games.items():
+        game.end_turn.side_effect = partial(end_turn, seat)
+    actions = {"seat_1": 0, "seat_2": 0}
+    env.step(actions)
+    if boundary == "failure":
+        with pytest.raises(RuntimeError, match="turn failed"):
+            env.step(actions)
+        assert env.cycles == 1
+    else:
+        env.step(actions)
+        if boundary == "reset":
+            env.reset(seed=1)
+        elif boundary == "close":
+            env.close()
+        else:
+            assert not env.agents
+
+    assert len(workers) == 2
+    assert not any(worker.is_alive() for worker in workers)
+
+
 def test_failed_end_turn_does_not_count_a_partial_cycle(swapped_match):
     env, games = swapped_match
     games[2].end_turn.return_value = {"match_over": {"winner": 1}}

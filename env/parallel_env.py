@@ -28,6 +28,7 @@ class CrusaderParallelEnv(ParallelEnv):
         self.agents = []
         self._started = False
         self._rng = random.Random()
+        self._turn_pool = None
         # Spaces carry RNG state across resets, but must not keep discarded envs alive.
         self._action_spaces = {}
         self._observation_spaces = {}
@@ -45,7 +46,14 @@ class CrusaderParallelEnv(ParallelEnv):
         return self._observation_spaces[agent]
 
     def _obs(self, game): return json.dumps(game.state(), ensure_ascii=True, separators=(',', ':'))
+
+    def _shutdown_turn_pool(self):
+        if self._turn_pool is not None:
+            self._turn_pool.shutdown()
+            self._turn_pool = None
+
     def reset(self, seed=None, options=None):
+        self._shutdown_turn_pool()
         if seed is not None: self._rng.seed(seed)
         scenario = self._rng.choice(self.scenarios)
         game_seed = seed if seed is not None else self._rng.randrange(2**31)
@@ -91,7 +99,16 @@ class CrusaderParallelEnv(ParallelEnv):
             action = ACTIONS[int(value)]
             orders[agent] = [] if action is None else [{"name": action[0], "arguments": action[1]}]
         return self.step_orders(orders)
+
     def step_orders(self, orders_by_agent):
+        try:
+            return self._step_orders(orders_by_agent)
+        except BaseException:
+            # Wait for any pending submission before the caller can retry or reset.
+            self._shutdown_turn_pool()
+            raise
+
+    def _step_orders(self, orders_by_agent):
         agents = self.agents[:]
         if set(orders_by_agent) != set(agents): raise ValueError('orders must cover active agents')
         refusals = {a: [] for a in agents}
@@ -124,9 +141,10 @@ class CrusaderParallelEnv(ParallelEnv):
             result = {agent: self.games[agent].end_turn()}
         else:
             # In PvP the bridge waits for both submissions before returning either result.
-            with ThreadPoolExecutor(max_workers=len(agents)) as pool:
-                futures = {a: pool.submit(self.games[a].end_turn) for a in agents}
-                result = {a: f.result() for a, f in futures.items()}
+            if self._turn_pool is None:
+                self._turn_pool = ThreadPoolExecutor(max_workers=len(agents))
+            futures = {a: self._turn_pool.submit(self.games[a].end_turn) for a in agents}
+            result = {a: f.result() for a, f in futures.items()}
         self.cycles += 1
         observations = {a: self._obs(self.games[a]) for a in agents}
         outcomes = {a: result[a].get('match_over') for a in agents}
@@ -144,9 +162,13 @@ class CrusaderParallelEnv(ParallelEnv):
             ) if self.shaping else 0.0
             rewards[a] = terminal_reward(outcomes[a], self.seats[a], self.zero_one) + shaped
             infos[a] = dict(result[a], shaped_reward=shaped, refusals=refusals[a], read_results=read_results[a])
-        if all(terms[a] or truncs[a] for a in agents): self.agents = []
+        if all(terms[a] or truncs[a] for a in agents):
+            self.agents = []
+            self._shutdown_turn_pool()
         return observations, rewards, terms, truncs, infos
+
     def close(self):
+        self._shutdown_turn_pool()
         for game in getattr(self, 'games', {}).values(): game.close()
         if self.container: self.container.close()
         self._started = False
