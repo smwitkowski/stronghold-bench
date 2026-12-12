@@ -51,9 +51,10 @@ class Game:
                    token if token is not None else os.environ.get("CRUSADER_TOKEN"))
 
     def close(self) -> None:
-        if self._connection is not None:
-            self._connection.close()
-            self._connection = None
+        connection = self._connection
+        self._connection = None
+        if connection is not None:
+            connection.close()
 
     def _request(self, method: str, path: str, args: dict | None = None,
                  token: str | None = None) -> Any:
@@ -73,15 +74,15 @@ class Game:
                 with response:
                     raw = response.read().decode("utf-8", errors="replace")
                 break
-            except http.client.RemoteDisconnected:
-                self.close()
-                if attempt:
+            except BaseException as error:
+                # Never reuse a partial request or interrupted response. Only a
+                # first disconnect followed by successful cleanup allows a retry.
+                try:
+                    self.close()
+                except OSError as close_error:
+                    raise error from close_error
+                if attempt or not isinstance(error, http.client.RemoteDisconnected):
                     raise
-            except BaseException:
-                # A partial request or interrupted read leaves the connection unsafe
-                # to reuse. Reconnect on the next call without replaying a command.
-                self.close()
-                raise
         try:
             out = json.loads(raw)
             valid_json = True

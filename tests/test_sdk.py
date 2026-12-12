@@ -176,6 +176,49 @@ def test_interrupted_turn_closes_response_without_replay(server, replies, trunca
     assert turn[3] != health[3]
 
 
+def test_failed_explicit_close_discards_connection(server):
+    httpd, requests = server
+    game = Game(f"http://127.0.0.1:{httpd.server_port}")
+    with patch("http.client.HTTPConnection") as connect:
+        conn = connect.return_value
+        conn.getresponse.return_value.read.return_value = b'{"ok":true}'
+        conn.getresponse.return_value.status = 200
+        conn.close.side_effect = OSError("close failed")
+        assert game.health() == {"ok": True}
+        with pytest.raises(OSError, match="close failed"):
+            game.close()
+        game.close()
+        conn.close.assert_called_once_with()
+
+    try:
+        assert game.health() == {"ok": True}
+    finally:
+        game.close()
+    assert [path for path, *_ in requests] == ["/health"]
+
+
+@pytest.mark.parametrize("failure", [BadStatusLine("invalid"), KeyboardInterrupt(), RemoteDisconnected("offline")])
+def test_failed_close_preserves_request_failure_without_replay(server, failure):
+    httpd, requests = server
+    game = Game(f"http://127.0.0.1:{httpd.server_port}")
+    with patch("http.client.HTTPConnection") as connect:
+        conn = connect.return_value
+        conn.getresponse.side_effect = failure
+        conn.close.side_effect = OSError("close failed")
+        with pytest.raises(type(failure)) as exc:
+            game.end_turn()
+        assert exc.value is failure
+        assert exc.value.__cause__ is conn.close.side_effect
+        conn.request.assert_called_once()
+        conn.close.assert_called_once_with()
+
+    try:
+        assert game.health() == {"ok": True}
+    finally:
+        game.close()
+    assert [path for path, *_ in requests] == ["/health"]
+
+
 def test_bad_status_does_not_replay_turn_or_block_next_call(server, replies):
     httpd, requests = server
     # A two-digit status is invalid HTTP, not a disconnect before headers.
