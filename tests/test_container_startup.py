@@ -1,5 +1,6 @@
-"""Exercise owned bridge startup without Docker, network calls, or real sleeps."""
+"""Exercise owned bridge lifecycle without Docker, network calls, or OS signals."""
 
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -16,14 +17,23 @@ def startup(monkeypatch):
     monkeypatch.setattr(bridge, "atexit", hooks)
     monkeypatch.setattr(bridge, "_active", set())
     monkeypatch.setattr(bridge, "_previous_handlers", {})
+    monkeypatch.setattr(bridge, "_signal_scopes", 0)
     handlers = {}
     signals = SimpleNamespace(
+        SIG_DFL=0,
+        SIG_IGN=1,
         SIGTERM=15,
         SIGINT=2,
         SIGHUP=1,
         getsignal=handlers.get,
         signal=handlers.__setitem__,
     )
+    original = {
+        signals.SIGINT: Mock(),
+        signals.SIGTERM: signals.SIG_DFL,
+        signals.SIGHUP: signals.SIG_IGN,
+    }
+    handlers.update(original)
     monkeypatch.setattr(bridge, "signal", signals)
     clock, docker = Mock(), Mock()
     monkeypatch.setattr(bridge, "time", clock)
@@ -35,7 +45,8 @@ def startup(monkeypatch):
     assert not exits
     assert not bridge._active
     assert not bridge._previous_handlers
-    assert not any(handlers.values())
+    assert bridge._signal_scopes == 0
+    assert handlers == original
 
 
 @pytest.mark.parametrize("failure", ["run", "port"])
@@ -90,3 +101,68 @@ def test_health_deadline_releases_probes_and_allows_fresh_start(startup):
         ready.close.assert_called_once_with()
     commands = [call.args[0][1] for call in docker.call_args_list]
     assert commands == ["run", "port", "rm"] * 2
+
+
+@pytest.fixture
+def ready_bridge(startup, monkeypatch):
+    container, docker, clock = startup
+    docker.return_value.stdout = "127.0.0.1:41001\n"
+    clock.monotonic.return_value = 0
+    container.client_factory = Mock()
+    process = SimpleNamespace(
+        getenv=lambda name, default=None: default, getpid=lambda: 123, kill=Mock()
+    )
+    monkeypatch.setattr(bridge, "os", process)
+    return container, docker, bridge.signal, process
+
+
+def test_interrupt_reaps_worker_containers_before_chaining(ready_bridge):
+    first, docker, signals, process = ready_bridge
+    second = bridge.BridgeContainer()
+    second.client_factory = Mock()
+    previous = signals.getsignal(signals.SIGINT)
+    frame = object()
+
+    def interrupt(signum, received_frame):
+        assert not bridge._active
+        assert not first.owned and not second.owned
+        raise KeyboardInterrupt
+
+    previous.side_effect = interrupt
+    with bridge.container_signal_scope(), ThreadPoolExecutor(max_workers=1) as worker:
+        with pytest.raises(KeyboardInterrupt), bridge.container_signal_scope():
+            for container in (first, second):
+                worker.submit(container.start).result()
+            assert bridge._active == {first, second}
+            signals.getsignal(signals.SIGINT)(signals.SIGINT, frame)
+        previous.assert_called_once_with(signals.SIGINT, frame)
+        # The outer scope still protects subsequent work after an inner interruption.
+        assert signals.getsignal(signals.SIGINT) is bridge._reap_on_signal
+        for container in (first, second):
+            worker.submit(container.close).result()
+
+    removed = [call.args[0][-1] for call in docker.call_args_list if call.args[0][1] == "rm"]
+    assert sorted(removed) == sorted([first.name, second.name])
+    process.kill.assert_not_called()
+
+
+def test_default_signal_restored_before_redelivery(ready_bridge):
+    container, _, signals, process = ready_bridge
+
+    def redeliver(pid, signum):
+        assert not container.owned
+        assert signals.getsignal(signum) == signals.SIG_DFL
+
+    process.kill.side_effect = redeliver
+    with bridge.container_signal_scope(), container:
+        signals.getsignal(signals.SIGTERM)(signals.SIGTERM, None)
+        process.kill.assert_called_once_with(process.getpid(), signals.SIGTERM)
+
+
+def test_ignored_signal_reaps_without_redelivery(ready_bridge):
+    container, _, signals, process = ready_bridge
+    with container:
+        signals.getsignal(signals.SIGHUP)(signals.SIGHUP, None)
+        assert not container.owned
+        assert signals.getsignal(signals.SIGHUP) == signals.SIG_IGN
+        process.kill.assert_not_called()
