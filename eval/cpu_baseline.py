@@ -1,20 +1,28 @@
 """Run the fixed RushBot vs Rat SDK baseline on the private Linux game host."""
-from contextlib import closing
 import json
-from pathlib import Path
+import logging
 import shutil
 import signal
 import subprocess
 import tempfile
 import time
+from pathlib import Path
 
 from env.container import BridgeContainer
 from env.opponents import RushBot
+
+from ._clients import player_clients
 from .verify import verify
 
 
 class MatchDeadline(Exception):
     pass
+
+
+def _check_removed(name):
+    names = subprocess.check_output(['docker', 'ps', '-a', '--format', '{{.Names}}'], text=True)
+    if name in names.splitlines():
+        raise RuntimeError(f"container not removed: {name}")
 
 
 def main():
@@ -25,7 +33,8 @@ def main():
     bot = RushBot(1)
     start = time.monotonic()
     try:
-        with container, closing(container.client(1)) as game:
+        with container, player_clients(container, (1,)) as clients:
+            game = clients[1]
             previous = signal.signal(signal.SIGALRM, expired)
             try:
                 signal.alarm(max(1, 900 - int(time.monotonic() - start)))
@@ -50,12 +59,17 @@ def main():
                 log = Path('logs') / path.name
                 log.parent.mkdir(exist_ok=True)
                 shutil.copyfile(path, log)
-    finally:
-        names = subprocess.check_output(['docker', 'ps', '-a', '--format', '{{.Names}}'], text=True)
-        if container.name in names.splitlines():
-            raise RuntimeError(f"container not removed: {container.name}")
-    print(json.dumps(dict(outcome=outcome, slices=bot.turn, tick=audit['slices'][-1]['tick'],
-                          seconds=round(time.monotonic() - start, 1), log=str(log), container_removed=True)))
+    except BaseException:
+        try:
+            _check_removed(container.name)
+        except Exception:
+            logging.getLogger(__name__).warning("Removal check failed for %s", container.name, exc_info=True)
+        raise
+    _check_removed(container.name)
+    print(json.dumps({
+        "outcome": outcome, "slices": bot.turn, "tick": audit['slices'][-1]['tick'],
+        "seconds": round(time.monotonic() - start, 1), "log": str(log), "container_removed": True,
+    }))
     if outcome.get('winner') not in (1, 2) or outcome.get('error'):
         raise SystemExit("No decisive game result")
 

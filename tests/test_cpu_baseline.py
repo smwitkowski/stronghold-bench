@@ -107,6 +107,44 @@ def test_deadline_includes_startup_and_closes_without_export(baseline):
     baseline.docker.assert_called_once()
 
 
+def test_client_close_failure_preserves_deadline(baseline):
+    deadline = cpu_baseline.MatchDeadline("expired")
+    baseline.game.end_turn.side_effect = deadline
+    baseline.game.close.side_effect = OSError("close failed")
+    with pytest.raises(cpu_baseline.MatchDeadline) as caught:
+        cpu_baseline.main()
+
+    assert caught.value is deadline
+    baseline.game.close.assert_called_once_with()
+    baseline.container.__exit__.assert_called_once()
+    baseline.docker.assert_called_once()
+
+
+@pytest.mark.parametrize("leftover", [True, False])
+def test_removal_check_does_not_hide_invalid_log(baseline, leftover, caplog):
+    baseline.container.logs.side_effect = partial(export_episode, winner=2)
+    if leftover:
+        baseline.docker.return_value = "baseline\n"
+    else:
+        baseline.docker.side_effect = OSError("docker unavailable")
+
+    with pytest.raises(ValueError, match="SDK/signed log mismatch"):
+        cpu_baseline.main()
+
+    baseline.docker.assert_called_once()
+    assert ("container not removed: baseline" if leftover else "docker unavailable") in caplog.text
+
+
+@pytest.mark.parametrize("failure", ["close", "docker"])
+def test_cleanup_failure_alone_prevents_success_report(baseline, failure, capsys):
+    cleanup = baseline.game.close if failure == "close" else baseline.docker
+    cleanup.side_effect = OSError("cleanup failed")
+    with pytest.raises(OSError, match="cleanup failed"):
+        cpu_baseline.main()
+    baseline.docker.assert_called_once()
+    assert capsys.readouterr().out == ""
+
+
 def test_leftover_container_prevents_success_report(baseline, capsys):
     baseline.docker.return_value = "other-container\nbaseline\n"
     with pytest.raises(RuntimeError, match="container not removed: baseline"):
