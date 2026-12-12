@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 from env.container import BridgeContainer
+
 from .replay import _episode, _play_slices
 from .verify import read_log
 
@@ -17,23 +18,32 @@ def extract_log_frames(episode_path):
     start = starts[0]
     outcome = next((r.get("outcome") for r in reversed(rows) if r.get("kind") == "match_end"), None)
     header = {"kind": "header", "scenario": start.get("scenario"), "seed": start.get("seed"), "outcome": outcome, "map_size": 400, "source": "log"}
+    command_kinds = ("input", "submission", "command")
     frames, pending = [], []
     for row in rows:
         kind = row.get("kind")
-        if kind in ("input", "submission", "command", "event", "timeout", "end_turn"):
+        if kind in command_kinds or kind in ("event", "timeout", "end_turn"):
             pending.append(row)
         elif kind == "slice":
             number = row["slice"]
-            relevant = [r for r in pending if r.get("slice", number) == number]
-            pending = [r for r in pending if r not in relevant]
-            commands = [r for r in relevant if r.get("kind") in ("input", "submission", "command")]
+            commands, events, deferred = [], [], []
+            for record in pending:
+                # Unnumbered records belong to the next slice in log order.
+                if record.get("slice", number) != number:
+                    deferred.append(record)
+                elif record["kind"] in command_kinds:
+                    commands.append(record)
+                else:
+                    events.append(record)
+            pending = deferred
+
             markers = []
             for command in commands:
                 args = command.get("args") or {}
                 for x, y in (("x", "y"), ("x1", "y1"), ("x2", "y2"), ("target_x", "target_y")):
                     if isinstance(args.get(x), (int, float)) and isinstance(args.get(y), (int, float)):
                         markers.append({"x": args[x], "y": args[y], "player": command.get("player"), "type": command.get("cmd")})
-            frames.append({"kind": "frame", "slice": number, "tick": row.get("tick"), "players": {}, "units": [], "buildings": [], "commands": commands, "events": [r for r in relevant if r.get("kind") not in ("input", "submission", "command")], "markers": markers, "match_over": row.get("match_over")})
+            frames.append({"kind": "frame", "slice": number, "tick": row.get("tick"), "players": {}, "units": [], "buildings": [], "commands": commands, "events": events, "markers": markers, "match_over": row.get("match_over")})
     if frames and outcome is not None:
         frames[-1]["events"].append({"kind": "match_end", "outcome": outcome})
     return [header, *frames]

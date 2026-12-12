@@ -2,7 +2,7 @@ import json
 
 from env.container import BridgeContainer
 from eval.replay import replay_watch
-from eval.replay_viewer import extract_log_frames, render_viewer_html, capture_frames
+from eval.replay_viewer import capture_frames, extract_log_frames, render_viewer_html
 
 
 def episode(path):
@@ -29,7 +29,8 @@ def test_vnc_options():
     assert default.vnc is False and default.vnc_port is None
     container = BridgeContainer(vnc=True, vnc_port=5901)
     assert container.vnc is True and container.vnc_port == 5901
-    assert BridgeContainer(vnc=True).vnc_port > 0
+    port = BridgeContainer(vnc=True).vnc_port
+    assert port is not None and port > 0
 
 
 def test_extract_and_render(tmp_path):
@@ -49,6 +50,32 @@ def test_extract_and_render(tmp_path):
         assert "<canvas" in text and 'id="scrubber"' in text and 'application/json' in text
         assert '"tick":20' in text and "Replay &lt;test&gt;" in text
         assert "https://" not in text and "http://" not in text
+
+
+def test_extract_preserves_order_and_defers_other_slices(tmp_path):
+    deferred = {"kind": "command", "slice": 1, "cmd": "move", "args": {"x": 3, "y": 4}}
+    unnumbered = {"kind": "input", "cmd": "end_turn"}
+    timeout = {"kind": "timeout", "slice": 1}
+    event = {"kind": "event", "slice": 0}
+    end_turn = {"kind": "end_turn"}
+    submission = {"kind": "submission", "slice": 1}
+    rows = [
+        {"kind": "start"},
+        deferred, event, unnumbered, timeout, unnumbered,
+        {"kind": "slice", "slice": 0},
+        end_turn, submission,
+        {"kind": "slice", "slice": 1},
+    ]
+    path = tmp_path / "interleaved.jsonl"
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+    _, first, second = extract_log_frames(path)
+    assert first["commands"] == [unnumbered, unnumbered]
+    assert first["events"] == [event]
+    assert first["markers"] == []
+    assert second["commands"] == [deferred, submission]
+    assert second["events"] == [timeout, end_turn]
+    assert second["markers"] == [{"x": 3, "y": 4, "player": None, "type": "move"}]
 
 
 def test_watch_and_capture(tmp_path, monkeypatch):
