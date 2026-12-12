@@ -231,7 +231,7 @@ def run_league(
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description=__doc__ and __doc__.splitlines()[0])
     parser.add_argument("--players", nargs="+", required=True)
     parser.add_argument("--seeds", nargs="+", type=int, default=[1])
     parser.add_argument("--scenario", default="pvp-ltn-fast")

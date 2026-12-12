@@ -126,12 +126,22 @@ def _submit_input(client, entry, following, *, watch: bool) -> None:
 def _slice_inputs(entries, slices):
     """Index once, preserving input order and adjacency to submission records."""
     inputs = defaultdict(list)
+    unindexed = []
     for index, entry in enumerate(entries):
         if entry.get("kind") == "input":
-            inputs[entry.get("slice")].append(index)
+            number = entry.get("slice")
+            if isinstance(number, (list, dict)):
+                # Noncanonical JSON values still support the viewer's equality check.
+                unindexed.append((number, index))
+            else:
+                inputs[number].append(index)
 
     for slice_entry in slices:
-        yield slice_entry, inputs[slice_entry["slice"]]
+        number = slice_entry["slice"]
+        if isinstance(number, (list, dict)):
+            yield slice_entry, [i for value, i in unindexed if value == number]
+        else:
+            yield slice_entry, inputs[number]
 
 
 def _play_turn(entries, indices, players, active, scenario, *, watch: bool) -> dict:

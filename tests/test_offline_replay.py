@@ -58,3 +58,15 @@ def test_modes_agree_on_invalid_turns_and_viewer_closes_client(tmp_path, command
     with pytest.raises(ValueError, match=message):
         watch(path, player)
     player.close.assert_called_once_with()
+
+
+def test_viewer_ignores_inputs_outside_recorded_slices():
+    entries = [
+        {"kind": "start", "scenario": {"ai_seat": 1}, "scenario_name": "cpu", "seed": 1},
+        {"kind": "input", "slice": [], "player": 2, "cmd": "state", "args": {}},
+        {"kind": "input", "slice": 0, "player": 2, "cmd": "end_turn", "args": {}},
+        {"kind": "slice", "slice": 0},
+    ]
+    player = Mock()
+    watch(entries, player)
+    player._call.assert_called_once_with("end_turn")
