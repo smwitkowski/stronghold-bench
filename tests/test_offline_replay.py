@@ -1,6 +1,6 @@
 """Exercise strict and viewer playback with synthetic inputs and no container."""
 
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -70,3 +70,55 @@ def test_viewer_ignores_inputs_outside_recorded_slices():
     player = Mock()
     watch(entries, player)
     player._call.assert_called_once_with("end_turn")
+
+
+@pytest.mark.parametrize("failure", ["connect", "end_turn", "state", "observer"])
+def test_pvp_watch_stops_and_closes_acquired_clients_before_container_exit(failure):
+    entries = [{"kind": "start", "scenario": {}, "scenario_name": "pvp", "seed": 1}]
+    for number in (0, 1):
+        for seat in (1, 2):
+            entries.append({"kind": "input", "slice": number, "player": seat, "cmd": "end_turn", "args": {}})
+        entries.append({"kind": "slice", "slice": number})
+
+    error = RuntimeError(failure)
+    players = {1: Mock(), 2: Mock()}
+    states = {1: {"gold": 10}, 2: {"gold": 20}}
+    for seat, player in players.items():
+        player._call.return_value = {}
+        player.state.return_value = states[seat]
+    observer = Mock()
+    if failure == "end_turn":
+        players[2]._call.side_effect = error
+    elif failure == "state":
+        players[2].state.side_effect = error
+    elif failure == "observer":
+        observer.side_effect = error
+
+    def client(seat):
+        if failure == "connect" and seat == 2:
+            raise error
+        return players[seat]
+
+    @contextmanager
+    def container(*args, **kwargs):
+        try:
+            yield SimpleNamespace(client=client)
+        finally:
+            players[1].close.assert_called_once_with()
+            if failure == "connect":
+                players[2].close.assert_not_called()
+            else:
+                players[2].close.assert_called_once_with()
+
+    with pytest.raises(RuntimeError) as caught:
+        replay_watch(entries, container_factory=container, on_slice=observer)
+    assert caught.value is error
+    for player in players.values():
+        if failure == "connect":
+            player._call.assert_not_called()
+        else:
+            player._call.assert_called_once_with("end_turn")
+    if failure == "observer":
+        observer.assert_called_once_with({"kind": "slice", "slice": 0}, states)
+    else:
+        observer.assert_not_called()
