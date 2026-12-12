@@ -10,11 +10,16 @@ import env.container as bridge
 
 
 @pytest.fixture
-def startup(monkeypatch):
-    # Keep process-wide handlers isolated even when startup fails to unwind.
+def exit_hooks(monkeypatch):
     exits = set()
     hooks = SimpleNamespace(register=exits.add, unregister=exits.discard)
     monkeypatch.setattr(bridge, "atexit", hooks)
+    return exits
+
+
+@pytest.fixture
+def startup(monkeypatch, exit_hooks):
+    # Keep process-wide handlers isolated even when startup fails to unwind.
     monkeypatch.setattr(bridge, "_active", set())
     monkeypatch.setattr(bridge, "_previous_handlers", {})
     monkeypatch.setattr(bridge, "_signal_scopes", 0)
@@ -42,7 +47,7 @@ def startup(monkeypatch):
     instance = bridge.BridgeContainer()
     instance.client_factory = Mock(side_effect=AssertionError("unexpected probe"))
     yield instance, docker, clock
-    assert not exits
+    assert not exit_hooks
     assert not bridge._active
     assert not bridge._previous_handlers
     assert bridge._signal_scopes == 0
@@ -114,6 +119,23 @@ def ready_bridge(startup, monkeypatch):
     )
     monkeypatch.setattr(bridge, "os", process)
     return container, docker, bridge.signal, process
+
+
+def test_non_owning_bridges_do_not_leave_exit_hooks(exit_hooks):
+    bridge.BridgeContainer()
+    bridge.BridgeContainer(url="http://offline.invalid").start()
+    bridge.BridgeContainer(client_factory=Mock()).start()
+    assert not exit_hooks
+
+
+def test_owned_bridge_keeps_exit_cleanup_across_repeated_start(ready_bridge, exit_hooks):
+    container, docker, _, _ = ready_bridge
+    container.start()
+    container.start()
+    cleanup, = exit_hooks
+    cleanup()
+    assert not container.owned
+    assert [call.args[0][1] for call in docker.call_args_list] == ["run", "port", "rm"]
 
 
 def test_interrupt_reaps_worker_containers_before_chaining(ready_bridge):

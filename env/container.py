@@ -82,17 +82,16 @@ class BridgeContainer:
         self.owned = False
         self.tokens = {p: hmac.new(self.log_key.encode(), f"mvm-player-{p}".encode(), hashlib.sha256).hexdigest() for p in (1, 2)}
         self.reset_token = hmac.new(self.log_key.encode(), b"reset", hashlib.sha256).hexdigest()
-        atexit.register(self.close)
 
     def client(self, seat=1):
         return self.client_factory(self.url, self.tokens[seat])
 
     def start(self):
-        atexit.unregister(self.close)
-        atexit.register(self.close)
         if self.url is not None:
             return self
+        # A bound exit hook keeps the bridge alive; only Docker startup needs it.
         try:
+            atexit.register(self.close)
             command = ["docker", "run", "-d", "--name", self.name, "-p", "127.0.0.1::8000", "-e", f"SCENARIO={self.scenario}", "-e", f"SEED={self.seed}", "-e", f"BENCH_LOG_KEY={self.log_key}"]
             if self.vnc:
                 command += ["-e", "VNC=1", "-e", "BENCH_DRAW_EVERY=1", "-p", f"127.0.0.1:{self.vnc_port}:5900"]
