@@ -55,10 +55,12 @@ class Camera:
         cell, at, i = {}, {}, 0
         for r in range(400):
             for c in range(200 + r % 2):
-                if grid[i] in xy:
-                    cell.setdefault(xy[grid[i]], (r, c))
-                    at[(r, c)] = xy[grid[i]]
+                point = xy.get(grid[i])
                 i += 1
+                if point is not None:
+                    position = (r, c)
+                    cell.setdefault(point, position)
+                    at[position] = point
         return cls(cell, at, center)
 
     def look(self, x, y):

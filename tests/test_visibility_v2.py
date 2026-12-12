@@ -1,3 +1,7 @@
+import struct
+from types import SimpleNamespace
+from unittest.mock import mock_open
+
 import pytest
 
 from bridge import view
@@ -29,6 +33,22 @@ def test_ascii_map_clips_inclusive_bounds_and_renders_in_row_order():
 
     names = {(0, 398): "a", (1, 398): "b", (0, 399): "c", (1, 399): "d"}
     assert ascii_map(Terrain(), None, names, x0=-3, y0=398, x1=1, y1=405) == "ab\ncd"
+
+
+def test_camera_from_game_keeps_first_center_and_all_duplicate_positions(monkeypatch):
+    terrain = SimpleNamespace(row_lo=[0, 2] + [4] * 398, row_hi=[2] + [4] * 399,
+                              row_start=[-5, 1] + [4] * 398)
+    world = SimpleNamespace(i32=lambda pid, addr: 0, Terrain=lambda pid: terrain)
+    monkeypatch.setattr(view, "_world", lambda: world)
+    grid = [-1] * 80200
+    grid[:3] = [0, 1, 4]  # First row, including an unmapped tile.
+    grid[399:402] = [0, 2, 3]  # Last two cells of the wider odd row, then the next row.
+    data = struct.pack("<80200i", *grid)
+    monkeypatch.setattr(view, "open", mock_open(read_data=data), raising=False)
+
+    camera = view.Camera.from_game(SimpleNamespace(pid=1), (5, 0))
+    assert camera.info() == {"center": [5, 0], "rows": [[0, 5, 6], [1, 2, 2]]}
+    assert camera.look(1, 1) == {"center": [1, 1], "rows": [[0, 5, 5], [1, 1, 1]]}
 
 
 def test_camera_look_merges_sparse_grid_cells_into_inclusive_world_rows():
