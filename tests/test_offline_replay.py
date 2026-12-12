@@ -2,7 +2,7 @@
 
 from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 
@@ -58,6 +58,52 @@ def test_modes_agree_on_invalid_turns_and_viewer_closes_client(tmp_path, command
     with pytest.raises(ValueError, match=message):
         watch(path, player)
     player.close.assert_called_once_with()
+
+
+@pytest.fixture
+def repeated_commands(tmp_path):
+    path = tmp_path / "episode"
+    log = Log(path, b"test")
+    try:
+        log.write("start", scenario={"ai_seat": 1}, scenario_name="cpu",
+                  scenario_sha256="test", seed=1, tick=0)
+        for level, accepted in [(1, True), (99, False), (2, True)]:
+            entry = log.write("input", slice=0, player=2, cmd="set_tax", args={"level": level})
+            log.write("submission", slice=0, player=2, cmd="set_tax", input_seq=entry["seq"],
+                      stage="submit", ok=accepted)
+        log.write("input", slice=0, player=2, cmd="end_turn", args={})
+        log.write("slice", slice=0, tick=12, fingerprint="test", match_over=None)
+    finally:
+        log.close()
+    return path
+
+
+def strict(path, player):
+    replay(path, {2: player}, b"test")
+
+
+@pytest.mark.parametrize("play", [strict, watch])
+def test_refusal_applies_only_to_middle_command(repeated_commands, play):
+    player = Mock()
+    player._call.side_effect = [{}, RuntimeError("refused"), {}, {}]
+    play(repeated_commands, player)
+    assert player._call.call_args_list == [
+        call("set_tax", level=1), call("set_tax", level=99), call("set_tax", level=2), call("end_turn"),
+    ]
+
+
+@pytest.mark.parametrize("play", [strict, watch])
+@pytest.mark.parametrize("levels, results, error, message", [
+    ([1], [RuntimeError("refused")], RuntimeError, "refused"),
+    ([1, 99], [{}, {}], ValueError, "expected refusal"),
+    ([1, 99, 2], [{}, RuntimeError("refused"), RuntimeError("refused")], RuntimeError, "refused"),
+])
+def test_refusal_drift_stops_at_first_mismatch(repeated_commands, play, levels, results, error, message):
+    player = Mock()
+    player._call.side_effect = results
+    with pytest.raises(error, match=message):
+        play(repeated_commands, player)
+    assert player._call.call_args_list == [call("set_tax", level=level) for level in levels]
 
 
 def test_viewer_ignores_inputs_outside_recorded_slices():
