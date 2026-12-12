@@ -12,7 +12,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from .ratings import _latest_matches
-from .verify import _iter_log, read_log
+from .verify import _iter_log, read_log  # noqa: F401 - keep cap_score.read_log importable
 
 
 def _score_inputs(entries):
@@ -160,7 +160,7 @@ def score_results(results_dir):
     """Read a league results directory and return scored games and player summary."""
     directory = Path(results_dir)
     games, cap_values, match_values = [], defaultdict(list), defaultdict(list)
-    for row in _latest_matches(read_log(directory / 'results.jsonl')):
+    for row in _latest_matches(_iter_log(directory / 'results.jsonl')):
         if row.get('status') in ('unfinished', 'budget_stopped', 'error') or row.get('error'):
             continue
         match_id = row['match_id']

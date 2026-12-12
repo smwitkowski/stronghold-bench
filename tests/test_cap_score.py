@@ -98,6 +98,24 @@ def test_results_validate_past_early_match_end(tmp_path):
         score_results(tmp_path)
 
 
+def test_results_use_last_attempt_in_first_seen_order(tmp_path):
+    entries = episode()
+    for name in ('first', 'second'):
+        (tmp_path / f'{name}.jsonl').write_text(''.join(json.dumps(e) + '\n' for e in entries))
+    finished = {'p1': 'bot', 'p2': 'cpu', 'outcome': entries[-1]['outcome']}
+    rows = [
+        {'match_id': 'first', 'status': 'budget_stopped'},
+        {'match_id': 'second', **finished},
+        {'match_id': 'superseded', **finished},  # No episode: the last attempt failed.
+        {'match_id': 'first', **finished},
+        {'match_id': 'superseded', 'status': 'error'},
+    ]
+    (tmp_path / 'results.jsonl').write_text(''.join(json.dumps(row) + '\n' for row in rows))
+    data = score_results(tmp_path)
+    assert [game['match_id'] for game in data['games']] == ['first', 'second']
+    assert [player['games'] for player in data['player_summary']] == [2, 2]
+
+
 def test_results_and_cli(tmp_path):
     entries = episode()
     (tmp_path / 'game.jsonl').write_text(''.join(json.dumps(e) + '\n' for e in entries))
