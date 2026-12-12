@@ -105,9 +105,10 @@ def rate(rows: Iterable[_Row], anchor: str = "lord:rat", resamples: int = 2000,
     index = {name: i for i, name in enumerate(players)}
     stats = {name: {"games": 0, "wins": 0, "draws": 0, "losses": 0} for name in players}
     unit_counts = []
-    for matches in units.values():
+    # Keep first-seen order for seeded draws, but release each group as we count it.
+    for unit in list(units):
         counts = defaultdict(lambda: [0, 0.0])
-        for p1, p2, winner in matches:
+        for p1, p2, winner in units.pop(unit):
             a, b = index[p1], index[p2]
             score = 0.5 if winner is None else float(winner == 1)
             if a > b:
@@ -120,6 +121,7 @@ def rate(rows: Iterable[_Row], anchor: str = "lord:rat", resamples: int = 2000,
                 stats[player][result] += 1
         # Compare contributions in order: _fit sums opponents in insertion order.
         unit_counts.append(tuple(counts.items()))
+    del units
 
     def fit_anchored(counts):
         values = _fit(players, counts)

@@ -197,6 +197,9 @@ def test_seeded_bootstrap_resamples_swapped_games_together():
         row["winner"] = winner
 
     result = rate(iter(rows), anchor="b", resamples=1000, seed=23)
+    # Return legs can finish in reverse order without changing first-seen units.
+    interleaved = rows[::2] + rows[::-2]
+    assert rate(iter(interleaved), anchor="b", resamples=1000, seed=23) == result
     assert result["players"]["a"] == pytest.approx({
         "rating": 1157.06909899, "low": 957.68330047, "high": 1425.34282374,
         "games": 16, "wins": 10, "draws": 3, "losses": 3,
