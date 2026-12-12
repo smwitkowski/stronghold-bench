@@ -146,6 +146,54 @@ def test_openai_policy_offline():
     assert requests[0]["model"] == "model"
 
 
+def _assert_json_post(opener, url, payload, authorization=None):
+    opener.assert_called_once()
+    request, = opener.call_args.args
+    assert opener.call_args.kwargs["timeout"] == 300
+    assert request.full_url == url
+    assert request.get_method() == "POST"
+    assert request.get_header("Content-type") == "application/json"
+    assert request.get_header("Authorization") == authorization
+    assert json.loads(request.data) == payload
+    assert opener.return_value.closed
+
+
+def test_default_rollout_client_posts_batch_and_decodes_episodes(monkeypatch):
+    opener = Mock(return_value=BytesIO(b'{"episodes":[{"seed":7}]}'))
+    monkeypatch.setattr("rl.rollout.urlopen", opener)
+    batch = {"seeds": [7], "policy": {"base_url": "https://model.invalid/v1", "model": "demo"}}
+
+    assert rollout("https://worker.invalid/jobs/", batch) == {"episodes": [{"seed": 7}]}
+    _assert_json_post(opener, "https://worker.invalid/jobs/rollout", batch)
+
+
+@pytest.mark.parametrize("api_key, authorization", [(None, None), ("dummy", "Bearer dummy")])
+def test_default_policy_posts_chat_with_optional_authorization(monkeypatch, api_key, authorization):
+    opener = Mock(return_value=BytesIO(b'{"choices":[{"message":{"content":"[]"}}]}'))
+    monkeypatch.setattr("rl.rollout.urlopen", opener)
+    policy = OpenAIPolicy("https://model.invalid/v1/", "demo", api_key=api_key)
+    messages = [{"role": "user", "content": "café"}]
+
+    assert asyncio.run(policy(messages)) == "[]"
+    _assert_json_post(opener, "https://model.invalid/v1/chat/completions", {
+        "model": "demo", "messages": messages, "max_tokens": 1024, "stream": False,
+    }, authorization)
+
+
+@pytest.mark.parametrize("client", ["rollout", "policy"])
+def test_default_client_closes_truncated_json_response(monkeypatch, client):
+    response = BytesIO(b'{"partial":')
+    monkeypatch.setattr("rl.rollout.urlopen", Mock(return_value=response))
+
+    with pytest.raises(json.JSONDecodeError):
+        if client == "rollout":
+            rollout("https://worker.invalid", {"seeds": []})
+        else:
+            policy = OpenAIPolicy("https://model.invalid/v1", "demo")
+            asyncio.run(policy([]))
+    assert response.closed
+
+
 def _post(monkeypatch, runner, body, *, path="/rollout", length=None):
     """Exercise the real HTTP parser and response writer without binding a port."""
     import rl.rollout as module
