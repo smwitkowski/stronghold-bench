@@ -126,6 +126,25 @@ def test_vnc_options():
     assert port is not None and port > 0
 
 
+def test_extract_consumes_slice_metadata_before_reading_next_row(monkeypatch):
+    from eval import verify
+
+    def rows(path):
+        yield {"kind": "start"}
+        # Reuse one slice record to expose buffering of the entire source.
+        row = {"kind": "slice"}
+        for number in range(3):
+            row.update(slice=number, tick=10 * number)
+            yield row
+        yield {"kind": "match_end", "outcome": {"winner": 2}}
+
+    monkeypatch.setattr(verify, "_iter_log", rows)
+    header, *frames = extract_log_frames("episode.jsonl")
+    assert [(f["slice"], f["tick"]) for f in frames] == [(0, 0), (1, 10), (2, 20)]
+    assert header["outcome"] == {"winner": 2}
+    assert frames[-1]["events"] == [{"kind": "match_end", "outcome": header["outcome"]}]
+
+
 def test_extract_and_render(tmp_path):
     path = episode(tmp_path / "episode.jsonl")
     rows = extract_log_frames(path)

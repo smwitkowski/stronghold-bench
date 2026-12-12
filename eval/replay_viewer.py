@@ -10,11 +10,11 @@ from env.container import BridgeContainer
 
 from . import verify
 from .replay import _episode, _play_slices
-from .verify import read_log
 
 
 def extract_log_frames(episode_path):
-    return _frames_from_rows(read_log(episode_path))
+    with closing(verify._iter_log(episode_path)) as rows:
+        return _frames_from_rows(rows)
 
 
 def _frames_from_rows(rows, *, encode=lambda frame: frame):
