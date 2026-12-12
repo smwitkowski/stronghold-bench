@@ -121,11 +121,16 @@ def rate(rows: Iterable[_Row], anchor: str = "lord:rat", resamples: int = 2000,
         # Compare contributions in order: _fit sums opponents in insertion order.
         unit_counts.append(tuple(counts.items()))
 
-    # Small leagues often repeat totals. Preserve pair order in the cache
-    # key because it controls the order of floating-point sums in _fit.
+    def fit_anchored(counts):
+        values = _fit(players, counts)
+        shift = values[index[anchor]]
+        return [1000.0 + ELO_PER_LOGIT * (value - shift) for value in values]
+
+    # The anchor is fixed for this call, so repeated samples can share the
+    # final Elo floats. Keep pair order because it controls summation in _fit.
     @lru_cache(maxsize=128)
     def fit_small(items):
-        return _fit(players, dict(items))
+        return fit_anchored(dict(items))
 
     def fit(selected):
         total = defaultdict(lambda: [0, 0.0])
@@ -134,11 +139,8 @@ def rate(rows: Iterable[_Row], anchor: str = "lord:rat", resamples: int = 2000,
                 total[pair][0] += games
                 total[pair][1] += score
         if len(total) <= 3:  # Up to a three-player round robin.
-            values = fit_small(tuple((pair, tuple(counts)) for pair, counts in total.items()))
-        else:
-            values = _fit(players, total)
-        shift = values[index[anchor]]
-        return [1000.0 + ELO_PER_LOGIT * (value - shift) for value in values]
+            return fit_small(tuple((pair, tuple(counts)) for pair, counts in total.items()))
+        return fit_anchored(total)
 
     point = fit(unit_counts)
     rng = random.Random(seed)

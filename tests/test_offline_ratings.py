@@ -175,6 +175,21 @@ def test_bootstrap_fits_each_distinct_head_to_head_total_once(monkeypatch):
     assert player["low"] == 1000 < player["rating"] < player["high"]
 
 
+def test_repeated_bootstrap_totals_respect_anchor_changes_between_calls():
+    rows = [
+        {"unit_id": 1, "p1": "a", "p2": "b", "winner": 1},
+        {"unit_id": 2, "p1": "b", "p2": "a", "winner": None},
+    ]
+    first = rate(rows, anchor="a", resamples=1000)["players"]
+    second = rate(rows, anchor="b", resamples=1000)["players"]
+    for field in ("rating", "low", "high"):
+        assert first["a"][field] == second["b"][field] == 1000
+    # Changing the anchor negates the gap in each draw and swaps its tails.
+    assert first["b"]["rating"] < 1000 < second["a"]["rating"]
+    assert first["b"]["low"] + second["a"]["high"] == pytest.approx(2000)
+    assert first["b"]["high"] == second["a"]["low"] == 1000
+
+
 def test_seeded_bootstrap_resamples_swapped_games_together():
     rows = schedule(["a", "b"], range(8))
     winners = [1, 2, 1, None, 2, 1, 1, 1, None, None, 1, 2, 1, 2, 1, 2]
