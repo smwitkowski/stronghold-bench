@@ -53,11 +53,11 @@ def main(argv=None):
     parser.add_argument('--continue-on-error', action='store_true',
                         help='Record per-match exceptions as error rows instead of aborting')
     args = parser.parse_args(argv)
+    rows = _iter_schedule(args.players, args.seeds, args.lords)
     if not args.run:
-        for row in _iter_schedule(args.players, args.seeds, args.lords):
+        for row in rows:
             print(json.dumps(row))
         return
-    rows = schedule(args.players, args.seeds, args.lords)
     if not args.output:
         parser.error('--run requires --output')
     from .league import run_league, run_match

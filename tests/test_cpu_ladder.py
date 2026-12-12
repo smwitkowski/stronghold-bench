@@ -55,3 +55,23 @@ def test_dry_run_rejects_duplicate_seeds_before_printing(capsys):
     with pytest.raises(ValueError, match='duplicate'):
         cpu_ladder.main(['--seeds', '1', '2', '1'])
     assert capsys.readouterr().out == ''
+
+
+def test_run_leaves_schedule_consumption_to_league(tmp_path):
+    expected = cpu_ladder.schedule(['rush'], [2, 1])
+    with patch('eval.league.run_league') as run_league:
+        def rows():
+            assert run_league.called, 'schedule materialized before resume filtering'
+            yield from expected
+
+        with patch.object(cpu_ladder, '_iter_schedule', return_value=rows()):
+            cpu_ladder.main(['--run', '--output', str(tmp_path), '--seeds', '2', '1'])
+        assert list(run_league.call_args.args[0]) == expected
+
+
+def test_run_validates_schedule_before_calling_league(tmp_path):
+    output = tmp_path / 'league'
+    with patch('eval.league.run_league') as run_league:
+        with pytest.raises(ValueError, match='duplicate'):
+            cpu_ladder.main(['--run', '--output', str(output), '--seeds', '1', '1'])
+        run_league.assert_not_called()
