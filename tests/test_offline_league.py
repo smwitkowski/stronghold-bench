@@ -44,6 +44,7 @@ def test_cli_defers_pair_generation_until_resume_filter(tmp_path, monkeypatch):
     league.main(["--players", *players, "--seeds", "3", "1", "--scenario", "custom",
                  "--output", str(tmp_path)])
     assert received == expected
+    assert encoded == players  # Reuse each name across opponents and seeds.
 
 
 def test_resume_rejects_truncated_history_before_dispatch(tmp_path):

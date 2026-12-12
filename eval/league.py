@@ -15,6 +15,7 @@ import time
 from collections.abc import Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from decimal import Decimal, InvalidOperation
+from functools import cache
 from pathlib import Path
 from urllib.parse import quote
 
@@ -125,9 +126,13 @@ def schedule(players: Iterable[str], seeds: Sequence[int], scenario: str = "pvp-
 
 def _iter_schedule(players: Iterable[str], seeds: Sequence[int], scenario: str) -> Iterable[dict]:
     """Let the CLI discard completed matches without retaining the entire schedule."""
+    @cache
+    def encoded(player: str) -> str:
+        return quote(player, safe="")
+
     for a, b in itertools.combinations(players, 2):
         for seed in seeds:
-            unit = f"{quote(a, safe='')}-vs-{quote(b, safe='')}-s{seed}"
+            unit = f"{encoded(a)}-vs-{encoded(b)}-s{seed}"
             for seat, (p1, p2) in enumerate(((a, b), (b, a)), 1):
                 yield {
                     "match_id": f"{unit}-{seat}", "unit_id": unit,
