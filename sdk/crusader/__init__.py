@@ -15,6 +15,11 @@ Point = Sequence[int]
 """A tile as `(x, y)` or `[x, y]`."""
 
 
+def _encode_selection_ids(ids: UnitIds) -> list[int] | None:
+    """Keep None (current selection) distinct from an explicit empty list."""
+    return None if ids is None else list(ids)
+
+
 class CrusaderError(Exception):
     """A structured bridge or HTTP error."""
 
@@ -335,7 +340,7 @@ class Game:
         Returns:
             The bridge's result.
         """
-        ids = None if unit_ids is None else list(unit_ids)
+        ids = _encode_selection_ids(unit_ids)
         if waypoints is None:
             return self._call("move", unit_ids=ids, x=x, y=y)
         return self._call("move", unit_ids=ids, x=x, y=y, waypoints=[list(p) for p in waypoints])
@@ -350,7 +355,7 @@ class Game:
         Returns:
             The bridge's result.
         """
-        return self._call("attack", unit_ids=None if unit_ids is None else list(unit_ids), target_id=target_id)
+        return self._call("attack", unit_ids=_encode_selection_ids(unit_ids), target_id=target_id)
 
     def attack_building(self, unit_ids: UnitIds, building_id: int) -> Any:
         """Orders soldiers to attack one enemy building.
@@ -362,7 +367,7 @@ class Game:
         Returns:
             The bridge's result.
         """
-        return self._call("attack_building", unit_ids=None if unit_ids is None else list(unit_ids), building_id=building_id)
+        return self._call("attack_building", unit_ids=_encode_selection_ids(unit_ids), building_id=building_id)
 
     # The unit panel's buttons and orders (sdk_level 2; tasks that offer them say so).
 
@@ -376,7 +381,7 @@ class Game:
         Returns:
             The bridge's result.
         """
-        return self._call("set_stance", unit_ids=None if unit_ids is None else list(unit_ids), stance=stance)
+        return self._call("set_stance", unit_ids=_encode_selection_ids(unit_ids), stance=stance)
 
     def stop(self, unit_ids: UnitIds) -> Any:
         """Stops soldiers where they are.
@@ -387,7 +392,7 @@ class Game:
         Returns:
             The bridge's result.
         """
-        return self._call("stop", unit_ids=None if unit_ids is None else list(unit_ids))
+        return self._call("stop", unit_ids=_encode_selection_ids(unit_ids))
 
     def disband(self, unit_ids: UnitIds) -> Any:
         """Sends soldiers back to the campfire as peasants; nothing is refunded.
@@ -398,7 +403,7 @@ class Game:
         Returns:
             The bridge's result.
         """
-        return self._call("disband", unit_ids=None if unit_ids is None else list(unit_ids))
+        return self._call("disband", unit_ids=_encode_selection_ids(unit_ids))
 
     def patrol(self, unit_ids: UnitIds, points: Iterable[Point]) -> Any:
         """Has soldiers walk markers in order and back, over and over.
@@ -410,7 +415,7 @@ class Game:
         Returns:
             The bridge's result.
         """
-        return self._call("patrol", unit_ids=None if unit_ids is None else list(unit_ids), points=[list(p) for p in points])
+        return self._call("patrol", unit_ids=_encode_selection_ids(unit_ids), points=[list(p) for p in points])
 
     def attack_ground(self, unit_ids: UnitIds, x: int, y: int) -> Any:
         """Has ranged soldiers keep shooting at a tile.
@@ -423,7 +428,7 @@ class Game:
         Returns:
             The bridge's result.
         """
-        return self._call("attack_ground", unit_ids=None if unit_ids is None else list(unit_ids), x=x, y=y)
+        return self._call("attack_ground", unit_ids=_encode_selection_ids(unit_ids), x=x, y=y)
 
     def attack_wall(self, unit_ids: UnitIds, x: int, y: int) -> Any:
         """Orders soldiers to attack an enemy wall tile. Ranged-only groups cannot attack walls.
@@ -436,7 +441,7 @@ class Game:
         Returns:
             The bridge's result.
         """
-        return self._call("attack_wall", unit_ids=None if unit_ids is None else list(unit_ids), x=x, y=y)
+        return self._call("attack_wall", unit_ids=_encode_selection_ids(unit_ids), x=x, y=y)
 
     # Siege engines (sdk_level 3; tasks that offer them say so).
 
@@ -452,7 +457,7 @@ class Game:
         Returns:
             The bridge's result.
         """
-        return self._call("build_siege", engineer_ids=None if engineer_ids is None else list(engineer_ids), engine=engine, x=x, y=y)
+        return self._call("build_siege", engineer_ids=_encode_selection_ids(engineer_ids), engine=engine, x=x, y=y)
 
     def man(self, engineer_ids: UnitIds, engine_id: int) -> Any:
         """Crews one of your engines that is short of crew.
@@ -464,7 +469,7 @@ class Game:
         Returns:
             The bridge's result.
         """
-        return self._call("man", engineer_ids=None if engineer_ids is None else list(engineer_ids), engine_id=engine_id)
+        return self._call("man", engineer_ids=_encode_selection_ids(engineer_ids), engine_id=engine_id)
 
     def unman(self, engine_id: int) -> Any:
         """Takes an engine's crew off; it then takes no orders.
@@ -512,7 +517,7 @@ class Game:
         Returns:
             The bridge's result.
         """
-        return self._call("set_ladder", unit_ids=None if unit_ids is None else list(unit_ids), x=x, y=y)
+        return self._call("set_ladder", unit_ids=_encode_selection_ids(unit_ids), x=x, y=y)
 
     def dig_tunnel(self, unit_ids: UnitIds, x: int, y: int) -> Any:
         """Has tunnelers dig from an entrance towards the enemy.
@@ -525,7 +530,7 @@ class Game:
         Returns:
             The bridge's result.
         """
-        return self._call("dig_tunnel", unit_ids=None if unit_ids is None else list(unit_ids), x=x, y=y)
+        return self._call("dig_tunnel", unit_ids=_encode_selection_ids(unit_ids), x=x, y=y)
 
     # Castle defences (sdk_level 5).
 
@@ -567,7 +572,7 @@ class Game:
         Returns:
             The bridge's result.
         """
-        return self._call("dig_moat", unit_ids=None if unit_ids is None else list(unit_ids), x=x, y=y)
+        return self._call("dig_moat", unit_ids=_encode_selection_ids(unit_ids), x=x, y=y)
 
     def fill_moat(self, unit_ids: UnitIds, x: int, y: int) -> Any:
         """Has diggers fill an enemy's dug moat tile back to land.
@@ -580,7 +585,7 @@ class Game:
         Returns:
             The bridge's result.
         """
-        return self._call("fill_moat", unit_ids=None if unit_ids is None else list(unit_ids), x=x, y=y)
+        return self._call("fill_moat", unit_ids=_encode_selection_ids(unit_ids), x=x, y=y)
 
     def delete_wall(self, x: int, y: int) -> Any:
         """Deletes one of your wall tiles.
@@ -605,7 +610,7 @@ class Game:
         Returns:
             The bridge's result.
         """
-        return self._call("light_pitch", unit_ids=None if unit_ids is None else list(unit_ids), x=x, y=y)
+        return self._call("light_pitch", unit_ids=_encode_selection_ids(unit_ids), x=x, y=y)
 
     def oil_duty(self, engineer_ids: UnitIds, smelter_id: int) -> Any:
         """Has engineers work an oil smelter.
@@ -617,7 +622,7 @@ class Game:
         Returns:
             The bridge's result.
         """
-        return self._call("oil_duty", engineer_ids=None if engineer_ids is None else list(engineer_ids), smelter_id=smelter_id)
+        return self._call("oil_duty", engineer_ids=_encode_selection_ids(engineer_ids), smelter_id=smelter_id)
 
     # Allies (sdk_level 6).
 

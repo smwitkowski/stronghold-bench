@@ -65,6 +65,27 @@ def test_keepalive_and_commands(server):
     game.close()
 
 
+@pytest.mark.parametrize("ids", [None, [], [9, 3, 9]])
+def test_optional_selection_ids_on_wire(server, ids):
+    httpd, requests = server
+    game = Game(f"http://127.0.0.1:{httpd.server_port}")
+
+    def id_iter():
+        return None if ids is None else (unit_id for unit_id in ids)
+
+    try:
+        game.move(id_iter(), 4, 5)
+        game.stop(id_iter())
+        game.man(id_iter(), 7)
+        assert [(path, payload) for path, payload, _, _ in requests] == [
+            ("/api/move", {"unit_ids": ids, "x": 4, "y": 5}),
+            ("/api/stop", {"unit_ids": ids}),
+            ("/api/man", {"engineer_ids": ids, "engine_id": 7}),
+        ]
+    finally:
+        game.close()
+
+
 @pytest.mark.parametrize("endpoint,status,stage,body", [
     ("bad", 400, "submit", '{"error":"bad", "stage":"submit"}'),
     ("auth", 401, None, '{"error":"denied"}'),
