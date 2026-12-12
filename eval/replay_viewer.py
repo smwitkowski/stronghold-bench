@@ -106,7 +106,11 @@ def capture_frames(episode_path, out_frames_path, *, key=None, container_factory
                     buildings[building["id"]] = [building["id"], building.get("owner", seat), building.get("type"), building.get("x"), building.get("y")]
             frame["units"], frame["buildings"] = list(units.values()), list(buildings.values())
         _play_slices(entries, start, slices, container, capture)
-    Path(out_frames_path).write_text("".join(json.dumps(row, separators=(",", ":")) + "\n" for row in timeline), encoding="utf-8")
+    # Encode before opening so a bad frame cannot truncate an existing capture.
+    encoder = json.JSONEncoder(separators=(",", ":"))
+    lines = [encoder.encode(row) + "\n" for row in timeline]
+    with Path(out_frames_path).open("w", encoding="utf-8") as output:
+        output.writelines(lines)
     return timeline
 
 

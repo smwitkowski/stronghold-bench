@@ -222,7 +222,23 @@ def test_capture_preserves_unit_precedence_and_order(tmp_path, monkeypatch):
         [2, 2, "lord", None, None, None],
         [4, 1, "Lord", 6, 7, 42],
     ]
-    assert json.loads(output.read_text().splitlines()[1])["units"] == frames[1]["units"]
+    expected = "".join(json.dumps(row, separators=(",", ":")) + "\n" for row in frames)
+    assert output.read_text(encoding="utf-8") == expected
+
+
+def test_capture_late_encoding_error_preserves_output(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+
+    def play(entries, start, slices, container, capture):
+        capture(slices[0], {1: {"gold": 100}})
+        capture(slices[1], {1: {"stock": object()}})
+
+    monkeypatch.setattr("eval.replay_viewer._play_slices", play)
+    output = tmp_path / "frames.jsonl"
+    output.write_bytes(b"prior capture\n")
+    with pytest.raises(TypeError, match="not JSON serializable"):
+        capture_frames(episode(tmp_path / "episode.jsonl"), output, container_factory=lambda *_: nullcontext())
+    assert output.read_bytes() == b"prior capture\n"
 
 
 def test_watch_and_capture(tmp_path, monkeypatch):
