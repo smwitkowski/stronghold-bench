@@ -7,40 +7,33 @@ to summary scores. These descriptive scores do not affect match outcomes or
 ratings. Logs are read without HMAC authentication; verify them separately.
 """
 import argparse
-from collections import defaultdict
 import json
+from collections import defaultdict
 from pathlib import Path
 
-from .verify import read_log
 from .ratings import _latest_matches
+from .verify import read_log
 
 
-def _legacy_details(entries):
-    """Return a seat-1 vector and score for a finished tick-capped game, or None.
-
-    Health fractions require health and full_health keyed by seat in the
-    match_end outcome (or its mirrored top-level fields).
-    Unlabelled month_end events are the game's seat-1 observations.
-    """
-    starts = [e for e in entries if e.get('kind') == 'start']
-    ends = [e for e in entries if e.get('kind') == 'match_end']
-    if len(starts) != 1 or len(ends) != 1:
-        raise ValueError('expected one start and one match_end')
-    start, end = starts[0], ends[0]
-    outcome = end.get('outcome') or {}
-    budget = start.get('tick_budget')
-    if (outcome.get('reason') not in ('lord health', 'tick cap') or
-            not isinstance(budget, (int, float)) or end.get('tick', -1) < budget):
-        return None
+def _legacy_events(entries):
+    """Count alerts and keep the last month per seat. Unlabelled months belong to seat 1."""
     alerts = {1: defaultdict(int), 2: defaultdict(int)}
-    months = []
+    months = {}
     for e in entries:
         if e.get('kind') != 'event':
             continue
-        if e.get('type') == 'match_alert' and e.get('player') in (1, 2):
-            alerts[e['player']][e.get('text')] += 1
-        if e.get('type') == 'month_end' and e.get('player') in (None, 1):
-            months.append(e)
+        player = e.get('player')
+        if e.get('type') == 'match_alert' and player in (1, 2):
+            alerts[player][e.get('text')] += 1
+        if e.get('type') == 'month_end' and player in (None, 1, 2):
+            months[player or 1] = e
+    return alerts, months
+
+
+def _legacy_details(end, alerts, months):
+    """Build the descriptive vector for a capped match, even when summary data drives scoring."""
+    outcome = end.get('outcome') or {}
+
     def contrast(a, b):
         return (a - b) / (a + b + 1)
     enemy_lord = alerts[2]['Own lord damaged']
@@ -65,8 +58,8 @@ def _legacy_details(entries):
                 components['lord_health_margin'] = h1 - h2
         except (KeyError, TypeError, ZeroDivisionError):
             pass
-    if months:
-        month = months[-1]
+    if 1 in months:
+        month = months[1]
         a, b = month.get('army'), month.get('enemy_army')
         if isinstance(a, (int, float)) and isinstance(b, (int, float)) and a >= 0 and b >= 0:
             vector.update(army=a, enemy_army=b, army_ratio=a / b if b else None,
@@ -101,18 +94,7 @@ def _summary_components(summary):
             'economy': _contrast(economy(p1), economy(p2), 500)}
 
 
-def _legacy_components(entries, details):
-    vector = details['vector']
-    alerts = {1: defaultdict(int), 2: defaultdict(int)}
-    months = {}
-    for e in entries:
-        if e.get('kind') != 'event':
-            continue
-        player = e.get('player')
-        if e.get('type') == 'match_alert' and player in (1, 2):
-            alerts[player][e.get('text')] += 1
-        if e.get('type') == 'month_end' and player in (None, 1, 2):
-            months[player or 1] = e
+def _legacy_components(vector, alerts, months):
     lord = vector['lord_health_margin']
     if lord is None:
         lord = _contrast(alerts[2]['Own lord damaged'], alerts[1]['Own lord damaged'], 15)
@@ -120,8 +102,8 @@ def _legacy_components(entries, details):
         lord = 1.05 * lord / (abs(lord) + .05)
     components = {'lord': lord, 'attrition': _contrast(alerts[2]['Own building damaged'], alerts[1]['Own building damaged'], 15)}
     m = months.get(1, {})
-    a, b = m.get('army'), m.get('enemy_army')
-    if isinstance(a, (int, float)) and isinstance(b, (int, float)) and a >= 0 and b >= 0:
+    a, b = vector['army'], vector['enemy_army']
+    if a is not None and b is not None:
         components['army'] = _contrast(a, max(0, b - m.get('enemy_lords_alive', 0)), 15)
     m2 = months.get(2, {})
     econ = [_contrast(m[k], m2[k], 15) for k in ('population', 'popularity', 'gold')
@@ -151,13 +133,14 @@ def score_game(entries):
         else:
             return None
         return {'vector': None, 'components': {}, 'cap_score': None, 'match_score': match, 'missing': []}
-    details = _legacy_details(entries)
+    alerts, months = _legacy_events(entries)
+    details = _legacy_details(end, alerts, months)
     summary = end.get('summary')
     if summary is not None:
         components = _summary_components(summary)
         source = 'summary'
     else:
-        components = _legacy_components(entries, details)
+        components = _legacy_components(details['vector'], alerts, months)
         source = 'legacy'
     weights = {'lord': .45, 'attrition': .25, 'army': .20, 'economy': .10}
     balance = sum(weights[k] * v for k, v in components.items()) / sum(weights[k] for k in components)

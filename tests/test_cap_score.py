@@ -19,6 +19,35 @@ def episode():
     ]
 
 
+@pytest.mark.parametrize('index', [0, -1])
+@pytest.mark.parametrize('duplicate', [False, True])
+def test_requires_exactly_one_start_and_end(index, duplicate):
+    entries = episode()
+    if duplicate:
+        entries.append(entries[index])
+    else:
+        entries.pop(index)
+    with pytest.raises(ValueError, match='expected one start and one match_end'):
+        score_game(entries)
+
+
+def test_latest_month_per_seat_in_log_order():
+    entries = episode()
+    entries[2].update(player=1, gold=99)
+    entries[-1:-1] = [
+        {'kind': 'event', 'type': 'month_end', 'player': 2, 'gold': 90},
+        {'kind': 'event', 'type': 'month_end', 'tick': 70, 'army': 6, 'enemy_army': 4,
+         'enemy_lords_alive': 1, 'gold': 20},
+        {'kind': 'event', 'type': 'month_end', 'player': 2, 'army': 3, 'gold': 5},
+        {'kind': 'event', 'type': 'month_end', 'player': 3, 'gold': 100},
+    ]
+    result = score_game(entries)
+    assert result['vector']['army_month_tick'] == 70
+    assert result['components']['army'] == pytest.approx(2 / 11)
+    assert result['scoring_components']['army'] == pytest.approx(3 / 24)
+    assert result['scoring_components']['economy'] == pytest.approx(15 / 40)
+
+
 def test_vector_and_missing_health():
     result = score_game(episode())
     assert result['vector']['army_ratio'] == 3
@@ -56,8 +85,10 @@ def test_not_capped_and_no_month():
 def test_results_and_cli(tmp_path):
     entries = episode()
     (tmp_path / 'game.jsonl').write_text(''.join(json.dumps(e) + '\n' for e in entries))
-    rows = [{'match_id': 'game', 'p1': 'bot', 'p2': 'cpu', 'outcome': entries[-1]['outcome']},
-            {'match_id': 'unfinished', 'status': 'unfinished', 'outcome': None}]
+    rows: list[dict[str, object]] = [
+        {'match_id': 'game', 'p1': 'bot', 'p2': 'cpu', 'outcome': entries[-1]['outcome']},
+        {'match_id': 'unfinished', 'status': 'unfinished', 'outcome': None},
+    ]
     (tmp_path / 'results.jsonl').write_text(''.join(json.dumps(e) + '\n' for e in rows))
     data = score_results(tmp_path)
     assert len(data['games']) == 1
@@ -72,10 +103,10 @@ def test_results_and_cli(tmp_path):
 
 
 def test_summary_formula_and_outcome_bands():
-    p1 = dict(lord_hp=90, lord_max_hp=100, army_gold=300, siege_gold=100,
-              kill_points=10, fort_gold=500, fort_damage_taken=20, enclosed=True,
-              was_enclosed=True, gold=500, stock_sell_gold=300, tax_net=20,
-              food_delivered=10, population=20, popularity=75)
+    p1 = {'lord_hp': 90, 'lord_max_hp': 100, 'army_gold': 300, 'siege_gold': 100,
+          'kill_points': 10, 'fort_gold': 500, 'fort_damage_taken': 20, 'enclosed': True,
+          'was_enclosed': True, 'gold': 500, 'stock_sell_gold': 300, 'tax_net': 20,
+          'food_delivered': 10, 'population': 20, 'popularity': 75}
     p2 = dict(p1, lord_hp=40, army_gold=100, siege_gold=0, kill_points=2,
               fort_damage_taken=100, enclosed=False, gold=100, stock_sell_gold=0,
               tax_net=0, food_delivered=0, population=10, popularity=40)
