@@ -1,6 +1,8 @@
+import gc
 import json
 import subprocess
 import sys
+import weakref
 
 import pytest
 
@@ -80,6 +82,40 @@ def test_not_capped_and_no_month():
     entries[-1]['outcome']['reason'] = 'tick cap'
     entries = [e for e in entries if e.get('type') != 'month_end']
     assert 'last month army counts' in score_game(entries)['missing']
+
+
+def test_streamed_alerts_preserve_counts_without_retaining_texts():
+    class Text(str):
+        pass
+
+    live = weakref.WeakValueDictionary()
+
+    def entries():
+        yield episode()[0]
+        for i in range(21):
+            player = 1 + i % 2
+            for label in ('Own lord damaged', 'Own building destroyed', f'unused {i}'):
+                text = Text(label)
+                live[id(text)] = text
+                yield {'kind': 'event', 'type': 'match_alert', 'player': player, 'text': text}
+        # The loop may still reference the current text, not the whole stream.
+        gc.collect()
+        assert len(live) <= 1
+        yield episode()[-1]
+
+    vector = score_game(entries())['vector']
+    assert vector['own_lord_damage_alerts'] == vector['own_buildings_destroyed_alerts'] == 11
+    assert vector['enemy_lord_damage_alerts'] == vector['enemy_buildings_destroyed_alerts'] == 10
+
+
+def test_capped_alert_errors_follow_log_validation_and_seat_order():
+    entries = episode()
+    entries[3]['text'] = []  # Seat 2 appears first in the stream.
+    entries[5]['text'] = {}
+    with pytest.raises(TypeError, match="unhashable type: 'dict'"):
+        score_game(iter(entries))
+    with pytest.raises(ValueError, match='expected one start and one match_end'):
+        score_game(iter([*entries, entries[-1]]))
 
 
 def test_results_validate_past_early_match_end(tmp_path):
