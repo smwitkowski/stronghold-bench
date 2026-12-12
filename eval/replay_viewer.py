@@ -17,18 +17,19 @@ def extract_log_frames(episode_path):
     return _frames_from_rows(read_log(episode_path))
 
 
-def _frames_from_rows(rows):
-    starts = [r for r in rows if r.get("kind") == "start"]
-    if len(starts) != 1:
-        raise ValueError("expected one start record")
-    start = starts[0]
-    outcome = next((r.get("outcome") for r in reversed(rows) if r.get("kind") == "match_end"), None)
-    header = {"kind": "header", "scenario": start.get("scenario"), "seed": start.get("seed"), "outcome": outcome, "map_size": 400, "source": "log"}
+def _frames_from_rows(rows, *, encode=lambda frame: frame):
+    starts = []
+    outcome = None
+    last_frame: dict | None = None
     command_kinds = ("input", "submission", "command")
     frames, pending = [], []
     for row in rows:
         kind = row.get("kind")
-        if kind in command_kinds or kind in ("event", "timeout", "end_turn"):
+        if kind == "start":
+            starts.append(row)
+        elif kind == "match_end":
+            outcome = row.get("outcome")
+        elif kind in command_kinds or kind in ("event", "timeout", "end_turn"):
             pending.append(row)
         elif kind == "slice":
             number = row["slice"]
@@ -49,10 +50,20 @@ def _frames_from_rows(rows):
                 for x, y in (("x", "y"), ("x1", "y1"), ("x2", "y2"), ("target_x", "target_y")):
                     if isinstance(args.get(x), (int, float)) and isinstance(args.get(y), (int, float)):
                         markers.append({"x": args[x], "y": args[y], "player": command.get("player"), "type": command.get("cmd")})
-            frames.append({"kind": "frame", "slice": number, "tick": row.get("tick"), "players": {}, "units": [], "buildings": [], "commands": commands, "events": events, "markers": markers, "match_over": row.get("match_over")})
-    if frames and outcome is not None:
-        frames[-1]["events"].append({"kind": "match_end", "outcome": outcome})
-    return [header, *frames]
+            # Only the last frame can still receive the final match outcome.
+            if last_frame is not None:
+                frames.append(encode(last_frame))
+            last_frame = {"kind": "frame", "slice": number, "tick": row.get("tick"), "players": {}, "units": [], "buildings": [], "commands": commands, "events": events, "markers": markers, "match_over": row.get("match_over")}
+
+    if len(starts) != 1:
+        raise ValueError("expected one start record")
+    start = starts[0]
+    header = {"kind": "header", "scenario": start.get("scenario"), "seed": start.get("seed"), "outcome": outcome, "map_size": 400, "source": "log"}
+    if last_frame is not None:
+        if outcome is not None:
+            last_frame["events"].append({"kind": "match_end", "outcome": outcome})
+        frames.append(encode(last_frame))
+    return [encode(header), *frames]
 
 
 def capture_frames(episode_path, out_frames_path, *, key=None, container_factory=None):
@@ -99,7 +110,8 @@ def _viewer_json(path):
         if isinstance(first, dict) and first.get("kind") == "header":
             # Captures already contain complete frames. Keep only their encoded text.
             return "[" + ",".join(map(encoder.encode, chain((first,), rows))) + "]"
-        return encoder.encode(_frames_from_rows([first, *rows]))
+        frames = _frames_from_rows(chain((first,), rows), encode=encoder.encode)
+        return "[" + ",".join(frames) + "]"
 
 
 def render_viewer_html(frames_or_log_path, output_html_path, *, title=None):

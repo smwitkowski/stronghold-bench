@@ -48,6 +48,36 @@ def test_render_uses_initial_episode(tmp_path, monkeypatch):
     assert '"tick":20' in out.read_text()
 
 
+def test_render_raw_log_encodes_completed_slices_before_eof(tmp_path, monkeypatch):
+    from eval import verify
+
+    path = episode(tmp_path / "episode.jsonl")
+    with path.open("a") as stream:
+        stream.write('{"kind":"match_end","outcome":{"winner":2}}\n')
+    expected = extract_log_frames(path)
+    original = verify._iter_log
+
+    def rows(path):
+        first_command = None
+        for row in original(path):
+            if row.get("cmd") == "build" and row["kind"] == "input":
+                first_command = row
+            if row["kind"] == "match_end" and first_command is not None:
+                # A later slice has closed; the first frame should be encoded.
+                first_command.clear()
+            yield row
+
+    monkeypatch.setattr(verify, "_iter_log", rows)
+    out = tmp_path / "viewer.html"
+    render_viewer_html(path, out)
+    data = out.read_text().split('type="application/json">', 1)[1].split("</script>", 1)[0]
+    assert data == json.dumps(expected, separators=(",", ":"))
+    header, first, last = json.loads(data)
+    assert header["outcome"] == {"winner": 2}
+    assert first["events"] == []
+    assert last["events"] == [{"kind": "match_end", "outcome": {"winner": 2}}]
+
+
 def test_render_encodes_captured_frames_as_read(tmp_path, monkeypatch):
     from eval import verify
 
@@ -74,6 +104,8 @@ def test_render_encodes_captured_frames_as_read(tmp_path, monkeypatch):
 @pytest.mark.parametrize(("content", "error"), [
     (" \n", ValueError),
     ('{"kind":"header"}\n{"kind":"frame"}\n{', json.JSONDecodeError),
+    ('{"kind":"start"}\n{"kind":"slice","slice":0}\n{"kind":"slice","slice":1}\n{', json.JSONDecodeError),
+    ('{"kind":"start"}\n{"kind":"slice","slice":0}\n{"kind":"start"}\n', ValueError),
 ])
 def test_render_invalid_input_preserves_output(tmp_path, content, error):
     source = tmp_path / "frames.jsonl"
