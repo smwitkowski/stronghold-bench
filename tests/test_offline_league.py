@@ -21,6 +21,29 @@ def test_schedule_encodes_player_names_and_keeps_seat_order():
     ]
 
 
+def test_cli_defers_pair_generation_until_resume_filter(tmp_path, monkeypatch):
+    players = ["a/b", "c d", "e"]
+    expected = league.schedule(players, [3, 1], "custom")
+    assert isinstance(expected, list)
+    received = []
+    encoded = []
+    quote = league.quote
+
+    def track_quote(player, **kwargs):
+        encoded.append(player)
+        return quote(player, **kwargs)
+
+    def consume(rows, *args, **kwargs):
+        assert not encoded
+        received.extend(rows)
+
+    monkeypatch.setattr(league, "quote", track_quote)
+    monkeypatch.setattr(league, "run_league", consume)
+    league.main(["--players", *players, "--seeds", "3", "1", "--scenario", "custom",
+                 "--output", str(tmp_path)])
+    assert received == expected
+
+
 def test_resume_rejects_truncated_history_before_dispatch(tmp_path):
     rows = league.schedule(["a", "b"], [1])
     path = tmp_path / "results.jsonl"

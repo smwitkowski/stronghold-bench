@@ -120,13 +120,19 @@ class BudgetMeter:
 
 def schedule(players: Iterable[str], seeds: Sequence[int], scenario: str = "pvp-ltn-fast") -> list[dict]:
     """Each pairing and seed shares one unit_id across two distinct match_ids."""
-    rows = []
+    return list(_iter_schedule(players, seeds, scenario))
+
+
+def _iter_schedule(players: Iterable[str], seeds: Sequence[int], scenario: str) -> Iterable[dict]:
+    """Let the CLI discard completed matches without retaining the entire schedule."""
     for a, b in itertools.combinations(players, 2):
         for seed in seeds:
             unit = f"{quote(a, safe='')}-vs-{quote(b, safe='')}-s{seed}"
             for seat, (p1, p2) in enumerate(((a, b), (b, a)), 1):
-                rows.append(dict(match_id=f"{unit}-{seat}", unit_id=unit, p1=p1, p2=p2, seed=seed, scenario=scenario))
-    return rows
+                yield {
+                    "match_id": f"{unit}-{seat}", "unit_id": unit,
+                    "p1": p1, "p2": p2, "seed": seed, "scenario": scenario,
+                }
 
 
 def _audited_result(row: dict, result: dict, audit: dict, *, metered: bool) -> dict:
@@ -245,7 +251,7 @@ def main(argv=None):
     parser.add_argument("--prices", default="{}", help="JSON mapping model to [input, output] USD per million tokens")
     parser.add_argument("--continue-on-error", action="store_true", help="Record per-match exceptions as error rows instead of aborting")
     args = parser.parse_args(argv)
-    run_league(schedule(args.players, args.seeds, args.scenario), args.output, run_match,
+    run_league(_iter_schedule(args.players, args.seeds, args.scenario), args.output, run_match,
                jobs=args.jobs, budget=args.budget, prices=json.loads(args.prices), max_seconds=args.max_seconds,
                continue_on_error=args.continue_on_error, max_output_tokens=args.max_output_tokens,
                max_input_tokens=args.max_input_tokens, timeout=args.timeout)
