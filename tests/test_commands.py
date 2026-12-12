@@ -9,8 +9,8 @@ def test_catalog_and_enums():
     compact = catalog()
     assert set(compact["commands"]) == set(SPECS)
     assert compact["enums"]["building"] == SPECS["build"]["properties"]["building"]["enum"]
-    assert set(compact["enums"]["building"] + compact["enums"]["find_sites.building_extra"]) == set(
-        SPECS["find_sites"]["properties"]["building"]["enum"])
+    site_options = compact["enums"]["building"] + compact["enums"]["find_sites.building_extra"]
+    assert site_options == SPECS["find_sites"]["properties"]["building"]["enum"]
     assert "pour_oil" not in json.dumps(compact)
     assert len(json.dumps(compact).encode()) < 4096
     entries = catalog("openai")
@@ -29,6 +29,15 @@ def test_catalog_and_enums():
                         ("ally_order", "order")]:
         assert SPECS[name]["properties"][param]["enum"]
     assert "#" in reference()
+
+
+def test_goods_commands_have_equal_but_independent_enum_lists():
+    trade, send, request = (
+        SPECS[name]["properties"]["good"]["enum"]
+        for name in ("trade", "ally_send_goods", "ally_request_goods")
+    )
+    assert trade == send == request == catalog()["enums"]["good"]
+    assert trade is not send and trade is not request and send is not request
 
 
 def test_reference_includes_verified_costs():
