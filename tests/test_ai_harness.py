@@ -103,7 +103,7 @@ def test_referee_multi_front_seen_regions(tmp_path, monkeypatch):
         ref._validate_order(1, "attack", {"unit_ids": [10], "target_id": 30})
 
 
-def test_build_wall_partial_splits_around_blocker():
+def _wall_game():
     game = game_module.Game.__new__(game_module.Game)
     game.pid = 1
     game.finished = False
@@ -135,12 +135,39 @@ def test_build_wall_partial_splits_around_blocker():
         def free(self, i): return i != 103  # block (3, 1)
 
     game._terrain_snapshot = Terrain()
+    return game, queued
+
+
+def test_build_wall_partial_splits_around_blocker():
+    game, queued = _wall_game()
     res = game.build_wall(1, 1, 5, 1, kind="wall", partial=True, player=1)
     assert res["tiles"] == 4
     assert res["segments"] == [[1, 1, 2, 1], [4, 1, 5, 1]]
     assert res["skipped"] == [[3, 1]]
-    assert len(queued) == 2
+    assert [cmd[-1] for cmd in queued] == [40, 38]
+    assert res["stone"] == -2
     commands.validate("build_wall", {"x1": 1, "y1": 1, "x2": 5, "y2": 1, "partial": True})
+
+
+def test_build_wall_carries_quarters_between_partial_and_full_lines():
+    game, queued = _wall_game()
+    partial = game.build_wall(1, 1, 4, 1, kind="low_wall", partial=True)
+    assert partial["stone"] == 0
+    assert game._wall_sim[1] == (2, 20, 3)
+    full = game.build_wall(1, 2, 1, 2, kind="low_wall")
+    assert [cmd[-1] for cmd in queued] == [40, 38, 39]
+    assert full["stone"] == -1
+    assert game._reserved[1] == {"stone": 1}
+    assert game._wall_sim[1] == (3, 19, 0)
+
+
+def test_build_wall_checks_all_segments_before_queueing():
+    game, queued = _wall_game()
+    game._stock_snapshot[1]["stone"] = 1
+    with pytest.raises(game_module.RealGameError, match="4 tiles of wall cost 2 stone; you have 1"):
+        game.build_wall(1, 1, 5, 1, partial=True)
+    assert not queued and not game._pending_walls and not game._wall_sim
+    assert not game._reserved[1]
 
 
 # ---- Phase 2: Modular 4-Loop SDK Bots ----

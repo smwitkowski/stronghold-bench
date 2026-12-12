@@ -1112,35 +1112,10 @@ class Game:
                 segments.append(run)
             self._check(bool(segments), "no valid free tiles in wall line; nothing was placed")
             total_new = sum(len(seg) for seg in segments)
-            stone = self._available_stock(player)["stone"]
-            lines = sum(1 for *_, p in self._pending_walls if p == player)
-            sim = getattr(self, "_wall_sim", {}).get(player)
-            carry = i32(self.pid, HALF_STONE + STRIDE * (player - 1)) if self.realtime else self._wall_carry[player]
-            if self.realtime and self.level >= 5 and sim and sim[0] == lines > 0:
-                stone, carry = sim[1], sim[2]
-            elif not self.realtime and sim:
-                carry = sim[2]
-            half = 2 * stone - (1 if carry else 0)
-            self._check(half >= total_new, f"{total_new} tiles of {kind} cost {total_new / 2:g} stone; you have {half / 2:g}")
-            rem_half = half
-            total_stone_spent = 0
-            queued_segments = []
-            for seg in segments:
-                sx1, sy1 = seg[0]
-                sx2, sy2 = seg[-1]
-                self._queue_command(PLACE_WALL, sx1, sy1, sx2, sy2, self.wall_kinds[kind], min(rem_half, 250), pid=self.pid, player=player)
-                self._pending_walls.append((kind, seg, player))
-                quarters = (1 if kind == "low_wall" else 2) * len(seg) + carry
-                spent = quarters >> 2
-                carry = quarters & 3
-                stone -= spent
-                rem_half -= len(seg)
-                total_stone_spent += spent
-                queued_segments.append([sx1, sy1, sx2, sy2])
-            self._reserve_stock(player, stone=total_stone_spent)
-            self._wall_sim = {**getattr(self, "_wall_sim", {}), player: (lines + len(segments), stone, carry)}
+            spent = self._queue_wall_segments(player, kind, segments, total_new)
+            queued_segments = [[*seg[0], *seg[-1]] for seg in segments]
             return {"queued": kind, "tiles": total_new, "segments": queued_segments, "skipped": skipped,
-                    "stone": -total_stone_spent, "note": "built when game time next moves"}
+                    "stone": -spent, "note": "built when game time next moves"}
         new = n
         for x, y in line:
             i = t.tile(x, y)
@@ -1172,6 +1147,13 @@ class Game:
             near = [t.tile(x + a, y + b) for a, b in ((1, 0), (-1, 0), (0, 1), (0, -1))]
             self._check(any(i is not None and t.logic[i] & L_WALL and not t.logic[i] & L_STAIRS and self._wall_owner(i) == player
                             for i in near), f"stairs must start next to one of your walls; ({x},{y}) is not")
+        spent = self._queue_wall_segments(player, kind, [line], new)
+        if self.level < 5:  # frozen reply below level 5
+            return {"queued": kind, "tiles": n, "stone": -n / 2, "note": "built when game time next moves"}
+        return {"queued": kind, "tiles": new, "stone": -spent, "note": "built when game time next moves"}
+
+    def _queue_wall_segments(self, player: int, kind: str, segments: list[list[tuple[int, int]]], new_tiles: int) -> int:
+        """Check the whole order before queueing. Existing crenel tiles are not charged."""
         # mvm-castle: the carry is the player's own (player record +0x2150), like the stock
         stone = self._available_stock(player)["stone"]
         lines = sum(1 for *_, p in self._pending_walls if p == player)
@@ -1182,16 +1164,19 @@ class Game:
         elif not self.realtime and sim:
             carry = sim[2]
         half = 2 * stone - (1 if carry else 0)
-        self._check(half >= new, f"{new} tiles of {kind} cost {new / 2:g} stone; you have {half / 2:g}")
-        self._queue_command(PLACE_WALL, x1, y1, x2, y2, self.wall_kinds[kind], min(half, 250), pid=self.pid, player=player)
-        self._pending_walls.append((kind, line, player))
-        # The executor charges quarter stones, carrying the remainder at player +0x2150.
-        quarters = (1 if kind == "low_wall" else 2) * new + carry
-        self._reserve_stock(player, stone=quarters >> 2)
-        self._wall_sim = {**getattr(self, "_wall_sim", {}), player: (lines + 1, stone - (quarters >> 2), quarters & 3)}
-        if self.level < 5:  # frozen reply below level 5
-            return {"queued": kind, "tiles": n, "stone": -n / 2, "note": "built when game time next moves"}
-        return {"queued": kind, "tiles": new, "stone": -(quarters >> 2), "note": "built when game time next moves"}
+        self._check(half >= new_tiles, f"{new_tiles} tiles of {kind} cost {new_tiles / 2:g} stone; you have {half / 2:g}")
+        for segment in segments:
+            self._queue_command(PLACE_WALL, *segment[0], *segment[-1], self.wall_kinds[kind],
+                                min(half, 250), pid=self.pid, player=player)
+            self._pending_walls.append((kind, segment, player))
+            half -= len(segment)
+
+        # Quarter stones carry across segments, so only round once for the whole order.
+        quarters = (1 if kind == "low_wall" else 2) * new_tiles + carry
+        spent, carry = divmod(quarters, 4)
+        self._reserve_stock(player, stone=spent)
+        self._wall_sim = {**getattr(self, "_wall_sim", {}), player: (lines + len(segments), stone - spent, carry)}
+        return spent
 
     def _wall_owner(self, i):
         with open(f"/proc/{self.pid}/mem", "rb") as mem:
