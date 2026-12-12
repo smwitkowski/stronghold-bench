@@ -3,6 +3,7 @@ import json
 import subprocess
 import sys
 import weakref
+from pathlib import Path
 
 import pytest
 
@@ -116,6 +117,28 @@ def test_capped_alert_errors_follow_log_validation_and_seat_order():
         score_game(iter(entries))
     with pytest.raises(ValueError, match='expected one start and one match_end'):
         score_game(iter([*entries, entries[-1]]))
+
+
+@pytest.mark.parametrize('filename,error', [('results.jsonl', TypeError), ('game.jsonl', AttributeError)])
+def test_results_close_stream_on_malformed_row(tmp_path, monkeypatch, filename, error):
+    (tmp_path / 'results.jsonl').write_text('{"match_id":"game"}')
+    malformed = tmp_path / filename
+    malformed.write_text('null')
+    streams = []
+    original_open = Path.open
+
+    def track_open(path, *args, **kwargs):
+        stream = original_open(path, *args, **kwargs)
+        if path == malformed:
+            streams.append(stream)
+        return stream
+
+    monkeypatch.setattr(Path, 'open', track_open)
+    # Keep the traceback alive so generator finalization cannot hide a leak.
+    with pytest.raises(error) as caught:
+        score_results(tmp_path)
+    assert caught.value.__traceback__ is not None
+    assert streams and all(stream.closed for stream in streams)
 
 
 def test_results_validate_past_early_match_end(tmp_path):

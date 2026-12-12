@@ -9,6 +9,7 @@ ratings. Logs are read without HMAC authentication; verify them separately.
 import argparse
 import json
 from collections import defaultdict
+from contextlib import closing
 from pathlib import Path
 
 from .ratings import _latest_matches
@@ -169,11 +170,14 @@ def score_results(results_dir):
     """Read a league results directory and return scored games and player summary."""
     directory = Path(results_dir)
     games, cap_values, match_values = [], defaultdict(list), defaultdict(list)
-    for row in _latest_matches(_iter_log(directory / 'results.jsonl')):
+    with closing(_iter_log(directory / 'results.jsonl')) as rows:
+        matches = _latest_matches(rows)
+    for row in matches:
         if row.get('status') in ('unfinished', 'budget_stopped', 'error') or row.get('error'):
             continue
         match_id = row['match_id']
-        start, end, alerts, months, alert_errors = _score_inputs(_iter_log(directory / (match_id + '.jsonl')))
+        with closing(_iter_log(directory / (match_id + '.jsonl'))) as entries:
+            start, end, alerts, months, alert_errors = _score_inputs(entries)
         result = _score_game(start, end, alerts, months, alert_errors)
         if result is None:
             continue
