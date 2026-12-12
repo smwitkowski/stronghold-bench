@@ -1,4 +1,7 @@
+import gc
 import json
+import weakref
+
 from pettingzoo.test import parallel_api_test
 from env.parallel_env import CrusaderParallelEnv
 from env.rewards import RewardShaper, terminal_reward
@@ -23,6 +26,35 @@ def test_parallel_api():
     env = CrusaderParallelEnv(container=MockContainer())
     parallel_api_test(env, num_cycles=5)
     env.close()
+
+def test_spaces_are_stable_across_resets_and_isolated_per_env_and_seat():
+    env = CrusaderParallelEnv(container=MockContainer())
+    other = CrusaderParallelEnv(container=MockContainer())
+    env.reset(seed=1)
+    action = env.action_space('seat_1')
+    observation = env.observation_space('seat_1')
+    env.reset(seed=2)
+    assert env.action_space('seat_1') is action
+    assert env.observation_space('seat_1') is observation
+    assert env.action_space('seat_2') is not action
+    assert env.observation_space('seat_2') is not observation
+    assert other.action_space('seat_1') is not action
+    assert other.observation_space('seat_1') is not observation
+    env.close()
+    other.close()
+
+
+def test_space_lookups_do_not_retain_closed_environment():
+    env = CrusaderParallelEnv(container=MockContainer())
+    env.reset(seed=1)
+    env.action_space('seat_1')
+    env.observation_space('seat_1')
+    env.close()
+    ref = weakref.ref(env)
+    del env
+    gc.collect()
+    assert ref() is None
+
 
 def test_determinism_and_warm_reset():
     container = MockContainer()

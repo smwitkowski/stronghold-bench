@@ -2,7 +2,6 @@
 import json
 import random
 from concurrent.futures import ThreadPoolExecutor
-from functools import lru_cache
 from pathlib import Path
 import numpy as np
 from gymnasium import spaces
@@ -26,12 +25,22 @@ class CrusaderParallelEnv(ParallelEnv):
         self.agents = []
         self._started = False
         self._rng = random.Random()
+        # Spaces carry RNG state across resets, but must not keep discarded envs alive.
+        self._action_spaces = {}
+        self._observation_spaces = {}
 
-    @lru_cache(None)
-    def action_space(self, agent): return spaces.Discrete(len(ACTIONS))
-    @lru_cache(None)
+    def action_space(self, agent):
+        if agent not in self._action_spaces:
+            self._action_spaces[agent] = spaces.Discrete(len(ACTIONS))
+        return self._action_spaces[agent]
+
     def observation_space(self, agent):
-        return spaces.Text(max_length=10000000, charset=''.join(chr(i) for i in range(32, 127)))
+        if agent not in self._observation_spaces:
+            self._observation_spaces[agent] = spaces.Text(
+                max_length=10000000, charset=''.join(chr(i) for i in range(32, 127))
+            )
+        return self._observation_spaces[agent]
+
     def _obs(self, game): return json.dumps(game.state(), ensure_ascii=True, separators=(',', ':'))
     def reset(self, seed=None, options=None):
         if seed is not None: self._rng.seed(seed)
