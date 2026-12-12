@@ -186,6 +186,36 @@ def _end_turn_response(usage):
     return SimpleNamespace(choices=[choice], usage=usage)
 
 
+@pytest.mark.parametrize(("cached", "reported", "byok", "expected"), [
+    pytest.param(600, "0.007", False, Decimal("0.007"), id="provider-cost-wins"),
+    pytest.param(600, "0.007", True, Decimal("0.0032"), id="byok-estimate"),
+    pytest.param(600, "0", False, Decimal("0.0032"), id="zero-cost-estimate"),
+    pytest.param(1500, "0", False, Decimal("0.002"), id="discount-capped-at-prompt"),
+])
+def test_cached_prompt_settlement_from_provider_extras(tmp_path, cached, reported, byok, expected):
+    spend = tmp_path / "spend.jsonl"
+    meter = league.BudgetMeter(spend, 1, {"m": [4, 10, 1]})
+
+    def create(**kwargs):
+        return _end_turn_response(SimpleNamespace(
+            prompt_tokens=1000, completion_tokens=100,
+            model_extra={"cost": reported, "is_byok": byok,
+                         "prompt_tokens_details": {"cached_tokens": cached}},
+        ))
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    bot = LLMOpponent("m", client=client, meter=meter)
+    bot.step(SimpleNamespace(state=dict))
+
+    # Preserve the provider's raw cache count even when only the prompt can be discounted.
+    actual = json.loads((tmp_path / "usage.jsonl").read_text())
+    assert actual["cached_tokens"] == bot.actual_cached_tokens == cached
+    assert actual["provider_cost"] == reported
+    assert Decimal(actual["charge"]) == meter.actual_cost == meter.cost == expected
+    assert bot.actual_cost == pytest.approx(float(expected))
+    assert sum(Decimal(json.loads(line)["charge"]) for line in spend.read_text().splitlines()) == expected
+
+
 @pytest.mark.parametrize("usage, expected", [
     pytest.param(SimpleNamespace(prompt_tokens=1000, completion_tokens=100, cost="0.02"),
                  Decimal("0.02"), id="reported-cost"),
