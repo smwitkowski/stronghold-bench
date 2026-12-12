@@ -1,27 +1,38 @@
 import json
 import threading
+from http.client import RemoteDisconnected
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
-
 from crusader import CrusaderError, Game
 
 
 @pytest.fixture
-def server():
+def disconnect_on():
+    """One-based request numbers to drop after reading the body, before replying."""
+    return set()
+
+
+@pytest.fixture
+def server(disconnect_on):
+    requests = []
+
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
-        requests = []
 
-        def log_message(self, *args):
+        def log_message(self, format, *args):
             pass
 
         def handle_request(self):
             length = int(self.headers.get("Content-Length", 0))
             payload = json.loads(self.rfile.read(length)) if length else None
-            self.requests.append((self.path, payload, self.headers.get("Authorization"), self.client_address))
+            requests.append((self.path, payload, self.headers.get("Authorization"), self.client_address))
+            if len(requests) in disconnect_on:
+                self.close_connection = True
+                return
             status, body = 200, b'  {"result": {"ok": true}}'
             if self.path == "/api/commands":
+                assert payload is not None
                 body = b'{"commands":{"state":[]},"enums":{}}' if payload.get("format") == "compact" else b'[{"type":"function","function":{"name":"state"}}]'
             elif self.path == "/api/bad":
                 status, body = 400, b'{"error":"bad", "stage":"submit"}'
@@ -42,10 +53,46 @@ def server():
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
-    yield httpd, Handler.requests
+    yield httpd, requests
     httpd.shutdown()
     httpd.server_close()
     thread.join()
+
+
+def test_disconnect_replays_read_once_and_reuses_new_connection(server, disconnect_on):
+    httpd, requests = server
+    disconnect_on.add(2)
+    game = Game(f"http://127.0.0.1:{httpd.server_port}/bridge/", "seat")
+    try:
+        game.health()
+        assert game.events(since=7, limit=3) == {"ok": True}
+        game.health()
+    finally:
+        game.close()
+
+    first, dropped, retry, last = requests
+    assert dropped[:3] == retry[:3] == (
+        "/bridge/api/events",
+        {"since": 7, "limit": 3},
+        "Bearer seat",
+    )
+    assert first[3] == dropped[3]
+    assert dropped[3] != retry[3]
+    assert retry[3] == last[3]
+
+
+def test_second_disconnect_propagates_and_next_call_recovers(server, disconnect_on):
+    httpd, requests = server
+    disconnect_on.update({1, 2})
+    game = Game(f"http://127.0.0.1:{httpd.server_port}")
+    try:
+        with pytest.raises(RemoteDisconnected):
+            game.events()
+        assert game.health() == {"ok": True}
+    finally:
+        game.close()
+
+    assert [r[0] for r in requests] == ["/api/events", "/api/events", "/health"]
 
 
 def test_keepalive_and_commands(server):
@@ -93,8 +140,10 @@ def test_optional_selection_ids_on_wire(server, ids):
     ("empty", 500, None, ''),
 ])
 def test_errors(server, endpoint, status, stage, body):
-    game = Game(f"http://127.0.0.1:{server[0].server_port}")
+    httpd, requests = server
+    game = Game(f"http://127.0.0.1:{httpd.server_port}")
     with pytest.raises(CrusaderError) as exc:
         game._call(endpoint)
+    assert len(requests) == 1  # An HTTP error is not a disconnect.
     assert (exc.value.status, exc.value.stage, exc.value.raw_body) == (status, stage, body)
     game.close()
