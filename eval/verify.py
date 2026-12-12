@@ -119,7 +119,8 @@ def _same_log(first, second):
 def _directory_entries(directory):
     # Only paths depend on results. Keep first-seen order without retaining payloads.
     missing = object()
-    match_ids = dict.fromkeys(row.get("match_id", missing) for row in _iter_log(directory / "results.jsonl"))
+    with closing(_iter_log(directory / "results.jsonl")) as rows:
+        match_ids = dict.fromkeys(row.get("match_id", missing) for row in rows)
     for match_id in match_ids:
         if match_id is missing:  # Fail at the same position as a full-row index.
             raise KeyError("match_id")
@@ -136,7 +137,9 @@ def main(argv=None):
     parser.add_argument("path", type=Path, help="match JSONL or results directory")
     args = parser.parse_args(argv)
     entries = _directory_entries(args.path) if args.path.is_dir() else _iter_log(args.path)
-    print(json.dumps(refusal_summary(entries), indent=2))
+    with closing(entries):
+        summary = refusal_summary(entries)
+    print(json.dumps(summary, indent=2))
 
 
 if __name__ == "__main__":

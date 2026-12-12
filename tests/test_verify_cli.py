@@ -21,6 +21,22 @@ def test_summary_receives_first_row_before_later_parse_error(tmp_path, monkeypat
     assert capsys.readouterr().out == ""
 
 
+@pytest.mark.parametrize("name", ["single.jsonl", "results.jsonl", "m.jsonl", "m.error.jsonl"])
+def test_summary_closes_stream_on_invalid_row(tmp_path, monkeypatch, capsys, name):
+    (tmp_path / "results.jsonl").write_text('{"match_id":"m"}\n')
+    path = tmp_path / name
+    path.write_text("null\n{}\n")
+    read = verify._iter_log
+    rows = read(path)
+    monkeypatch.setattr(verify, "_iter_log", lambda p: rows if p == path else read(p))
+
+    # Keep the traceback alive so GC cannot close the directory iterator for us.
+    with pytest.raises(AttributeError) as _exc:
+        verify.main([str(path if name == "single.jsonl" else tmp_path)])
+    assert list(rows) == []
+    assert capsys.readouterr().out == ""
+
+
 def test_summary_skips_only_byte_identical_error_logs(tmp_path, capsys):
     ids = ["prefix", "newline", "error_only", "prefix"]
     (tmp_path / "results.jsonl").write_text(
