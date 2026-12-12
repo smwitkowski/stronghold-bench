@@ -32,6 +32,8 @@ def main(argv=None):
                         help='JSON mapping model to [input, output] USD per million tokens')
     parser.add_argument('--max-seconds', type=float, default=None)
     parser.add_argument('--max-output-tokens', type=int, default=12288)
+    parser.add_argument('--max-input-tokens', type=int, default=114688)
+    parser.add_argument('--timeout', type=float, default=180.0)
     parser.add_argument('--continue-on-error', action='store_true',
                         help='Record per-match exceptions as error rows instead of aborting')
     args = parser.parse_args(argv)
@@ -47,7 +49,10 @@ def main(argv=None):
     if args.max_seconds is not None:
         extra['max_seconds'] = args.max_seconds
     run_league(rows, args.output, run_match, jobs=args.jobs,
-               budget=args.budget, prices=json.loads(args.prices), max_output_tokens=args.max_output_tokens, **extra)
+               budget=args.budget, prices=json.loads(args.prices),
+               max_output_tokens=args.max_output_tokens,
+               max_input_tokens=args.max_input_tokens,
+               timeout=args.timeout, **extra)
 
 
 if __name__ == '__main__':

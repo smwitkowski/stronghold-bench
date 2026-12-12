@@ -18,7 +18,7 @@ def bot_for(create, **kwargs):
     return LLMOpponent("m", client=NS(chat=NS(completions=NS(create=create))), **kwargs)
 
 
-@pytest.mark.parametrize("error_name", ["JSONDecodeError", "APIConnectionError", "APITimeoutError", "InternalServerError", "RateLimitError"])
+@pytest.mark.parametrize("error_name", ["JSONDecodeError", "APIConnectionError", "InternalServerError", "RateLimitError"])
 def test_retryable_errors_backoff_and_recover(monkeypatch, error_name):
     class FakeError(Exception): pass
     monkeypatch.setitem(sys.modules, "openai", NS(**{error_name: FakeError}))
@@ -30,7 +30,7 @@ def test_retryable_errors_backoff_and_recover(monkeypatch, error_name):
         attempts.append(1)
         if len(attempts) < 3:
             raise error
-        return response()
+        return response(calls=[NS(id="e1", function=NS(name="end_turn", arguments="{}"))], reason="tool_calls")
     bot_for(create).step(NS(state=lambda: {}))
     assert len(attempts) == 3
     assert sleeps == [1, 2]

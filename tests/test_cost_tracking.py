@@ -37,7 +37,7 @@ def test_missing_provider_price_fails_before_either_player_runs(tmp_path, monkey
 
 def test_budget_stopped_resume_reads_prior_spend(tmp_path, monkeypatch):
     dispatched = []
-    def runner(row, path, *, meter, max_seconds, max_output_tokens):
+    def runner(row, path, *, meter, max_seconds, max_output_tokens, **_):
         try:
             meter.reserve("openai/model", 1000, 0)
         except ValueError as exc:

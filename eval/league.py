@@ -118,7 +118,7 @@ def schedule(players, seeds, scenario="pvp-ltn-fast"):
     return rows
 
 
-def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_seconds=None, continue_on_error=False, max_output_tokens=12288):
+def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_seconds=None, continue_on_error=False, max_output_tokens=12288, max_input_tokens=114688, timeout=180.0):
     """Run matches via runner(row, log_path) -> (result, HMAC key).
 
     Runner owns its container and must close it before returning or raising.
@@ -150,7 +150,9 @@ def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_s
         path = directory / (row["match_id"] + ".jsonl")
         if runner is run_match:
             meter = BudgetMeter(directory / "spend.jsonl", budget, prices or {})
-            result, key = runner(row, path, meter=meter, max_seconds=max_seconds, max_output_tokens=max_output_tokens)
+            result, key = runner(row, path, meter=meter, max_seconds=max_seconds,
+                                 max_output_tokens=max_output_tokens,
+                                 max_input_tokens=max_input_tokens, timeout=timeout)
         else:
             if any(str(row.get(f"p{p}", "")).startswith("llm:") for p in (1, 2)):
                 raise ValueError("LLM matches require the metered built-in runner")
@@ -209,15 +211,18 @@ def main(argv=None):
     parser.add_argument("--budget", type=float, default=0)
     parser.add_argument("--max-seconds", type=float, default=None)
     parser.add_argument("--max-output-tokens", type=int, default=12288)
+    parser.add_argument("--max-input-tokens", type=int, default=114688)
+    parser.add_argument("--timeout", type=float, default=180.0)
     parser.add_argument("--prices", default="{}", help="JSON mapping model to [input, output] USD per million tokens")
     parser.add_argument("--continue-on-error", action="store_true", help="Record per-match exceptions as error rows instead of aborting")
     args = parser.parse_args(argv)
     run_league(schedule(args.players, args.seeds, args.scenario), args.output, run_match,
                jobs=args.jobs, budget=args.budget, prices=json.loads(args.prices), max_seconds=args.max_seconds,
-               continue_on_error=args.continue_on_error, max_output_tokens=args.max_output_tokens)
+               continue_on_error=args.continue_on_error, max_output_tokens=args.max_output_tokens,
+               max_input_tokens=args.max_input_tokens, timeout=args.timeout)
 
 
-def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=12288):
+def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=12288, max_input_tokens=114688, timeout=180.0):
     """Play one match in an owned container and export its log."""
     from env.container import BridgeContainer
     from env.opponents import make_opponent, MalformedTurnForfeit
@@ -241,7 +246,7 @@ def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=
             for p in active:
                 if row[f"p{p}"].startswith("llm:"):
                     transcript_paths[p].write_text("")
-            bots = {p: make_opponent(row[f"p{p}"], player=p, **({"meter": meter, "max_output_tokens": max_output_tokens, "scenario": scenario, "transcript_path": transcript_paths[p], "match_id": row["match_id"]} if row[f"p{p}"].startswith("llm:") else {})) for p in active}
+            bots = {p: make_opponent(row[f"p{p}"], player=p, **({"meter": meter, "max_output_tokens": max_output_tokens, "max_input_tokens": max_input_tokens, "timeout": timeout, "scenario": scenario, "transcript_path": transcript_paths[p], "match_id": row["match_id"]} if row[f"p{p}"].startswith("llm:") else {})) for p in active}
             start = time.monotonic()
             unfinished_reason = None
             forfeit_player = None

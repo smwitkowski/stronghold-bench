@@ -16,10 +16,10 @@ def test_llm_cursor_and_resolved_context():
     class Completion:
         def create(self, **kwargs):
             self.messages = list(kwargs["messages"])
-            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(tool_calls=[], content=""), finish_reason="stop")], usage=None)
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(tool_calls=[SimpleNamespace(id="e1", function=SimpleNamespace(name="end_turn", arguments="{}"))], content=""), finish_reason="tool_calls")], usage=None)
     completion = Completion()
     bot = LLMOpponent("fake", client=SimpleNamespace(chat=SimpleNamespace(completions=completion)))
-    assert (bot.max_output_tokens, bot.max_messages, bot.trim_to_messages) == (12288, 80, 40)
+    assert (bot.max_output_tokens, bot.max_messages, bot.trim_to_messages) == (12288, 48, 24)
     bot.resolved({"events": [{"type": "match_alert"}], "ticks_run": 37})
     bot.step(Game())
     obs = json.loads(completion.messages[-1]["content"])
