@@ -1,13 +1,15 @@
 import asyncio
 import json
-from http.client import parse_headers
+from contextlib import ExitStack
+from http.client import HTTPConnection, parse_headers
 from io import BytesIO
+from threading import Barrier, Thread
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from env.verifiers_env import CrusaderTaskset, CrusaderTasksetConfig
-from rl.rollout import OpenAIPolicy, rollout, run_batch
+from rl.rollout import OpenAIPolicy, create_server, rollout, run_batch
 
 
 class Backend:
@@ -260,6 +262,55 @@ def _post(monkeypatch, runner, body, *, path="/rollout", length=None):
         return status, None  # Standard library HTML error page.
     assert headers["Content-Type"] == "application/json"
     return status, json.loads(data)
+
+
+@pytest.mark.parametrize("fail_second", [False, True])
+def test_concurrent_http_rollouts_isolate_policies_and_backends(fail_second):
+    # Neither request can finish until both reach their own policy call.
+    both_ready = Barrier(2, timeout=5)
+    backends = {31: Backend(), 42: Backend()}
+    orders = {level: [{"cmd": "set_tax", "args": {"level": level}}] for level in (1, 2)}
+
+    def policy_factory(level):
+        async def policy(messages):
+            both_ready.wait()
+            if fail_second and level == 2:
+                raise RuntimeError("private policy detail")
+            return json.dumps(orders[level])
+        return policy
+
+    async def runner(request):
+        return await run_batch(request, policy_factory=policy_factory,
+                               backend_factory=lambda task, opponent: backends[task.data.seed])
+
+    with create_server(("127.0.0.1", 0), runner=runner) as server, ExitStack() as stack:
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
+        stack.callback(thread.join)
+        stack.callback(server.shutdown)
+        clients = {}
+        for level, seed in enumerate(backends, start=1):
+            client = HTTPConnection("127.0.0.1", server.server_port, timeout=10)
+            stack.callback(client.close)
+            body = json.dumps({"seeds": [seed], "policy": {"level": level}})
+            client.request("POST", "/rollout", body, {"Content-Type": "application/json"})
+            clients[seed] = client
+
+        for level, (seed, client) in enumerate(clients.items(), start=1):
+            with client.getresponse() as response:
+                data = json.load(response)
+                assert backends[seed].closed
+                if fail_second and level == 2:
+                    assert response.status == 500 and data == {"error": "rollout failed"}
+                    assert not backends[seed].orders
+                    continue
+                assert response.status == 200
+                episode, = data["episodes"]
+                turn, = episode["turns"]
+                assert episode["seed"] == seed
+                assert json.loads(turn["messages"][1]["content"])["observation"] == {"seed": seed}
+                assert json.loads(turn["completion"]) == orders[level]
+                assert backends[seed].orders == [{"seat_1": orders[level]}]
 
 
 def test_http_handler_accepts_limit_and_reads_only_declared_bytes(monkeypatch):
