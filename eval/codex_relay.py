@@ -119,7 +119,8 @@ def run_codex(payload):
             if status:
                 raise UpstreamError(int(status.group(1) or status.group(2)), output.strip())
             raise RuntimeError(f"codex exit {r.returncode}: {output[-300:]}")
-        calls = json.load(open(out)).get("calls", [])
+        with open(out) as response:
+            calls = json.load(response).get("calls", [])
         used = re.search(r"tokens used\s*\n\s*([\d,]+)", r.stdout + r.stderr)
         codex = codex_metadata(model, r.stdout + r.stderr, CLI_VERSION, CONFIG_REASONING)
     return {"choices": [{"message": message(calls)}], "provider": "codex-subscription", "codex": codex,

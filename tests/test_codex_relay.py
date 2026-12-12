@@ -1,5 +1,12 @@
-"""Offline checks for the relay's chat-to-prompt translation."""
+"""Offline checks for relay prompt translation and CLI responses."""
 
+import json
+from pathlib import Path
+from subprocess import CompletedProcess
+
+import pytest
+
+from eval import codex_relay as relay
 from eval.codex_relay import message, prompt
 
 
@@ -37,3 +44,44 @@ def test_no_calls_preserves_assistant_text():
     assert prompt({"tools": None, "messages": history}).endswith(
         "[assistant] (no tool calls)\n[assistant] done"
     )
+
+
+@pytest.mark.parametrize("model, requested, served, reported", [
+    ("codex/alias", "alias", "actual", "actual"),
+    ("codex/alias", "alias", None, "alias"),
+    ("codex", None, "default", "default"),
+    ("codex", None, None, None),
+])
+def test_cli_model_attribution_and_usage(monkeypatch, recwarn, model, requested, served, reported):
+    def fake_exec(cmd, **kwargs):
+        if requested is None:
+            assert "-m" not in cmd
+        else:
+            assert cmd[cmd.index("-m") + 1] == requested
+        output = Path(cmd[cmd.index("-o") + 1])
+        output.write_text(json.dumps({"calls": [{"name": "wait", "arguments": "{}"}]}))
+        header = f"model: {served}\nreasoning effort: high\n" if served else ""
+        usage = "tokens used\n12,345\n" if requested else ""
+        return CompletedProcess(cmd, 0, stdout=usage, stderr=header)
+
+    monkeypatch.setattr(relay.subprocess, "run", fake_exec)
+    monkeypatch.setattr(relay, "CLI_VERSION", "codex 1.0")
+    monkeypatch.setattr(relay, "CONFIG_REASONING", "medium")
+    result = relay.run_codex({"model": model})
+    assert not [w.message for w in recwarn if w.category is ResourceWarning and "out.json" in str(w.message)]
+
+    assert result["model"] == reported
+    assert result["codex"] == {
+        "cli_version": "codex 1.0",
+        "requested_model": requested,
+        "requested_reasoning": None,
+        "config_reasoning": "medium",
+        "served_model": served,
+        "served_reasoning": "high" if served else None,
+    }
+    assert result["provider"] == "codex-subscription"
+    assert result["usage"] == {
+        "cost": 0, "prompt_tokens": 12345 if requested else None, "completion_tokens": None,
+    }
+    calls = result["choices"][0]["message"]["tool_calls"]
+    assert calls[0]["function"] == {"name": "wait", "arguments": "{}"}
