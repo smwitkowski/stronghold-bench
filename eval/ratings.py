@@ -133,12 +133,17 @@ def rate(rows: Iterable[_Row], anchor: str = "lord:rat", resamples: int = 2000,
         return [1000.0 + ELO_PER_LOGIT * (value - shift) for value in values]
 
     point = fit(unit_counts)
-    samples = [[] for _ in players]
     rng = random.Random(seed)
-    for _ in range(resamples):
-        sampled = [rng.choice(unit_counts) for _ in unit_counts]
-        for bucket, value in zip(samples, fit(sampled)):
-            bucket.append(value)
+    draws = range(resamples)
+    if len(unit_counts) <= 1:
+        # Every possible resample is identical to the point estimate's input.
+        samples = [[value] for value in point]
+    else:
+        samples = [[] for _ in players]
+        for _ in draws:
+            sampled = [rng.choice(unit_counts) for _ in unit_counts]
+            for bucket, value in zip(samples, fit(sampled)):
+                bucket.append(value)
     result = {}
     for i, name in enumerate(players):
         result[name] = {"rating": point[i], "low": _percentile(samples[i], 0.025),

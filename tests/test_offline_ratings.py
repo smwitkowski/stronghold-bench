@@ -54,6 +54,27 @@ def test_only_anchor_remains_when_no_games_are_scorable():
     }
 
 
+def test_single_surviving_unit_needs_no_bootstrap_draws(monkeypatch):
+    from eval import ratings
+
+    rows = [
+        {"unit_id": 1, "p1": "a", "p2": "b", "winner": 1},
+        {"unit_id": 1, "p1": "b", "p2": "a", "winner": None},
+        {"unit_id": 2, "status": "budget_stopped"},
+        {"unit_id": 3, "error": "timeout"},
+    ]
+
+    def unexpected_draw(self, units):
+        pytest.fail("every resample would select the same unit")
+
+    monkeypatch.setattr(ratings.random.Random, "choice", unexpected_draw)
+    result = rate(iter(rows), anchor="b")
+    assert result["unfinished"] == result["errors"] == 1
+    player = result["players"]["a"]
+    assert player["wins"] == player["draws"] == 1
+    assert player["low"] == player["rating"] == player["high"] > 1000
+
+
 def test_unplayed_default_anchor_centers_a_decisive_pair_on_the_prior():
     rows = [{"unit_id": 1, "p1": "a", "p2": "b", "winner": 1}]
     players = rate(rows, resamples=1000)["players"]
