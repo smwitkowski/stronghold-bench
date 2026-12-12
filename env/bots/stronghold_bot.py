@@ -274,13 +274,18 @@ class StrongholdBot:
         if not keep or not self.pools["home_guard"]:
             return
         kx, ky = keep["x"] + 3, keep["y"] + 3
-        visible_enemies = [
-            u for u in state.get("units", [])
-            if u.get("owner") not in (None, 0, self.player) and isinstance(u.get("x"), int) and isinstance(u.get("y"), int)
-        ]
-        near_threats = [u for u in visible_enemies if _dist2(u["x"], u["y"], kx, ky) <= 625]
-        if near_threats:
-            closest = min(near_threats, key=lambda u: _dist2(u["x"], u["y"], kx, ky))
+        closest = None
+        best_dist2 = 0
+        for unit in state.get("units", []):
+            if unit.get("owner") in (None, 0, self.player):
+                continue
+            x, y = unit.get("x"), unit.get("y")
+            if not isinstance(x, int) or not isinstance(y, int):
+                continue
+            distance2 = _dist2(x, y, kx, ky)
+            if closest is None or distance2 < best_dist2:
+                closest, best_dist2 = unit, distance2
+        if closest is not None and best_dist2 <= 25**2:
             self.order(game, "attack", sorted(self.pools["home_guard"]), closest["id"])
 
     # ---- Loop 4b: Thresholded Raid & Siege Wave Dispatch ----
