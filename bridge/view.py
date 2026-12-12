@@ -1,6 +1,6 @@
 """Per-player cameras and bounded, private observations."""
 import struct
-from collections import Counter
+from collections import Counter, defaultdict
 
 VRS = 0x021AEBD8
 MAP_SIZE = 0x1FE7AA4
@@ -113,6 +113,38 @@ OWN_STATE_FIELDS = frozenset(("tick", "month", "ticks_per_month", "ticks_left", 
                               "order_cap", "orders_remaining"))
 
 
+def _unit_groups(units, *, enemy: bool) -> list[dict]:
+    """Group already-visible units by type and 8x8 cell, keeping enemy owners distinct."""
+    groups = defaultdict(list)
+    for unit in units:
+        kind = unit["type"] if enemy else str(unit.get("type", "unknown"))
+        owner = unit["owner"] if enemy else None
+        x, y = unit.get("x"), unit.get("y")
+        # Own units can lack a position; keep them separate from every real cell.
+        cell = None
+        if enemy or (isinstance(x, int) and isinstance(y, int)):
+            cell = (x // 8, y // 8)
+        groups[kind, owner, cell].append(unit)
+
+    def sort_key(key):
+        kind, owner, cell = key
+        return kind, owner, cell or (-1, -1)
+
+    result = []
+    for kind, owner, cell in sorted(groups, key=sort_key):
+        members = groups[kind, owner, cell]
+        count = len(members)
+        group = {"type": kind}
+        if enemy:
+            group["owner"] = owner
+        group["count"] = count
+        group["x"] = sum(u["x"] for u in members) // count if cell is not None else None
+        group["y"] = sum(u["y"] for u in members) // count if cell is not None else None
+        group["unit_ids"] = sorted(u["id"] for u in members)
+        result.append(group)
+    return result
+
+
 def redact_state(state, player, camera, live_units, live_buildings, unit_names, seen_buildings, full_hp=None, walls=None):
     full_hp = full_hp if full_hp is not None else {}
     out = {k: state[k] for k in OWN_STATE_FIELDS if k in state}
@@ -141,28 +173,8 @@ def redact_state(state, player, camera, live_units, live_buildings, unit_names, 
         out["unit_summary"] = [{"type": kind, "owner": owner, "count": count}
                                for (kind, owner), count in sorted(counts.items(), key=lambda item: (item[0][0], str(item[0][1])))]
         out["unit_count"] = len(shown)
-        groups = {}
-        for u in shown:
-            if u.get("owner") != player or "id" not in u:
-                continue
-            kind = str(u.get("type", "unknown"))
-            ux, uy = u.get("x"), u.get("y")
-            cell = (ux // 8, uy // 8) if isinstance(ux, int) and isinstance(uy, int) else (None, None)
-            bucket = groups.setdefault((kind, cell), {"type": kind, "ids": [], "xs": [], "ys": []})
-            bucket["ids"].append(u["id"])
-            if isinstance(ux, int) and isinstance(uy, int):
-                bucket["xs"].append(ux)
-                bucket["ys"].append(uy)
-        out["unit_groups"] = [
-            {
-                "type": b["type"],
-                "count": len(b["ids"]),
-                "x": sum(b["xs"]) // len(b["xs"]) if b["xs"] else None,
-                "y": sum(b["ys"]) // len(b["ys"]) if b["ys"] else None,
-                "unit_ids": sorted(b["ids"]),
-            }
-            for _, b in sorted(groups.items(), key=lambda item: (item[0][0], -1 if item[0][1][0] is None else item[0][1][0], -1 if item[0][1][1] is None else item[0][1][1]))
-        ]
+        own = (u for u in shown if u.get("owner") == player and "id" in u)
+        out["unit_groups"] = _unit_groups(own, enemy=False)
     else:
         out["units"] = shown
     out["minimap"] = [list(d) for d in sorted(dots)]
@@ -175,20 +187,7 @@ def redact_state(state, player, camera, live_units, live_buildings, unit_names, 
         enemies = [u for u in shown if u.get("owner") != player]
         enemies.sort(key=lambda u: u.get("type") != "lord")
         out["enemy"]["units"] = enemies[:40]
-        groups = {}
-        for u in enemies[40:]:
-            key = (u["type"], u["owner"], u["x"] // 8, u["y"] // 8)
-            bucket = groups.setdefault(key, {"type": u["type"], "owner": u["owner"],
-                                             "ids": [], "xs": [], "ys": []})
-            bucket["ids"].append(u["id"])
-            bucket["xs"].append(u["x"])
-            bucket["ys"].append(u["y"])
-        out["enemy"]["unit_groups"] = [
-            {"type": b["type"], "owner": b["owner"], "count": len(b["ids"]),
-             "x": sum(b["xs"]) // len(b["xs"]), "y": sum(b["ys"]) // len(b["ys"]),
-             "unit_ids": sorted(b["ids"])}
-            for _, b in sorted(groups.items())
-        ]
+        out["enemy"]["unit_groups"] = _unit_groups(enemies[40:], enemy=True)
     if walls is not None:
         out["enemy"]["walls"] = walls
     return out
