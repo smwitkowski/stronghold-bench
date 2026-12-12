@@ -61,6 +61,31 @@ def test_file_audit_counts_nonstructural_rows_at_boundaries(tmp_path, before, af
     assert audit == verify.verify(verify.read_log(path), b"offline")
 
 
+@pytest.mark.parametrize(("match_over", "outcome", "errors"), [
+    pytest.param(None, None, [], id="unfinished-prefix"),
+    pytest.param(None, {"error": "failed to advance"}, [], id="execution-error"),
+    pytest.param(None, {"winner": 1}, ["inconsistent match_end"], id="premature-winner"),
+    pytest.param({"winner": 1}, None, ["terminal slice missing match_end"], id="truncated"),
+    pytest.param({"winner": 1}, {"winner": 1}, [], id="complete"),
+    pytest.param({"winner": 1}, {"winner": 2}, ["inconsistent match_end"], id="wrong-winner"),
+    pytest.param({"winner": 1}, {"error": "late"}, ["inconsistent match_end"], id="error-after-win"),
+])
+def test_signed_match_end_must_agree_with_last_slice(tmp_path, match_over, outcome, errors):
+    path = tmp_path / "match.jsonl"
+    with closing(Log(path, b"offline")) as log:
+        log.write("start", scenario={}, seed=1, tick=0, scenario_name="cpu", scenario_sha256="hash")
+        log.write("slice", slice=0, tick=1, fingerprint="a", match_over=None)
+        log.write("slice", slice=1, tick=2, fingerprint="b", match_over=match_over)
+        if outcome is not None:
+            log.write("match_end", tick=2, outcome=outcome)
+
+    audit = verify.verify(path, b"offline")
+    assert audit == verify.verify(verify.read_log(path), b"offline")
+    assert audit["errors"] == errors
+    assert audit["valid"] is (not errors)
+    assert audit["outcome"] == outcome
+
+
 def test_file_audit_closes_stream_when_row_processing_raises(tmp_path, monkeypatch):
     path = tmp_path / "match.jsonl"
     path.write_text("null\n{}\n")
