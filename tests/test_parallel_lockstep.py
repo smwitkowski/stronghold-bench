@@ -1,0 +1,73 @@
+"""Offline checks for the two-player bridge turn boundary."""
+
+import json
+from functools import partial
+from threading import Barrier
+from unittest.mock import Mock
+
+import pytest
+from crusader import CrusaderError
+
+from env.parallel_env import CrusaderParallelEnv
+
+
+@pytest.fixture
+def swapped_match():
+    games = {1: Mock(), 2: Mock()}
+    container = Mock(owned=False)
+    container.client.side_effect = games.__getitem__
+    for seat, game in games.items():
+        game.state.return_value = {"player": seat, "slice": 0}
+
+    env = CrusaderParallelEnv(container=container, swap_seats=True, max_cycles=1)
+    try:
+        _, info = env.reset(seed=0)
+        assert {a: i["seat"] for a, i in info.items()} == {"seat_1": 2, "seat_2": 1}
+        yield env, games
+    finally:
+        env.close()
+
+
+def test_both_players_end_turn_together_and_receive_their_own_results(swapped_match):
+    env, games = swapped_match
+    # The bridge waits for both players. Bound the wait so serial dispatch fails
+    # the test instead of hanging it.
+    ready = Barrier(2, timeout=5)
+
+    def end_turn(seat):
+        ready.wait()
+        games[seat].state.return_value = {"player": seat, "slice": 1}
+        return {"events": [{"player": seat}], "match_over": {"winner": 1}}
+
+    for seat, game in games.items():
+        game.end_turn.side_effect = partial(end_turn, seat)
+
+    obs, rewards, terms, truncs, infos = env.step({"seat_2": 0, "seat_1": 1})
+
+    games[1]._call.assert_not_called()
+    games[2]._call.assert_called_once_with("set_tax", level=-3)
+    for agent, seat in (("seat_1", 2), ("seat_2", 1)):
+        games[seat].end_turn.assert_called_once_with()
+        assert json.loads(obs[agent]) == {"player": seat, "slice": 1}
+        assert infos[agent]["events"] == [{"player": seat}]
+    assert rewards == {"seat_1": -1, "seat_2": 1}
+    assert terms == {"seat_1": True, "seat_2": True}
+    assert truncs == {"seat_1": False, "seat_2": False}
+    assert env.agents == []
+
+
+def test_failed_end_turn_does_not_count_a_partial_cycle(swapped_match):
+    env, games = swapped_match
+    games[2].end_turn.return_value = {"match_over": {"winner": 1}}
+    error = CrusaderError("bridge unavailable", status=503, stage="end_turn")
+    games[1].end_turn.side_effect = error
+
+    with pytest.raises(CrusaderError) as caught:
+        env.step({"seat_1": 0, "seat_2": 0})
+
+    assert caught.value is error
+    assert env.cycles == 0
+    assert env.agents == ["seat_1", "seat_2"]
+    for game in games.values():
+        game.end_turn.assert_called_once_with()
+        game.state.assert_called_once_with()  # Only the initial reset observation.
