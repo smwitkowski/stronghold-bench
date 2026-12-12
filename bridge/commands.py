@@ -391,17 +391,32 @@ DESCRIPTIONS = {
 }
 
 
-def openai_tools(scenario=None, *, llm=False):
-    """Return OpenAI tools, optionally adapted for language-model callers."""
+def _scenario_schemas(scenario):
+    """Yield read-only command schemas, replacing only filtered building options."""
     cfg = (scenario or {}).get("mvm", scenario or {})
     allowed = cfg.get("allowed_commands")
     allowed_buildings = cfg.get("allowed_buildings")
     excluded_buildings = set(cfg.get("excluded_buildings") or ())
     reads = {"state", "find_sites", "look", "events", "report", "building_info", "ascii_map", "commands", "health", "end_turn"}
-    tools = []
     for name, original in SPECS.items():
         if allowed is not None and name not in reads and name not in allowed:
             continue
+        schema = original
+        if name in ("build", "find_sites"):
+            properties = original["properties"]
+            prop = properties["building"]
+            siege = set(SPECS["build_siege"]["properties"]["engine"]["enum"]) if name == "find_sites" else set()
+            options = [v for v in prop["enum"] if v in siege or
+                       (v not in excluded_buildings and (allowed_buildings is None or v in allowed_buildings))]
+            schema = original.copy()
+            schema["properties"] = {**properties, "building": {**prop, "enum": options}}
+        yield name, schema
+
+
+def openai_tools(scenario=None, *, llm=False):
+    """Return OpenAI tools, optionally adapted for language-model callers."""
+    tools = []
+    for name, original in _scenario_schemas(scenario):
         if llm and (name in {"select", "commands", "health"} or
                     (name.startswith("ally_") and not (scenario or {}).get("allies"))):
             continue
@@ -410,11 +425,6 @@ def openai_tools(scenario=None, *, llm=False):
             schema["properties"]["page"]["enum"].remove("merit")
         if llm and name == "set_food_allowed" and ((scenario or {}).get("mvm") is not None or (scenario or {}).get("skirmish") or (scenario or {}).get("save", "").startswith(("bench-skirmish", "bench-mvm"))):
             continue
-        if name in ("build", "find_sites"):
-            prop = schema["properties"]["building"]
-            siege = set(SPECS["build_siege"]["properties"]["engine"]["enum"]) if name == "find_sites" else set()
-            prop["enum"] = [v for v in prop["enum"] if v in siege or
-                            (v not in excluded_buildings and (allowed_buildings is None or v in allowed_buildings))]
         if llm:
             if name == "end_turn":
                 schema["properties"].pop("max_ticks", None)
@@ -438,19 +448,19 @@ def catalog(format="compact", scenario=None):
     if format != "compact":
         raise ValueError("format must be compact or openai")
     # find_sites.building_extra augments the shared building enum for site searches.
-    tools = openai_tools(scenario)
-    schemas = {tool["function"]["name"]: tool["function"]["parameters"] for tool in tools}
+    commands = {}
     enums = {}
-    for command, schema in schemas.items():
+    for command, schema in _scenario_schemas(scenario):
+        commands[command] = list(schema["properties"])
         for name, prop in schema["properties"].items():
             if "enum" in prop:
                 if command == "find_sites" and name == "building":
-                    enums["find_sites.building_extra"] = SPECS["build_siege"]["properties"]["engine"]["enum"]
+                    enums["find_sites.building_extra"] = list(SPECS["build_siege"]["properties"]["engine"]["enum"])
                     continue
                 if name in enums and enums[name] != prop["enum"]:
                     raise ValueError(f"ambiguous shared enum: {name}")
-                enums[name] = prop["enum"]
-    return {"commands": {name: list(schema["properties"]) for name, schema in schemas.items()}, "enums": enums}
+                enums[name] = list(prop["enum"])
+    return {"commands": commands, "enums": enums}
 
 
 def _validate_value(value, schema, path):

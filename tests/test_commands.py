@@ -31,6 +31,26 @@ def test_catalog_and_enums():
     assert "#" in reference()
 
 
+def test_compact_catalog_matches_restricted_tool_order_and_buildings():
+    scenario = {"mvm": {"allowed_commands": ["trade", "build"],
+                        "allowed_buildings": ["quarry", "hovel"], "excluded_buildings": ["quarry"]}}
+    compact = catalog(scenario=scenario)
+    full = {entry["function"]["name"]: entry["function"]["parameters"]["properties"]
+            for entry in catalog("openai", scenario)}
+    assert list(compact["commands"].items()) == [(name, list(props)) for name, props in full.items()]
+    assert "recruit" not in compact["commands"]
+    assert compact["enums"]["building"] == full["build"]["building"]["enum"] == ["hovel"]
+    assert ["hovel", *compact["enums"]["find_sites.building_extra"]] == full["find_sites"]["building"]["enum"]
+
+
+def test_compact_catalog_owns_its_enum_lists():
+    first = catalog()["enums"]
+    second = catalog()["enums"]
+    assert first == second
+    for key, values in first.items():
+        assert values is not second[key], key
+
+
 def test_goods_commands_have_equal_but_independent_enum_lists():
     trade, send, request = (
         SPECS[name]["properties"]["good"]["enum"]
