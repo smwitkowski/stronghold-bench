@@ -348,7 +348,8 @@ class RealGameError(GameError):
 def _proc(pid, name):
     """/proc/<pid>/<name>, or "" when the process exited after pgrep listed it (another container stopping)."""
     try:
-        return open(f"/proc/{pid}/{name}").read()
+        with open(f"/proc/{pid}/{name}") as f:
+            return f.read()
     except (FileNotFoundError, ProcessLookupError):
         return ""
 
@@ -1358,7 +1359,8 @@ def pins(pid, save):
     """What this run is made of, hashed from the files the game actually uses (start record)."""
     root = f"/proc/{pid}/root"
     module = f"{root}/opt/crusader/ucp/modules/bench-bridge-0.1.0"
-    v = dict(re.findall(r"^(\w+): *\"?([^\"\n]*)", open(f"{root}/opt/crusader/ucp/ucp-version.yml").read(), re.M))
+    with open(f"{root}/opt/crusader/ucp/ucp-version.yml") as f:
+        v = dict(re.findall(r"^(\w+): *\"?([^\"\n]*)", f.read(), re.M))
     return {"exe_sha256": _sha256(f"{root}/opt/crusader/Stronghold Crusader.exe"),
             "ucp3_version": f"{v['major']}.{v['minor']}.{v['patch']}-{v['sha']}",
             "module_sha256": _sha256(f"{module}/init.lua") + ":" + _sha256(f"{module}/definition.yml"),

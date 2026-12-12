@@ -1,4 +1,4 @@
-"""Offline coverage for the bridge start record's file hashes."""
+"""Offline coverage for the bridge process metadata and start record hashes."""
 
 import hashlib
 import io
@@ -6,6 +6,24 @@ import io
 import pytest
 
 from bridge import memory
+
+
+def test_proc_closes_file_when_process_exits_during_read(monkeypatch):
+    class VanishedProcess(io.StringIO):
+        def read(self, size=-1):
+            raise ProcessLookupError
+
+    stream = VanishedProcess()
+    monkeypatch.setattr(memory, "open", lambda path: stream, raising=False)
+    assert memory._proc(123, "statm") == ""
+    assert stream.closed
+
+
+def test_proc_closes_file_after_successful_read(monkeypatch):
+    stream = io.StringIO("123 456\n")
+    monkeypatch.setattr(memory, "open", lambda path: stream, raising=False)
+    assert memory._proc(123, "statm") == "123 456\n"
+    assert stream.closed
 
 
 def test_pins_hash_binary_inputs_in_bounded_reads(monkeypatch):
@@ -22,10 +40,13 @@ def test_pins_hash_binary_inputs_in_bounded_reads(monkeypatch):
         "example.sav": b"\x00\xff",
     }
 
+    version = io.StringIO("major: 3\nminor: 1\npatch: 2\nsha: abc\n")
+
     def fake_open(path, mode="r"):
         name = path.rsplit("/", 1)[-1]
         if name == "ucp-version.yml":
-            return io.StringIO("major: 3\nminor: 1\npatch: 2\nsha: abc\n")
+            return version
+        assert version.closed
         assert mode == "rb"
         return BoundedReader(files[name])
 
