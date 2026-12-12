@@ -24,6 +24,28 @@ def episode(path):
     return path
 
 
+def replace_after_read(monkeypatch, source):
+    """Simulate log rotation after the viewer finishes reading the episode."""
+    from eval import verify
+
+    original = verify._iter_log
+
+    def read_then_replace(path):
+        yield from original(path)
+        if path == source:
+            source.write_text('{"kind":"start","seed":99}\n')
+
+    monkeypatch.setattr(verify, "_iter_log", read_then_replace)
+
+
+def test_render_uses_initial_episode(tmp_path, monkeypatch):
+    path = episode(tmp_path / "episode.jsonl")
+    out = tmp_path / "viewer.html"
+    replace_after_read(monkeypatch, path)
+    render_viewer_html(path, out)
+    assert '"tick":20' in out.read_text()
+
+
 def test_vnc_options():
     default = BridgeContainer(client_factory=lambda *args: None)
     assert default.vnc is False and default.vnc_port is None
@@ -99,6 +121,7 @@ def test_watch_and_capture(tmp_path, monkeypatch):
     assert calls[0] == ("pvp", 5, {"vnc": True, "vnc_port": 5901})
     assert len([c for c in calls if len(c)==2 and c[1] == "end_turn"]) == 4
     output = tmp_path / "frames.jsonl"
+    replace_after_read(monkeypatch, path)
     capture_frames(path, output, container_factory=Container)
     rows = [json.loads(line) for line in output.read_text().splitlines()]
     assert rows[1]["players"]["1"]["gold"] == 100

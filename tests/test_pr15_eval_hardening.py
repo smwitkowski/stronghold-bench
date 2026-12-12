@@ -57,7 +57,6 @@ def test_capture_grouped_own_and_enemy_units(tmp_path, monkeypatch):
     from eval import replay_viewer as viewer
     source = tmp_path / "match.jsonl"
     source.write_text('''{"kind":"start","scenario_name":"pvp","seed":1}\n{"kind":"slice","slice":0}\n''')
-    monkeypatch.setattr(viewer, "_episode", lambda *args: ([], {"scenario_name": "pvp", "seed": 1}, []))
     state = {"units": [], "lord_hp": 30, "unit_groups": [
         {"type": "lord", "unit_ids": [1], "x": 3, "y": 4}],
         "enemy": {"units": [{"id": 2, "type": "archer", "x": 5, "y": 6}],

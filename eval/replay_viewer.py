@@ -11,7 +11,10 @@ from .verify import read_log
 
 
 def extract_log_frames(episode_path):
-    rows = read_log(episode_path)
+    return _frames_from_rows(read_log(episode_path))
+
+
+def _frames_from_rows(rows):
     starts = [r for r in rows if r.get("kind") == "start"]
     if len(starts) != 1:
         raise ValueError("expected one start record")
@@ -51,7 +54,7 @@ def extract_log_frames(episode_path):
 
 def capture_frames(episode_path, out_frames_path, *, key=None, container_factory=None):
     entries, start, slices = _episode(episode_path, key)
-    timeline = extract_log_frames(episode_path)
+    timeline = _frames_from_rows(entries)
     timeline[0]["source"] = "capture"
     frames = {f["slice"]: f for f in timeline[1:]}
     factory = container_factory or BridgeContainer
@@ -88,7 +91,7 @@ def render_viewer_html(frames_or_log_path, output_html_path, *, title=None):
     if not rows:
         raise ValueError("empty replay")
     if rows[0].get("kind") != "header":
-        rows = extract_log_frames(frames_or_log_path)
+        rows = _frames_from_rows(rows)
     data = json.dumps(rows, ensure_ascii=True, separators=(",", ":")).replace("<", "\\u003c")
     page = _HTML.replace("__TITLE__", html.escape(title or "Stronghold replay")) .replace("__DATA__", data)
     Path(output_html_path).write_text(page, encoding="utf-8")
