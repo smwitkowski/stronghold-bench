@@ -93,44 +93,6 @@ def test_league(tmp_path):
     assert len(calls) == 4
 
 
-import json
-import threading
-from http.server import ThreadingHTTPServer
-from types import SimpleNamespace
-from urllib.error import HTTPError
-from urllib.request import Request, urlopen
-
-import pytest
-
-from eval import codex_relay as relay
-
-
-@pytest.mark.parametrize("status", [401, 403, 429])
-def test_upstream_status_and_message_survive_http(monkeypatch, status):
-    detail = f"HTTP status {status}: upstream quota or credentials error"
-    monkeypatch.setattr(relay.subprocess, "run", lambda *a, **k: SimpleNamespace(
-        returncode=1, stderr=detail, stdout=""))
-    class Handler(relay.Handler):
-        token = "test-token"
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    # shutdown() waits for the next poll; the default can add 0.5s per case.
-    thread = threading.Thread(
-        target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
-    )
-    thread.start()
-    try:
-        request = Request(f"http://127.0.0.1:{server.server_port}/chat/completions",
-                          data=b"{}", headers={"Authorization": "Bearer test-token"})
-        with pytest.raises(HTTPError) as raised:
-            urlopen(request)
-        assert raised.value.code == status
-        assert json.load(raised.value)["error"] == detail
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join()
-
-
 def test_default_league_refuses_unmetered_llm(tmp_path):
     from eval.league import run_match
     with pytest.raises(ValueError, match="meter"):

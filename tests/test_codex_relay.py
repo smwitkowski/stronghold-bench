@@ -1,8 +1,11 @@
-"""Offline checks for relay prompt translation and CLI responses."""
+"""Offline checks for relay prompt translation, CLI responses and HTTP errors."""
 
 import json
+from contextlib import closing
+from http.client import HTTPConnection
+from http.server import HTTPServer
 from pathlib import Path
-from subprocess import CompletedProcess
+from subprocess import CompletedProcess, TimeoutExpired
 
 import pytest
 
@@ -85,3 +88,49 @@ def test_cli_model_attribution_and_usage(monkeypatch, recwarn, model, requested,
     }
     calls = result["choices"][0]["message"]["tool_calls"]
     assert calls[0]["function"] == {"name": "wait", "arguments": "{}"}
+
+
+def _post_failure():
+    class Handler(relay.Handler):
+        token = "test-token"
+
+    with (
+        HTTPServer(("127.0.0.1", 0), Handler) as server,
+        closing(HTTPConnection("127.0.0.1", server.server_port, timeout=5)) as client,
+    ):
+        # Queue the small POST before serving it; no background thread or shutdown poll.
+        client.request("POST", "/chat/completions", b"{}", {"Authorization": f"Bearer {Handler.token}"})
+        server.handle_request()
+        with client.getresponse() as response:
+            assert response.getheader("Content-Type") == "application/json"
+            return response.status, json.load(response)
+
+
+@pytest.mark.parametrize("status", [401, 403, 429])
+def test_upstream_status_and_message_survive_http(monkeypatch, status):
+    detail = f"HTTP status {status}: upstream quota or credentials error"
+    result = CompletedProcess(["codex"], 1, stdout="", stderr=detail)
+    monkeypatch.setattr(relay.subprocess, "run", lambda *a, **kw: result)
+    assert _post_failure() == (status, {"error": detail})
+
+
+def test_cli_timeout_is_a_gateway_timeout(monkeypatch):
+    def timeout(cmd, **kwargs):
+        raise TimeoutExpired(cmd, kwargs["timeout"])
+
+    monkeypatch.setattr(relay.subprocess, "run", timeout)
+    assert _post_failure() == (504, {"error": "codex timed out"})
+
+
+@pytest.mark.parametrize(
+    "exit_code, stdout, stderr, expected",
+    [
+        pytest.param(0, "no response file", "", "no response file", id="missing-output"),
+        pytest.param(1, "429 tokens used", "", "429 tokens used", id="not-an-http-status"),
+        pytest.param(2, "ignored", "x" * 350 + "failed", "x" * 294 + "failed", id="stderr-tail"),
+    ],
+)
+def test_local_cli_failures_are_bad_gateway(monkeypatch, exit_code, stdout, stderr, expected):
+    result = CompletedProcess(["codex"], exit_code, stdout=stdout, stderr=stderr)
+    monkeypatch.setattr(relay.subprocess, "run", lambda *a, **kw: result)
+    assert _post_failure() == (502, {"error": f"RuntimeError: codex exit {exit_code}: {expected}"})
