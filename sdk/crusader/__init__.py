@@ -75,9 +75,9 @@ class Game:
                 self.close()
                 if attempt:
                     raise
-            except (OSError, http.client.HTTPException):
-                # http.client can stay in Request-sent. Reconnect on the next call,
-                # but don't replay a command that may already have taken effect.
+            except (OSError, http.client.HTTPException, ValueError):
+                # Even a rejected header can leave http.client in Request-started.
+                # Reconnect on the next call without replaying a possible command.
                 self.close()
                 raise
         try:

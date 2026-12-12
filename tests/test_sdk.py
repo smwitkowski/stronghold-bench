@@ -177,6 +177,27 @@ def test_connect_failure_does_not_block_next_call(server):
     assert [path for path, *_ in requests] == ["/health"]
 
 
+@pytest.mark.parametrize("override, error", [
+    ("admin\n", ValueError),
+    ("admin\u2014", UnicodeEncodeError),
+])
+def test_invalid_reset_header_does_not_block_next_call(server, override, error):
+    httpd, requests = server
+    game = Game(f"http://127.0.0.1:{httpd.server_port}", token="seat")
+    try:
+        game.state()
+        with pytest.raises(error):
+            game.reset(admin_token=override)
+        assert game.health() == {"ok": True}
+    finally:
+        game.close()
+
+    assert [(path, auth) for path, _, auth, _ in requests] == [
+        ("/api/state", "Bearer seat"),
+        ("/health", "Bearer seat"),
+    ]
+
+
 def test_second_disconnect_propagates_and_next_call_recovers(server, disconnect_on):
     httpd, requests = server
     disconnect_on.update({1, 2})
