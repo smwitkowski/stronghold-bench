@@ -168,6 +168,46 @@ def test_interrupt_reaps_worker_containers_before_chaining(ready_bridge):
     process.kill.assert_not_called()
 
 
+def test_interrupt_chains_after_failed_removal_and_peer_cleanup(ready_bridge):
+    first, docker, signals, process = ready_bridge
+    second = bridge.BridgeContainer()
+    second.client_factory = Mock()
+    previous = signals.getsignal(signals.SIGINT)
+    frame = object()
+    failure = OSError("cannot launch docker")
+
+    def interrupt(signum, received_frame):
+        assert not bridge._active
+        assert not first.owned and not second.owned
+        raise KeyboardInterrupt
+
+    previous.side_effect = interrupt
+    with first, second:
+        # Fail the first removal regardless of active-set iteration order.
+        docker.side_effect = [failure, None]
+        with pytest.raises(KeyboardInterrupt) as caught:
+            signals.getsignal(signals.SIGINT)(signals.SIGINT, frame)
+        assert caught.value.__context__ is failure
+        previous.assert_called_once_with(signals.SIGINT, frame)
+        removed = [call.args[0][-1] for call in docker.call_args_list if call.args[0][1] == "rm"]
+        assert sorted(removed) == sorted([first.name, second.name])
+        process.kill.assert_not_called()
+
+
+def test_default_signal_redelivered_despite_removal_errors(ready_bridge):
+    first, docker, signals, process = ready_bridge
+    second = bridge.BridgeContainer()
+    second.client_factory = Mock()
+    failure = OSError("first removal failed")
+    with first, second:
+        docker.side_effect = [failure, OSError("second removal failed")]
+        with pytest.raises(OSError) as caught:
+            signals.getsignal(signals.SIGTERM)(signals.SIGTERM, None)
+        assert caught.value is failure
+        assert not bridge._active
+        process.kill.assert_called_once_with(process.getpid(), signals.SIGTERM)
+
+
 def test_default_signal_restored_before_redelivery(ready_bridge):
     container, _, signals, process = ready_bridge
 

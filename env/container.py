@@ -18,15 +18,29 @@ _previous_handlers = {}
 _signal_scopes = 0
 
 
+def _close_active_containers():
+    first_error = None
+    for container in list(_active):
+        try:
+            container.close()
+        except OSError as exc:
+            if first_error is None:
+                first_error = exc
+    if first_error is not None:
+        raise first_error
+
+
 def _reap_on_signal(signum, frame):
     previous = _previous_handlers.get(signum, signal.SIG_DFL)
-    for container in list(_active):
-        container.close()
-    if callable(previous):
-        previous(signum, frame)
-    elif previous == signal.SIG_DFL:
-        signal.signal(signum, signal.SIG_DFL)
-        os.kill(os.getpid(), signum)
+    try:
+        _close_active_containers()
+    finally:
+        # A failed Docker invocation must not swallow the original signal.
+        if callable(previous):
+            previous(signum, frame)
+        elif previous == signal.SIG_DFL:
+            signal.signal(signum, signal.SIG_DFL)
+            os.kill(os.getpid(), signum)
 
 
 def _install_signal_handlers():
