@@ -2,6 +2,7 @@ import json
 import threading
 from http.client import RemoteDisconnected
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest.mock import patch
 
 import pytest
 from crusader import CrusaderError, Game
@@ -60,6 +61,36 @@ def server(disconnect_on):
     httpd.shutdown()
     httpd.server_close()
     thread.join()
+
+
+@pytest.mark.parametrize("url", ["ftp://game", "http:///bridge", "https://:8443"])
+def test_rejects_invalid_scheme_or_missing_hostname(url):
+    with pytest.raises(ValueError, match="http or https URL"):
+        Game(url)
+
+
+def test_port_validation_is_deferred_until_first_request():
+    game = Game("http://game:65536")
+    with pytest.raises(ValueError, match="[Pp]ort"):
+        game.health()
+
+
+@pytest.mark.parametrize(
+    "authority, hostname, port",
+    [("Game.Example", "game.example", None), ("[::1]:8443", "::1", 8443)],
+)
+def test_https_endpoint_preserves_host_port_and_prefix(authority, hostname, port):
+    with patch("http.client.HTTPConnection") as http, patch("http.client.HTTPSConnection") as https:
+        response = https.return_value.getresponse.return_value
+        response.status = 200
+        response.read.return_value = b'{"ok": true}'
+        game = Game(f"https://{authority}/bridge/")
+        assert game.health() == {"ok": True}
+        game.close()
+
+    http.assert_not_called()
+    https.assert_called_once_with(hostname, port, timeout=600)
+    assert https.return_value.request.call_args.args[:2] == ("GET", "/bridge/health")
 
 
 def test_disconnect_replays_read_once_and_reuses_new_connection(server, disconnect_on):

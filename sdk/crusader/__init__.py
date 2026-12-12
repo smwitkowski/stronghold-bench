@@ -38,9 +38,11 @@ class Game:
         self.url = url.rstrip("/")
         self.token = token
         parsed = urlsplit(self.url)
-        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        hostname = parsed.hostname
+        if parsed.scheme not in ("http", "https") or not hostname:
             raise ValueError("url must be an http or https URL")
         self._parsed = parsed
+        self._hostname = hostname
         self._connection = None
 
     @classmethod
@@ -63,7 +65,7 @@ class Game:
         for attempt in range(2):
             if self._connection is None:
                 cls = http.client.HTTPSConnection if self._parsed.scheme == "https" else http.client.HTTPConnection
-                self._connection = cls(self._parsed.hostname, self._parsed.port, timeout=600)
+                self._connection = cls(self._hostname, self._parsed.port, timeout=600)
             try:
                 self._connection.request(method, self._parsed.path.rstrip("/") + path, body, headers)
                 response = self._connection.getresponse()
