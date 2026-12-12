@@ -341,10 +341,18 @@ class LLMOpponent:
             body = body[cutoff:]
         self.messages = prefix + body
 
-    def _input_bound(self, tools):
+    @staticmethod
+    def _json_bytes(value):
         import json
-        payload = json.dumps({"messages": self.messages, "tools": tools}, ensure_ascii=False).encode("utf-8")
-        return (len(payload) * 11) // 20 + 4096 + 24 * (len(self.messages) + len(tools))
+        return len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
+
+    def _input_bytes(self, tools):
+        return self._json_bytes({"messages": self.messages, "tools": tools})
+
+    def _input_bound(self, tools, *, payload_bytes=None):
+        if payload_bytes is None:
+            payload_bytes = self._input_bytes(tools)
+        return (payload_bytes * 11) // 20 + 4096 + 24 * (len(self.messages) + len(tools))
 
     def _reservation_bound(self, tools, *, input_bound=None):
         if input_bound is None:
@@ -381,7 +389,8 @@ class LLMOpponent:
 
     def _trim_to_budget(self, tools):
         """Return the input bound for the retained history, even if it still exceeds the limit."""
-        bound = self._input_bound(tools)
+        payload_bytes = self._input_bytes(tools)
+        bound = self._input_bound(tools, payload_bytes=payload_bytes)
         if bound <= self.max_input_tokens:
             return bound
         has_system = bool(self.messages) and self.messages[0].get("role") == "system"
@@ -394,8 +403,11 @@ class LLMOpponent:
             )
             if next_user is None:
                 break
+            # The removed turn always has a trailing ", " before the next user.
+            # With default JSON separators this costs the same two bytes as [].
+            payload_bytes -= self._json_bytes(self.messages[start:next_user])
             self.messages = self.messages[:start] + self.messages[next_user:]
-            bound = self._input_bound(tools)
+            bound = self._input_bound(tools, payload_bytes=payload_bytes)
         return bound
 
     def _uses_explicit_cache_control(self):

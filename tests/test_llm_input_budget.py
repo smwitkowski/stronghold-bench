@@ -100,6 +100,37 @@ def test_input_pressure_drops_whole_turns_before_reserving(system_prompt):
     assert requests[4][1] == bot.max_input_tokens
 
 
+@pytest.mark.parametrize("system_prompt", ["SYS", ""])
+def test_multi_turn_trim_measures_retained_content_once(monkeypatch, system_prompt):
+    bot, _, _ = opponent(system_prompt)
+    prefix = list(bot.messages)
+    tools = [{"name": "測定"}]
+    retained = [
+        {"role": "user", "content": "keep" * 300},
+        {"role": "assistant", "content": None, "tool_calls": [{"id": "a"}]},
+        {"role": "tool", "content": "✓", "tool_call_id": "a"},
+        {"role": "user", "content": "latest observation"},
+    ]
+    bot.messages = prefix + retained
+    expected = bot._input_bound(tools)
+    # Exactly reach the 75% target after evicting three differently sized turns.
+    bot.max_input_tokens = (4 * expected + 2) // 3
+    discarded = [
+        {"role": "user", "content": '地図\n"' * 500},
+        {"role": "assistant", "content": "🌊"},
+        {"role": "user", "content": "\\" * 600},
+        {"role": "user", "content": "last eviction"},
+    ]
+    bot.messages = prefix + discarded + retained
+    dumps = Mock(wraps=json.dumps)
+    monkeypatch.setattr(json, "dumps", dumps)
+
+    assert bot._trim_to_budget(tools) == expected
+    assert bot.messages == prefix + retained
+    payloads = [call.args[0] for call in dumps.call_args_list]
+    assert sum(retained[-1] in (p["messages"] if isinstance(p, dict) else p) for p in payloads) == 1
+
+
 def test_oversized_latest_observation_is_rejected_before_reserve_or_dispatch():
     bot, requests, meter = opponent("SYS")
     bot.step(game(1))
