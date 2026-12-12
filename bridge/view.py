@@ -1,4 +1,5 @@
 """Per-player cameras and bounded, private observations."""
+import heapq
 import struct
 from collections import Counter, defaultdict
 
@@ -215,11 +216,12 @@ def redact_event(event, player):
 def paginate_events(events, player, since=0, limit=50):
     if type(since) is not int or since < 0 or type(limit) is not int or not 1 <= limit <= MAX_EVENTS:
         raise _error(f"since must be non-negative and limit must be 1..{MAX_EVENTS}")
-    visible = [e for event in events if event.get("seq", 0) > since
-               if (e := redact_event(event, player)) is not None]
-    visible.sort(key=lambda e: e["seq"])
-    page = visible[:limit]
-    return {"events": page, "next_since": page[-1]["seq"] if page else since, "has_more": len(visible) > limit}
+    visible = (e for event in events if event.get("seq", 0) > since
+               if (e := redact_event(event, player)) is not None)
+    # Keep one extra visible event for has_more, even when the input is unordered.
+    earliest = heapq.nsmallest(limit + 1, visible, key=lambda e: e["seq"])
+    page = earliest[:limit]
+    return {"events": page, "next_since": page[-1]["seq"] if page else since, "has_more": len(earliest) > limit}
 
 
 def ascii_map(terrain, camera, names=None, x0=None, y0=None, x1=None, y1=None):

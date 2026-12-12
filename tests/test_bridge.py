@@ -528,6 +528,33 @@ def test_event_pages_are_private_and_complete():
     assert [e["seq"] for e in first["events"] + second["events"]] == list(range(1, 120, 2))
 
 
+def test_event_page_orders_one_pass_input_and_counts_only_visible_events():
+    events = [
+        {"seq": 8, "player": 1, "type": "lord_died"},
+        {"seq": 7, "player": 1, "type": "granary_empty"},
+        {"seq": 2, "player": 1, "type": "lord_died"},
+        {"seq": 3, "player": 2, "type": "lord_died"},
+        {"seq": 4, "player": 1, "type": "match_alert", "text": "first", "secret": 1},
+        {"seq": 4, "player": 1, "type": "match_alert", "text": "second"},
+        {"seq": 9, "player": 1, "type": "unknown"},
+        {"seq": 10, "player": 2, "type": "lord_died"},
+    ]
+    first = paginate_events(iter(events), 1, since=2, limit=2)
+    assert first == {
+        "events": [
+            {"seq": 4, "player": 1, "type": "match_alert", "text": "first"},
+            {"seq": 4, "player": 1, "type": "match_alert", "text": "second"},
+        ],
+        "next_since": 4, "has_more": True,
+    }
+    assert paginate_events(iter(events), 1, since=4, limit=2) == {
+        "events": [events[1], events[0]], "next_since": 8, "has_more": False,
+    }
+    assert paginate_events(iter(events), 1, since=8, limit=2) == {
+        "events": [], "next_since": 8, "has_more": False,
+    }
+
+
 def test_map_default_and_maximum_size():
     class Terrain:
         def char(self, x, y, names, view_version):
