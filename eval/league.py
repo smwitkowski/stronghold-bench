@@ -14,6 +14,7 @@ import threading
 import time
 from collections.abc import Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import nullcontext
 from decimal import Decimal, InvalidOperation
 from functools import cache
 from pathlib import Path
@@ -302,12 +303,12 @@ def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=
             start = time.monotonic()
             unfinished_reason = None
             forfeit_player = None
-            with ThreadPoolExecutor(max_workers=len(active)) as pool:
+            with (nullcontext() if len(active) == 1 else ThreadPoolExecutor(max_workers=len(active))) as pool:
                 while True:
                     if max_seconds is not None and time.monotonic() - start >= max_seconds:
                         unfinished_reason = "wall_clock"
                         break
-                    if len(active) == 1:
+                    if pool is None:
                         try:
                             bots[active[0]].step(clients[active[0]])
                         except MalformedTurnForfeit:
@@ -318,6 +319,7 @@ def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=
                                 unfinished_reason = "budget"
                                 break
                             raise
+                        responses = {active[0]: clients[active[0]].end_turn()}
                     else:
                         step_futures = {p: pool.submit(bots[p].step, clients[p]) for p in active}
                         for p, future in step_futures.items():
@@ -330,10 +332,10 @@ def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=
                                     unfinished_reason = "budget"
                                 else:
                                     raise
-                    if unfinished_reason is not None or forfeit_player is not None:
-                        break
-                    futures = {p: pool.submit(clients[p].end_turn) for p in active}
-                    responses = {p: future.result() for p, future in futures.items()}
+                        if unfinished_reason is not None or forfeit_player is not None:
+                            break
+                        futures = {p: pool.submit(clients[p].end_turn) for p in active}
+                        responses = {p: future.result() for p, future in futures.items()}
                     for p in active:
                         bots[p].resolved(responses[p])
                     outcome = responses[1].get("match_over")

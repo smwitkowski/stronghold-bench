@@ -1,4 +1,4 @@
-"""Offline PvP turn boundaries in the built-in league runner."""
+"""Offline CPU and PvP turn boundaries in the built-in league runner."""
 
 from contextlib import closing, nullcontext
 from pathlib import Path
@@ -12,15 +12,17 @@ from env import container, opponents
 from eval import league
 
 
+@pytest.mark.parametrize("active", [(1,), (1, 2)], ids=["cpu", "pvp"])
 @pytest.mark.parametrize("failure", [None, "step", "end_turn"])
-def test_pvp_feedback_only_after_joint_turn(tmp_path, monkeypatch, failure):
-    row = {"match_id": "m", "seed": 7, "scenario": "pvp-ltn-fast", "p1": "a", "p2": "b"}
+def test_feedback_only_after_complete_turn(tmp_path, monkeypatch, active, failure):
+    row = {"match_id": "m", "seed": 7, "scenario": "cpu-rat" if len(active) == 1 else "pvp-ltn-fast",
+           "p1": "a", "p2": "cpu" if len(active) == 1 else "b"}
     outcome = {"winner": 2, "reason": "elimination"}
-    clients = {p: Mock(spec=["end_turn", "close"]) for p in (1, 2)}
-    bots = {p: Mock(spec=["step", "resolved"]) for p in (1, 2)}
+    clients = {p: Mock(spec=["end_turn", "close"]) for p in active}
+    bots = {p: Mock(spec=["step", "resolved"]) for p in active}
     workers = set()
-    planning = Barrier(2, timeout=5)
-    submitting = Barrier(2, timeout=5)
+    planning = Barrier(len(active), timeout=5)
+    submitting = Barrier(len(active), timeout=5)
 
     def response(player, turn):
         return {"match_over": outcome if turn == 2 else None, "results": [{"id": f"{player}:{turn}"}]}
@@ -36,7 +38,7 @@ def test_pvp_feedback_only_after_joint_turn(tmp_path, monkeypatch, failure):
             assert all(b.resolved.call_count == turn - 1 for b in bots.values())
             workers.add(current_thread())
             planning.wait()
-            if failure == "step" and player == 2 and turn == 2:
+            if failure == "step" and player == active[-1] and turn == 2:
                 raise RuntimeError("failed step")
 
         def end_turn():
@@ -44,7 +46,7 @@ def test_pvp_feedback_only_after_joint_turn(tmp_path, monkeypatch, failure):
             assert all(b.step.call_count == turn for b in bots.values())
             workers.add(current_thread())
             submitting.wait()
-            if failure == "end_turn" and player == 2 and turn == 2:
+            if failure == "end_turn" and player == active[-1] and turn == 2:
                 raise RuntimeError("failed end_turn")
             return response(player, turn)
 
@@ -53,9 +55,12 @@ def test_pvp_feedback_only_after_joint_turn(tmp_path, monkeypatch, failure):
         return bot
 
     def export(directory):
-        # The same pair handles both phases across turns and joins before log export.
-        assert len(workers) == 2
-        assert not any(worker.is_alive() for worker in workers)
+        if len(active) == 1:
+            assert workers == {current_thread()}
+        else:
+            # The same pair handles both phases across turns and joins before log export.
+            assert len(workers) == 2
+            assert not any(worker.is_alive() for worker in workers)
         with closing(Log(Path(directory) / "episode.jsonl", bridge.log_key)) as log:
             log.write("start", scenario={}, scenario_name=row["scenario"],
                       scenario_sha256="offline", seed=row["seed"], tick=0)
@@ -76,7 +81,7 @@ def test_pvp_feedback_only_after_joint_turn(tmp_path, monkeypatch, failure):
         result, _ = league.run_match(row, tmp_path / "m.jsonl")
         assert result["status"] == "finished" and result["outcome"] == outcome
 
-    # Neither bot should receive partial feedback, even when seat one returned successfully.
+    # No bot should receive partial feedback, even when seat one returned successfully.
     completed = 1 if failure else 2
     for p, bot in bots.items():
         assert bot.step.call_count == 2
