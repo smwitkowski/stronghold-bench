@@ -1,6 +1,7 @@
 """Exercise strict and viewer playback with synthetic inputs and no container."""
 
 from contextlib import contextmanager, nullcontext
+from threading import Barrier
 from types import SimpleNamespace
 from unittest.mock import Mock, call
 
@@ -27,6 +28,39 @@ def watch(path, player, callback=None):
     container = SimpleNamespace(client=lambda seat: {2: player}[seat])
     replay_watch(path, container_factory=lambda *args, **kwargs: nullcontext(container),
                  on_slice=callback)
+
+
+@pytest.mark.parametrize(("scenario", "default_ticks"), [
+    pytest.param({}, 200, id="default"),
+    pytest.param({"slice_ticks": 17}, 17, id="flat"),
+    pytest.param({"mvm": {"slice_ticks": 23}}, 23, id="nested"),
+])
+def test_strict_replay_mixed_clients_resolve_ticks_concurrently(tmp_path, scenario, default_ticks):
+    path = tmp_path / "episode.jsonl"
+    log = Log(path, b"test")
+    try:
+        log.write("start", scenario=scenario, scenario_name="pvp", scenario_sha256="test", seed=1, tick=0)
+        for number, (first, second, tick) in enumerate([
+            ({}, {"max_ticks": 7}, 7),
+            ({"max_ticks": 4}, {}, 11),
+        ]):
+            log.write("input", slice=number, player=1, cmd="end_turn", args=first)
+            log.write("input", slice=number, player=2, cmd="end_turn", args=second)
+            log.write("slice", slice=number, tick=tick, fingerprint="test", match_over=None)
+    finally:
+        log.close()
+
+    # Like the referee, neither seat can finish until both have submitted.
+    ready = Barrier(2, timeout=5)
+    first_player = Mock(spec=["end_turn"])
+    second_player = Mock(spec=["_call"])
+    first_player.end_turn.side_effect = lambda ticks: ready.wait()
+    second_player._call.side_effect = lambda cmd, **args: ready.wait()
+
+    replay(path, {1: first_player, 2: second_player}, b"test")
+
+    assert first_player.end_turn.call_args_list == [call(default_ticks), call(4)]
+    assert second_player._call.call_args_list == [call("end_turn", max_ticks=7), call("end_turn")]
 
 
 def test_only_viewer_tolerates_read_failure_and_uses_terminal_state(tmp_path):
