@@ -16,6 +16,15 @@ _UNFINISHED = ("unfinished", "budget_stopped")
 ELO_PER_LOGIT = 400.0 / math.log(10.0)
 
 
+def _win_probability(diff: float) -> float:
+    # This runs for every opponent and prior in every bootstrap sweep.
+    if diff < -40.0:
+        diff = -40.0
+    elif diff > 40.0:
+        diff = 40.0
+    return 1.0 / (1.0 + math.exp(-diff))
+
+
 def _fit(players, counts):
     # Keep each player's original summation order without scanning unrelated pairs.
     opponents = [[] for _ in players]
@@ -29,12 +38,11 @@ def _fit(players, counts):
         largest = 0.0
         for i in range(len(players)):
             x = ratings[i]
-            p = 1.0 / (1.0 + math.exp(-max(-40.0, min(40.0, x))))
+            p = _win_probability(x)
             gradient = 0.5 - p
             curvature = p * (1.0 - p)
             for other, games, score in opponents[i]:
-                diff = max(-40.0, min(40.0, x - ratings[other]))
-                p = 1.0 / (1.0 + math.exp(-diff))
+                p = _win_probability(x - ratings[other])
                 gradient += score - games * p
                 curvature += games * p * (1.0 - p)
             step = max(-2.0, min(2.0, gradient / curvature))

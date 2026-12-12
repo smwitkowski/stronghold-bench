@@ -8,6 +8,14 @@ from eval.league import schedule
 from eval.ratings import _latest_matches, paired_sign_test, rate
 
 
+def test_win_probability_bounds_extreme_rating_gaps():
+    from eval.ratings import _win_probability
+
+    assert _win_probability(-1000.0) == 1.0 / (1.0 + math.exp(40.0))
+    assert _win_probability(0.0) == 0.5
+    assert _win_probability(1000.0) == 1.0 / (1.0 + math.exp(-40.0))
+
+
 def test_latest_matches_distinguishes_missing_ids_from_explicit_ids():
     rows = [
         {"winner": 1},
