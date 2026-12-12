@@ -14,13 +14,13 @@ import threading
 import time
 from collections.abc import Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from decimal import Decimal, InvalidOperation
 from functools import cache
 from pathlib import Path
 from urllib.parse import quote
 
-from ._clients import close_clients as _close_clients
+from ._clients import closing_clients as _closing_clients
 from .verify import _iter_log, read_log, verify  # noqa: F401 - keep league.read_log importable
 
 
@@ -284,11 +284,10 @@ def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=
         raise ValueError("LLM league matches require a meter")
     import tempfile
     import shutil
-    with BridgeContainer(scenario=row["scenario"], seed=row["seed"]) as container:
-        clients = {}
+    with BridgeContainer(scenario=row["scenario"], seed=row["seed"]) as container, _closing_clients() as clients:
         outcome = None
         forfeit_player = None
-        failed = True
+        failed = False
         bots = {}
         try:
             active = (1,) if row.get("p2") == "cpu" else (1, 2)
@@ -342,7 +341,6 @@ def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=
                     outcome = responses[1].get("match_over")
                     if outcome:
                         break
-            failed = False
             cost = float(meter.cost) if meter else 0
             actual_cost = float(meter.actual_cost) if meter else 0
             requests = sum(getattr(b, "request_count", 0) for b in bots.values())
@@ -378,15 +376,18 @@ def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=
                 "cached_tokens": cached_tokens,
                 "seats": seat_stats,
             }, container.log_key
-        except Exception as exc:
-            _attach_match_usage(exc, {
-                "cost": float(meter.cost) if meter else 0,
-                "actual_cost": float(meter.actual_cost) if meter else 0,
-                "requests": sum(getattr(b, "request_count", 0) for b in bots.values()),
-            })
+        except BaseException as exc:
+            failed = True
+            if isinstance(exc, Exception):
+                _attach_match_usage(exc, {
+                    "cost": float(meter.cost) if meter else 0,
+                    "actual_cost": float(meter.actual_cost) if meter else 0,
+                    "requests": sum(getattr(b, "request_count", 0) for b in bots.values()),
+                })
             raise
         finally:
-            try:
+            # Diagnostic logs are best effort; a completed match still requires a valid export.
+            with suppress(Exception) if failed else nullcontext():
                 with tempfile.TemporaryDirectory() as tmp:
                     container.logs(tmp)
                     candidates = [p for p in Path(tmp).rglob("*.jsonl") if verify(p, container.log_key)["valid"]]
@@ -398,8 +399,6 @@ def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=
                         shutil.copyfile(candidates[0], destination)
                         if forfeit_player is not None:
                             shutil.copyfile(candidates[0], Path(log_path).with_suffix(".error.jsonl"))
-            finally:
-                _close_clients(clients.values())
 
 
 if __name__ == "__main__":

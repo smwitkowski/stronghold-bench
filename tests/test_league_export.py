@@ -83,11 +83,38 @@ def test_close_failure_still_closes_peer_and_reports_first_error(tmp_path, monke
     assert verify(tmp_path / "m.jsonl", b"offline")["valid"]
 
 
-def test_lost_response_keeps_signed_outcome_for_diagnostics_only(tmp_path, monkeypatch):
-    result = run_export(tmp_path, monkeypatch, lost_response=True)
+@pytest.mark.parametrize("broken_closes", [(), (1, 2)], ids=["normal-close", "both-close-fail"])
+def test_lost_response_keeps_signed_outcome_for_diagnostics_only(tmp_path, monkeypatch, broken_closes):
+    result = run_export(tmp_path, monkeypatch, lost_response=True, broken_closes=broken_closes)
     assert result["status"] == "error"
     assert "lost terminal response" in result["error"]
     assert result["winner"] is result["outcome"] is None
     assert not (tmp_path / "m.jsonl").exists()
     audit = verify(tmp_path / "m.error.jsonl", b"offline")
     assert audit["valid"] and audit["outcome"] == OUTCOME
+    assert result["cost"] == result["actual_cost"] == result["requests"] == 0
+
+
+def test_invalid_export_takes_priority_over_close_failure(tmp_path, monkeypatch):
+    result = run_export(tmp_path, monkeypatch, copies=2, broken_closes=(1,))
+    assert result["status"] == "error"
+    assert "expected one canonical episode log" in result["error"]
+    assert not (tmp_path / "m.jsonl").exists()
+
+
+def test_diagnostic_export_failure_cannot_replace_setup_interrupt(tmp_path, monkeypatch):
+    row = {"match_id": "m", "seed": 7, "scenario": "pvp-ltn-fast", "p1": "nop", "p2": "nop"}
+    bridge = MagicMock()
+    bridge.__enter__.return_value = bridge
+    client = Mock(spec=["close"])
+    interrupt = KeyboardInterrupt()
+    bridge.client.side_effect = [client, interrupt]
+    bridge.logs.side_effect = OSError("container unavailable")
+    monkeypatch.setattr(container, "BridgeContainer", Mock(return_value=bridge))
+
+    with pytest.raises(KeyboardInterrupt) as caught:
+        league.run_match(row, tmp_path / "m.jsonl")
+    assert caught.value is interrupt
+    bridge.logs.assert_called_once()
+    client.close.assert_called_once_with()
+    bridge.__exit__.assert_called_once()

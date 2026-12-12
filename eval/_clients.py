@@ -6,10 +6,17 @@ from contextlib import contextmanager, suppress
 @contextmanager
 def player_clients(container, seats):
     """Close each acquired client without masking setup or play failures."""
-    clients = {}
-    try:
+    with closing_clients() as clients:
         for seat in seats:
             clients[seat] = container.client(seat)
+        yield clients
+
+
+@contextmanager
+def closing_clients():
+    """Track clients as they are acquired, including during partial setup."""
+    clients = {}
+    try:
         yield clients
     except BaseException:
         with suppress(Exception):
