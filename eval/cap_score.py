@@ -10,6 +10,7 @@ import argparse
 import json
 from collections import defaultdict
 from contextlib import closing
+from io import StringIO
 from pathlib import Path
 
 from .ratings import _latest_matches
@@ -199,7 +200,10 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('results_dir', type=Path)
     args = parser.parse_args(argv)
-    print(json.dumps(score_results(args.results_dir), indent=2, allow_nan=False))
+    # Avoid retaining every encoder fragment, but print nothing if encoding fails.
+    with StringIO() as report:
+        json.dump(score_results(args.results_dir), report, indent=2, allow_nan=False)
+        print(report.getvalue())
 
 
 if __name__ == '__main__':

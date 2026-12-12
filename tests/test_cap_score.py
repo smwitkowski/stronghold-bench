@@ -188,11 +188,21 @@ def test_results_and_cli(tmp_path):
     summary = {r['player']: r for r in data['player_summary']}
     assert summary['bot']['mean_cap_score'] == -summary['cpu']['mean_cap_score']
     output = subprocess.check_output([sys.executable, '-m', 'eval.cap_score', str(tmp_path)], text=True)
-    assert json.loads(output) == data
+    assert output == json.dumps(data, indent=2, allow_nan=False) + '\n'
     rows[0]['outcome'] = {'reason': 'tick cap', 'winner': 1}
     (tmp_path / 'results.jsonl').write_text(json.dumps(rows[0]) + '\n')
     with pytest.raises(ValueError, match='outcomes differ'):
         score_results(tmp_path)
+
+
+def test_cli_prints_nothing_on_nonfinite_summary(monkeypatch, capsys):
+    from eval import cap_score
+
+    report = {'games': [{'match_id': 'game'}], 'player_summary': [{'mean_match_score': float('nan')}]}
+    monkeypatch.setattr(cap_score, 'score_results', lambda directory: report)
+    with pytest.raises(ValueError, match='Out of range float'):
+        cap_score.main(['.'])
+    assert capsys.readouterr().out == ''
 
 
 def test_summary_formula_and_outcome_bands():
