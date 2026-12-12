@@ -5,7 +5,18 @@ import math
 import pytest
 
 from eval.league import schedule
-from eval.ratings import paired_sign_test, rate
+from eval.ratings import _latest_matches, paired_sign_test, rate
+
+
+def test_latest_matches_distinguishes_missing_ids_from_explicit_ids():
+    rows = [
+        {"winner": 1},
+        {"match_id": None, "error": "retry"},
+        {"match_id": 0, "winner": 2},
+        {"winner": 2},
+        {"match_id": None, "winner": 1},
+    ]
+    assert _latest_matches(iter(rows)) == [rows[0], rows[4], rows[2], rows[3]]
 
 
 def test_seeded_bootstrap_resamples_swapped_games_together():

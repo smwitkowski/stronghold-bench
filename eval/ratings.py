@@ -55,8 +55,8 @@ def _percentile(values, fraction):
 def _latest_matches(rows: Iterable[_Row]) -> list[_Row]:
     """Keep the last attempt in first-seen order. Anonymous rows stay distinct."""
     latest = {}
-    for i, row in enumerate(rows):
-        key = ("match", row["match_id"]) if "match_id" in row else ("row", i)
+    for row in rows:
+        key = row["match_id"] if "match_id" in row else object()
         latest[key] = row
     return list(latest.values())
 
