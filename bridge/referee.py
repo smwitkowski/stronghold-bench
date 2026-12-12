@@ -14,6 +14,33 @@ except ImportError:
     from errors import GameError
 
 
+# Keep backend imports lazy for offline use. The bridge also runs as loose modules.
+def _memory():
+    try:
+        from . import memory
+    except ImportError:
+        import memory
+    return memory
+
+
+def _view():
+    try:
+        from . import view
+    except ImportError:
+        import view
+    return view
+
+
+def _memory_and_view():
+    # Fall back as a pair so the two modules come from the same namespace.
+    try:
+        from . import memory, view
+    except ImportError:
+        import memory
+        import view
+    return memory, view
+
+
 def decide(alive, tick, cap, scores=None, *, draw_at_cap=False, cap_rule=None, health=None, full_health=None):
     dead = [p for p in (1, 2) if not alive[p]]
     if dead:
@@ -68,10 +95,7 @@ def disable_pvp_ai(game, scenario):
     """Disable the built-in second-seat AI before PvP setup or play."""
     if not hasattr(game, "pid") or scenario.get("mvm", scenario).get("ai_seat") is not None:
         return
-    try:
-        from . import memory
-    except ImportError:
-        import memory
+    memory = _memory()
     for address, value in ((0x0191DE7C + 8, 0),
                            (0x0115BDF8 + 2 * memory.STRIDE + 0x2300, 0),
                            (0x0191DE10 + 8, 2)):
@@ -116,10 +140,7 @@ class MatchReferee:
         self.start_health = None
         if hasattr(self.game, "pid"):
             disable_pvp_ai(self.game, self.scenario)
-            try:
-                from . import memory, view
-            except ImportError:
-                import memory, view
+            memory, view = _memory_and_view()
             terrain = memory.Terrain(self.game.pid)
             self.keeps = {b["owner"]: (b["x"], b["y"]) for b in memory.buildings(self.game.pid, terrain, self.game.bt_names) if b["type"] == "keep" and b["owner"] in (1, 2)}
             if set(self.keeps) != {1, 2}:
@@ -168,10 +189,7 @@ class MatchReferee:
         return outcome
 
     def _summary_counters(self, player):
-        try:
-            from . import memory
-        except ImportError:
-            import memory
+        memory = _memory()
         pid = getattr(self.game, "pid", None)
         def read(fn):
             try:
@@ -184,10 +202,7 @@ class MatchReferee:
                 "kills": read(lambda: memory.i32(pid, memory.SK_KILL_POINTS + 4 * player))}
 
     def _update_forts(self, removed=None):
-        try:
-            from . import memory
-        except ImportError:
-            import memory
+        memory = _memory()
         terrain = memory.Terrain(self.game.pid)
         buildings = memory.buildings(self.game.pid, terrain, self.game.bt_names)
         forts, enclosed = memory.fort_snapshot(self.game.pid, terrain, buildings, self.keeps)
@@ -200,10 +215,7 @@ class MatchReferee:
             self._was_enclosed[p] |= enclosed[p]
 
     def _match_summary(self):
-        try:
-            from . import memory
-        except ImportError:
-            import memory
+        memory = _memory()
         pid = self.game.pid
         live = memory.units(pid)
         summary = {}
@@ -236,10 +248,7 @@ class MatchReferee:
                 for event in pending]
 
     def _observation(self, player):
-        try:
-            from . import memory
-        except ImportError:
-            import memory
+        memory = _memory()
         terrain = memory.Terrain(self.game.pid)
         live = memory.units(self.game.pid)
         buildings = memory.buildings(self.game.pid, terrain, self.game.bt_names)
@@ -254,10 +263,7 @@ class MatchReferee:
 
     @staticmethod
     def _alerts(previous, now, *, keeps=None, player=None, demolished=()):
-        try:
-            from . import memory
-        except ImportError:
-            import memory
+        memory = _memory()
         alerts = []
         for key in now["threats"].keys() - previous["threats"].keys():
             unit, old = now["threats"][key], previous["enemies"].get(key)
@@ -313,10 +319,7 @@ class MatchReferee:
         return seen
 
     def _validate_order(self, player, cmd, args):
-        try:
-            from . import memory
-        except ImportError:
-            import memory
+        memory = _memory()
         points = []
         if cmd == "build":
             name = args["building"]
@@ -422,10 +425,7 @@ class MatchReferee:
                             removed[p].add(("wall", receipt["x"], receipt["y"]))
                 self._update_forts(removed)
             events = self._flush_events()
-            try:
-                from . import view
-            except ImportError:
-                import view
+            view = _view()
             snapshot = {"tick": self.game.tick, "state": [self.game.state(player=p) for p in (1, 2)]}
             fingerprint = hashlib.sha256(json.dumps(snapshot, sort_keys=True, default=str).encode()).hexdigest()
             for p in (1, 2):
@@ -493,10 +493,7 @@ class MatchReferee:
             if cmd == "events":
                 if set(args) - {"since", "limit"}:
                     raise GameError("invalid events pagination")
-                try:
-                    from . import view
-                except ImportError:
-                    import view
+                view = _view()
                 return view.paginate_events(self.log.events, player, args.get("since", 0), args.get("limit", 50))
             if cmd == "commands":
                 try:
@@ -527,10 +524,7 @@ class MatchReferee:
                 self.selections[player] = list(ids)
                 return {"selected": list(ids)}
             if self.cameras and cmd in ("state", "look", "ascii_map"):
-                try:
-                    from . import memory, view
-                except ImportError:
-                    import memory, view
+                memory, view = _memory_and_view()
                 camera = self.cameras[player]
                 terrain = memory.Terrain(self.game.pid)
                 if cmd == "ascii_map":
@@ -563,10 +557,7 @@ class MatchReferee:
                 if key in args and args[key] is None:
                     args[key] = list(self.selections[player])
             if cmd == "find_sites":
-                try:
-                    from . import memory
-                except ImportError:
-                    import memory
+                memory = _memory()
                 args = dict(args)
                 near_x, near_y = args.pop("near_x", None), args.pop("near_y", None)
                 if (near_x is None) != (near_y is None):

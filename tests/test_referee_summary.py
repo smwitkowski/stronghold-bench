@@ -1,5 +1,29 @@
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
 from bridge import memory
 from bridge.referee import MatchReferee
+
+
+@pytest.mark.parametrize(("directory", "prefix"), [(".", "bridge."), ("bridge", "")])
+def test_referee_loads_memory_only_when_needed(directory, prefix):
+    # Use a fresh interpreter: pytest already imported bridge.memory during collection.
+    root = Path(__file__).resolve().parents[1]
+    script = """
+import importlib, sys
+sys.path.insert(0, sys.argv[1])
+prefix = sys.argv[2]
+referee = importlib.import_module(prefix + "referee")
+assert "memory" not in sys.modules and "bridge.memory" not in sys.modules
+match = referee.MatchReferee.__new__(referee.MatchReferee)
+match.game = object()
+assert match._summary_counters(1) == {"tax": 0, "bribes": 0, "delivered": 0, "kills": 0}
+assert prefix + "memory" in sys.modules
+"""
+    subprocess.run([sys.executable, "-I", "-c", script, str(root / directory), prefix], check=True)
 
 
 def test_army_and_siege_values_ignore_dead_and_uncrewed():
