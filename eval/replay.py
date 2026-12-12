@@ -7,12 +7,13 @@ watch mode trusts the file. Only watch and frame capture tolerate failed reads.
 """
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from env.container import BridgeContainer
 
-from .verify import read_log, verify
+from .verify import _iter_log, _verify_rows, read_log, verify
 
 
 def compare(original, replayed, key, replay_key=None):
@@ -35,11 +36,31 @@ def compare(original, replayed, key, replay_key=None):
     return "REPLAY-SAME"
 
 
+def _replay_file(path, key):
+    """Audit every row, retaining only those needed for strict playback."""
+    entries = []
+
+    def capture(rows):
+        after_input = False
+        for entry in rows:
+            kind = entry.get("kind")
+            # Never make a later refusal appear adjacent by dropping intervening events.
+            if kind in ("input", "timeout") or (after_input and kind == "submission"):
+                entries.append(entry)
+            after_input = kind == "input"
+            yield entry
+
+    with closing(_iter_log(path)) as rows:
+        audit = _verify_rows(capture(rows), key)
+    return entries, audit
+
+
 def replay(original, players, key):
     """Submit logged inputs to fresh players, resolving each end-turn concurrently."""
     if isinstance(original, (str, Path)):
-        original = read_log(original)
-    audit = verify(original, key)
+        original, audit = _replay_file(original, key)
+    else:
+        audit = verify(original, key)
     if not audit["valid"] or not audit["slices"]:
         raise ValueError("invalid or empty replay log")
     if any(e.get("kind") == "timeout" for e in original):

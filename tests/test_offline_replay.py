@@ -1,6 +1,8 @@
 """Exercise strict and viewer playback with synthetic inputs and no container."""
 
-from contextlib import contextmanager, nullcontext
+import json
+import weakref
+from contextlib import closing, contextmanager, nullcontext
 from threading import Barrier, current_thread
 from types import SimpleNamespace
 from unittest.mock import Mock, call
@@ -122,6 +124,50 @@ def repeated_commands(tmp_path):
 
 def strict(path, player):
     replay(path, {2: player}, b"test")
+
+
+@pytest.mark.parametrize("mode", ["valid", "tampered", "timeout"])
+def test_strict_file_replay_checks_events_without_retaining_them(tmp_path, monkeypatch, mode):
+    path = tmp_path / "episode.jsonl"
+    with closing(Log(path, b"test")) as log:
+        log.write("start", scenario={"ai_seat": 1}, scenario_name="cpu", scenario_sha256="test", seed=1, tick=0)
+        log.write("input", slice=0, player=2, cmd="state", args={})
+        log.write("event", description="original")
+        # This refusal is not adjacent to the input, even when the event is discarded.
+        log.write("submission", player=2, cmd="state", ok=False)
+        log.write("input", slice=0, player=2, cmd="end_turn", args={})
+        log.write("slice", slice=0, tick=12, fingerprint="test", match_over=None)
+        if mode == "timeout":
+            log.write("timeout", player=2)
+    if mode == "tampered":
+        path.write_text(path.read_text().replace("original", "modified"))
+
+    player = Mock(spec=["_call"])
+    if mode != "valid":
+        message = "invalid or empty" if mode == "tampered" else "timed-out"
+        with pytest.raises(ValueError, match=message):
+            strict(path, player)
+        player._call.assert_not_called()
+        return
+
+    class Event(dict):
+        pass
+
+    events = []
+    loads = json.loads
+
+    def track(line):
+        row = loads(line)
+        if row["kind"] == "event":
+            row = Event(row)
+            events.append(weakref.ref(row))
+        if row["kind"] == "slice":
+            assert events and events[0]() is None, "replay retained a past event"
+        return row
+
+    monkeypatch.setattr(json, "loads", track)
+    strict(path, player)
+    assert player._call.call_args_list == [call("state"), call("end_turn")]
 
 
 @pytest.mark.parametrize("play", [strict, watch])
