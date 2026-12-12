@@ -122,3 +122,48 @@ def test_charges_are_flushed_and_exclusively_locked_at_sync(tmp_path, monkeypatc
         ("spend.jsonl", [1, Decimal("-0.75")]),
         ("usage.jsonl", [Decimal("0.25")]),
     ]
+
+
+@pytest.mark.parametrize("usage, expected", [
+    pytest.param(SimpleNamespace(prompt_tokens=1000, completion_tokens=100, cost="0.02"),
+                 Decimal("0.02"), id="reported-cost"),
+    pytest.param(SimpleNamespace(prompt_tokens=1000, completion_tokens=100),
+                 Decimal("0.003"), id="token-estimate"),
+    pytest.param(None, None, id="missing-usage-keeps-reservation"),
+])
+def test_transient_retries_share_one_reservation_and_settle_once(tmp_path, monkeypatch, usage, expected):
+    monkeypatch.setattr("time.sleep", lambda _: None)
+    spend = tmp_path / "spend.jsonl"
+    actual = tmp_path / "usage.jsonl"
+    meter = league.BudgetMeter(spend, 1, {"m": [2, 10]})
+    attempts = []
+
+    def create(**kwargs):
+        # Each dispatch must see just the original reservation, not an interim settlement.
+        attempts.append(json.loads(spend.read_text()))
+        assert not actual.exists()
+        if len(attempts) < 3:
+            raise json.JSONDecodeError("incomplete response", "", 0)
+        end = SimpleNamespace(id="end", function=SimpleNamespace(name="end_turn", arguments="{}"))
+        choice = SimpleNamespace(message=SimpleNamespace(content="", tool_calls=[end]))
+        return SimpleNamespace(choices=[choice], usage=usage)
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    bot = LLMOpponent("m", client=client, meter=meter)
+    bot.step(SimpleNamespace(state=dict))
+
+    reservation = attempts[0]
+    assert attempts == [reservation] * 3
+    assert bot.request_count == 1
+    reserved = Decimal(reservation["charge"])
+    assert reserved > 0
+    rows = [json.loads(line) for line in spend.read_text().splitlines()]
+    if expected is None:
+        expected = reserved
+        assert rows == [reservation]
+    else:
+        original, adjustment = rows
+        assert original == reservation
+        assert adjustment["kind"] == "actual_adjustment"
+        assert Decimal(adjustment["charge"]) == expected - reserved
+    assert Decimal(json.loads(actual.read_text())["charge"]) == meter.actual_cost == meter.cost == expected
