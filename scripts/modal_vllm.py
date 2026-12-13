@@ -24,9 +24,12 @@ Deploy a preset (requires Modal auth + secret ``stronghold-vllm-auth``)::
 from __future__ import annotations
 
 import argparse
+from collections.abc import Mapping
 from dataclasses import dataclass
+import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -184,7 +187,7 @@ class ServerConfig:
         return f"{self.gpu}:{self.gpu_count}" if self.gpu_count > 1 else self.gpu
 
 
-def resolve_config(env: dict[str, str] | None = None) -> ServerConfig:
+def resolve_config(env: Mapping[str, str] | None = None) -> ServerConfig:
     """Resolve and validate Modal vLLM server configuration from env vars."""
     source = os.environ if env is None else env
     preset_key = source.get("MODAL_VLLM_PRESET", "qwen38-27b").strip()
@@ -244,6 +247,13 @@ def validate_config(cfg: ServerConfig) -> None:
     """Enforce credit-safety and Stronghold-Bench harness invariants."""
     if not cfg.model_id or not cfg.served_model_name:
         raise ValueError("model_id and served_model_name must be non-empty")
+    # These values become image metadata, process arguments and CLI examples.
+    # Accept identifiers only, never an option, URL with credentials or shell fragment.
+    for field in ("model_id", "served_model_name", "app_name", "tool_call_parser", "reasoning_parser"):
+        value = getattr(cfg, field)
+        if value is not None and (not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.:/-]*", value)
+                                  or "//" in value or ".." in value.split("/")):
+            raise ValueError(f"invalid identifier for {field}")
     if cfg.gpu not in GPU_HOURLY_USD:
         valid = ", ".join(sorted(GPU_HOURLY_USD))
         raise ValueError(f"unsupported gpu {cfg.gpu!r}; choose from: {valid}")
@@ -315,8 +325,41 @@ def build_vllm_cmd(cfg: ServerConfig, api_key: str, *, port: int = VLLM_PORT) ->
 
 
 def container_env(cfg: ServerConfig) -> dict[str, str]:
-    """Environment baked into the Modal container image so remote boot matches deploy preset."""
-    return {**DEFAULT_VLLM_ENV, "MODAL_VLLM_PRESET": cfg.preset.key}
+    """Allowlist public settings only. Modal binds the auth secret at deployment."""
+    validate_config(cfg)
+    return {
+        **DEFAULT_VLLM_ENV,
+        "MODAL_VLLM_PRESET": cfg.preset.key,
+        "MODAL_VLLM_MODEL": cfg.model_id,
+        "MODAL_VLLM_SERVED_NAME": cfg.served_model_name,
+        "MODAL_VLLM_GPU": cfg.gpu,
+        "MODAL_VLLM_GPU_COUNT": str(cfg.gpu_count),
+        "MODAL_VLLM_MAX_MODEL_LEN": str(cfg.max_model_len),
+        "MODAL_VLLM_MAX_NUM_SEQS": str(cfg.max_num_seqs),
+        "MODAL_VLLM_TOOL_PARSER": cfg.tool_call_parser,
+        # Empty explicitly disables the preset's reasoning parser.
+        "MODAL_VLLM_REASONING_PARSER": cfg.reasoning_parser or "",
+        "MODAL_VLLM_MTP_TOKENS": str(cfg.mtp_tokens),
+        "MODAL_VLLM_FAST_BOOT": "1" if cfg.fast_boot else "0",
+        "MODAL_VLLM_SCALEDOWN_WINDOW": str(cfg.scaledown_window),
+        "MODAL_VLLM_STARTUP_TIMEOUT": str(cfg.startup_timeout),
+        "MODAL_VLLM_APP_NAME": cfg.app_name,
+    }
+
+
+def config_digest(cfg: ServerConfig) -> str:
+    """Bind deploy-time intent to both the image settings and the complete public argv."""
+    values = (container_env(cfg), cfg.docker_image, build_vllm_cmd(cfg, api_key="<redacted>"))
+    return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
+
+
+def resolve_container_config(env: Mapping[str, str], expected_digest: str) -> ServerConfig:
+    """Fail closed before spawning vLLM if any image setting was lost or changed."""
+    cfg = resolve_config(env)
+    if (any(env.get(key) != value for key, value in container_env(cfg).items())
+            or config_digest(cfg) != expected_digest):
+        raise ValueError("Modal container configuration does not match deployment")
+    return cfg
 
 
 def eval_command_example(cfg: ServerConfig, endpoint_url: str = "https://<modal-endpoint>/v1") -> str:
@@ -373,6 +416,9 @@ if _modal is not None:  # pragma: no cover - requires Modal runtime
 
     @app.cls(
         image=_image,
+        # Independent of the image so a stale or incomplete image cannot silently
+        # select a different model when this module is re-imported at startup.
+        env={"MODAL_VLLM_EXPECTED_DIGEST": config_digest(_CFG)},
         gpu=_CFG.gpu_spec,
         min_containers=_CFG.min_containers,
         max_containers=_CFG.max_containers,
@@ -388,8 +434,9 @@ if _modal is not None:  # pragma: no cover - requires Modal runtime
     class VLLMServer:
         @_modal.web_server(port=VLLM_PORT, startup_timeout=_CFG.startup_timeout)
         def serve(self):
+            cfg = resolve_container_config(os.environ, os.environ.get("MODAL_VLLM_EXPECTED_DIGEST", ""))
             api_key = os.environ.get("VLLM_API_KEY", "")
-            cmd = build_vllm_cmd(_CFG, api_key=api_key, port=VLLM_PORT)
+            cmd = build_vllm_cmd(cfg, api_key=api_key, port=VLLM_PORT)
             # Redact api_key value before logging startup command.
             redacted = [
                 "<REDACTED>" if i > 0 and cmd[i - 1] == "--api-key" else tok
