@@ -891,7 +891,7 @@ class Terrain:
             out.append({"x": x, "y": y})
         if diagnostics is not None:
             diagnostics["accepted"] = len(out)
-            diagnostics["probe_limit_reached"] = bool(spots and tries == 0)
+            diagnostics["probe_limit_reached"] = bool((spots or deferred) and tries == 0)
         return out
 
 

@@ -60,6 +60,54 @@ def test_queued_buildings_get_clearance_and_fallback():
                         region=narrow, probe_limit=None) == [{"x": 7, "y": 7}]
 
 
+def test_probe_limit_reports_when_only_deferred_candidates_remain():
+    t = terrain()
+    # (7, 7) is deferred for clearance. The clear site at (8, 7) is refused.
+    for cap, expected, limited in [(1, [], True), (2, [{"x": 7, "y": 7}], False),
+                                   (None, [{"x": 7, "y": 7}], False)]:
+        diagnostics = {}
+        result = t.find_sites("woodcutter", limit=1, near=(7, 7), taken={(6, 7): "queued"},
+                              region={y: (7, 10) for y in range(7, 10)}, accept=lambda x, y: x == 7,
+                              probe_limit=cap, diagnostics=diagnostics)
+        assert result == expected
+        assert diagnostics["probe_limit_reached"] is limited
+        assert diagnostics["probes"] == (1 if limited else 2)
+
+
+
+def test_probe_limit_diagnostic_leaves_probe_order_and_replies_unchanged():
+    """Only the diagnostic changed: each cap probes a prefix of the same order and returns the same sites."""
+    t = terrain()
+    # (7, 7) is nearest but deferred for clearance; the game refuses both clear sites, (8, 7) and (9, 7).
+    region = {y: (7, 11) for y in range(7, 10)}
+    taken = {(6, 7): "queued"}
+    full = None
+    for cap in (1, 2, None):
+        runs = []
+        for diagnostics in (None, {}):
+            probes = []
+            accept = lambda x, y: probes.append((x, y)) or x == 7
+            result = t.find_sites("woodcutter", limit=1, near=(7, 7), taken=taken, region=region,
+                                  accept=accept, probe_limit=cap, diagnostics=diagnostics)
+            runs.append((probes, result))
+        assert runs[0] == runs[1]  # collecting diagnostics never changes probes or replies
+        probes, result = runs[0]
+        if cap is None:
+            full = probes
+            assert result == [{"x": 7, "y": 7}]
+            assert not diagnostics["probe_limit_reached"]
+        else:
+            assert len(probes) == cap
+            assert diagnostics["probes"] == cap
+        # Exhaustion is reported whenever a deferred candidate was left unprobed.
+        assert diagnostics["probe_limit_reached"] is (result == [])
+    assert full == [(8, 7), (9, 7), (7, 7)]
+    for cap in (1, 2):
+        probes = []
+        t.find_sites("woodcutter", limit=1, near=(7, 7), taken=taken, region=region,
+                     accept=lambda x, y: probes.append((x, y)) or x == 7, probe_limit=cap)
+        assert probes == full[:cap]
+
 def test_scenario_hunter_exclusions():
     import json
     from pathlib import Path
