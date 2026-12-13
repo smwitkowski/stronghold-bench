@@ -162,11 +162,27 @@ def _check_output_paths(rows):
                 raise ValueError(f"match output path collides with another file: {match_id}")
 
 
-def _pending_matches(rows, results):
+def _terminal_looking(path):
+    try:
+        return any(e.get("kind") == "match_end" or (e.get("kind") == "slice" and e.get("match_over") is not None)
+                   for e in read_log(path))
+    except (OSError, ValueError, AttributeError):
+        return True
+
+
+def _pending_matches(rows, results, metered=False):
     _check_output_paths(rows)
     previous = read_log(results) if results.exists() else []
     completed = {r["match_id"] for r in previous if r.get("status") != "budget_stopped"}
     stopped = {r["match_id"] for r in previous if r.get("status") == "budget_stopped"}
+    # A retry may spend only against a complete record of earlier spending.
+    if metered and stopped and not (results.parent / "spend.jsonl").exists():
+        raise RuntimeError("budget-stopped results have no spend.jsonl; reconcile manually before retrying")
+    for name in ("spend.jsonl", "usage.jsonl"):
+        if (results.parent / name).exists():
+            unaccounted = {r.get("match_id") for r in read_log(results.parent / name)} - completed - stopped - {None}
+            if unaccounted:
+                raise RuntimeError(f"{name} names a match with no result row; reconcile manually: {min(map(str, unaccounted))}")
     pending = []
     seen = set()
     for row in rows:
@@ -184,6 +200,10 @@ def _pending_matches(rows, results):
         # A budget retry reopens its own files; never write through a link.
         if any(os.path.islink(results.parent / (match_id + suffix)) for suffix in MATCH_SUFFIXES[:3]):
             raise RuntimeError(f"linked output requires review: {match_id}")
+        # A budget stop never ends the game; a finished episode came from a later, unrecorded attempt.
+        if match_id in stopped and os.path.lexists(results.parent / (match_id + ".jsonl")) \
+                and _terminal_looking(results.parent / (match_id + ".jsonl")):
+            raise RuntimeError(f"budget-stopped match has a terminal episode; reconcile manually: {match_id}")
         pending.append(row)
     return pending
 
@@ -201,7 +221,7 @@ def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_s
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     results = directory / "results.jsonl"
-    pending = _pending_matches(rows, results)
+    pending = _pending_matches(rows, results, runner is run_match)
     if runner is run_match:
         for row in pending:
             for player in (row.get("p1", ""), row.get("p2", "")):

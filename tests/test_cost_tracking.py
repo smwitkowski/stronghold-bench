@@ -39,7 +39,7 @@ def test_budget_stopped_resume_reads_prior_spend(tmp_path, monkeypatch):
     dispatched = []
     def runner(row, path, *, meter, max_seconds, max_output_tokens, **_):
         try:
-            meter.reserve("openai/model", 1000, 0)
+            meter.reserve("openai/model", 1000, 0, match_id=row["match_id"])
         except ValueError as exc:
             assert "league budget exceeded" in str(exc)
         else:
@@ -53,6 +53,45 @@ def test_budget_stopped_resume_reads_prior_spend(tmp_path, monkeypatch):
     assert dispatched == ["m"]
     assert len((tmp_path / "spend.jsonl").read_text().splitlines()) == 1
     assert all(json.loads(line)["status"] == "budget_stopped" for line in (tmp_path / "results.jsonl").read_text().splitlines())
+
+
+def _stopped_runner(dispatched):
+    def runner(row, path, *, meter, **_):
+        dispatched.append(row["match_id"])
+        return {"status": "unfinished", "unfinished_reason": "budget"}, b"key"
+    return runner
+
+
+@pytest.mark.parametrize("case", ["stopped_without_ledger", "spend_without_result", "usage_without_result"])
+def test_incomplete_paid_history_fails_closed(tmp_path, monkeypatch, case):
+    dispatched = []
+    runner = _stopped_runner(dispatched)
+    monkeypatch.setattr(league, "run_match", runner)
+    rows = [{"match_id": "m", "p1": "llm:openai/model", "p2": "cpu"}]
+    if case == "stopped_without_ledger":
+        (tmp_path / "results.jsonl").write_text(json.dumps({**rows[0], "status": "budget_stopped", "requests": 1, "cost": 1}) + "\n")
+    else:
+        name = "spend.jsonl" if case == "spend_without_result" else "usage.jsonl"
+        (tmp_path / name).write_text(json.dumps({"model": "openai/model", "charge": "1", "match_id": "m"}) + "\n")
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    with pytest.raises(RuntimeError, match="reconcile manually"):
+        league.run_league(rows, tmp_path, runner, budget=2, prices={"openai/model": [1, 1]})
+    assert dispatched == []
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir() if p.name != ".league.lock"} == before
+
+
+def test_budget_stop_with_later_terminal_episode_fails_closed(tmp_path, monkeypatch):
+    dispatched = []
+    runner = _stopped_runner(dispatched)
+    monkeypatch.setattr(league, "run_match", runner)
+    monkeypatch.setattr(league, "verify", lambda *args: {"valid": True, "outcome": None})
+    rows = [{"match_id": "m", "p1": "llm:openai/model", "p2": "cpu", "seed": 1}]
+    league.run_league(rows, tmp_path, runner, budget=1, prices={"openai/model": [1, 1]})
+    (tmp_path / "spend.jsonl").touch()
+    (tmp_path / "m.jsonl").write_text(json.dumps({"kind": "match_end", "outcome": {"winner": 1}}) + "\n")
+    with pytest.raises(RuntimeError, match="terminal episode"):
+        league.run_league(rows, tmp_path, runner, budget=1, prices={"openai/model": [1, 1]})
+    assert dispatched == ["m"]
 
 
 def test_actual_settlement_releases_reservation_for_later_requests(tmp_path):
