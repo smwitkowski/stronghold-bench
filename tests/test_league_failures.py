@@ -207,3 +207,27 @@ def test_torn_result_blocks_dispatch_even_with_continue_on_error(tmp_path):
         league.run_league(league.schedule(["a", "b"], [1]), tmp_path, finish, continue_on_error=True)
     assert list(tmp_path.iterdir()) == [path]
     assert path.read_bytes() == prior
+
+
+@pytest.mark.parametrize("ids", [["spend"], ["SPEND"], ["Results"], ["usage"], ["m", "M.error"], ["m", "m.p2.messages"]])
+def test_match_outputs_cannot_alias_ledgers_or_each_other(tmp_path, ids):
+    rows = [dict(match_id=i, p1="a", p2="b", seed=1) for i in ids]
+    with pytest.raises(ValueError, match="collides"):
+        league.run_league(rows, tmp_path, finish)
+    assert not [p for p in tmp_path.iterdir() if p.name != ".league.lock"]
+
+
+def test_budget_retry_refuses_linked_destination(tmp_path, monkeypatch):
+    rows = league.schedule(["a", "b"], [1])[:1]
+    monkeypatch.setattr(league, "verify", lambda *_: {"valid": True, "outcome": None})
+
+    def stopped(row, path):
+        return {"status": "unfinished", "unfinished_reason": "budget"}, b"fixture"
+
+    league.run_league(rows, tmp_path, stopped)
+    target = tmp_path / "elsewhere"
+    target.write_bytes(b"preserve")
+    (tmp_path / (rows[0]["match_id"] + ".p1.messages.jsonl")).symlink_to(target)
+    with pytest.raises(RuntimeError, match="linked output"):
+        league.run_league(rows, tmp_path, stopped)
+    assert target.read_bytes() == b"preserve"

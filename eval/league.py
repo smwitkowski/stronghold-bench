@@ -13,6 +13,11 @@ import fcntl
 import os
 import threading
 import time
+import unicodedata
+
+# Per-match outputs, and files every match in the directory shares.
+MATCH_SUFFIXES = (".jsonl", ".p1.messages.jsonl", ".p2.messages.jsonl", ".error.jsonl", ".inflight", ".started")
+SHARED_FILES = ("results.jsonl", "spend.jsonl", "usage.jsonl", ".league.lock")
 
 
 def _append_line(stream, line):
@@ -146,7 +151,19 @@ def _error_result(row, exc):
     return result
 
 
+def _check_output_paths(rows):
+    # Case-insensitive and normalization-insensitive, as on default macOS volumes.
+    owners = {name: None for name in SHARED_FILES}
+    for row in rows:
+        match_id = str(row["match_id"])
+        for suffix in MATCH_SUFFIXES:
+            name = unicodedata.normalize("NFC", match_id + suffix).casefold()
+            if owners.setdefault(name, match_id) != match_id:
+                raise ValueError(f"match output path collides with another file: {match_id}")
+
+
 def _pending_matches(rows, results):
+    _check_output_paths(rows)
     previous = read_log(results) if results.exists() else []
     completed = {r["match_id"] for r in previous if r.get("status") != "budget_stopped"}
     stopped = {r["match_id"] for r in previous if r.get("status") == "budget_stopped"}
@@ -161,11 +178,12 @@ def _pending_matches(rows, results):
         seen.add(match_id)
         # Check the entire batch before dispatch. An episode alone cannot prove
         # a verified outcome, and an external owner's start marker is binding.
-        suffixes = [".inflight", ".started", ".error.jsonl"]
-        if match_id not in stopped:
-            suffixes.extend((".jsonl", ".p1.messages.jsonl", ".p2.messages.jsonl"))
+        suffixes = MATCH_SUFFIXES[3:] if match_id in stopped else MATCH_SUFFIXES
         if any(os.path.lexists(results.parent / (match_id + suffix)) for suffix in suffixes):
             raise RuntimeError(f"unresolved match attempt requires review: {match_id}")
+        # A budget retry reopens its own files; never write through a link.
+        if any(os.path.islink(results.parent / (match_id + suffix)) for suffix in MATCH_SUFFIXES[:3]):
+            raise RuntimeError(f"linked output requires review: {match_id}")
         pending.append(row)
     return pending
 
