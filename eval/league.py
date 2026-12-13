@@ -1,8 +1,9 @@
 """Side-swapped league scheduling and bounded concurrent match execution."""
 import argparse
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import itertools
 import json
+import math
 from pathlib import Path
 
 from .verify import verify, read_log
@@ -118,11 +119,31 @@ def schedule(players, seeds, scenario="pvp-ltn-fast"):
     return rows
 
 
+def _error_result(row, exc):
+    # Provider exception messages can include response bodies and request details.
+    error = type(exc).__name__
+    status = getattr(exc, "status_code", None)
+    if type(status) is int and 100 <= status <= 599:
+        error += f" HTTP {status}"
+    elif type(exc) is ValueError and exc.args == ("match exceeded reserved budget",):
+        error += ": match exceeded reserved budget"
+    result = {**row, "status": "error", "error": error, "winner": None, "outcome": None}
+    usage = getattr(exc, "match_usage", None)
+    if isinstance(usage, dict):
+        for field in ("cost", "actual_cost", "requests"):
+            value = usage.get(field)
+            if type(value) is int or (type(value) is float and math.isfinite(value)):
+                result[field] = value
+    return result
+
+
 def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_seconds=None, continue_on_error=False, max_output_tokens=12288, max_input_tokens=114688, timeout=180.0):
     """Run matches via runner(row, log_path) -> (result, HMAC key).
 
     Runner owns its container and must close it before returning or raising.
     A result may include cost; reserve the declared cost before dispatch.
+    On a match exception, record the failure and drain already submitted matches
+    before raising. With continue_on_error, also dispatch the remaining matches.
     """
     if jobs < 1 or budget < 0:
         raise ValueError("invalid jobs or budget")
@@ -186,18 +207,30 @@ def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_s
     from env.container import container_signal_scope
     with container_signal_scope():
         with ThreadPoolExecutor(max_workers=jobs) as pool:
-            future_to_row = {pool.submit(execute, row): row for row in selected}
-            for future in as_completed(future_to_row):
-                try:
-                    result = future.result()
-                except Exception as exc:
-                    if not continue_on_error:
-                        raise
-                    row = future_to_row[future]
-                    result = {**row, "status": "error", "error": f"{type(exc).__name__}: {exc}", "winner": None, "outcome": None,
-                              **getattr(exc, "match_usage", {})}
-                with results.open("a", encoding="utf-8") as stream:
-                    stream.write(json.dumps(result, sort_keys=True) + "\n")
+            # Do not queue the entire schedule: shutting down an executor still
+            # runs queued jobs, even if the collector has stopped reading them.
+            remaining = iter(selected)
+            active = {}
+            failure = None
+            while True:
+                if failure is None:
+                    for row in itertools.islice(remaining, jobs - len(active)):
+                        active[pool.submit(execute, row)] = row
+                if not active:
+                    break
+                done, _ = wait(active, return_when=FIRST_COMPLETED)
+                for future in done:
+                    row = active.pop(future)
+                    try:
+                        line = json.dumps(future.result(), sort_keys=True)
+                    except Exception as exc:
+                        if not continue_on_error and failure is None:
+                            failure = exc
+                        line = json.dumps(_error_result(row, exc), sort_keys=True)
+                    with results.open("a", encoding="utf-8") as stream:
+                        stream.write(line + "\n")
+            if failure is not None:
+                raise failure
     return results
 
 
@@ -214,7 +247,7 @@ def main(argv=None):
     parser.add_argument("--max-input-tokens", type=int, default=114688)
     parser.add_argument("--timeout", type=float, default=180.0)
     parser.add_argument("--prices", default="{}", help="JSON mapping model to [input, output] USD per million tokens")
-    parser.add_argument("--continue-on-error", action="store_true", help="Record per-match exceptions as error rows instead of aborting")
+    parser.add_argument("--continue-on-error", action="store_true", help="Keep scheduling matches after recording a match error")
     args = parser.parse_args(argv)
     run_league(schedule(args.players, args.seeds, args.scenario), args.output, run_match,
                jobs=args.jobs, budget=args.budget, prices=json.loads(args.prices), max_seconds=args.max_seconds,

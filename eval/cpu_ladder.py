@@ -35,7 +35,7 @@ def main(argv=None):
     parser.add_argument('--max-input-tokens', type=int, default=114688)
     parser.add_argument('--timeout', type=float, default=180.0)
     parser.add_argument('--continue-on-error', action='store_true',
-                        help='Record per-match exceptions as error rows instead of aborting')
+                        help='Keep scheduling matches after recording a match error')
     args = parser.parse_args(argv)
     rows = schedule(args.players, args.seeds, args.lords)
     if not args.run:

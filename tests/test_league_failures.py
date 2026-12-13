@@ -1,0 +1,118 @@
+"""Concurrent result collection with synthetic signed episodes only."""
+
+from concurrent.futures import Future
+import threading
+
+import pytest
+
+from bridge.referee import Log
+from eval import league
+from eval.ratings import paired_sign_test
+from eval.verify import read_log, verify
+
+
+class ProviderFailure(Exception):
+    status_code = 500
+
+
+def finish(row, path):
+    key = b"fixture"
+    outcome = {"winner": 1, "reason": "lord dead"}
+    log = Log(path, key)
+    try:
+        log.write("start", scenario={}, seed=row["seed"], tick=0,
+                  scenario_name="fixture", scenario_sha256="fixture")
+        log.write("slice", slice=0, tick=1, match_over=outcome, fingerprint="fixture")
+        log.write("match_end", tick=1, outcome=outcome)
+    finally:
+        log.close()
+    return {"status": "finished", "winner": 1}, key
+
+
+@pytest.mark.parametrize("keep_going", [False, True])
+def test_error_before_two_successes_drains_workers_and_preserves_resume(tmp_path, monkeypatch, keep_going):
+    rows = league.schedule(["a", "b"], [1, 2])
+    started = threading.Barrier(3, timeout=5)
+    observed = threading.Event()
+    failure = ProviderFailure("private provider response")
+    failure.match_usage = {"requests": 7, "cost": 1, "actual_cost": .5,
+                           "winner": 2, "status": "finished", "detail": "private body"}
+    original = Future.result
+
+    # Release the successful workers only after the collector sees the error.
+    def result(future, *args, **kwargs):
+        try:
+            return original(future, *args, **kwargs)
+        except ProviderFailure:
+            observed.set()
+            raise
+
+    monkeypatch.setattr(Future, "result", result)
+    calls = []
+
+    def runner(row, path):
+        calls.append(row["match_id"])
+        if row != rows[3]:
+            started.wait()
+        if row == rows[1]:
+            raise failure
+        assert observed.wait(5)
+        return finish(row, path)
+
+    if keep_going:
+        league.run_league(rows, tmp_path, runner, jobs=3, continue_on_error=True)
+    else:
+        with pytest.raises(ProviderFailure) as raised:
+            league.run_league(rows, tmp_path, runner, jobs=3)
+        assert raised.value is failure
+
+    path = tmp_path / "results.jsonl"
+    prior = path.read_bytes()
+    assert b"private" not in prior
+    saved = read_log(path)
+    assert len(saved) == (4 if keep_going else 3)
+    assert sorted(calls) == sorted(r["match_id"] for r in rows[:len(saved)])
+    assert saved[0] == dict(rows[1], status="error", error="ProviderFailure HTTP 500",
+                            winner=None, outcome=None, requests=7, cost=1, actual_cost=.5)
+    for r in saved[1:]:
+        assert r["status"] == "finished"
+        assert verify(tmp_path / (r["match_id"] + ".jsonl"), b"fixture")["outcome"] == r["outcome"]
+    assert paired_sign_test(saved, "a", "b")["ties"] == int(keep_going)
+
+    league.run_league(rows, tmp_path, runner, jobs=3)
+    assert path.read_bytes().startswith(prior)
+    assert sorted(calls) == sorted(r["match_id"] for r in rows)
+    assert len(read_log(path)) == 4
+
+
+def test_multiple_failures_are_recorded_even_when_aborting(tmp_path):
+    rows = league.schedule(["a", "b"], [1, 2])[:3]
+    together = threading.Barrier(3, timeout=5)
+
+    def runner(row, path):
+        together.wait()
+        if row != rows[2]:
+            raise RuntimeError("private")
+        return finish(row, path)
+
+    with pytest.raises(RuntimeError, match="private"):
+        league.run_league(rows, tmp_path, runner, jobs=3)
+    saved = read_log(tmp_path / "results.jsonl")
+    assert {r["match_id"] for r in saved if r["status"] == "error"} == {r["match_id"] for r in rows[:2]}
+    assert [r["match_id"] for r in saved if r["status"] == "finished"] == [rows[2]["match_id"]]
+
+
+def test_serialization_failure_does_not_discard_verified_sibling(tmp_path):
+    rows = league.schedule(["a", "b"], [1])
+
+    def runner(row, path):
+        result, key = finish(row, path)
+        if row == rows[0]:
+            result["unserializable"] = object()
+        return result, key
+
+    with pytest.raises(TypeError):
+        league.run_league(rows, tmp_path, runner, jobs=2)
+    saved = {r["match_id"]: r for r in read_log(tmp_path / "results.jsonl")}
+    assert saved[rows[0]["match_id"]]["error"] == "TypeError"
+    assert saved[rows[1]["match_id"]]["status"] == "finished"
