@@ -1,5 +1,6 @@
 """Side-swapped league scheduling and bounded concurrent match execution."""
 import argparse
+import builtins
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import itertools
 import json
@@ -142,14 +143,15 @@ def schedule(players, seeds, scenario="pvp-ltn-fast"):
 def _error_result(row, exc):
     # Provider exception messages can include response bodies and request details,
     # and a dynamic class name can carry private text too.
-    error = type(exc).__name__ if type(exc).__module__ == "builtins" else "ProviderError"
+    error = type(exc).__name__ if getattr(builtins, type(exc).__name__, None) is type(exc) else "ProviderError"
     try:
         status = getattr(exc, "status_code", None)
     except Exception:
         status = None
     if type(status) is int and 100 <= status <= 599:
         error += f" HTTP {status}"
-    elif type(exc) is ValueError and exc.args == ("match exceeded reserved budget",):
+    elif (type(exc) is ValueError and len(exc.args) == 1 and type(exc.args[0]) is str
+          and exc.args[0] == "match exceeded reserved budget"):
         error += ": match exceeded reserved budget"
     result = {**row, "status": "error", "error": error, "winner": None, "outcome": None}
     try:
@@ -365,7 +367,10 @@ def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_s
                                 marker = directory / (row["match_id"] + ".inflight")
                                 try:
                                     marker.touch(exist_ok=False)
-                                    active[pool.submit(attempt, row)] = row, marker
+                                    # The worker gets a copy; error rows use the pristine row.
+                                    fallback = json.dumps({"match_id": row["match_id"], "status": "error",
+                                                           "error": "ProviderError", "winner": None, "outcome": None})
+                                    active[pool.submit(attempt, dict(row))] = row, marker, fallback
                                 except Exception as exc:
                                     # Admission failures are not match outcomes. Drain
                                     # earlier submissions even in continue-on-error mode.
@@ -377,13 +382,16 @@ def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_s
                     # Record every finished match before refilling any slot.
                     while done := [future for future in active if future.done()]:
                         for future in done:
-                            row, marker = active.pop(future)
+                            row, marker, fallback = active.pop(future)
                             try:
                                 line = json.dumps(future.result(), sort_keys=True)
                             except Exception as exc:
                                 if not continue_on_error and failure is None:
                                     failure = exc
-                                line = json.dumps(_error_result(row, exc), sort_keys=True)
+                                try:
+                                    line = json.dumps(_error_result(row, exc), sort_keys=True)
+                                except Exception:
+                                    line = fallback
                             with results.open("a+", encoding="utf-8") as stream:
                                 _append_line(stream, line)
                             try:

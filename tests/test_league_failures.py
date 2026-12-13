@@ -392,3 +392,41 @@ def test_schedule_iterable_is_snapshotted_once(tmp_path, kind):
     league.run_league(schedule, tmp_path, runner)
     assert calls == expected
     assert [r["match_id"] for r in read_log(tmp_path / "results.jsonl")] == expected
+
+
+class Hostile:
+    def __eq__(self, other):
+        raise RuntimeError("private")
+
+    __hash__ = object.__hash__
+
+
+@pytest.mark.parametrize("case", ["arg_eq_raises", "oversized_usage", "builtin_name_spoof"])
+def test_error_row_encoding_failures_keep_sibling_rows(tmp_path, case):
+    rows = league.schedule(["a", "b"], [1])
+    if case == "arg_eq_raises":
+        failure, label = ValueError(Hostile()), "ValueError"
+    elif case == "oversized_usage":
+        failure, label = ProviderFailure("private"), "ProviderError"
+        failure.match_usage = {"requests": 10 ** 5001}
+    else:
+        failure = type("private_name", (Exception,), {"__module__": "builtins"})("private")
+        label = "ProviderError"
+    together = threading.Barrier(2, timeout=5)
+
+    def runner(row, path):
+        together.wait()
+        if row == rows[0]:
+            raise failure
+        return finish(row, path)
+
+    with pytest.raises(type(failure)) as raised:
+        league.run_league(rows, tmp_path, runner, jobs=2)
+    assert raised.value is failure
+    path = tmp_path / "results.jsonl"
+    assert b"private" not in path.read_bytes()
+    saved = {r["match_id"]: r for r in read_log(path)}
+    assert saved[rows[0]["match_id"]]["error"] == label
+    assert saved[rows[0]["match_id"]]["winner"] is None
+    assert saved[rows[1]["match_id"]]["status"] == "finished"
+    assert not list(tmp_path.glob("*.inflight"))
