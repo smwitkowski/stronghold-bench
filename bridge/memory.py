@@ -336,8 +336,10 @@ MAP_CHARS = {"hovel": "h", "woodcutter": "w", "market": "m", "chapel": "c", "app
              "quarry": "q", "brewery": "b", "inn": "i", "well": "o", "hops_farm": "j", "church": "c", "keep": "K"}
 
 try:
+    from . import rpc_timing as _rpc_timing
     from .errors import GameError
 except ImportError:
+    import rpc_timing as _rpc_timing
     from errors import GameError
 
 
@@ -804,7 +806,7 @@ class Terrain:
         return None
 
     def find_sites(self, building, limit=5, near=(235, 230), taken=None, accept=None, region=None, diagnostics=None,
-                   probe_limit="legacy"):
+                   probe_limit="legacy", *, _on_candidates=None):
         """Up to `limit` top-left corners where the map allows `building`, nearest to `near` first, no two overlapping.
         taken: tiles of queued builds (as site_error). accept(x, y): a further check (the game's own).
         probe_limit defaults to 10 * limit; None searches all candidates. region {y: (x0, x1)}:
@@ -846,6 +848,8 @@ class Terrain:
                 spots += [((m.start() - cx) ** 2 + dy2, m.start(), y)
                           for m in re.finditer(b"\x01", v.to_bytes(MAP_SIDE, "little"))]
         heapq.heapify(spots)  # same order as sorting them, popped only as far as needed
+        if _on_candidates is not None:  # private timing hook (rpc_timing), never set for scoring
+            _on_candidates(len(spots))
         if diagnostics is not None:
             diagnostics.update(candidates=len(spots), overlap=0, site_errors={}, probes=0, accepted=0,
                                restricted_to_region=region is not None)
@@ -972,13 +976,21 @@ def queue_command(command_type, *params, pid=None, timeout=5, player=None):
     if player is not None and (type(player) is not int or not 1 <= player <= 8):
         raise ValueError("player must be an integer from 1 to 8")
     pid = pid or game_pid()
+    # Private timing hook only: None unless a detailed ServerTimings is probing placements.
+    # ponytail: hook ported alone; mailbox packing and short-write checks stay in their own PRs.
+    dispatch = _rpc_timing.probe_dispatch() if command_type == 0x7F000002 else None
     box = mailbox_address(pid)
     for i, v in enumerate((list(params) + [0] * 6)[:6]):
         write_i32(pid, box + 4 + 4 * i, v)
     tag = 0 if player is None or (player == 1 and i32(pid, 0x01A275DC) == 1) else player
     write_i32(pid, box + 28, tag)
     write_i32(pid, box, command_type)
-    wait_for(lambda: i32(pid, box) == 0, timeout, "the game to pick up the command", every=0.002)
+
+    def ready():
+        return i32(pid, box) == 0
+
+    check = ready if dispatch is None else _rpc_timing.measure_acknowledgement(dispatch, ready)
+    wait_for(check, timeout, "the game to pick up the command", every=0.002)
 
 
 def ui_taps(pid, since=0):

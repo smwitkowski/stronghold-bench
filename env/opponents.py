@@ -1,5 +1,8 @@
 """SDK-only rush and economy-then-rush players for referee matches."""
 import math
+import os
+import time
+from contextlib import contextmanager
 
 from crusader import CrusaderError
 
@@ -256,11 +259,46 @@ class MalformedTurnForfeit(ValueError):
     pass
 
 
+_MAX_TIMING_SPANS = 64  # per transcript row; later spans are dropped and read as missing
+TIMING_CAPTURE_ENV = "STRONGHOLD_TIMING_CAPTURE"  # "0", "false", "off" or "no" turns client spans off
+
+
+_MAX_SPAN_MS = 2 ** 53  # larger offsets or durations come from a faulty clock
+
+
+@contextmanager
+def _trace_span(owner, spans, origin, phase, **fields):
+    """Measure a client-side wait, including a failed dispatch. No-op unless timing was requested.
+    Clock reads and span arithmetic never raise, so the wrapped call's result or exception always
+    passes through unchanged."""
+    if spans is None:
+        yield
+        return
+    start = owner._timing_now()
+    try:
+        yield
+    finally:
+        end = owner._timing_now()
+        if start is not None and end is not None and len(spans) < _MAX_TIMING_SPANS:
+            try:
+                offset, duration = round((start - origin) * 1000), round((end - start) * 1000)
+                if max(abs(offset), abs(duration)) > _MAX_SPAN_MS:
+                    raise OverflowError("timing span out of range")
+            except (OverflowError, ValueError):
+                owner._timing_failed = True  # Same as a failed read: drop this turn's unwritten spans.
+            else:
+                spans.append({"phase": phase, "offset_ms": offset, "duration_ms": duration, **fields})
+
+
 class LLMOpponent:
     def __init__(self, model, player=2, client=None, max_messages=48, meter=None,
                  max_input_tokens=114688, max_output_tokens=12288, max_consecutive_malformed=3,
                  max_requests=6, system_prompt=None, timeout=180.0, prompt_caching=True,
-                 trim_to_messages=None, scenario=None, transcript_path=None, match_id=None):
+                 trim_to_messages=None, scenario=None, transcript_path=None, match_id=None,
+                 timing_clock=time.monotonic):
+        """timing_clock: a monotonic seconds clock (default time.monotonic) adds private `timing_spans`
+        to transcript rows only; prompts, requests, replies and ledgers are unchanged. Pass None, or set
+        STRONGHOLD_TIMING_CAPTURE=0 (read here, once), to record nothing."""
         if not model or max_messages < 2:
             raise ValueError("model and at least two context messages are required")
         if trim_to_messages is None:
@@ -289,6 +327,9 @@ class LLMOpponent:
         self.scenario = scenario
         self.transcript_path = transcript_path
         self.match_id = match_id
+        off = os.environ.get(TIMING_CAPTURE_ENV, "").strip().lower() in ("0", "false", "off", "no")
+        self.timing_clock = None if off else timing_clock
+        self._spans, self._timing_failed = None, False
         self._turn = 0
         self.system_prompt = default_system_prompt(player, max_requests=max_requests) if system_prompt is None else system_prompt
         self.consecutive_malformed = 0
@@ -450,8 +491,14 @@ class LLMOpponent:
         self._turn += 1
         import time
         from datetime import datetime, timezone
+        self._timing_failed = False
         for r in range(self.max_requests):
             started = time.monotonic()
+            spans = origin = None
+            if self.timing_clock is not None and self.transcript_path is not None:
+                origin = self._timing_now()
+                spans = None if origin is None else []
+            self._spans = spans
             context = ({"match_id": self.match_id, "player": self.player, "slice": self._turn - 1,
                         "round": r + 1, "tick": self._tick, "ts": datetime.now(timezone.utc).isoformat()}
                        if self.match_id is not None else {})
@@ -486,14 +533,16 @@ class LLMOpponent:
                     try:
                         for attempt in range(3):
                             try:
-                                response = self.client.chat.completions.create(
-                                    model=self.model, messages=req_messages, tools=req_tools,
-                                    max_completion_tokens=self.max_output_tokens)
+                                with _trace_span(self, spans, origin, "model"):
+                                    response = self.client.chat.completions.create(
+                                        model=self.model, messages=req_messages, tools=req_tools,
+                                        max_completion_tokens=self.max_output_tokens)
                                 break
                             except Exception as exc:
                                 if (not isinstance(exc, tuple(non_retryable))
                                         and isinstance(exc, tuple(retryable)) and attempt < 2):
-                                    time.sleep(2 ** attempt)
+                                    with _trace_span(self, spans, origin, "backoff"):
+                                        time.sleep(2 ** attempt)
                                     continue
                                 raise
                         break
@@ -630,7 +679,8 @@ class LLMOpponent:
                                     self.note = str(args.get("text", ""))[:1000]
                                     result = {"ok": True, "note": self.note}
                                 else:
-                                    result = game._call(name, **args)
+                                    with _trace_span(self, spans, origin, "tool", call_index=i):
+                                        result = game._call(name, **args)
                             except CrusaderError as exc:
                                 result = {"error": str(exc), "status": exc.status}
                     if not isinstance(result, dict):
@@ -653,6 +703,20 @@ class LLMOpponent:
                 raise MalformedTurnForfeit(f"forfeit: {self.consecutive_malformed} consecutive malformed tool turns")
         else:
             self.consecutive_malformed = 0
+
+    def _timing_now(self):
+        """Read the optional private clock. A failure stops capture for the rest of the turn and drops
+        that turn's unwritten spans; it never raises, so play, retries and settlement are unaffected."""
+        if self._timing_failed:
+            return None
+        try:
+            value = self.timing_clock()
+            if type(value) not in (int, float) or not math.isfinite(value):
+                raise ValueError("timing clock returned a non-number")
+            return value
+        except Exception:
+            self._timing_failed = True
+            return None
 
     def _write_transcript(self, round_index, choice, message, calls, results, usage):
         if self.transcript_path is None:
@@ -678,6 +742,12 @@ class LLMOpponent:
                  "tool_calls": calls, "tool_results": results, "note": self.note,
                  "prompt_tokens": getattr(usage, "prompt_tokens", 0),
                  "cached_tokens": cached, "completion_tokens": getattr(usage, "completion_tokens", 0)}
+        if self._spans is not None and not self._timing_failed:
+            try:  # Spans must be plain JSON on their own; anything else is dropped, never stringified.
+                json.dumps(self._spans, allow_nan=False)
+                entry["timing_spans"] = self._spans
+            except (TypeError, ValueError, RecursionError):
+                pass
         import fcntl
         with Path(self.transcript_path).open("a", encoding="utf-8") as stream:
             fcntl.flock(stream, fcntl.LOCK_EX)

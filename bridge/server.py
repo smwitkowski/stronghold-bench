@@ -13,9 +13,11 @@ from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route
 
 try:
+    from . import rpc_timing
     from .errors import GameError
     from .referee import MatchReferee, disable_pvp_ai
 except ImportError:
+    import rpc_timing
     from errors import GameError
     from referee import MatchReferee, disable_pvp_ai
 
@@ -31,7 +33,10 @@ async def lifespan(app):
     yield
 
 
-def create_app(referee=None, key=None):
+def create_app(referee=None, key=None, *, timings=None):
+    """timings: an optional rpc_timing.ServerTimings for private in-process diagnostics. Server capture stays
+    opt-in until it has a private sink; include_probes adds clock reads under the bridge lock whose overhead
+    has not been measured."""
     app = Starlette(lifespan=lifespan)
     app.state.referee = referee
     app.state.key = key
@@ -58,6 +63,8 @@ def create_app(referee=None, key=None):
         return StreamingResponse(stream(), media_type="application/json")
 
     async def api(request):
+        if timings is not None:
+            arrived = rpc_timing.perf_counter_ns()
         ref = app.state.referee
         if ref is None:
             return JSONResponse({"error": "referee unavailable"}, status_code=503)
@@ -75,6 +82,9 @@ def create_app(referee=None, key=None):
         if cmd == "end_turn":
             return await stream_call(ref.call, player, cmd, args)
         try:
+            if timings is not None:
+                return JSONResponse(await asyncio.to_thread(timings.dispatch, arrived, rpc_timing.perf_counter_ns(),
+                                                            ref.call, player, cmd, args))
             return JSONResponse(await asyncio.to_thread(ref.call, player, cmd, args))
         except (GameError, ValueError, TypeError) as exc:
             return JSONResponse({"error": str(exc), "stage": "submit"}, status_code=400)

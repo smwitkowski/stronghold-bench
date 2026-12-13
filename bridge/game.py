@@ -3,10 +3,12 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 
 try:
+    from . import rpc_timing
     from .memory import *
     from .world import Terrain, buildings, units, idle_peasants, read_state, skirmish_score, lord_alive, lord
     from .loader import load_save
 except ImportError:
+    import rpc_timing
     from memory import *
     from world import Terrain, buildings, units, idle_peasants, read_state, skirmish_score, lord_alive, lord
     from loader import load_save
@@ -912,8 +914,15 @@ class Game:
 
         if diagnostics is not None:
             diagnostics["game_refusals"] = {}
-        return self._check_terrain().find_sites(building, limit, near or self._home(player), (self._taken(building) if getattr(self, "_mvm_paused", False) else self._taken()),
-                                            accept, region=region, diagnostics=diagnostics, probe_limit=probe_limit)
+        terrain = self._check_terrain()
+        center = near or self._home(player)
+        taken = self._taken(building) if getattr(self, "_mvm_paused", False) else self._taken()
+        # ponytail: timing hook only; the source's paused footprint reuse (_fixed_snapshot) and site masks are not ported.
+        options = {}  # Private detailed timings only; empty unless ServerTimings(include_probes=True).
+        if type(terrain) is Terrain and (enumerated := rpc_timing.measure_enumeration()) is not None:
+            options["_on_candidates"] = enumerated
+        return terrain.find_sites(building, limit, center, taken, rpc_timing.measure_probes(accept),
+                                  region=region, diagnostics=diagnostics, probe_limit=probe_limit, **options)
 
     def _home(self, player=1):
         """find_sites' default centre: your keep in missions (their maps put it anywhere), else the econ maps' (235,230)."""
