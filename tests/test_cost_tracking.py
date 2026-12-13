@@ -62,7 +62,8 @@ def _stopped_runner(dispatched):
     return runner
 
 
-@pytest.mark.parametrize("case", ["stopped_without_ledger", "spend_without_result", "usage_without_result"])
+@pytest.mark.parametrize("case", ["stopped_without_ledger", "spend_without_result", "usage_without_result",
+                                  "finished_without_ledger", "paid_stop_with_empty_ledger"])
 def test_incomplete_paid_history_fails_closed(tmp_path, monkeypatch, case):
     dispatched = []
     runner = _stopped_runner(dispatched)
@@ -70,6 +71,11 @@ def test_incomplete_paid_history_fails_closed(tmp_path, monkeypatch, case):
     rows = [{"match_id": "m", "p1": "llm:openai/model", "p2": "cpu"}]
     if case == "stopped_without_ledger":
         (tmp_path / "results.jsonl").write_text(json.dumps({**rows[0], "status": "budget_stopped", "requests": 1, "cost": 1}) + "\n")
+    elif case == "finished_without_ledger":
+        (tmp_path / "results.jsonl").write_text(json.dumps({"match_id": "old", "status": "finished", "requests": 1, "cost": 1}) + "\n")
+    elif case == "paid_stop_with_empty_ledger":
+        (tmp_path / "results.jsonl").write_text(json.dumps({**rows[0], "status": "budget_stopped", "requests": 1, "cost": 1}) + "\n")
+        (tmp_path / "spend.jsonl").touch()
     else:
         name = "spend.jsonl" if case == "spend_without_result" else "usage.jsonl"
         (tmp_path / name).write_text(json.dumps({"model": "openai/model", "charge": "1", "match_id": "m"}) + "\n")
@@ -78,6 +84,18 @@ def test_incomplete_paid_history_fails_closed(tmp_path, monkeypatch, case):
         league.run_league(rows, tmp_path, runner, budget=2, prices={"openai/model": [1, 1]})
     assert dispatched == []
     assert {p.name: p.read_bytes() for p in tmp_path.iterdir() if p.name != ".league.lock"} == before
+
+
+def test_zero_cost_stop_with_empty_ledger_still_retries(tmp_path, monkeypatch):
+    dispatched = []
+    runner = _stopped_runner(dispatched)
+    monkeypatch.setattr(league, "run_match", runner)
+    monkeypatch.setattr(league, "verify", lambda *args: {"valid": True, "outcome": None})
+    rows = [{"match_id": "m", "p1": "llm:openai/model", "p2": "cpu"}]
+    (tmp_path / "results.jsonl").write_text(json.dumps({**rows[0], "status": "budget_stopped", "requests": 0, "cost": 0.0}) + "\n")
+    (tmp_path / "spend.jsonl").touch()
+    league.run_league(rows, tmp_path, runner, budget=1, prices={"openai/model": [1, 1]})
+    assert dispatched == ["m"]
 
 
 def test_budget_stop_with_later_terminal_episode_fails_closed(tmp_path, monkeypatch):

@@ -37,6 +37,11 @@ def _append_line(stream, line):
     os.fsync(stream.fileno())
 
 
+def _charged(stream):
+    """Net charge across a ledger's records, as the meter totals it."""
+    return sum((Decimal(json.loads(line)["charge"]) for line in stream if line.strip()), Decimal(0))
+
+
 class BudgetMeter:
     """Persist worst-case charges before dispatch, including failed requests."""
     def __init__(self, path, budget, prices):
@@ -67,7 +72,7 @@ class BudgetMeter:
         with self._lock, self.path.open("a+", encoding="utf-8") as stream:
             fcntl.flock(stream, fcntl.LOCK_EX)
             stream.seek(0)
-            spent = sum((Decimal(json.loads(line)["charge"]) for line in stream if line.strip()), Decimal(0))
+            spent = _charged(stream)
             if spent + charge > self.budget:
                 raise ValueError("league budget exceeded before LLM dispatch")
             _append_line(stream, json.dumps({"model": model, "charge": str(charge), "input_tokens": input_tokens,
@@ -196,8 +201,23 @@ def _pending_matches(rows, results, metered=False):
     completed = {r["match_id"] for r in previous if r.get("status") != "budget_stopped"}
     stopped = {r["match_id"] for r in previous if r.get("status") == "budget_stopped"}
     # A retry may spend only against a complete record of earlier spending.
-    if metered and stopped and not (results.parent / "spend.jsonl").exists():
+    spend, usage = results.parent / "spend.jsonl", results.parent / "usage.jsonl"
+    if metered and stopped and not spend.exists():
         raise RuntimeError("budget-stopped results have no spend.jsonl; reconcile manually before retrying")
+    if metered:
+        # A partial restore can keep paid results while losing their reservations.
+        prior = sum((Decimal(str(r["cost"])) for r in previous if type(r.get("cost")) in (int, float)
+                     and math.isfinite(r["cost"]) and r["cost"] > 0), Decimal(0))
+        if usage.exists():
+            with usage.open(encoding="utf-8") as stream:
+                prior = max(prior, _charged(stream))
+        if prior > 0:
+            if not spend.exists():
+                raise RuntimeError("prior paid results have no spend.jsonl; reconcile manually before retrying")
+            with spend.open(encoding="utf-8") as stream:
+                # Result costs are floats; allow their rounding, never a missing charge.
+                if _charged(stream) + Decimal("1e-9") < prior:
+                    raise RuntimeError("spend.jsonl totals less than prior recorded costs; reconcile manually")
     for name in ("spend.jsonl", "usage.jsonl"):
         if (results.parent / name).exists():
             unaccounted = {r.get("match_id") for r in read_log(results.parent / name)} - completed - stopped - {None}
