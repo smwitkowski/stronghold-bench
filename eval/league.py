@@ -11,6 +11,7 @@ from .verify import verify, read_log
 from decimal import Decimal, InvalidOperation
 import fcntl
 import os
+import stat
 import threading
 import time
 import unicodedata
@@ -169,6 +170,16 @@ def _check_output_paths(rows):
                 raise ValueError(f"match output path collides with another file: {match_id}")
 
 
+def _check_plain(path):
+    """Refuse a file that exists but is linked or not a regular file."""
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink > 1:
+        raise RuntimeError(f"linked or non-regular file requires review: {Path(path).name}")
+
+
 def _terminal_looking(path):
     try:
         return any(e.get("kind") == "match_end" or (e.get("kind") == "slice" and e.get("match_over") is not None)
@@ -179,6 +190,8 @@ def _terminal_looking(path):
 
 def _pending_matches(rows, results, metered=False):
     _check_output_paths(rows)
+    for name in SHARED_FILES[:3]:
+        _check_plain(results.parent / name)
     previous = read_log(results) if results.exists() else []
     completed = {r["match_id"] for r in previous if r.get("status") != "budget_stopped"}
     stopped = {r["match_id"] for r in previous if r.get("status") == "budget_stopped"}
@@ -205,8 +218,8 @@ def _pending_matches(rows, results, metered=False):
         if any(os.path.lexists(results.parent / (match_id + suffix)) for suffix in suffixes):
             raise RuntimeError(f"unresolved match attempt requires review: {match_id}")
         # A budget retry reopens its own files; never write through a link.
-        if any(os.path.islink(results.parent / (match_id + suffix)) for suffix in MATCH_SUFFIXES[:3]):
-            raise RuntimeError(f"linked output requires review: {match_id}")
+        for suffix in MATCH_SUFFIXES[:3]:
+            _check_plain(results.parent / (match_id + suffix))
         # A budget stop never ends the game; a finished episode came from a later, unrecorded attempt.
         if match_id in stopped and os.path.lexists(results.parent / (match_id + ".jsonl")) \
                 and _terminal_looking(results.parent / (match_id + ".jsonl")):
@@ -228,12 +241,22 @@ def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_s
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     # One owner per directory from preflight through result collection.
-    lock = (directory / ".league.lock").open("a")
     try:
+        fd = os.open(directory / ".league.lock", os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o644)
+    except OSError as exc:
+        raise RuntimeError(f"linked or non-regular file requires review: .league.lock ({exc.strerror})") from None
+    lock = os.fdopen(fd, "a")
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink > 1:
+            raise RuntimeError("linked or non-regular file requires review: .league.lock")
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         lock.close()
         raise RuntimeError(f"another league runner owns {directory}") from None
+    except BaseException:
+        lock.close()
+        raise
     with lock:
         # Validate and dispatch one snapshot: an iterable may be single-use, change
         # between traversals or reuse one mutable mapping.

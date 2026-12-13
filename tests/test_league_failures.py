@@ -233,7 +233,7 @@ def test_budget_retry_refuses_linked_destination(tmp_path, monkeypatch):
     target = tmp_path / "elsewhere"
     target.write_bytes(b"preserve")
     (tmp_path / (rows[0]["match_id"] + ".p1.messages.jsonl")).symlink_to(target)
-    with pytest.raises(RuntimeError, match="linked output"):
+    with pytest.raises(RuntimeError, match="linked"):
         league.run_league(rows, tmp_path, stopped)
     assert target.read_bytes() == b"preserve"
 

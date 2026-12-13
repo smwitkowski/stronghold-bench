@@ -149,3 +149,52 @@ def test_torn_ledger_tail_is_not_extended(tmp_path, name):
         else:
             meter.record_actual("m", 1, 0)
     assert path.read_bytes() == prior
+
+
+def _paid_stop(tmp_path, monkeypatch):
+    """Leave a recorded budget stop and a real $0.001 reservation behind."""
+    dispatched = []
+
+    def runner(row, path, *, meter, **_):
+        dispatched.append(row["match_id"])
+        meter.reserve("openai/model", 1000, 0, match_id=row["match_id"])
+        return {"status": "unfinished", "unfinished_reason": "budget"}, b"key"
+
+    monkeypatch.setattr(league, "run_match", runner)
+    monkeypatch.setattr(league, "verify", lambda *args: {"valid": True, "outcome": None})
+    rows = [{"match_id": "m", "p1": "llm:openai/model", "p2": "cpu", "seed": 1}]
+    league.run_league(rows, tmp_path, runner, budget=1, prices={"openai/model": [1, 1]})
+    return rows, runner, dispatched
+
+
+@pytest.mark.parametrize("suffix", [".jsonl", ".p1.messages.jsonl"])
+def test_hard_linked_retry_destination_cannot_replace_spend(tmp_path, monkeypatch, suffix):
+    import os
+    rows, runner, dispatched = _paid_stop(tmp_path, monkeypatch)
+    spend = tmp_path / "spend.jsonl"
+    prior = spend.read_bytes()
+    os.link(spend, tmp_path / ("m" + suffix))
+    with pytest.raises(RuntimeError, match="linked"):
+        league.run_league(rows, tmp_path, runner, budget=1, prices={"openai/model": [1, 1]})
+    assert dispatched == ["m"] and spend.read_bytes() == prior
+
+
+def test_lock_linked_to_spend_is_refused_before_dispatch(tmp_path, monkeypatch):
+    import fcntl
+    rows, _, dispatched = _paid_stop(tmp_path, monkeypatch)
+    spend = tmp_path / "spend.jsonl"
+    (tmp_path / ".league.lock").unlink()
+    (tmp_path / ".league.lock").symlink_to(spend)
+    prior = spend.read_bytes()
+
+    # A real meter would block forever on the owner's lock; probe without waiting.
+    def probe(row, path, **_):
+        dispatched.append(row["match_id"])
+        with spend.open("a") as stream:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return {"status": "unfinished", "unfinished_reason": "budget"}, b"key"
+
+    monkeypatch.setattr(league, "run_match", probe)
+    with pytest.raises(RuntimeError, match="linked"):
+        league.run_league(rows, tmp_path, probe, budget=1, prices={"openai/model": [1, 1]})
+    assert dispatched == ["m"] and spend.read_bytes() == prior
