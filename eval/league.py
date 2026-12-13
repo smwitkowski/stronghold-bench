@@ -206,22 +206,20 @@ def _pending_matches(rows, results, metered=False):
     completed = {r["match_id"] for r in previous if r.get("status") != "budget_stopped"}
     stopped = {r["match_id"] for r in previous if r.get("status") == "budget_stopped"}
     # A retry may spend only against a complete record of earlier spending.
-    spend, usage = results.parent / "spend.jsonl", results.parent / "usage.jsonl"
+    spend = results.parent / "spend.jsonl"
     if metered and stopped and not spend.exists():
         raise RuntimeError("budget-stopped results have no spend.jsonl; reconcile manually before retrying")
     if metered:
         # A partial restore can keep paid results while losing their reservations.
+        # usage.jsonl can re-record a refunded reservation, so it is no lower bound.
         prior = sum((Decimal(str(r["cost"])) for r in previous if type(r.get("cost")) in (int, float)
                      and math.isfinite(r["cost"]) and r["cost"] > 0), Decimal(0))
-        if usage.exists():
-            with usage.open(encoding="utf-8") as stream:
-                prior = max(prior, _charged(stream))
         if prior > 0:
             if not spend.exists():
                 raise RuntimeError("prior paid results have no spend.jsonl; reconcile manually before retrying")
             with spend.open(encoding="utf-8") as stream:
-                # Result costs are floats; allow their rounding, never a missing charge.
-                if _charged(stream) + Decimal("1e-9") < prior:
+                # Result costs are floats, each within 2**-53 of its exact charge.
+                if _charged(stream) + max(Decimal("1e-9"), prior * Decimal(2) ** -52) < prior:
                     raise RuntimeError("spend.jsonl totals less than prior recorded costs; reconcile manually")
     for name in ("spend.jsonl", "usage.jsonl"):
         if (results.parent / name).exists():

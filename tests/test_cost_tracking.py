@@ -236,3 +236,51 @@ def test_str_enum_match_id_is_refused_before_reservation(tmp_path, monkeypatch, 
     with pytest.raises(ValueError, match="plain str"):
         league.run_league(rows, tmp_path, runner, budget=2, prices={"openai/model": [1, 1]})
     assert dispatched == [] and spend.read_bytes() == prior
+
+
+def test_refunded_reservation_in_usage_does_not_block_retry(tmp_path, monkeypatch):
+    # A's context retry was refunded then denied; usage re-records the refund.
+    dispatched = []
+    runner = _stopped_runner(dispatched)
+    monkeypatch.setattr(league, "run_match", runner)
+    monkeypatch.setattr(league, "verify", lambda *args: {"valid": True, "outcome": None})
+    rows = [{"match_id": m, "p1": "llm:openai/model", "p2": "cpu", "seed": 1} for m in ("A", "B")]
+    records = {
+        "results.jsonl": [{**rows[0], "status": "budget_stopped", "cost": 0.00002},
+                          {**rows[1], "status": "finished", "cost": 0.00002}],
+        "spend.jsonl": [{"charge": "0.012288", "match_id": "A"},
+                        {"charge": "-0.012268", "kind": "actual_adjustment", "match_id": "A"},
+                        {"charge": "0.012288", "match_id": "A"},
+                        {"charge": "-0.012288", "kind": "actual_adjustment", "match_id": "A"},
+                        {"charge": "0.000020", "match_id": "B"}],
+        "usage.jsonl": [{"charge": "0.000020", "match_id": "A"}, {"charge": "0.012288", "match_id": "A"},
+                        {"charge": "0.000020", "match_id": "B"}],
+    }
+    for name, lines in records.items():
+        (tmp_path / name).write_text("".join(json.dumps(r) + "\n" for r in lines))
+    league.run_league(rows, tmp_path, runner, budget=0.03, prices={"openai/model": [0, 1]})
+    assert dispatched == ["A"]
+
+
+@pytest.mark.parametrize("shortfall", ["0", "0.01"])
+def test_float_rounding_tolerance_scales_with_totals(tmp_path, monkeypatch, shortfall):
+    dispatched = []
+    runner = _stopped_runner(dispatched)
+    monkeypatch.setattr(league, "run_match", runner)
+    monkeypatch.setattr(league, "verify", lambda *args: {"valid": True, "outcome": None})
+    exact = "12345.67890123456801"
+    stopped = json.dumps({"match_id": "m", "p1": "llm:openai/model", "p2": "cpu", "status": "budget_stopped",
+                          "cost": float(exact)}) + "\n"
+    (tmp_path / "results.jsonl").write_text(stopped * 2000)
+    charges = [json.dumps({"charge": exact, "match_id": "m"}) + "\n"] * 2000
+    charges.append(json.dumps({"charge": "-" + shortfall, "match_id": "m"}) + "\n")
+    (tmp_path / "spend.jsonl").write_text("".join(charges))
+    rows = [{"match_id": "m", "p1": "llm:openai/model", "p2": "cpu", "seed": 1}]
+    run = lambda: league.run_league(rows, tmp_path, runner, budget=3e7, prices={"openai/model": [1, 1]})
+    if shortfall == "0":
+        run()
+        assert dispatched == ["m"]
+    else:
+        with pytest.raises(RuntimeError, match="reconcile manually"):
+            run()
+        assert dispatched == []
