@@ -614,6 +614,27 @@ def test_ratings_exclude_unfinished_rows():
     assert sign["ties"] == 0
 
 
+def test_paired_sign_test_cannot_match_opposite_seats_across_cutoff_seeds():
+    rows = schedule(["a", "b"], [1, 2])
+    finished_p1 = {1: "a", 2: "b"}
+    for row in rows:
+        if row["p1"] == finished_p1[row["seed"]]:
+            row.update(status="finished", winner=1 if row["p1"] == "a" else 2)
+        else:
+            row.update(status="unfinished", unfinished_reason="wall_clock", winner=None)
+
+    # Player a won in both seats, but neither seed has a finished reverse game.
+    assert paired_sign_test(rows, "a", "b") == {
+        "positive": 0, "negative": 0, "ties": 0, "p_value": 1.0,
+    }
+    complete = schedule(["a", "b"], [3])
+    for row in complete:
+        row.update(status="finished", winner=1 if row["p1"] == "b" else 2)
+    assert paired_sign_test(rows + complete, "a", "b") == {
+        "positive": 0, "negative": 1, "ties": 0, "p_value": 1.0,
+    }
+
+
 def test_llm_prompt_caching_breakpoints_and_cached_tokens(tmp_path):
     from types import SimpleNamespace
     from env.opponents import LLMOpponent
