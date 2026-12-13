@@ -1,8 +1,10 @@
 """Side-swapped league scheduling and bounded concurrent match execution."""
 import argparse
-from concurrent.futures import ThreadPoolExecutor, as_completed
+import builtins
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import itertools
 import json
+import math
 from pathlib import Path
 
 from .verify import verify, read_log
@@ -10,8 +12,35 @@ from .verify import verify, read_log
 from decimal import Decimal, InvalidOperation
 import fcntl
 import os
+import stat
 import threading
 import time
+import unicodedata
+
+# Per-match outputs, and files every match in the directory shares.
+MATCH_SUFFIXES = (".jsonl", ".p1.messages.jsonl", ".p2.messages.jsonl", ".error.jsonl", ".inflight", ".started")
+SHARED_FILES = ("results.jsonl", "spend.jsonl", "usage.jsonl", ".league.lock")
+
+
+def _append_line(stream, line):
+    """Append one JSON record under the caller's existing writer lock."""
+    size = stream.seek(0, os.SEEK_END)
+    if size and os.pread(stream.fileno(), 1, size - 1) != b"\n":
+        # A final newline is optional in JSONL. Validate an unterminated
+        # record before adding the separator, never paper over a torn write.
+        stream.seek(0)
+        for prior in stream:
+            if prior.strip():
+                json.loads(prior)
+        line = "\n" + line
+    stream.write(line + "\n")
+    stream.flush()
+    os.fsync(stream.fileno())
+
+
+def _charged(stream):
+    """Net charge across a ledger's records, as the meter totals it."""
+    return sum((Decimal(json.loads(line)["charge"]) for line in stream if line.strip()), Decimal(0))
 
 
 class BudgetMeter:
@@ -44,14 +73,11 @@ class BudgetMeter:
         with self._lock, self.path.open("a+", encoding="utf-8") as stream:
             fcntl.flock(stream, fcntl.LOCK_EX)
             stream.seek(0)
-            spent = sum((Decimal(json.loads(line)["charge"]) for line in stream if line.strip()), Decimal(0))
+            spent = _charged(stream)
             if spent + charge > self.budget:
                 raise ValueError("league budget exceeded before LLM dispatch")
-            stream.seek(0, 2)
-            stream.write(json.dumps({"model": model, "charge": str(charge), "input_tokens": input_tokens,
-                                     "output_tokens": output_tokens, **context}) + "\n")
-            stream.flush()
-            os.fsync(stream.fileno())
+            _append_line(stream, json.dumps({"model": model, "charge": str(charge), "input_tokens": input_tokens,
+                                             "output_tokens": output_tokens, **context}))
             self.cost += charge
         return charge
 
@@ -73,9 +99,8 @@ class BudgetMeter:
             if adjustment:
                 with self._lock, self.path.open("a+", encoding="utf-8") as stream:
                     fcntl.flock(stream, fcntl.LOCK_EX)
-                    stream.write(json.dumps({"model": model, "charge": str(adjustment), "kind": "actual_adjustment", **context}) + "\n")
-                    stream.flush()
-                    os.fsync(stream.fileno())
+                    _append_line(stream, json.dumps({"model": model, "charge": str(adjustment),
+                                                     "kind": "actual_adjustment", **context}))
                     self.cost += adjustment
         usage_path = self.path.parent / "usage.jsonl"
         entry = {
@@ -98,10 +123,7 @@ class BudgetMeter:
             entry["cached_tokens"] = int(cached_tokens)
         with self._lock, usage_path.open("a+", encoding="utf-8") as stream:
             fcntl.flock(stream, fcntl.LOCK_EX)
-            stream.seek(0, 2)
-            stream.write(json.dumps(entry) + "\n")
-            stream.flush()
-            os.fsync(stream.fileno())
+            _append_line(stream, json.dumps(entry))
             self.actual_cost += charge
         return charge
 
@@ -118,86 +140,270 @@ def schedule(players, seeds, scenario="pvp-ltn-fast"):
     return rows
 
 
+def _error_result(row, exc):
+    # Provider exception messages can include response bodies and request details,
+    # and a dynamic class name can carry private text too.
+    error = type(exc).__name__ if getattr(builtins, type(exc).__name__, None) is type(exc) else "ProviderError"
+    try:
+        status = getattr(exc, "status_code", None)
+    except Exception:
+        status = None
+    if type(status) is int and 100 <= status <= 599:
+        error += f" HTTP {status}"
+    elif (type(exc) is ValueError and len(exc.args) == 1 and type(exc.args[0]) is str
+          and exc.args[0] == "match exceeded reserved budget"):
+        error += ": match exceeded reserved budget"
+    result = {**row, "status": "error", "error": error, "winner": None, "outcome": None}
+    try:
+        usage = getattr(exc, "match_usage", None)
+        if isinstance(usage, dict):
+            for field in ("cost", "actual_cost", "requests"):
+                value = usage.get(field)
+                if type(value) is int or (type(value) is float and math.isfinite(value)):
+                    result[field] = value
+    except Exception:
+        pass
+    return result
+
+
+def _check_output_paths(rows):
+    # Case-insensitive and normalization-insensitive, as on default macOS volumes.
+    owners = {name: None for name in SHARED_FILES}
+    for row in rows:
+        match_id = row["match_id"]
+        # A str subclass (such as a str Enum) can format differently from how it concatenates.
+        if type(match_id) is not str:
+            raise ValueError(f"match_id must be a plain str, got {type(match_id).__name__}")
+        for suffix in MATCH_SUFFIXES:
+            name = unicodedata.normalize("NFC", match_id + suffix).casefold()
+            if owners.setdefault(name, match_id) != match_id:
+                raise ValueError(f"match output path collides with another file: {match_id}")
+
+
+def _check_plain(path):
+    """Refuse a file that exists but is linked or not a regular file."""
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink > 1:
+        raise RuntimeError(f"linked or non-regular file requires review: {Path(path).name}")
+
+
+def _terminal_looking(path):
+    try:
+        return any(e.get("kind") == "match_end" or (e.get("kind") == "slice" and e.get("match_over") is not None)
+                   for e in read_log(path))
+    except (OSError, ValueError, AttributeError):
+        return True
+
+
+def _pending_matches(rows, results, metered=False):
+    _check_output_paths(rows)
+    for name in SHARED_FILES[:3]:
+        _check_plain(results.parent / name)
+    previous = read_log(results) if results.exists() else []
+    completed = {r["match_id"] for r in previous if r.get("status") != "budget_stopped"}
+    stopped = {r["match_id"] for r in previous if r.get("status") == "budget_stopped"}
+    # A retry may spend only against a complete record of earlier spending.
+    spend = results.parent / "spend.jsonl"
+    if metered and stopped and not spend.exists():
+        raise RuntimeError("budget-stopped results have no spend.jsonl; reconcile manually before retrying")
+    if metered:
+        # A partial restore can keep paid results while losing their reservations.
+        # usage.jsonl can re-record a refunded reservation, so it is no lower bound.
+        prior = sum((Decimal(str(r["cost"])) for r in previous if type(r.get("cost")) in (int, float)
+                     and math.isfinite(r["cost"]) and r["cost"] > 0), Decimal(0))
+        if prior > 0:
+            if not spend.exists():
+                raise RuntimeError("prior paid results have no spend.jsonl; reconcile manually before retrying")
+            with spend.open(encoding="utf-8") as stream:
+                # Result costs are floats, each within 2**-53 of its exact charge.
+                if _charged(stream) + max(Decimal("1e-9"), prior * Decimal(2) ** -52) < prior:
+                    raise RuntimeError("spend.jsonl totals less than prior recorded costs; reconcile manually")
+    for name in ("spend.jsonl", "usage.jsonl"):
+        if (results.parent / name).exists():
+            unaccounted = {r.get("match_id") for r in read_log(results.parent / name)} - completed - stopped - {None}
+            if unaccounted:
+                raise RuntimeError(f"{name} names a match with no result row; reconcile manually: {min(map(str, unaccounted))}")
+    pending = []
+    seen = set()
+    for row in rows:
+        match_id = row["match_id"]
+        if match_id in completed:
+            continue
+        if not match_id or Path(match_id).name != match_id or match_id in seen:
+            raise ValueError("invalid or duplicate pending match ID")
+        seen.add(match_id)
+        # Check the entire batch before dispatch. An episode alone cannot prove
+        # a verified outcome, and an external owner's start marker is binding.
+        suffixes = MATCH_SUFFIXES[3:] if match_id in stopped else MATCH_SUFFIXES
+        if any(os.path.lexists(results.parent / (match_id + suffix)) for suffix in suffixes):
+            raise RuntimeError(f"unresolved match attempt requires review: {match_id}")
+        # A budget retry reopens its own files; never write through a link.
+        for suffix in MATCH_SUFFIXES[:3]:
+            _check_plain(results.parent / (match_id + suffix))
+        # A budget stop never ends the game; a finished episode came from a later, unrecorded attempt.
+        if match_id in stopped and os.path.lexists(results.parent / (match_id + ".jsonl")) \
+                and _terminal_looking(results.parent / (match_id + ".jsonl")):
+            raise RuntimeError(f"budget-stopped match has a terminal episode; reconcile manually: {match_id}")
+        pending.append(row)
+    return pending
+
+
 def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_seconds=None, continue_on_error=False, max_output_tokens=12288, max_input_tokens=114688, timeout=180.0):
     """Run matches via runner(row, log_path) -> (result, HMAC key).
 
     Runner owns its container and must close it before returning or raising.
     A result may include cost; reserve the declared cost before dispatch.
+    On a match exception, record the failure and drain already submitted matches
+    before raising. With continue_on_error, also dispatch the remaining matches.
     """
     if jobs < 1 or budget < 0:
         raise ValueError("invalid jobs or budget")
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
-    results = directory / "results.jsonl"
-    # budget_stopped matches were cut off by the budget, not played out: re-run on resume.
-    completed = {r["match_id"] for r in read_log(results) if r.get("status") != "budget_stopped"} if results.exists() else set()
-    pending = [r for r in rows if r["match_id"] not in completed]
-    if runner is run_match:
-        for row in pending:
-            for player in (row.get("p1", ""), row.get("p2", "")):
-                if player.startswith("llm:") and player[4:] not in (prices or {}):
-                    raise ValueError(f"missing explicit pricing for {player[4:]}")
-    # Require a declared upper bound for any paid work; zero is for scripted bots.
-    reserved = 0.0
-    selected = []
-    for row in pending:
-        cost = float(row.get("budget", 0))
-        if cost < 0 or reserved + cost > budget:
-            raise ValueError("league budget exceeded")
-        reserved += cost
-        selected.append(row)
-    def execute(row):
-        path = directory / (row["match_id"] + ".jsonl")
+    # One owner per directory from preflight through result collection.
+    try:
+        fd = os.open(directory / ".league.lock", os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644)
+    except OSError as exc:
+        raise RuntimeError(f"linked or non-regular file requires review: .league.lock ({exc.strerror})") from None
+    lock = os.fdopen(fd, "a")
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink > 1:
+            raise RuntimeError("linked or non-regular file requires review: .league.lock")
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lock.close()
+        raise RuntimeError(f"another league runner owns {directory}") from None
+    except BaseException:
+        lock.close()
+        raise
+    with lock:
+        # Validate and dispatch one snapshot: an iterable may be single-use, change
+        # between traversals or reuse one mutable mapping.
+        rows = [dict(row) for row in rows]
+        results = directory / "results.jsonl"
+        pending = _pending_matches(rows, results, runner is run_match)
         if runner is run_match:
-            meter = BudgetMeter(directory / "spend.jsonl", budget, prices or {})
-            result, key = runner(row, path, meter=meter, max_seconds=max_seconds,
-                                 max_output_tokens=max_output_tokens,
-                                 max_input_tokens=max_input_tokens, timeout=timeout)
-        else:
-            if any(str(row.get(f"p{p}", "")).startswith("llm:") for p in (1, 2)):
-                raise ValueError("LLM matches require the metered built-in runner")
-            result, key = runner(row, path)
-        try:
-            audit = verify(path, key)
-            if result.get("status") == "forfeit":
-                if not audit["valid"] or audit["outcome"] is not None or result.get("forfeit_player") not in (1, 2) or result.get("winner") != 3 - result["forfeit_player"]:
-                    raise ValueError(f"invalid forfeit log: {row['match_id']}")
-                return {**row, **result, "outcome": {"winner": result["winner"], "reason": "forfeit", "player": result["forfeit_player"]},
-                        "outcome_signed": False}
-            if result.get("status") == "unfinished":
-                if not audit["valid"] or audit["outcome"] is not None:
+            for row in pending:
+                for player in (row.get("p1", ""), row.get("p2", "")):
+                    if player.startswith("llm:") and player[4:] not in (prices or {}):
+                        raise ValueError(f"missing explicit pricing for {player[4:]}")
+        # Require a declared upper bound for any paid work; zero is for scripted bots.
+        reserved = 0.0
+        selected = []
+        for row in pending:
+            cost = float(row.get("budget", 0))
+            if cost < 0 or reserved + cost > budget:
+                raise ValueError("league budget exceeded")
+            reserved += cost
+            selected.append(row)
+        # Error rows copy the schedule row; an unserializable one would lose its result.
+        json.dumps(selected, sort_keys=True)
+        def execute(row):
+            path = directory / (row["match_id"] + ".jsonl")
+            if runner is run_match:
+                meter = BudgetMeter(directory / "spend.jsonl", budget, prices or {})
+                result, key = runner(row, path, meter=meter, max_seconds=max_seconds,
+                                     max_output_tokens=max_output_tokens,
+                                     max_input_tokens=max_input_tokens, timeout=timeout)
+            else:
+                if any(str(row.get(f"p{p}", "")).startswith("llm:") for p in (1, 2)):
+                    raise ValueError("LLM matches require the metered built-in runner")
+                result, key = runner(row, path)
+            try:
+                audit = verify(path, key)
+                if result.get("status") == "forfeit":
+                    if not audit["valid"] or audit["outcome"] is not None or result.get("forfeit_player") not in (1, 2) or result.get("winner") != 3 - result["forfeit_player"]:
+                        raise ValueError(f"invalid forfeit log: {row['match_id']}")
+                    return {**row, **result, "outcome": {"winner": result["winner"], "reason": "forfeit", "player": result["forfeit_player"]},
+                            "outcome_signed": False}
+                if result.get("status") == "unfinished":
+                    if not audit["valid"] or audit["outcome"] is not None:
+                        raise ValueError(f"invalid, failed or incomplete match log: {row['match_id']}")
+                    if runner is not run_match and float(result.get("cost", 0)) > float(row.get("budget", 0)):
+                        raise ValueError("match exceeded reserved budget")
+                    status = "budget_stopped" if result.get("unfinished_reason") == "budget" else "unfinished"
+                    return {**row, **result, "status": status, "outcome": None}
+                if (not audit["valid"] or not isinstance(audit["outcome"], dict)
+                        or "winner" not in audit["outcome"] or audit["outcome"].get("error")):
                     raise ValueError(f"invalid, failed or incomplete match log: {row['match_id']}")
+                winner = audit["outcome"]["winner"]
+                if winner not in (None, 1, 2) or result.get("winner") != winner:
+                    raise ValueError(f"result disagrees with signed outcome: {row['match_id']}")
                 if runner is not run_match and float(result.get("cost", 0)) > float(row.get("budget", 0)):
                     raise ValueError("match exceeded reserved budget")
-                status = "budget_stopped" if result.get("unfinished_reason") == "budget" else "unfinished"
-                return {**row, **result, "status": status, "outcome": None}
-            if (not audit["valid"] or not isinstance(audit["outcome"], dict)
-                    or "winner" not in audit["outcome"] or audit["outcome"].get("error")):
-                raise ValueError(f"invalid, failed or incomplete match log: {row['match_id']}")
-            winner = audit["outcome"]["winner"]
-            if winner not in (None, 1, 2) or result.get("winner") != winner:
-                raise ValueError(f"result disagrees with signed outcome: {row['match_id']}")
-            if runner is not run_match and float(result.get("cost", 0)) > float(row.get("budget", 0)):
-                raise ValueError("match exceeded reserved budget")
-            return {**row, **result, "outcome": audit["outcome"]}
-        except Exception as exc:
-            exc.match_usage = {k: result[k] for k in ("cost", "actual_cost", "requests") if k in result}
-            raise
-    from env.container import container_signal_scope
-    with container_signal_scope():
-        with ThreadPoolExecutor(max_workers=jobs) as pool:
-            future_to_row = {pool.submit(execute, row): row for row in selected}
-            for future in as_completed(future_to_row):
-                try:
-                    result = future.result()
-                except Exception as exc:
-                    if not continue_on_error:
+                return {**row, **result, "outcome": audit["outcome"]}
+            except Exception as exc:
+                exc.match_usage = {k: result[k] for k in ("cost", "actual_cost", "requests") if k in result}
+                raise
+        from env.container import container_signal_scope
+        with container_signal_scope():
+            with ThreadPoolExecutor(max_workers=jobs) as pool:
+                # Do not queue the entire schedule: shutting down an executor still
+                # runs queued jobs, even if the collector has stopped reading them.
+                remaining = iter(selected)
+                active = {}
+                failure = None
+                # Admission and a worker's failure flag share one lock, so no match
+                # starts after any worker has failed unless continue_on_error is set.
+                gate = threading.Lock()
+                worker_failed = threading.Event()
+
+                def attempt(row):
+                    try:
+                        return execute(row)
+                    except BaseException:
+                        if not continue_on_error:
+                            with gate:
+                                worker_failed.set()
                         raise
-                    row = future_to_row[future]
-                    result = {**row, "status": "error", "error": f"{type(exc).__name__}: {exc}", "winner": None, "outcome": None,
-                              **getattr(exc, "match_usage", {})}
-                with results.open("a", encoding="utf-8") as stream:
-                    stream.write(json.dumps(result, sort_keys=True) + "\n")
+
+                while True:
+                    with gate:
+                        if failure is None and not worker_failed.is_set():
+                            for row in itertools.islice(remaining, jobs - len(active)):
+                                marker = directory / (row["match_id"] + ".inflight")
+                                try:
+                                    marker.touch(exist_ok=False)
+                                    # The worker gets a copy; error rows use the pristine row.
+                                    fallback = json.dumps({"match_id": row["match_id"], "status": "error",
+                                                           "error": "ProviderError", "winner": None, "outcome": None})
+                                    active[pool.submit(attempt, dict(row))] = row, marker, fallback
+                                except Exception as exc:
+                                    # Admission failures are not match outcomes. Drain
+                                    # earlier submissions even in continue-on-error mode.
+                                    failure = exc
+                                    break
+                    if not active:
+                        break
+                    wait(active, return_when=FIRST_COMPLETED)
+                    # Record every finished match before refilling any slot.
+                    while done := [future for future in active if future.done()]:
+                        for future in done:
+                            row, marker, fallback = active.pop(future)
+                            try:
+                                line = json.dumps(future.result(), sort_keys=True)
+                            except Exception as exc:
+                                if not continue_on_error and failure is None:
+                                    failure = exc
+                                try:
+                                    line = json.dumps(_error_result(row, exc), sort_keys=True)
+                                except Exception:
+                                    line = fallback
+                            with results.open("a+", encoding="utf-8") as stream:
+                                _append_line(stream, line)
+                            try:
+                                marker.unlink()
+                            except Exception as exc:
+                                # The row is synced, but the stale marker quarantines
+                                # this match on resume. Stop admitting; drain the rest.
+                                if failure is None:
+                                    failure = exc
+                if failure is not None:
+                    raise failure
     return results
 
 
@@ -214,7 +420,7 @@ def main(argv=None):
     parser.add_argument("--max-input-tokens", type=int, default=114688)
     parser.add_argument("--timeout", type=float, default=180.0)
     parser.add_argument("--prices", default="{}", help="JSON mapping model to [input, output] USD per million tokens")
-    parser.add_argument("--continue-on-error", action="store_true", help="Record per-match exceptions as error rows instead of aborting")
+    parser.add_argument("--continue-on-error", action="store_true", help="Keep scheduling matches after recording a match error")
     args = parser.parse_args(argv)
     run_league(schedule(args.players, args.seeds, args.scenario), args.output, run_match,
                jobs=args.jobs, budget=args.budget, prices=json.loads(args.prices), max_seconds=args.max_seconds,
