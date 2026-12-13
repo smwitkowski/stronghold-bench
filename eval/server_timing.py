@@ -6,7 +6,7 @@ import json
 import re
 
 from bridge.commands import coerce_tool_call
-from .trace_timing import _intersection, _merge, _name, _number, _spans, read_rows
+from .trace_timing import _intersection, _merge, _name, _number, _spans, read_rows, run_cli
 
 
 _MARKS = ("arrived_ns", "dispatched_ns", "worker_ns", "waiting_ns", "acquired_ns", "returned_ns")
@@ -228,12 +228,15 @@ def analyze_episode(log, transcripts, records=()):
                for k, v in values.items()} for name, values in totals.items()}}
 
 
-if __name__ == "__main__":
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log")
     parser.add_argument("transcripts", nargs="+")
     parser.add_argument("--server", help="Private server JSONL for this episode, if recorded")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     records = read_rows([args.server]) if args.server else ()
-    print(json.dumps(analyze_episode(read_rows([args.log]), read_rows(args.transcripts), records),
-                     indent=2, sort_keys=True))
+    run_cli(lambda: analyze_episode(read_rows([args.log]), read_rows(args.transcripts), records), "server_timing")
+
+
+if __name__ == "__main__":
+    main()

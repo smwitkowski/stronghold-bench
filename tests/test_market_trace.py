@@ -142,7 +142,7 @@ def test_gold_counts_require_matching_arguments_and_consistent_refusal():
         request["args"]["qty"] = qty
         assert not summarize(log(request, receipt))["trade_gold_shortfall"]
     request, receipt = gold_rejection(1)
-    receipt["ok"] = True
+    receipt.update(ok=True, queue_order=0)
     assert not summarize(log(request, receipt))["trade_gold_shortfall"]
 
 

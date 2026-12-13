@@ -1,6 +1,7 @@
 """Offline, aggregate-only diagnostics for private league transcript JSONL files."""
 import argparse
 import json
+import sys
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 
@@ -24,6 +25,16 @@ def read_rows(paths):
 
 def _number(value, minimum=0):
     return type(value) is int and minimum <= value < 2**53
+
+
+def run_cli(report, name):
+    """Print a JSON report. Input failures get a fixed message: a traceback would echo paths or contents."""
+    try:
+        print(json.dumps(report(), indent=2, sort_keys=True))
+    except OSError:
+        sys.exit(f"{name}: cannot read an input file")
+    except (ValueError, RecursionError):  # includes JSON and Unicode decoding errors
+        sys.exit(f"{name}: an input file is malformed or inconsistent")
 
 
 def _start(row):
@@ -80,7 +91,8 @@ def _site_outcome(call, receipt):
         return building, "error"
     _, args = coerce_tool_call("find_sites", args)
     limit, sites = args.get("limit", 5), result.get("result")
-    if type(limit) is not int or not 1 <= limit <= 50 or not isinstance(sites, list) or len(sites) > limit:
+    if (type(limit) is not int or not 1 <= limit <= 50 or not isinstance(sites, list) or len(sites) > limit
+            or not all(isinstance(s, dict) and _number(s.get("x")) and _number(s.get("y")) for s in sites)):
         return building, "unknown"
     if not sites:
         return building, "empty"
@@ -131,10 +143,11 @@ def _spans(row, counts, tools):
         elapsed = row.get("elapsed_ms")
         if phase == "tool":
             i = span.get("call_index")
-            if not _number(i) or i <= last_call or (_number(elapsed) and offset < elapsed - 1):
+            if (not _number(i) or i <= last_call or i >= len(calls)
+                    or (_number(elapsed) and offset < elapsed - 1)):
                 counts["invalid_spans"] += 1
                 continue
-            name = _name(calls[i]) if i < len(calls) else "unknown"
+            name = _name(calls[i])
             if name in ("note", "end_turn"):
                 counts["invalid_spans"] += 1
                 continue
@@ -326,7 +339,12 @@ def analyze(rows):
             "batches": dict(batches), "windows_ms": {k: v / 1000 for k, v in overlap.items()}}
 
 
-if __name__ == "__main__":
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("files", nargs="+", help="One run's seat transcripts, with unique match IDs")
-    print(json.dumps(analyze(read_rows(parser.parse_args().files)), indent=2, sort_keys=True))
+    files = parser.parse_args(argv).files
+    run_cli(lambda: analyze(read_rows(files)), "trace_timing")
+
+
+if __name__ == "__main__":
+    main()

@@ -146,7 +146,8 @@ def test_partial_span_list_distinguishes_missing_rpc_from_parse_and_local_result
 def site_call(building, returned, **args):
     call = {"id": "site", "function": {"name": "find_sites", "arguments": json.dumps(
         {"building": building, **args})}}
-    reply = {"error": "private"} if returned is None else {"result": [{}] * returned}
+    reply = {"error": "private"} if returned is None else {
+        "result": [{"x": 100 + 4 * i, "y": 120} for i in range(returned)]}
     return call, {"tool_call_id": "site", "result": reply}
 
 

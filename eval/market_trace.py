@@ -4,6 +4,13 @@ import json
 import re
 from collections import Counter
 
+from .trace_timing import run_cli
+
+
+def _order(value):
+    """A queue order is a plain nonnegative int: JSON false must not match order 0."""
+    return type(value) is int and value >= 0
+
 
 def _gold_shortfall(args, error):
     """Return the price per lot and balance only for a consistent purchase refusal."""
@@ -28,6 +35,7 @@ def summarize(entries, *, legacy_adjacent=False):
     inputs, submissions, executed = {}, {}, {}
     latest = {}
     gold_refusals = {}
+    last_slice = 0
     index = -1
     for index, row in enumerate(entries):
         if (not isinstance(row, dict) or type(row.get("seq")) is not int or row["seq"] != index
@@ -39,6 +47,10 @@ def summarize(entries, *, legacy_adjacent=False):
         player, turn = row.get("player"), row.get("slice")
         if type(player) is not int or player not in (1, 2) or type(turn) is not int or turn < 0:
             raise ValueError("invalid seat or slice")
+        if turn < last_slice:
+            # A later slice's record must never be read as history for an earlier one.
+            raise ValueError("referee slices regress")
+        last_slice = turn
         if kind == "input":
             if not isinstance(row.get("args"), dict):
                 raise ValueError("missing input arguments")
@@ -61,6 +73,8 @@ def summarize(entries, *, legacy_adjacent=False):
         if (type(ref) is not int or ref not in inputs or inputs[ref][:3] != (player, turn, cmd)
                 or type(row.get("ok")) is not bool):
             raise ValueError("unlinked build or trade record")
+        if not legacy_adjacent and (kind == "command" or row["ok"]) and not _order(row.get("queue_order")):
+            raise ValueError("accepted order without a queue order")
         args = inputs[ref][3]
         market = cmd == "build" and args.get("building") == "market"
         ok = row["ok"]
@@ -133,12 +147,16 @@ def main(argv=None):
                         help="Bench-v2 unindexed submissions only, with no execution attribution")
     parser.add_argument("logs", nargs="+", help="One referee JSONL per match, all of the same schema")
     args = parser.parse_args(argv)
-    total = Counter()
-    for path in args.logs:
-        with open(path, "rb") as stream:
-            rows = (json.loads(line) for line in stream if line.strip())
-            total.update(summarize(rows, legacy_adjacent=args.legacy_adjacent))
-    print(json.dumps(dict(total), indent=2, sort_keys=True))
+
+    def report():
+        total = Counter()
+        for path in args.logs:
+            with open(path, "rb") as stream:
+                rows = (json.loads(line) for line in stream if line.strip())
+                total.update(summarize(rows, legacy_adjacent=args.legacy_adjacent))
+        return dict(total)
+
+    run_cli(report, "market_trace")
 
 
 if __name__ == "__main__":
