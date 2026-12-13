@@ -1,5 +1,6 @@
 """SDK-only rush and economy-then-rush players for referee matches."""
 import math
+from contextlib import contextmanager
 
 from crusader import CrusaderError
 
@@ -256,11 +257,32 @@ class MalformedTurnForfeit(ValueError):
     pass
 
 
+_MAX_TIMING_SPANS = 64  # per transcript row; later spans are dropped and read as missing
+
+
+@contextmanager
+def _trace_span(spans, clock, origin, phase, **fields):
+    """Measure a client-side wait, including a failed dispatch. No-op unless timing was requested."""
+    if spans is None:
+        yield
+        return
+    start = clock()
+    try:
+        yield
+    finally:
+        if len(spans) < _MAX_TIMING_SPANS:
+            spans.append({"phase": phase, "offset_ms": round((start - origin) * 1000),
+                          "duration_ms": round((clock() - start) * 1000), **fields})
+
+
 class LLMOpponent:
     def __init__(self, model, player=2, client=None, max_messages=48, meter=None,
                  max_input_tokens=114688, max_output_tokens=12288, max_consecutive_malformed=3,
                  max_requests=6, system_prompt=None, timeout=180.0, prompt_caching=True,
-                 trim_to_messages=None, scenario=None, transcript_path=None, match_id=None):
+                 trim_to_messages=None, scenario=None, transcript_path=None, match_id=None,
+                 timing_clock=None):
+        """timing_clock: None (default) records nothing. A monotonic seconds clock such as time.monotonic
+        adds private `timing_spans` to transcript rows only; prompts and requests are unchanged."""
         if not model or max_messages < 2:
             raise ValueError("model and at least two context messages are required")
         if trim_to_messages is None:
@@ -289,6 +311,7 @@ class LLMOpponent:
         self.scenario = scenario
         self.transcript_path = transcript_path
         self.match_id = match_id
+        self.timing_clock = timing_clock
         self._turn = 0
         self.system_prompt = default_system_prompt(player, max_requests=max_requests) if system_prompt is None else system_prompt
         self.consecutive_malformed = 0
@@ -450,8 +473,10 @@ class LLMOpponent:
         self._turn += 1
         import time
         from datetime import datetime, timezone
+        clock = self.timing_clock or (lambda: time.monotonic())  # off: the same late lookup as before
         for r in range(self.max_requests):
-            started = time.monotonic()
+            started = clock()
+            spans = [] if self.timing_clock is not None and self.transcript_path is not None else None
             context = ({"match_id": self.match_id, "player": self.player, "slice": self._turn - 1,
                         "round": r + 1, "tick": self._tick, "ts": datetime.now(timezone.utc).isoformat()}
                        if self.match_id is not None else {})
@@ -486,14 +511,16 @@ class LLMOpponent:
                     try:
                         for attempt in range(3):
                             try:
-                                response = self.client.chat.completions.create(
-                                    model=self.model, messages=req_messages, tools=req_tools,
-                                    max_completion_tokens=self.max_output_tokens)
+                                with _trace_span(spans, clock, started, "model"):
+                                    response = self.client.chat.completions.create(
+                                        model=self.model, messages=req_messages, tools=req_tools,
+                                        max_completion_tokens=self.max_output_tokens)
                                 break
                             except Exception as exc:
                                 if (not isinstance(exc, tuple(non_retryable))
                                         and isinstance(exc, tuple(retryable)) and attempt < 2):
-                                    time.sleep(2 ** attempt)
+                                    with _trace_span(spans, clock, started, "backoff"):
+                                        time.sleep(2 ** attempt)
                                     continue
                                 raise
                         break
@@ -553,9 +580,11 @@ class LLMOpponent:
                             self.actual_cost += float(recorded)
                     elif cost is not None:
                         self.actual_cost += float(cost)
-                self._request_context = {**context, "elapsed_ms": round((time.monotonic() - started) * 1000),
+                self._request_context = {**context, "elapsed_ms": round((clock() - started) * 1000),
                                          "cost": cost if usage is not None else None,
                                          "generation_id": getattr(response, "id", None)}
+                if spans is not None:
+                    self._request_context["timing_spans"] = spans  # tool spans append below
                 choices = getattr(response, "choices", None)
                 if not choices or getattr(choices[0], "message", None) is None:
                     raise ValueError("LLM response contains no choice message")
@@ -630,7 +659,8 @@ class LLMOpponent:
                                     self.note = str(args.get("text", ""))[:1000]
                                     result = {"ok": True, "note": self.note}
                                 else:
-                                    result = game._call(name, **args)
+                                    with _trace_span(spans, clock, started, "tool", call_index=i):
+                                        result = game._call(name, **args)
                             except CrusaderError as exc:
                                 result = {"error": str(exc), "status": exc.status}
                     if not isinstance(result, dict):

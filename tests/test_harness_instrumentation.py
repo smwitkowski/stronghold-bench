@@ -1,0 +1,430 @@
+"""Private timing capture is opt-in and inert. Synthetic turns, fake clocks; no game, model or network."""
+import json
+import struct
+from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
+from threading import Condition, Event
+from types import SimpleNamespace as NS
+
+import pytest
+from starlette.testclient import TestClient
+
+from bridge import game, memory, rpc_timing
+from bridge.errors import GameError
+from bridge.referee import MatchReferee
+from bridge.server import create_app
+from env import opponents
+from eval import server_timing, trace_timing
+
+
+def referee(path):
+    world = NS(tick=0, budget=600, state=lambda player: {"tick": 0}, look=lambda x, y, player: {"x": x, "y": y})
+    ref = MatchReferee(world, {}, 1, b"fixture", path)
+    ref.player = lambda request: {"a": 1, "b": 2}.get(request.headers.get("seat"))
+    return ref
+
+
+def install_sites(ref, monkeypatch, probe):
+    # The real menu check and candidate callback, with no game or process memory.
+    planner = game.Game.__new__(game.Game)
+    planner.finished = planner.rt_runout = planner.game_over = False
+    planner.pid, planner.level, planner.menu = None, 5, True
+    planner._mvm_paused = True
+    planner._pending = planner._pending_walls = []
+    planner.building_names = ["armory", "hunters_post", "quarry"]
+    planner._home = lambda player: (10, 10)
+
+    def sites(building, limit, near, taken, accept, **kwargs):
+        return [x for x in (1, 2) if accept(x, 4)]
+
+    planner._terrain_snapshot = NS(find_sites=sites)
+    ref.game.find_sites = planner.find_sites
+    ref.keeps = {1: (10, 10), 2: (90, 90)}
+    monkeypatch.setattr(game, "game_refuses", probe)
+
+
+# ---- server: HTTP replies and the signed log
+
+def test_server_capture_off_and_on_keep_http_replies_and_signed_log_bytes(tmp_path, monkeypatch):
+    def probe(building, x, y, pid, menu, player):
+        if building == "hunters_post":
+            return game.HIDDEN
+        return 9 if x == 2 else None
+
+    def drive(timings, path):
+        ref = referee(path)
+        install_sites(ref, monkeypatch, probe)
+        with TestClient(create_app(ref, timings=timings)) as client:
+            responses = [
+                client.post("/api/state", json={}),
+                client.post("/api/state", headers={"seat": "a"}, json=[]),
+                client.post("/api/find_sites", headers={"seat": "a"}, json={"building": "armory"}),
+                client.post("/api/find_sites", headers={"seat": "b"}, json={"building": "hunters_post"}),
+                client.post("/api/trade", headers={"seat": "a"}, json={"private": "payload"}),
+                client.post("/api/look", headers={"seat": "b"}, json={"x": 3, "y": 4}),
+            ]
+        ref.log.close()
+        return [(r.status_code, r.headers.get("content-type"), r.content) for r in responses], ref.log.path.read_bytes()
+
+    # Off is main's path: no hook may even read the clock.
+    with monkeypatch.context() as patch:
+        patch.setattr(rpc_timing, "perf_counter_ns", lambda: pytest.fail("timing was not requested"))
+        ordinary = drive(None, tmp_path / "off")
+    coarse, detailed = rpc_timing.ServerTimings(), rpc_timing.ServerTimings(include_probes=True)
+    assert drive(coarse, tmp_path / "coarse") == ordinary
+    responses, signed = drive(detailed, tmp_path / "detailed")
+    assert (responses, signed) == ordinary
+    assert [x[0] for x in responses] == [401, 400, 200, 400, 400, 200]
+    assert json.loads(responses[2][2]) == [1]
+    assert all("probes" not in r and "candidates" not in r for r in coarse.records)
+    records = list(detailed.records)
+    assert len(records) == 4  # Unauthenticated and malformed bodies never reach the log.
+    assert records[0]["probes"] == 2
+    assert 0 <= records[0]["region_ns"] <= records[0]["search_started_ns"] - records[0]["acquired_ns"]
+    assert 0 <= records[0]["probe_ns"] <= records[0]["search_ns"]
+    assert "search_ns" in records[1] and "probes" not in records[1]  # Hidden by the menu check.
+    assert "search_ns" not in records[2] and "search_ns" not in records[3]
+    for record in records:
+        entry = json.loads(signed.splitlines()[record["input_seq"]])
+        assert entry["kind"] == "input"
+        assert record["input_digest"] == sha256(entry["mac"].encode()).hexdigest()
+        assert all(type(v) is int for k, v in record.items() if k != "input_digest")
+        times = [record[key + "_ns"] for key in ("arrived", "dispatched", "worker", "waiting", "acquired", "returned")]
+        assert times == sorted(times) and times[0] >= 0
+    assert "payload" not in json.dumps(records)
+    assert b"input_digest" not in b"".join(r[2] for r in responses) and b"input_digest" not in signed
+
+
+def test_end_turn_streams_without_capture(tmp_path):
+    ref = referee(tmp_path)
+    capture = rpc_timing.ServerTimings(include_probes=True)
+    ref.call = lambda *args: {"streamed": rpc_timing.current.get() is None}
+    with TestClient(create_app(ref, timings=capture)) as client:
+        assert client.post("/api/end_turn", headers={"seat": "a"}).json() == {"streamed": True}
+    assert not capture.records
+    ref.log.close()
+
+
+@pytest.mark.parametrize("search_seat", ["a", "b"])
+@pytest.mark.parametrize("building, peer_cmd", [("armory", "look"), ("quarry", "build")])
+def test_simultaneous_seats_measure_condition_wait_without_changing_scope(
+        tmp_path, monkeypatch, search_seat, building, peer_cmd):
+    entered, waiting = Event(), Event()
+
+    class ObservedCondition(Condition):
+        def __enter__(self):
+            if entered.is_set():
+                waiting.set()
+            return super().__enter__()
+
+    def probe(building, x, y, pid, menu, player):
+        if x == 1:
+            entered.set()
+            assert waiting.wait(5)
+
+    ref = referee(tmp_path)
+    ref.condition = ObservedCondition()
+    install_sites(ref, monkeypatch, probe)
+    ref.game.build = lambda building, x, y, player: {}
+    capture = rpc_timing.ServerTimings(include_probes=True)
+    peer = "b" if search_seat == "a" else "a"
+    peer_args = {"x": 1, "y": 2}
+    if peer_cmd == "build":
+        coord = 80 if peer == "b" else 20
+        peer_args = {"building": "hovel", "x": coord, "y": coord}
+    with TestClient(create_app(ref, timings=capture)) as client, ThreadPoolExecutor(2) as pool:
+        search = pool.submit(client.post, "/api/find_sites", headers={"seat": search_seat}, json={"building": building})
+        assert entered.wait(5)
+        other = client.post("/api/" + peer_cmd, headers={"seat": peer}, json=peer_args)
+        assert other.status_code == search.result(timeout=5).status_code == 200
+        if peer_cmd == "build":
+            assert other.json() == {"queued": True, "queue_order": 0}
+    ref.log.close()
+    first, second = sorted(capture.records, key=lambda x: x["input_seq"])
+    assert first["probes"] == 2 and "probes" not in second  # Each seat's span stays its own.
+    end = first["search_started_ns"] + first["search_ns"]
+    assert first["search_started_ns"] <= second["waiting_ns"] < end <= second["acquired_ns"]
+    assert first["search_ns"] >= first["probe_ns"] > 0
+
+
+def test_storage_is_bounded_and_failed_dispatch_releases_context(tmp_path):
+    ref = referee(tmp_path)
+    capture = rpc_timing.ServerTimings(capacity=1)
+    with pytest.raises(ValueError):
+        rpc_timing.ServerTimings(capacity=0)
+    with pytest.raises(ValueError):
+        rpc_timing.ServerTimings(include_probes="false")
+    with pytest.raises(GameError):  # Fails before the log: nothing to join, nothing kept.
+        capture.dispatch(capture.origin, capture.origin, ref.call, 1, "health", [])
+    assert not capture.records and rpc_timing.current.get() is None
+    for _ in range(2):  # Logged, then rejected: kept, and the second evicts the first.
+        with pytest.raises(GameError):
+            capture.dispatch(capture.origin, capture.origin, ref.call, 1, "health", {"unused": True})
+        assert rpc_timing.current.get() is None
+    assert len(capture.records) == 1 and capture.records[0]["input_seq"] == 2
+    ref.call(1, "health", {})
+    assert capture.records[0]["input_seq"] == 2
+    ref.log.close()
+
+
+# ---- placement probes: partial acknowledgements
+
+class Mailbox:
+    box, slot = 32, 80
+
+    def __init__(self, monkeypatch, replies, local=1):
+        self.replies = iter(replies)
+        self.local = local
+        self.ns = 0
+        self.published = []
+        self.data = bytearray(96)
+        mem = memory.GameMemory("fixture")
+        mem._fd = 123
+        mem._addresses = {"command mailbox": self.box, "placement check": self.slot}
+        monkeypatch.setattr(memory, "_process_memories", {"fixture": mem})
+        monkeypatch.setattr(memory, "_PLACE_SLOT", {})
+        monkeypatch.setattr(memory, "os", NS(pread=self.read, pwrite=self.write))
+        monkeypatch.setattr(memory, "time", NS(time=lambda: self.ns / 1e9, sleep=self.sleep))
+        monkeypatch.setattr(rpc_timing, "perf_counter_ns", lambda: self.ns)
+
+    def sleep(self, seconds):
+        self.ns += round(seconds * 1e9)
+
+    def write(self, fd, data, addr):
+        self.data[addr:addr + len(data)] = data
+        if addr == self.box:
+            self.published.append(struct.unpack_from("<8i", self.data, self.box))
+            self.busy, self.reason, self.offered = next(self.replies)
+            self.ns += 5000
+        return len(data)
+
+    def read(self, fd, size, addr):
+        if addr == 0x01A275DC:
+            return struct.pack("<i", self.local)
+        if addr == self.box:
+            self.ns += 1000
+            if self.busy:
+                self.busy -= 1
+            else:
+                struct.pack_into("<iii", self.data, self.slot, self.reason is not None, self.reason or 0, self.offered)
+                struct.pack_into("<i", self.data, self.box, 0)
+        return bytes(self.data[addr:addr + size])
+
+
+def search(path, player, capture):
+    planner = game.Game.__new__(game.Game)
+    planner.finished = planner.rt_runout = planner.game_over = False
+    planner._mvm_paused = planner.menu = True
+    planner.pid, planner.building_names = "fixture", ["armory"]
+    planner._pending = planner._pending_walls = []
+    planner._terrain_snapshot = NS(find_sites=lambda b, limit, near, taken, accept, **kw:
+                                   [x for x in (10, 20, 30) if accept(x, 7)])
+    world = NS(tick=0, budget=600, keeps={1: (10, 10), 2: (80, 80)}, find_sites=planner.find_sites)
+    ref = MatchReferee(world, {}, 1, b"fixture", path)
+    args = (player, "find_sites", {"building": "armory"})
+    try:
+        result = ref.call(*args) if capture is None else capture.dispatch(0, 0, ref.call, *args)
+    finally:
+        ref.log.close()
+    return result, ref.log.path.read_bytes()
+
+
+@pytest.mark.parametrize("player,local,tag", [(1, 1, 0), (2, 2, 2)])
+def test_probe_acknowledgements_exclude_menu_check_and_keep_mailbox_order(tmp_path, monkeypatch, player, local, tag):
+    baseline = None
+    for detailed in (None, False, True):
+        # Menu check, a refusal, accepted, a refusal after one busy read.
+        box = Mailbox(monkeypatch, [(2, None, 1), (0, 0, 1), (1, None, 1), (2, None, 0)], local)
+        capture = None if detailed is None else rpc_timing.ServerTimings(include_probes=detailed)
+        result = search(tmp_path / str(detailed), player, capture)
+        assert result[0] == [20]
+        assert box.published == [(0x7F000002, x, y, 81, 4, 0, 0, tag)
+                                 for x, y in [(200, 200), (10, 7), (20, 7), (30, 7)]]
+        if capture is None:
+            baseline = result
+            continue
+        assert result == baseline
+        row = capture.records[0]
+        if not detailed:
+            assert not any(k.startswith("probe") for k in row)
+            continue
+        assert row["probe_acks"] == row["probes"] == 3
+        assert row["probe_ack_reads"] == 6 and row["probe_first_read_acks"] == 1
+        assert row["probe_ns"] <= row["search_ns"] and "_probing" not in row
+
+
+def test_timeout_counts_only_completed_acknowledgements(tmp_path, monkeypatch):
+    Mailbox(monkeypatch, [(0, None, 1), (0, 1, 1), (10**6, None, 1)])
+    capture = rpc_timing.ServerTimings(include_probes=True)
+    with pytest.raises(memory.RealGameError, match="timed out"):
+        search(tmp_path, 2, capture)
+    row = capture.records[0]
+    assert row["probes"] == 2  # The second probe never completed its exchange.
+    assert row["probe_acks"] == row["probe_ack_reads"] == row["probe_first_read_acks"] == 1
+    assert rpc_timing.current.get() is None and "_probing" not in row
+
+
+# ---- client: prompts, tool schemas, replies, ledger calls and transcripts
+
+def scripted_client(batches, requests):
+    replies = iter(batches)
+
+    def create(**kwargs):
+        requests.append(json.dumps(kwargs, sort_keys=True, default=str))
+        reply = next(replies)
+        if isinstance(reply, Exception):
+            raise reply
+        calls = [NS(id=str(i), function=NS(name=name, arguments=arg)) for i, (name, arg) in enumerate(reply)]
+        return NS(choices=[NS(message=NS(content="", tool_calls=calls), finish_reason="tool_calls")], usage=None)
+
+    return NS(chat=NS(completions=NS(create=create)))
+
+
+class Meter:
+    def __init__(self):
+        self.calls = []
+
+    def _log(self, name, *args, **kwargs):
+        kwargs.pop("ts", None)
+        self.calls.append((name, args, sorted(kwargs.items())))
+
+    def reserve(self, *args, **kwargs):
+        self._log("reserve", *args, **kwargs)
+        return 0.0
+
+    def record_actual(self, *args, **kwargs):
+        self._log("record_actual", *args, **kwargs)
+        return 0.0
+
+
+def play(tmp_path, monkeypatch, clock, batches, fail_on=None):
+    import time
+    fake = NS(s=0.0)
+    monkeypatch.setattr(time, "sleep", lambda s: setattr(fake, "s", fake.s + s))
+    requests, replies, meter = [], [], Meter()
+    path = tmp_path / f"{'on' if clock else 'off'}.messages.jsonl"
+    bot = opponents.LLMOpponent("fixture", client=scripted_client(batches, requests), player=1, max_requests=2,
+                                match_id="m", transcript_path=path, meter=meter,
+                                timing_clock=(lambda: fake.s) if clock else None)
+
+    def call(name, **args):
+        fake.s += 0.004
+        if name == fail_on:
+            raise RuntimeError("transport dropped")
+        replies.append(reply := {"ok": True, "cmd": name, "args": args})
+        return reply
+
+    error = None
+    try:
+        bot.step(NS(state=lambda: {"tick": 7}, _call=call))
+    except RuntimeError as exc:
+        error = str(exc)
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    return dict(requests=requests, replies=replies, ledger=meter.calls, messages=bot.messages, error=error), rows
+
+
+BATCHES = [
+    json.JSONDecodeError("retry", "", 0),  # One retried attempt with backoff.
+    [("note", '{"text":"private"}'), ("look", "broken"), ("look", '{"x":1,"y":2}'), ("find_sites", '{"building":"armory"}')],
+    [("look", '{"x":3,"y":4}'), ("end_turn", "{}")],
+]
+
+
+def stripped(rows):
+    return [{k: v for k, v in row.items() if k not in ("ts", "elapsed_ms", "timing_spans")} for row in rows]
+
+
+def test_client_capture_off_and_on_keep_prompts_tools_replies_and_ledger(tmp_path, monkeypatch):
+    off, off_rows = play(tmp_path, monkeypatch, False, BATCHES)
+    on, on_rows = play(tmp_path, monkeypatch, True, BATCHES)
+    assert on == off and len(off["requests"]) == 3 and off["error"] is None
+    assert stripped(on_rows) == stripped(off_rows)
+    assert all("timing_spans" not in row for row in off_rows)  # Off leaves the transcript as on main.
+    assert "private" not in json.dumps([row["timing_spans"] for row in on_rows])
+    first, second = (row["timing_spans"] for row in on_rows)
+    assert [s["phase"] for s in first] == ["model", "backoff", "model", "tool", "tool"]
+    assert [s["call_index"] for s in first if s["phase"] == "tool"] == [2, 3]
+    assert first[1]["duration_ms"] == 1000 and [s["call_index"] for s in second[1:]] == [0]
+    report = trace_timing.analyze(on_rows)
+    assert report["coverage"].get("invalid_spans", 0) == 0
+    assert trace_timing.analyze(off_rows)["coverage"]["missing_spans"] == 2
+
+
+def test_failed_dispatch_keeps_its_span_and_the_partial_batch(tmp_path, monkeypatch):
+    off, off_rows = play(tmp_path, monkeypatch, False, BATCHES, fail_on="find_sites")
+    on, on_rows = play(tmp_path, monkeypatch, True, BATCHES, fail_on="find_sites")
+    assert on == off and off["error"] == "transport dropped"
+    assert stripped(on_rows) == stripped(off_rows) and len(on_rows) == 1
+    row = on_rows[0]
+    assert len(row["tool_results"]) == 3 and row["timing_spans"][-1] == {
+        "phase": "tool", "offset_ms": row["timing_spans"][-1]["offset_ms"], "duration_ms": 4, "call_index": 3}
+    report = trace_timing.analyze(on_rows)
+    assert report["coverage"]["partial_results"] == 1
+
+
+def test_client_spans_are_bounded_per_row(tmp_path, monkeypatch):
+    monkeypatch.setattr(opponents, "_MAX_TIMING_SPANS", 3)
+    on, rows = play(tmp_path, monkeypatch, True, BATCHES)
+    assert all(len(row["timing_spans"]) <= 3 for row in rows)
+    assert len(on["replies"]) == 4  # Dropped spans never drop calls.
+
+
+# ---- round trip into main's offline analyzers
+
+def test_recorder_output_round_trips_through_offline_analyzers(tmp_path, monkeypatch):
+    clock = NS(ms=0)
+
+    def probe(building, x, y, pid, menu, player):
+        clock.ms += 3
+        return None
+
+    def answer(**kwargs):
+        clock.ms += 8
+        calls = [NS(id=str(i), function=NS(name=name, arguments=arg)) for i, (name, arg) in enumerate([
+            ("note", '{"text":"private"}'), ("look", "broken"), ("find_sites", '{"building":"armory","limit":"5"}'),
+            ("look", '{"x":10,"y":20}'), ("end_turn", "{}")])]
+        return NS(choices=[NS(message=NS(content="", tool_calls=calls), finish_reason="tool_calls")], usage=None)
+
+    def episode(capture, name):
+        ref = referee(tmp_path / name)
+        install_sites(ref, monkeypatch, probe)
+        path = tmp_path / f"{name}.messages.jsonl"
+        bot = opponents.LLMOpponent("fixture", client=NS(chat=NS(completions=NS(create=answer))), player=1,
+                                    max_requests=1, match_id="fixture", transcript_path=path,
+                                    timing_clock=(lambda: clock.ms / 1000) if capture else None)
+        with TestClient(create_app(ref, timings=capture)) as http:
+            def dispatch(cmd, **args):
+                clock.ms += 2
+                response = http.post("/api/" + cmd, headers={"seat": "a"}, json=args)
+                response.raise_for_status()
+                clock.ms += 1
+                return response.json()
+
+            bot.step(NS(state=lambda: dispatch("state"), _call=dispatch))
+        ref.log.close()
+        return ref.log.path, path, bot.messages
+
+    monkeypatch.setattr(rpc_timing, "perf_counter_ns", lambda: clock.ms * 1_000_000)
+    capture = rpc_timing.ServerTimings(include_probes=True)
+    log, transcript, messages = episode(capture, "on")
+    off_log, _, off_messages = episode(None, "off")
+    assert log.read_bytes() == off_log.read_bytes() and messages == off_messages
+    records = json.loads(json.dumps(list(capture.records)))  # As written to and read back from JSONL.
+    assert len(records) == 4  # Two automatic observations and two tool calls.
+    assert "input_digest" not in transcript.read_text()
+    rows = list(trace_timing.read_rows([transcript]))
+    out = server_timing.analyze_episode(list(trace_timing.read_rows([log])), rows, records)
+    assert out["coverage"] == {"aligned_seat_turns": 1, "aligned_calls": 2, "paired_calls": 2}
+    assert out["tools"]["look"]["client_ms"] == 3
+    sites = out["tools"]["find_sites"]
+    assert sites["client_ms"] == 12 and sites["server_ms"] == sites["search_ms"] == 9
+    assert sites["probe_ms"] == 6 and sites["probes"] == 2  # The 3 ms menu check stays separate.
+    assert trace_timing.analyze(rows)["coverage"].get("invalid_spans", 0) == 0
+
+    # Ambiguous joins pair nothing: a duplicated record, or one whose digest names another input.
+    look = next(r for r in records if "search_ns" not in r and r["input_seq"] > 2)
+    doubled = server_timing.analyze_episode(list(trace_timing.read_rows([log])), rows, records + [dict(look)])
+    assert doubled["coverage"]["duplicate_records"] == 1 and doubled["coverage"]["paired_calls"] == 1
+    forged = [dict(r, input_digest="0" * 64) if r is look else r for r in records]
+    unlinked = server_timing.analyze_episode(list(trace_timing.read_rows([log])), rows, forged)
+    assert unlinked["coverage"]["unlinked_records"] == 1 and unlinked["coverage"]["missing_server_spans"] == 1

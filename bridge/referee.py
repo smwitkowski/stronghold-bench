@@ -9,8 +9,10 @@ import uuid
 from pathlib import Path
 
 try:
+    from . import rpc_timing
     from .errors import GameError
 except ImportError:
+    import rpc_timing
     from errors import GameError
 
 
@@ -450,7 +452,12 @@ class MatchReferee:
     def call(self, player, cmd, args):
         if not isinstance(args, dict):
             raise GameError("arguments must be an object")
+        timing = rpc_timing.current.get()  # None unless a private ServerTimings dispatched this call
+        if timing is not None:
+            timing["waiting_ns"] = rpc_timing.perf_counter_ns()
         with self.condition:
+            if timing is not None:
+                timing["acquired_ns"] = rpc_timing.perf_counter_ns()
             if player not in (1, 2) or player == self.ai_seat:
                 raise GameError("invalid player seat")
             if self.over:
@@ -485,7 +492,10 @@ class MatchReferee:
                 return self.results.pop((current, player))
             if any(k in args for k in ("player", "tribe", "tribe_id")):
                 raise GameError("player identifiers cannot be supplied")
-            input_seq = self.log.write("input", player=player, slice=self.slice, cmd=cmd, args=args)["seq"]
+            record = self.log.write("input", player=player, slice=self.slice, cmd=cmd, args=args)
+            input_seq = record["seq"]
+            if timing is not None:
+                timing.update(input_seq=input_seq, _mac=record.get("mac"))
             if cmd == "health":
                 if args:
                     raise GameError("health takes no arguments")
@@ -576,12 +586,16 @@ class MatchReferee:
                 elif player in self.keeps:
                     args["near"] = self.keeps[player]
                 if set(self.keeps) == {1, 2} and (args.get("building") not in memory.SIEGE_ENGINES or self.game.tick < self.peace):
+                    if timing is not None:
+                        region_start = rpc_timing.perf_counter_ns()
                     region = {}
                     for y in range(400):
                         xs = [x for x in range(400) if match_own_half(self.keeps, player, x, y)]
                         if xs:
                             region[y] = (xs[0], xs[-1])
                     args["region"] = region
+                    if timing is not None:
+                        timing["region_ns"] = rpc_timing.perf_counter_ns() - region_start
                     args["probe_limit"] = None
             method = getattr(self.game, "attack" if cmd == "attack_building" else cmd, None)
             if method is None or cmd.startswith("_") or cmd in {"advance", "advance_observed"}:
@@ -592,6 +606,12 @@ class MatchReferee:
                 self.log.write("submission", player=player, slice=self.slice, cmd=cmd, input_seq=input_seq, queue_order=None, stage="parse", ok=False, error=str(exc))
                 raise GameError(str(exc)) from exc
             if cmd in self.READS:
+                if timing is not None and cmd == "find_sites":
+                    timing["search_started_ns"] = started = rpc_timing.perf_counter_ns()
+                    try:
+                        return method(**args, player=player)
+                    finally:
+                        timing["search_ns"] = rpc_timing.perf_counter_ns() - started
                 return method(**args, player=player)
             queue_order = len(self.queues[player])
             try:
