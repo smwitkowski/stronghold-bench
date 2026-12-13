@@ -73,7 +73,7 @@ def test_error_before_two_successes_drains_workers_and_preserves_resume(tmp_path
     saved = read_log(path)
     assert len(saved) == (4 if keep_going else 3)
     assert sorted(calls) == sorted(r["match_id"] for r in rows[:len(saved)])
-    assert saved[0] == dict(rows[1], status="error", error="ProviderFailure HTTP 500",
+    assert saved[0] == dict(rows[1], status="error", error="ProviderError HTTP 500",
                             winner=None, outcome=None, requests=7, cost=1, actual_cost=.5)
     for r in saved[1:]:
         assert r["status"] == "finished"
@@ -231,3 +231,114 @@ def test_budget_retry_refuses_linked_destination(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="linked output"):
         league.run_league(rows, tmp_path, stopped)
     assert target.read_bytes() == b"preserve"
+
+
+@pytest.mark.parametrize("keep_going", [False, True])
+def test_failure_during_sibling_sync_blocks_admission(tmp_path, monkeypatch, keep_going):
+    rows = league.schedule(["a", "b"], [1, 2])[:3]
+    release, failed = threading.Event(), threading.Event()
+    set_exception = Future.set_exception
+
+    def record(future, exc):
+        set_exception(future, exc)
+        if isinstance(exc, ProviderFailure):
+            failed.set()
+
+    monkeypatch.setattr(Future, "set_exception", record)
+    append = league._append_line
+
+    # B fails while the collector is still syncing A.
+    def sync(stream, line):
+        if json.loads(line)["match_id"] == rows[0]["match_id"]:
+            release.set()
+            assert failed.wait(5)
+        append(stream, line)
+
+    monkeypatch.setattr(league, "_append_line", sync)
+    calls = []
+
+    def runner(row, path):
+        calls.append(row["match_id"])
+        if row == rows[1]:
+            assert release.wait(5)
+            raise ProviderFailure("private")
+        return finish(row, path)
+
+    if keep_going:
+        league.run_league(rows, tmp_path, runner, jobs=2, continue_on_error=True)
+        assert sorted(calls) == sorted(r["match_id"] for r in rows)
+    else:
+        with pytest.raises(ProviderFailure):
+            league.run_league(rows, tmp_path, runner, jobs=2)
+        assert sorted(calls) == sorted(r["match_id"] for r in rows[:2])
+    assert len(read_log(tmp_path / "results.jsonl")) == len(calls)
+
+
+def test_hostile_exception_metadata_keeps_sibling_rows(tmp_path):
+    rows = league.schedule(["a", "b"], [1])
+
+    class Hostile(Exception):
+        @property
+        def status_code(self):
+            raise RuntimeError("private")
+
+    failure = type("private_account_name", (Hostile,), {})("private body")
+    together = threading.Barrier(2, timeout=5)
+
+    def runner(row, path):
+        together.wait()
+        if row == rows[0]:
+            raise failure
+        return finish(row, path)
+
+    with pytest.raises(Hostile) as raised:
+        league.run_league(rows, tmp_path, runner, jobs=2)
+    assert raised.value is failure
+    path = tmp_path / "results.jsonl"
+    assert b"private" not in path.read_bytes()
+    saved = {r["match_id"]: r for r in read_log(path)}
+    assert saved[rows[0]["match_id"]]["error"] == "ProviderError"
+    assert saved[rows[1]["match_id"]]["status"] == "finished"
+
+
+@pytest.mark.parametrize("keep_going", [False, True])
+def test_marker_cleanup_failure_stops_admission_and_drains(tmp_path, monkeypatch, keep_going):
+    rows = league.schedule(["a", "b"], [1, 2])[:3]
+    stuck = tmp_path / (rows[0]["match_id"] + ".inflight")
+    tried = threading.Event()
+    unlink = type(tmp_path).unlink
+
+    def guarded(path, *args, **kwargs):
+        if path == stuck:
+            tried.set()
+            raise PermissionError("denied")
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(type(tmp_path), "unlink", guarded)
+    calls = []
+
+    def runner(row, path):
+        calls.append(row["match_id"])
+        if row == rows[1]:
+            assert tried.wait(5)
+        return finish(row, path)
+
+    with pytest.raises(PermissionError):
+        league.run_league(rows, tmp_path, runner, jobs=2, continue_on_error=keep_going)
+    assert sorted(calls) == sorted(r["match_id"] for r in rows[:2])
+    assert [r["match_id"] for r in read_log(tmp_path / "results.jsonl")] == [r["match_id"] for r in rows[:2]]
+    assert stuck.exists() and not (tmp_path / (rows[1]["match_id"] + ".inflight")).exists()
+
+
+def test_unserializable_schedule_fails_before_dispatch(tmp_path):
+    rows = league.schedule(["a", "b"], [1])
+    rows[1]["note"] = object()
+    calls = []
+
+    def runner(row, path):
+        calls.append(row["match_id"])
+        return finish(row, path)
+
+    with pytest.raises(TypeError):
+        league.run_league(rows, tmp_path, runner, jobs=2)
+    assert calls == []

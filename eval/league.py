@@ -134,20 +134,27 @@ def schedule(players, seeds, scenario="pvp-ltn-fast"):
 
 
 def _error_result(row, exc):
-    # Provider exception messages can include response bodies and request details.
-    error = type(exc).__name__
-    status = getattr(exc, "status_code", None)
+    # Provider exception messages can include response bodies and request details,
+    # and a dynamic class name can carry private text too.
+    error = type(exc).__name__ if type(exc).__module__ == "builtins" else "ProviderError"
+    try:
+        status = getattr(exc, "status_code", None)
+    except Exception:
+        status = None
     if type(status) is int and 100 <= status <= 599:
         error += f" HTTP {status}"
     elif type(exc) is ValueError and exc.args == ("match exceeded reserved budget",):
         error += ": match exceeded reserved budget"
     result = {**row, "status": "error", "error": error, "winner": None, "outcome": None}
-    usage = getattr(exc, "match_usage", None)
-    if isinstance(usage, dict):
-        for field in ("cost", "actual_cost", "requests"):
-            value = usage.get(field)
-            if type(value) is int or (type(value) is float and math.isfinite(value)):
-                result[field] = value
+    try:
+        usage = getattr(exc, "match_usage", None)
+        if isinstance(usage, dict):
+            for field in ("cost", "actual_cost", "requests"):
+                value = usage.get(field)
+                if type(value) is int or (type(value) is float and math.isfinite(value)):
+                    result[field] = value
+    except Exception:
+        pass
     return result
 
 
@@ -236,6 +243,8 @@ def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_s
             raise ValueError("league budget exceeded")
         reserved += cost
         selected.append(row)
+    # Error rows copy the schedule row; an unserializable one would lose its result.
+    json.dumps(selected, sort_keys=True)
     def execute(row):
         path = directory / (row["match_id"] + ".jsonl")
         if runner is run_match:
@@ -281,32 +290,55 @@ def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_s
             remaining = iter(selected)
             active = {}
             failure = None
+            # Admission and a worker's failure flag share one lock, so no match
+            # starts after any worker has failed unless continue_on_error is set.
+            gate = threading.Lock()
+            worker_failed = threading.Event()
+
+            def attempt(row):
+                try:
+                    return execute(row)
+                except BaseException:
+                    if not continue_on_error:
+                        with gate:
+                            worker_failed.set()
+                    raise
+
             while True:
-                if failure is None:
-                    for row in itertools.islice(remaining, jobs - len(active)):
-                        marker = directory / (row["match_id"] + ".inflight")
-                        try:
-                            marker.touch(exist_ok=False)
-                            active[pool.submit(execute, row)] = row, marker
-                        except Exception as exc:
-                            # Admission failures are not match outcomes. Drain
-                            # earlier submissions even in continue-on-error mode.
-                            failure = exc
-                            break
+                with gate:
+                    if failure is None and not worker_failed.is_set():
+                        for row in itertools.islice(remaining, jobs - len(active)):
+                            marker = directory / (row["match_id"] + ".inflight")
+                            try:
+                                marker.touch(exist_ok=False)
+                                active[pool.submit(attempt, row)] = row, marker
+                            except Exception as exc:
+                                # Admission failures are not match outcomes. Drain
+                                # earlier submissions even in continue-on-error mode.
+                                failure = exc
+                                break
                 if not active:
                     break
-                done, _ = wait(active, return_when=FIRST_COMPLETED)
-                for future in done:
-                    row, marker = active.pop(future)
-                    try:
-                        line = json.dumps(future.result(), sort_keys=True)
-                    except Exception as exc:
-                        if not continue_on_error and failure is None:
-                            failure = exc
-                        line = json.dumps(_error_result(row, exc), sort_keys=True)
-                    with results.open("a+", encoding="utf-8") as stream:
-                        _append_line(stream, line)
-                    marker.unlink()
+                wait(active, return_when=FIRST_COMPLETED)
+                # Record every finished match before refilling any slot.
+                while done := [future for future in active if future.done()]:
+                    for future in done:
+                        row, marker = active.pop(future)
+                        try:
+                            line = json.dumps(future.result(), sort_keys=True)
+                        except Exception as exc:
+                            if not continue_on_error and failure is None:
+                                failure = exc
+                            line = json.dumps(_error_result(row, exc), sort_keys=True)
+                        with results.open("a+", encoding="utf-8") as stream:
+                            _append_line(stream, line)
+                        try:
+                            marker.unlink()
+                        except Exception as exc:
+                            # The row is synced, but the stale marker quarantines
+                            # this match on resume. Stop admitting; drain the rest.
+                            if failure is None:
+                                failure = exc
             if failure is not None:
                 raise failure
     return results
