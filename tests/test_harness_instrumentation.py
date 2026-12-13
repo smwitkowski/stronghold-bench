@@ -1,5 +1,6 @@
 """Private timing capture is opt-in and inert. Synthetic turns, fake clocks; no game, model or network."""
 import json
+import re
 import struct
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
@@ -15,6 +16,12 @@ from bridge.referee import MatchReferee
 from bridge.server import create_app
 from env import opponents
 from eval import server_timing, trace_timing
+
+
+@pytest.fixture(autouse=True)
+def _capture_env(monkeypatch):
+    """Tests pick capture explicitly; an operator's opt-out must not leak in."""
+    monkeypatch.delenv(opponents.TIMING_CAPTURE_ENV, raising=False)
 
 
 def referee(path):
@@ -529,3 +536,177 @@ def test_failing_clock_never_replaces_a_provider_error(tmp_path):
     out, _ = _real_meter_turn(tmp_path, "fault", clock, [], client_error=down)
     assert clock.raised and off["error"] is down and out["error"] is down
     assert out == off  # The reservation settles exactly as without capture.
+
+
+# ---- client capture is on by default
+
+def test_client_capture_defaults_on_with_an_env_and_none_opt_out(monkeypatch):
+    import time
+    make = lambda **kw: opponents.LLMOpponent("m", client=NS(), **kw)
+    assert make().timing_clock is time.monotonic
+    assert make(timing_clock=None).timing_clock is None
+    for value in ("0", "false", "OFF", " no "):
+        monkeypatch.setenv("STRONGHOLD_TIMING_CAPTURE", value)
+        assert make().timing_clock is None and make(timing_clock=lambda: 0.0).timing_clock is None
+    monkeypatch.setenv("STRONGHOLD_TIMING_CAPTURE", "1")
+    bot = make()
+    monkeypatch.setenv("STRONGHOLD_TIMING_CAPTURE", "0")
+    assert bot.timing_clock is time.monotonic  # Read once, at construction.
+
+
+def _metered_http_match(tmp_path, name, monkeypatch, **opponent_kwargs):
+    """One real-meter turn through the HTTP referee: a read, a build and end_turn."""
+    from eval.league import BudgetMeter
+
+    root = tmp_path / name
+    root.mkdir()
+    ref = referee(root)
+    ref.game.build = lambda building, x, y, player: {}
+    meter = BudgetMeter(root / "spend.jsonl", budget=10, prices={"m": [1, 1]})
+    requests, replies = [], []
+    batches = iter([[("look", '{"x":3,"y":4}'), ("build", '{"building":"hovel","x":20,"y":20}'),
+                     ("end_turn", "{}")]])
+
+    def create(**kwargs):
+        requests.append(json.dumps(kwargs, sort_keys=True, default=str))
+        calls = [NS(id=f"c{i}", function=NS(name=n, arguments=a)) for i, (n, a) in enumerate(next(batches))]
+        usage = NS(prompt_tokens=100, completion_tokens=20, cost=None, prompt_tokens_details=None, model_extra={})
+        return NS(id="gen", choices=[NS(message=NS(content="", tool_calls=calls, model_extra={}),
+                                        finish_reason="tool_calls")], usage=usage)
+
+    path = root / "m.p1.messages.jsonl"
+    bot = opponents.LLMOpponent("m", client=NS(chat=NS(completions=NS(create=create))), player=1, meter=meter,
+                                match_id="m", transcript_path=path, **opponent_kwargs)
+    with TestClient(create_app(ref)) as http:
+        def dispatch(cmd, **args):
+            response = http.post("/api/" + cmd, headers={"seat": "a"}, json=args)
+            replies.append((response.status_code, response.content))
+            return response.json()
+
+        bot.step(NS(state=lambda: dispatch("state"), _call=dispatch))
+    ref.log.close()
+    # Ledger rows carry a wall-clock ts, which differs between any two runs, capture or not.
+    ledgers = {k: re.sub(rb'"ts": "[^"]*"', b'"ts": ""', (root / f"{k}.jsonl").read_bytes()) for k in ("spend", "usage")}
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    return dict(requests=requests, replies=replies, signed=ref.log.path.read_bytes(), ledgers=ledgers,
+                messages=bot.messages), rows
+
+
+def test_default_capture_keeps_prompts_replies_signed_logs_and_ledgers_byte_identical(tmp_path, monkeypatch):
+    default, default_rows = _metered_http_match(tmp_path, "default", monkeypatch)
+    off, off_rows = _metered_http_match(tmp_path, "none", monkeypatch, timing_clock=None)
+    monkeypatch.setenv("STRONGHOLD_TIMING_CAPTURE", "0")
+    env_off, env_rows = _metered_http_match(tmp_path, "env", monkeypatch)
+    assert default == off == env_off
+    assert len(default["replies"]) == 4 and b'"queued":true' in default["replies"][3][1]
+    assert all(r[0] == 200 for r in default["replies"]) and default["ledgers"]["usage"]
+    assert stripped(default_rows) == stripped(off_rows) == stripped(env_rows)
+    assert all("timing_spans" in row for row in default_rows)  # The only difference: private spans.
+    assert not any("timing_spans" in row for row in off_rows + env_rows)
+    assert [s["call_index"] for s in default_rows[0]["timing_spans"] if s["phase"] == "tool"] == [0, 1]
+
+
+def test_spans_hold_only_fixed_numeric_fields(tmp_path, monkeypatch):
+    secret = "sk-private-0123456789"
+    root = tmp_path / "home" / "someone" / secret
+    root.mkdir(parents=True)
+
+    def call(cmd, **args):
+        raise opponents.CrusaderError(f"refused {args} at {root}", status=400)
+
+    batch = [("look", json.dumps({"x": 1, "y": 2, "note": secret})), ("end_turn", "{}")]
+    bot = opponents.LLMOpponent("m", client=scripted_client([batch], []), player=1, match_id="m",
+                                transcript_path=root / "t.messages.jsonl")
+    bot.step(NS(state=lambda: {"tick": 1}, _call=call))
+    row = json.loads((root / "t.messages.jsonl").read_text())
+    assert secret in json.dumps(row["tool_results"])  # The transcript itself is private ...
+    spans = row["timing_spans"]
+    assert spans and secret not in json.dumps(spans) and "someone" not in json.dumps(spans)
+    for span in spans:  # ... but spans hold only these fields.
+        assert set(span) <= {"phase", "offset_ms", "duration_ms", "call_index"}
+        assert span["phase"] in ("model", "backoff", "tool")
+        assert all(type(v) is int for k, v in span.items() if k != "phase")
+
+
+@pytest.mark.parametrize("bad", [object(), float("nan"), "self"], ids=["object", "nan", "cycle"])
+def test_unserializable_spans_are_dropped_without_changing_play(tmp_path, bad):
+    calls = [("look", '{"x":1,"y":2}'), ("end_turn", "{}")]  # The clock itself stays healthy here.
+    off, off_rows = _real_meter_turn(tmp_path, "off", FailingClock(on=False), calls)
+    original = opponents._trace_span
+
+    @opponents.contextmanager
+    def corrupt(spans, *args, **kwargs):
+        with original(spans, *args, **kwargs):
+            yield
+        if spans is not None:
+            spans.append({"phase": "tool", "value": spans if bad == "self" else bad})
+
+    opponents._trace_span = corrupt
+    try:
+        out, rows = _real_meter_turn(tmp_path, "bad", FailingClock(), calls)
+    finally:
+        opponents._trace_span = original
+    assert out == off and out["error"] is None
+    assert stripped(rows) == stripped(off_rows) and "timing_spans" not in rows[0]
+    assert out["dispatched"] == ["events", "look"] and len(rows[0]["tool_results"]) == 2
+    assert "object at" not in json.dumps(rows)
+
+
+def test_transcript_io_failure_is_unchanged_by_capture(tmp_path, monkeypatch):
+    """Spans share the existing row write: capture adds no I/O and no new way for it to fail."""
+    def run(name, clock):
+        target = tmp_path / name
+        target.mkdir()  # A directory where the transcript file belongs: every append fails.
+        requests = []
+        bot = opponents.LLMOpponent("m", client=scripted_client([[("look", '{"x":1,"y":2}'), ("end_turn", "{}")]],
+                                                                requests),
+                                    player=1, match_id="m", transcript_path=target, meter=Meter(), timing_clock=clock)
+        calls = []
+        with pytest.raises(OSError) as raised:
+            bot.step(NS(state=lambda: {"tick": 1}, _call=lambda cmd, **a: calls.append(cmd) or {"ok": True}))
+        return type(raised.value), requests, calls, bot.meter.calls, bot.messages
+
+    import time
+    assert run("on", time.monotonic) == run("off", None)
+
+
+def test_league_resume_and_budget_retry_accept_transcripts_with_timing_spans(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from bridge.referee import Log
+    from eval import league
+    from eval.verify import read_log
+
+    real = league.verify  # A budget stop exports no episode, as in test_league_failures.py.
+    monkeypatch.setattr(league, "verify", lambda path, key: real(path, key) if Path(path).exists()
+                        else {"valid": True, "outcome": None})
+    stop = {"budget": True}
+
+    def runner(row, path):
+        # As run_match: a default-capture LLMOpponent writes the seat's private transcript beside the episode.
+        transcript = path.with_suffix(".p1.messages.jsonl")
+        transcript.write_text("")
+        bot = opponents.LLMOpponent("m", client=scripted_client([[("look", '{"x":1,"y":2}'), ("end_turn", "{}")]], []),
+                                    player=1, match_id=row["match_id"], transcript_path=transcript)
+        bot.step(NS(state=lambda: {"tick": 1}, _call=lambda cmd, **a: {"ok": True}))
+        assert "timing_spans" in json.loads(transcript.read_text().splitlines()[0])
+        if stop["budget"] and row["seed"] == 2:
+            return {"status": "unfinished", "unfinished_reason": "budget"}, b"fixture"
+        log = Log(path, b"fixture")
+        outcome = {"winner": 1, "reason": "lord dead"}
+        log.write("start", scenario={}, seed=row["seed"], tick=0, scenario_name="fixture", scenario_sha256="fixture")
+        log.write("slice", slice=0, tick=1, match_over=outcome, fingerprint="fixture")
+        log.write("match_end", tick=1, outcome=outcome)
+        log.close()
+        return {"status": "finished", "winner": 1}, b"fixture"
+
+    rows = league.schedule(["a", "b"], [1, 2])
+    results = league.run_league(rows[:1] + [r for r in rows if r["seed"] == 2][:1], tmp_path, runner)
+    first = tmp_path / (rows[0]["match_id"] + ".p1.messages.jsonl")
+    kept = first.read_bytes()
+    assert [r["status"] for r in read_log(results)] == ["finished", "budget_stopped"]
+    stop["budget"] = False
+    league.run_league(rows, tmp_path, runner)  # Resume: preflight, budget retry and the rest.
+    statuses = {r["match_id"]: r["status"] for r in read_log(results)}
+    assert set(statuses) == {r["match_id"] for r in rows} and first.read_bytes() == kept
+    assert sum(s == "finished" for s in statuses.values()) == len(rows)

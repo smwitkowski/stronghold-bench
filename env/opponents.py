@@ -1,5 +1,7 @@
 """SDK-only rush and economy-then-rush players for referee matches."""
 import math
+import os
+import time
 from contextlib import contextmanager
 
 from crusader import CrusaderError
@@ -258,6 +260,7 @@ class MalformedTurnForfeit(ValueError):
 
 
 _MAX_TIMING_SPANS = 64  # per transcript row; later spans are dropped and read as missing
+TIMING_CAPTURE_ENV = "STRONGHOLD_TIMING_CAPTURE"  # "0", "false", "off" or "no" turns client spans off
 
 
 @contextmanager
@@ -282,9 +285,10 @@ class LLMOpponent:
                  max_input_tokens=114688, max_output_tokens=12288, max_consecutive_malformed=3,
                  max_requests=6, system_prompt=None, timeout=180.0, prompt_caching=True,
                  trim_to_messages=None, scenario=None, transcript_path=None, match_id=None,
-                 timing_clock=None):
-        """timing_clock: None (default) records nothing. A monotonic seconds clock such as time.monotonic
-        adds private `timing_spans` to transcript rows only; prompts and requests are unchanged."""
+                 timing_clock=time.monotonic):
+        """timing_clock: a monotonic seconds clock (default time.monotonic) adds private `timing_spans`
+        to transcript rows only; prompts, requests, replies and ledgers are unchanged. Pass None, or set
+        STRONGHOLD_TIMING_CAPTURE=0 (read here, once), to record nothing."""
         if not model or max_messages < 2:
             raise ValueError("model and at least two context messages are required")
         if trim_to_messages is None:
@@ -313,7 +317,8 @@ class LLMOpponent:
         self.scenario = scenario
         self.transcript_path = transcript_path
         self.match_id = match_id
-        self.timing_clock = timing_clock
+        off = os.environ.get(TIMING_CAPTURE_ENV, "").strip().lower() in ("0", "false", "off", "no")
+        self.timing_clock = None if off else timing_clock
         self._spans, self._timing_failed = None, False
         self._turn = 0
         self.system_prompt = default_system_prompt(player, max_requests=max_requests) if system_prompt is None else system_prompt
@@ -728,7 +733,11 @@ class LLMOpponent:
                  "prompt_tokens": getattr(usage, "prompt_tokens", 0),
                  "cached_tokens": cached, "completion_tokens": getattr(usage, "completion_tokens", 0)}
         if self._spans is not None and not self._timing_failed:
-            entry["timing_spans"] = self._spans
+            try:  # Spans must be plain JSON on their own; anything else is dropped, never stringified.
+                json.dumps(self._spans, allow_nan=False)
+                entry["timing_spans"] = self._spans
+            except (TypeError, ValueError, RecursionError):
+                pass
         import fcntl
         with Path(self.transcript_path).open("a", encoding="utf-8") as stream:
             fcntl.flock(stream, fcntl.LOCK_EX)

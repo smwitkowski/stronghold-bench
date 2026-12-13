@@ -34,7 +34,9 @@ async def lifespan(app):
 
 
 def create_app(referee=None, key=None, *, timings=None):
-    """timings: an optional rpc_timing.ServerTimings for private diagnostics. Leave it off for scoring."""
+    """timings: an optional rpc_timing.ServerTimings for private in-process diagnostics. Server capture stays
+    opt-in until it has a private sink; include_probes adds clock reads under the bridge lock whose overhead
+    has not been measured."""
     app = Starlette(lifespan=lifespan)
     app.state.referee = referee
     app.state.key = key
