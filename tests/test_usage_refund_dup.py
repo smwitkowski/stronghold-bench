@@ -96,3 +96,45 @@ def test_successful_context_retry_records_real_usage_once(tmp_path):
     real = [r for r in rows if r["prompt_tokens"]]
     assert len(real) == 2  # one per step, the retry recorded once
     assert _total(tmp_path / "usage.jsonl") == _total(tmp_path / "spend.jsonl") == Decimal(40) / Decimal(1_000_000)
+
+
+class _RaiseAfterWriteMeter(BudgetMeter):
+    """A real BudgetMeter whose matching record_actual appends its rows, then raises once (e.g. fsync)."""
+    def __init__(self, *args, fail_when, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fail_when = fail_when
+
+    def record_actual(self, model, prompt_tokens, completion_tokens, cost=None, **kwargs):
+        charge = super().record_actual(model, prompt_tokens, completion_tokens, cost=cost, **kwargs)
+        if self.fail_when is not None and self.fail_when(prompt_tokens, cost):
+            self.fail_when = None
+            raise OSError("fsync failed after flush")
+        return charge
+
+
+def _assert_no_duplicate(tmp_path):
+    rows = [json.loads(l) for l in (tmp_path / "usage.jsonl").read_text().splitlines()]
+    reservation = Decimal(12288) / Decimal(1_000_000)
+    assert not any(Decimal(r["charge"]) == reservation for r in rows)
+    assert _total(tmp_path / "usage.jsonl") == _total(tmp_path / "spend.jsonl")
+
+
+def test_refund_write_raising_after_append_is_not_settled_again(tmp_path):
+    meter = _RaiseAfterWriteMeter(tmp_path / "spend.jsonl", budget=10, prices={"m": [0, 1]},
+                                  fail_when=lambda prompt, cost: cost == 0 and not prompt)
+    opp = LLMOpponent("m", client=_Client(fail_on={2}), meter=meter)
+    opp.step(_Game())
+    with pytest.raises(OSError):
+        opp.step(_Game())  # context error -> refund appends, then its write raises
+    _assert_no_duplicate(tmp_path)
+    assert _total(tmp_path / "spend.jsonl") == Decimal(20) / Decimal(1_000_000)
+
+
+def test_settlement_write_raising_after_append_is_not_settled_again(tmp_path):
+    meter = _RaiseAfterWriteMeter(tmp_path / "spend.jsonl", budget=10, prices={"m": [0, 1]},
+                                  fail_when=lambda prompt, cost: bool(prompt))
+    opp = LLMOpponent("m", client=_Client(), meter=meter)
+    with pytest.raises(OSError):
+        opp.step(_Game())  # settlement appends, then its write raises
+    _assert_no_duplicate(tmp_path)
+    assert _total(tmp_path / "spend.jsonl") == Decimal(20) / Decimal(1_000_000)

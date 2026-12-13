@@ -502,11 +502,14 @@ class LLMOpponent:
                             ctx_retried = True
                             if self.meter is not None and reserved_charge is not None:
                                 if hasattr(self.meter, "record_actual"):
+                                    # Hand off before writing, so finally never settles this charge again,
+                                    # even if the refund write raises after appending (a denied replacement
+                                    # too). A write that fails before appending leaves the reservation in
+                                    # spend: an over-count, the safe direction for the cap.
+                                    refunded, reserved_charge = reserved_charge, None
                                     self.meter.record_actual(
-                                        self.model, 0, 0, cost=0, reserved_charge=reserved_charge, **context
+                                        self.model, 0, 0, cost=0, reserved_charge=refunded, **context
                                     )
-                                    # Refunded: a denied replacement must not settle it again in finally.
-                                    reserved_charge = None
                                 reserved_charge = self.meter.reserve(
                                     self.model, self._reservation_bound(tools), self.max_output_tokens, **context
                                 )
@@ -539,10 +542,13 @@ class LLMOpponent:
                             "reserved_charge": reserved_charge,
                             **context,
                         }
+                        # Mark settled before writing: a write that raises after appending must not
+                        # be settled again in finally. One that fails before appending leaves the
+                        # reservation in spend: an over-count, the safe direction for the cap.
+                        settled = True
                         recorded = self.meter.record_actual(
                             self.model, int(prompt_tokens), int(completion_tokens), cost=cost,
                             **{key: value for key, value in billing.items() if value is not None})
-                        settled = True
                         if recorded is not None:
                             self.actual_cost += float(recorded)
                     elif cost is not None:

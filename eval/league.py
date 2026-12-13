@@ -211,7 +211,7 @@ def _pending_matches(rows, results, metered=False):
         raise RuntimeError("budget-stopped results have no spend.jsonl; reconcile manually before retrying")
     if metered:
         # A partial restore can keep paid results while losing their reservations.
-        # usage.jsonl from runs before the SH-USAGE-DUP fix can re-record a refunded
+        # usage.jsonl from runs through 2f04a6a can re-record a refunded
         # reservation, so it is no lower bound.
         prior = sum((Decimal(str(r["cost"])) for r in previous if type(r.get("cost")) in (int, float)
                      and math.isfinite(r["cost"]) and r["cost"] > 0), Decimal(0))
