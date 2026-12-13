@@ -359,3 +359,36 @@ def test_second_runner_on_same_directory_fails_fast(tmp_path):
     assert not (tmp_path / "results.jsonl").exists()
     league.run_league(rows, tmp_path, finish)
     assert len(read_log(tmp_path / "results.jsonl")) == 2
+
+
+
+class Shifty:
+    """Yields a safe ID on its first traversal and a ledger name afterwards."""
+    traversals = 0
+
+    def __iter__(self):
+        self.traversals += 1
+        yield dict(match_id="safe" if self.traversals == 1 else "spend", p1="a", p2="b", seed=1)
+
+
+def reused(rows):
+    row = {}
+    for r in rows:
+        row.update(r)
+        yield row
+
+
+@pytest.mark.parametrize("kind", ["generator", "shifty", "reused"])
+def test_schedule_iterable_is_snapshotted_once(tmp_path, kind):
+    rows = league.schedule(["a", "b"], [1])
+    schedule = {"generator": lambda: (r for r in rows), "shifty": Shifty, "reused": lambda: reused(rows)}[kind]()
+    expected = ["safe"] if kind == "shifty" else [r["match_id"] for r in rows]
+    calls = []
+
+    def runner(row, path):
+        calls.append(row["match_id"])
+        return finish(row, path)
+
+    league.run_league(schedule, tmp_path, runner)
+    assert calls == expected
+    assert [r["match_id"] for r in read_log(tmp_path / "results.jsonl")] == expected

@@ -235,6 +235,9 @@ def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_s
         lock.close()
         raise RuntimeError(f"another league runner owns {directory}") from None
     with lock:
+        # Validate and dispatch one snapshot: an iterable may be single-use, change
+        # between traversals or reuse one mutable mapping.
+        rows = [dict(row) for row in rows]
         results = directory / "results.jsonl"
         pending = _pending_matches(rows, results, runner is run_match)
         if runner is run_match:
