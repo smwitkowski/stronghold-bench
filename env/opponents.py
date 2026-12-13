@@ -263,21 +263,31 @@ _MAX_TIMING_SPANS = 64  # per transcript row; later spans are dropped and read a
 TIMING_CAPTURE_ENV = "STRONGHOLD_TIMING_CAPTURE"  # "0", "false", "off" or "no" turns client spans off
 
 
+_MAX_SPAN_MS = 2 ** 53  # larger offsets or durations come from a faulty clock
+
+
 @contextmanager
-def _trace_span(spans, now, origin, phase, **fields):
+def _trace_span(owner, spans, origin, phase, **fields):
     """Measure a client-side wait, including a failed dispatch. No-op unless timing was requested.
-    `now` never raises, so the wrapped call's result or exception always passes through unchanged."""
+    Clock reads and span arithmetic never raise, so the wrapped call's result or exception always
+    passes through unchanged."""
     if spans is None:
         yield
         return
-    start = now()
+    start = owner._timing_now()
     try:
         yield
     finally:
-        end = now()
+        end = owner._timing_now()
         if start is not None and end is not None and len(spans) < _MAX_TIMING_SPANS:
-            spans.append({"phase": phase, "offset_ms": round((start - origin) * 1000),
-                          "duration_ms": round((end - start) * 1000), **fields})
+            try:
+                offset, duration = round((start - origin) * 1000), round((end - start) * 1000)
+                if max(abs(offset), abs(duration)) > _MAX_SPAN_MS:
+                    raise OverflowError("timing span out of range")
+            except (OverflowError, ValueError):
+                owner._timing_failed = True  # Same as a failed read: drop this turn's unwritten spans.
+            else:
+                spans.append({"phase": phase, "offset_ms": offset, "duration_ms": duration, **fields})
 
 
 class LLMOpponent:
@@ -523,7 +533,7 @@ class LLMOpponent:
                     try:
                         for attempt in range(3):
                             try:
-                                with _trace_span(spans, self._timing_now, origin, "model"):
+                                with _trace_span(self, spans, origin, "model"):
                                     response = self.client.chat.completions.create(
                                         model=self.model, messages=req_messages, tools=req_tools,
                                         max_completion_tokens=self.max_output_tokens)
@@ -531,7 +541,7 @@ class LLMOpponent:
                             except Exception as exc:
                                 if (not isinstance(exc, tuple(non_retryable))
                                         and isinstance(exc, tuple(retryable)) and attempt < 2):
-                                    with _trace_span(spans, self._timing_now, origin, "backoff"):
+                                    with _trace_span(self, spans, origin, "backoff"):
                                         time.sleep(2 ** attempt)
                                     continue
                                 raise
@@ -669,7 +679,7 @@ class LLMOpponent:
                                     self.note = str(args.get("text", ""))[:1000]
                                     result = {"ok": True, "note": self.note}
                                 else:
-                                    with _trace_span(spans, self._timing_now, origin, "tool", call_index=i):
+                                    with _trace_span(self, spans, origin, "tool", call_index=i):
                                         result = game._call(name, **args)
                             except CrusaderError as exc:
                                 result = {"error": str(exc), "status": exc.status}

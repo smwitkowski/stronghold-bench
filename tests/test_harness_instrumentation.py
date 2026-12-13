@@ -538,6 +538,35 @@ def test_failing_clock_never_replaces_a_provider_error(tmp_path):
     assert out == off  # The reservation settles exactly as without capture.
 
 
+class JumpingClock(FailingClock):
+    """Finite but absurd: 10.0 until read `jump_at` (or the read after `armed`), then float max."""
+
+    def __call__(self):
+        import sys
+        self.reads += 1
+        if self.reads == self.fail_at or self.armed or self.raised:
+            self.armed, self.raised = False, True
+            return sys.float_info.max
+        return 10.0
+
+
+@pytest.mark.parametrize("case", ["model_exit", "tool_exit", "provider_error"])
+def test_finite_clock_overflow_never_changes_settlement_receipts_or_errors(tmp_path, case):
+    """Span arithmetic on finite samples can overflow; that must drop spans, not break the turn."""
+    down = _ProviderDown("provider down") if case == "provider_error" else None
+    calls = [] if down else [("build", '{"building":"hovel","x":20,"y":20}'), ("end_turn", "{}")]
+    off, off_rows = _real_meter_turn(tmp_path, "off", FailingClock(on=False), calls, client_error=down)
+    clock = JumpingClock(3 if case != "tool_exit" else None)  # Read 3 is the model exit.
+    out, rows = _real_meter_turn(tmp_path, "jump", clock, calls, client_error=down)
+    assert clock.raised and out == off
+    if down:
+        assert out["error"] is down
+    else:
+        assert out["error"] is None and out["usage"] == (1, 100, 20, 0.00002)
+        assert [r["result"] for r in rows[0]["tool_results"]] == [r["result"] for r in off_rows[0]["tool_results"]]
+        assert len(rows[0]["tool_results"]) == 2 and "timing_spans" not in rows[0]
+
+
 # ---- client capture is on by default
 
 def test_client_capture_defaults_on_with_an_env_and_none_opt_out(monkeypatch):
@@ -635,8 +664,8 @@ def test_unserializable_spans_are_dropped_without_changing_play(tmp_path, bad):
     original = opponents._trace_span
 
     @opponents.contextmanager
-    def corrupt(spans, *args, **kwargs):
-        with original(spans, *args, **kwargs):
+    def corrupt(owner, spans, *args, **kwargs):
+        with original(owner, spans, *args, **kwargs):
             yield
         if spans is not None:
             spans.append({"phase": "tool", "value": spans if bad == "self" else bad})
