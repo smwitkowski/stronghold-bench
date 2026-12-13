@@ -505,6 +505,8 @@ class LLMOpponent:
                                     self.meter.record_actual(
                                         self.model, 0, 0, cost=0, reserved_charge=reserved_charge, **context
                                     )
+                                    # Refunded: a denied replacement must not settle it again in finally.
+                                    reserved_charge = None
                                 reserved_charge = self.meter.reserve(
                                     self.model, self._reservation_bound(tools), self.max_output_tokens, **context
                                 )
