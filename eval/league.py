@@ -15,6 +15,22 @@ import threading
 import time
 
 
+def _append_line(stream, line):
+    """Append one JSON record under the caller's existing writer lock."""
+    size = stream.seek(0, os.SEEK_END)
+    if size and os.pread(stream.fileno(), 1, size - 1) != b"\n":
+        # A final newline is optional in JSONL. Validate an unterminated
+        # record before adding the separator, never paper over a torn write.
+        stream.seek(0)
+        for prior in stream:
+            if prior.strip():
+                json.loads(prior)
+        line = "\n" + line
+    stream.write(line + "\n")
+    stream.flush()
+    os.fsync(stream.fileno())
+
+
 class BudgetMeter:
     """Persist worst-case charges before dispatch, including failed requests."""
     def __init__(self, path, budget, prices):
@@ -48,11 +64,8 @@ class BudgetMeter:
             spent = sum((Decimal(json.loads(line)["charge"]) for line in stream if line.strip()), Decimal(0))
             if spent + charge > self.budget:
                 raise ValueError("league budget exceeded before LLM dispatch")
-            stream.seek(0, 2)
-            stream.write(json.dumps({"model": model, "charge": str(charge), "input_tokens": input_tokens,
-                                     "output_tokens": output_tokens, **context}) + "\n")
-            stream.flush()
-            os.fsync(stream.fileno())
+            _append_line(stream, json.dumps({"model": model, "charge": str(charge), "input_tokens": input_tokens,
+                                             "output_tokens": output_tokens, **context}))
             self.cost += charge
         return charge
 
@@ -74,9 +87,8 @@ class BudgetMeter:
             if adjustment:
                 with self._lock, self.path.open("a+", encoding="utf-8") as stream:
                     fcntl.flock(stream, fcntl.LOCK_EX)
-                    stream.write(json.dumps({"model": model, "charge": str(adjustment), "kind": "actual_adjustment", **context}) + "\n")
-                    stream.flush()
-                    os.fsync(stream.fileno())
+                    _append_line(stream, json.dumps({"model": model, "charge": str(adjustment),
+                                                     "kind": "actual_adjustment", **context}))
                     self.cost += adjustment
         usage_path = self.path.parent / "usage.jsonl"
         entry = {
@@ -99,10 +111,7 @@ class BudgetMeter:
             entry["cached_tokens"] = int(cached_tokens)
         with self._lock, usage_path.open("a+", encoding="utf-8") as stream:
             fcntl.flock(stream, fcntl.LOCK_EX)
-            stream.seek(0, 2)
-            stream.write(json.dumps(entry) + "\n")
-            stream.flush()
-            os.fsync(stream.fileno())
+            _append_line(stream, json.dumps(entry))
             self.actual_cost += charge
         return charge
 
@@ -257,10 +266,8 @@ def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_s
                         if not continue_on_error and failure is None:
                             failure = exc
                         line = json.dumps(_error_result(row, exc), sort_keys=True)
-                    with results.open("a", encoding="utf-8") as stream:
-                        stream.write(line + "\n")
-                        stream.flush()
-                        os.fsync(stream.fileno())
+                    with results.open("a+", encoding="utf-8") as stream:
+                        _append_line(stream, line)
                     marker.unlink()
             if failure is not None:
                 raise failure

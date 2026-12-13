@@ -1,6 +1,7 @@
 """Concurrent result collection with synthetic signed episodes only."""
 
 from concurrent.futures import Future
+import json
 import threading
 
 import pytest
@@ -186,3 +187,23 @@ def test_marker_collision_during_admission_still_drains_submitted_work(tmp_path,
     assert marker.read_bytes() == b"another owner"
     assert [r["match_id"] for r in read_log(tmp_path / "results.jsonl")] == [rows[0]["match_id"]]
     assert not (tmp_path / (rows[1]["match_id"] + ".jsonl")).exists()
+
+
+def test_resume_separates_complete_row_without_final_newline(tmp_path):
+    rows = league.schedule(["a", "b"], [1])
+    path = league.run_league(rows[:1], tmp_path, finish)
+    prior = path.read_bytes().rstrip(b"\n")
+    path.write_bytes(prior)
+    league.run_league(rows, tmp_path, finish)
+    assert path.read_bytes().startswith(prior + b"\n")
+    assert [r["match_id"] for r in read_log(path)] == [r["match_id"] for r in rows]
+
+
+def test_torn_result_blocks_dispatch_even_with_continue_on_error(tmp_path):
+    path = tmp_path / "results.jsonl"
+    prior = b'{"match_id":"unfinished'
+    path.write_bytes(prior)
+    with pytest.raises(json.JSONDecodeError):
+        league.run_league(league.schedule(["a", "b"], [1]), tmp_path, finish, continue_on_error=True)
+    assert list(tmp_path.iterdir()) == [path]
+    assert path.read_bytes() == prior

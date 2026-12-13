@@ -74,3 +74,39 @@ def test_actual_settlement_charges_overage_and_guards_zero_cost(tmp_path):
     assert meter.cost == Decimal("0.2")
     with pytest.raises(ValueError, match="budget"):
         league.BudgetMeter(path, 1, {"m": [1, 1]}).reserve("m", 900_000, 0)
+
+
+def test_unterminated_valid_ledgers_keep_prior_bytes_and_budget(tmp_path):
+    spend = tmp_path / "spend.jsonl"
+    usage = tmp_path / "usage.jsonl"
+    prior = '{"model":"fixture-α","charge":"0.1"}'.encode()
+    for path in (spend, usage):
+        path.write_bytes(prior)
+    meter = league.BudgetMeter(spend, 1, {"m": [1, 1]})
+    reserved = meter.reserve("m", 900_000, 0)
+    assert spend.read_bytes().startswith(prior + b"\n")
+    # The adjustment path must handle the same valid JSONL boundary.
+    spend.write_bytes(spend.read_bytes().rstrip(b"\n"))
+    meter.record_actual("m", 800_000, 0, reserved_charge=reserved)
+    assert usage.read_bytes().startswith(prior + b"\n")
+    assert len(league.read_log(usage)) == 2
+    assert sum(Decimal(r["charge"]) for r in league.read_log(spend)) == Decimal("0.9")
+    resumed = league.BudgetMeter(spend, 1, {"m": [1, 1]})
+    with pytest.raises(ValueError, match="budget"):
+        resumed.reserve("m", 100_001, 0)
+    resumed.reserve("m", 100_000, 0)
+    assert sum(Decimal(r["charge"]) for r in league.read_log(spend)) == 1
+
+
+@pytest.mark.parametrize("name", ["spend.jsonl", "usage.jsonl"])
+def test_torn_ledger_tail_is_not_extended(tmp_path, name):
+    path = tmp_path / name
+    prior = b'{"charge":"0.01"}\n{"charge":'
+    path.write_bytes(prior)
+    meter = league.BudgetMeter(tmp_path / "spend.jsonl", 1, {"m": [1, 1]})
+    with pytest.raises(json.JSONDecodeError):
+        if name == "spend.jsonl":
+            meter.reserve("m", 1, 0)
+        else:
+            meter.record_actual("m", 1, 0)
+    assert path.read_bytes() == prior
