@@ -30,6 +30,11 @@ def finish(row, path):
     return {"status": "finished", "winner": 1}, key
 
 
+def outputs(directory):
+    """Directory contents apart from the runner's ownership lock."""
+    return [p for p in directory.iterdir() if p.name != ".league.lock"]
+
+
 @pytest.mark.parametrize("keep_going", [False, True])
 def test_error_before_two_successes_drains_workers_and_preserves_resume(tmp_path, monkeypatch, keep_going):
     rows = league.schedule(["a", "b"], [1, 2])
@@ -128,7 +133,7 @@ def test_orphan_blocks_whole_batch_before_dispatch(tmp_path, suffix):
     artifact.write_bytes(b"preserve")
     with pytest.raises(RuntimeError, match="unresolved match attempt"):
         league.run_league(rows, tmp_path, finish, jobs=2, continue_on_error=True)
-    assert list(tmp_path.iterdir()) == [artifact]
+    assert outputs(tmp_path) == [artifact]
     assert artifact.read_bytes() == b"preserve"
 
 
@@ -168,7 +173,7 @@ def test_duplicate_pending_id_is_rejected_before_any_start(tmp_path):
     rows = league.schedule(["a", "b"], [1])
     with pytest.raises(ValueError, match="duplicate"):
         league.run_league(rows + rows[:1], tmp_path, finish, jobs=3)
-    assert not list(tmp_path.iterdir())
+    assert not outputs(tmp_path)
 
 
 def test_marker_collision_during_admission_still_drains_submitted_work(tmp_path, monkeypatch):
@@ -205,7 +210,7 @@ def test_torn_result_blocks_dispatch_even_with_continue_on_error(tmp_path):
     path.write_bytes(prior)
     with pytest.raises(json.JSONDecodeError):
         league.run_league(league.schedule(["a", "b"], [1]), tmp_path, finish, continue_on_error=True)
-    assert list(tmp_path.iterdir()) == [path]
+    assert outputs(tmp_path) == [path]
     assert path.read_bytes() == prior
 
 
@@ -214,7 +219,7 @@ def test_match_outputs_cannot_alias_ledgers_or_each_other(tmp_path, ids):
     rows = [dict(match_id=i, p1="a", p2="b", seed=1) for i in ids]
     with pytest.raises(ValueError, match="collides"):
         league.run_league(rows, tmp_path, finish)
-    assert not [p for p in tmp_path.iterdir() if p.name != ".league.lock"]
+    assert not outputs(tmp_path)
 
 
 def test_budget_retry_refuses_linked_destination(tmp_path, monkeypatch):
@@ -342,3 +347,15 @@ def test_unserializable_schedule_fails_before_dispatch(tmp_path):
     with pytest.raises(TypeError):
         league.run_league(rows, tmp_path, runner, jobs=2)
     assert calls == []
+
+
+def test_second_runner_on_same_directory_fails_fast(tmp_path):
+    import fcntl
+    rows = league.schedule(["a", "b"], [1])
+    with (tmp_path / ".league.lock").open("a") as owner:
+        fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(RuntimeError, match="another league runner"):
+            league.run_league(rows, tmp_path, finish)
+    assert not (tmp_path / "results.jsonl").exists()
+    league.run_league(rows, tmp_path, finish)
+    assert len(read_log(tmp_path / "results.jsonl")) == 2

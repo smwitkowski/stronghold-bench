@@ -227,120 +227,128 @@ def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_s
         raise ValueError("invalid jobs or budget")
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
-    results = directory / "results.jsonl"
-    pending = _pending_matches(rows, results, runner is run_match)
-    if runner is run_match:
-        for row in pending:
-            for player in (row.get("p1", ""), row.get("p2", "")):
-                if player.startswith("llm:") and player[4:] not in (prices or {}):
-                    raise ValueError(f"missing explicit pricing for {player[4:]}")
-    # Require a declared upper bound for any paid work; zero is for scripted bots.
-    reserved = 0.0
-    selected = []
-    for row in pending:
-        cost = float(row.get("budget", 0))
-        if cost < 0 or reserved + cost > budget:
-            raise ValueError("league budget exceeded")
-        reserved += cost
-        selected.append(row)
-    # Error rows copy the schedule row; an unserializable one would lose its result.
-    json.dumps(selected, sort_keys=True)
-    def execute(row):
-        path = directory / (row["match_id"] + ".jsonl")
+    # One owner per directory from preflight through result collection.
+    lock = (directory / ".league.lock").open("a")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lock.close()
+        raise RuntimeError(f"another league runner owns {directory}") from None
+    with lock:
+        results = directory / "results.jsonl"
+        pending = _pending_matches(rows, results, runner is run_match)
         if runner is run_match:
-            meter = BudgetMeter(directory / "spend.jsonl", budget, prices or {})
-            result, key = runner(row, path, meter=meter, max_seconds=max_seconds,
-                                 max_output_tokens=max_output_tokens,
-                                 max_input_tokens=max_input_tokens, timeout=timeout)
-        else:
-            if any(str(row.get(f"p{p}", "")).startswith("llm:") for p in (1, 2)):
-                raise ValueError("LLM matches require the metered built-in runner")
-            result, key = runner(row, path)
-        try:
-            audit = verify(path, key)
-            if result.get("status") == "forfeit":
-                if not audit["valid"] or audit["outcome"] is not None or result.get("forfeit_player") not in (1, 2) or result.get("winner") != 3 - result["forfeit_player"]:
-                    raise ValueError(f"invalid forfeit log: {row['match_id']}")
-                return {**row, **result, "outcome": {"winner": result["winner"], "reason": "forfeit", "player": result["forfeit_player"]},
-                        "outcome_signed": False}
-            if result.get("status") == "unfinished":
-                if not audit["valid"] or audit["outcome"] is not None:
+            for row in pending:
+                for player in (row.get("p1", ""), row.get("p2", "")):
+                    if player.startswith("llm:") and player[4:] not in (prices or {}):
+                        raise ValueError(f"missing explicit pricing for {player[4:]}")
+        # Require a declared upper bound for any paid work; zero is for scripted bots.
+        reserved = 0.0
+        selected = []
+        for row in pending:
+            cost = float(row.get("budget", 0))
+            if cost < 0 or reserved + cost > budget:
+                raise ValueError("league budget exceeded")
+            reserved += cost
+            selected.append(row)
+        # Error rows copy the schedule row; an unserializable one would lose its result.
+        json.dumps(selected, sort_keys=True)
+        def execute(row):
+            path = directory / (row["match_id"] + ".jsonl")
+            if runner is run_match:
+                meter = BudgetMeter(directory / "spend.jsonl", budget, prices or {})
+                result, key = runner(row, path, meter=meter, max_seconds=max_seconds,
+                                     max_output_tokens=max_output_tokens,
+                                     max_input_tokens=max_input_tokens, timeout=timeout)
+            else:
+                if any(str(row.get(f"p{p}", "")).startswith("llm:") for p in (1, 2)):
+                    raise ValueError("LLM matches require the metered built-in runner")
+                result, key = runner(row, path)
+            try:
+                audit = verify(path, key)
+                if result.get("status") == "forfeit":
+                    if not audit["valid"] or audit["outcome"] is not None or result.get("forfeit_player") not in (1, 2) or result.get("winner") != 3 - result["forfeit_player"]:
+                        raise ValueError(f"invalid forfeit log: {row['match_id']}")
+                    return {**row, **result, "outcome": {"winner": result["winner"], "reason": "forfeit", "player": result["forfeit_player"]},
+                            "outcome_signed": False}
+                if result.get("status") == "unfinished":
+                    if not audit["valid"] or audit["outcome"] is not None:
+                        raise ValueError(f"invalid, failed or incomplete match log: {row['match_id']}")
+                    if runner is not run_match and float(result.get("cost", 0)) > float(row.get("budget", 0)):
+                        raise ValueError("match exceeded reserved budget")
+                    status = "budget_stopped" if result.get("unfinished_reason") == "budget" else "unfinished"
+                    return {**row, **result, "status": status, "outcome": None}
+                if (not audit["valid"] or not isinstance(audit["outcome"], dict)
+                        or "winner" not in audit["outcome"] or audit["outcome"].get("error")):
                     raise ValueError(f"invalid, failed or incomplete match log: {row['match_id']}")
+                winner = audit["outcome"]["winner"]
+                if winner not in (None, 1, 2) or result.get("winner") != winner:
+                    raise ValueError(f"result disagrees with signed outcome: {row['match_id']}")
                 if runner is not run_match and float(result.get("cost", 0)) > float(row.get("budget", 0)):
                     raise ValueError("match exceeded reserved budget")
-                status = "budget_stopped" if result.get("unfinished_reason") == "budget" else "unfinished"
-                return {**row, **result, "status": status, "outcome": None}
-            if (not audit["valid"] or not isinstance(audit["outcome"], dict)
-                    or "winner" not in audit["outcome"] or audit["outcome"].get("error")):
-                raise ValueError(f"invalid, failed or incomplete match log: {row['match_id']}")
-            winner = audit["outcome"]["winner"]
-            if winner not in (None, 1, 2) or result.get("winner") != winner:
-                raise ValueError(f"result disagrees with signed outcome: {row['match_id']}")
-            if runner is not run_match and float(result.get("cost", 0)) > float(row.get("budget", 0)):
-                raise ValueError("match exceeded reserved budget")
-            return {**row, **result, "outcome": audit["outcome"]}
-        except Exception as exc:
-            exc.match_usage = {k: result[k] for k in ("cost", "actual_cost", "requests") if k in result}
-            raise
-    from env.container import container_signal_scope
-    with container_signal_scope():
-        with ThreadPoolExecutor(max_workers=jobs) as pool:
-            # Do not queue the entire schedule: shutting down an executor still
-            # runs queued jobs, even if the collector has stopped reading them.
-            remaining = iter(selected)
-            active = {}
-            failure = None
-            # Admission and a worker's failure flag share one lock, so no match
-            # starts after any worker has failed unless continue_on_error is set.
-            gate = threading.Lock()
-            worker_failed = threading.Event()
+                return {**row, **result, "outcome": audit["outcome"]}
+            except Exception as exc:
+                exc.match_usage = {k: result[k] for k in ("cost", "actual_cost", "requests") if k in result}
+                raise
+        from env.container import container_signal_scope
+        with container_signal_scope():
+            with ThreadPoolExecutor(max_workers=jobs) as pool:
+                # Do not queue the entire schedule: shutting down an executor still
+                # runs queued jobs, even if the collector has stopped reading them.
+                remaining = iter(selected)
+                active = {}
+                failure = None
+                # Admission and a worker's failure flag share one lock, so no match
+                # starts after any worker has failed unless continue_on_error is set.
+                gate = threading.Lock()
+                worker_failed = threading.Event()
 
-            def attempt(row):
-                try:
-                    return execute(row)
-                except BaseException:
-                    if not continue_on_error:
-                        with gate:
-                            worker_failed.set()
-                    raise
+                def attempt(row):
+                    try:
+                        return execute(row)
+                    except BaseException:
+                        if not continue_on_error:
+                            with gate:
+                                worker_failed.set()
+                        raise
 
-            while True:
-                with gate:
-                    if failure is None and not worker_failed.is_set():
-                        for row in itertools.islice(remaining, jobs - len(active)):
-                            marker = directory / (row["match_id"] + ".inflight")
+                while True:
+                    with gate:
+                        if failure is None and not worker_failed.is_set():
+                            for row in itertools.islice(remaining, jobs - len(active)):
+                                marker = directory / (row["match_id"] + ".inflight")
+                                try:
+                                    marker.touch(exist_ok=False)
+                                    active[pool.submit(attempt, row)] = row, marker
+                                except Exception as exc:
+                                    # Admission failures are not match outcomes. Drain
+                                    # earlier submissions even in continue-on-error mode.
+                                    failure = exc
+                                    break
+                    if not active:
+                        break
+                    wait(active, return_when=FIRST_COMPLETED)
+                    # Record every finished match before refilling any slot.
+                    while done := [future for future in active if future.done()]:
+                        for future in done:
+                            row, marker = active.pop(future)
                             try:
-                                marker.touch(exist_ok=False)
-                                active[pool.submit(attempt, row)] = row, marker
+                                line = json.dumps(future.result(), sort_keys=True)
                             except Exception as exc:
-                                # Admission failures are not match outcomes. Drain
-                                # earlier submissions even in continue-on-error mode.
-                                failure = exc
-                                break
-                if not active:
-                    break
-                wait(active, return_when=FIRST_COMPLETED)
-                # Record every finished match before refilling any slot.
-                while done := [future for future in active if future.done()]:
-                    for future in done:
-                        row, marker = active.pop(future)
-                        try:
-                            line = json.dumps(future.result(), sort_keys=True)
-                        except Exception as exc:
-                            if not continue_on_error and failure is None:
-                                failure = exc
-                            line = json.dumps(_error_result(row, exc), sort_keys=True)
-                        with results.open("a+", encoding="utf-8") as stream:
-                            _append_line(stream, line)
-                        try:
-                            marker.unlink()
-                        except Exception as exc:
-                            # The row is synced, but the stale marker quarantines
-                            # this match on resume. Stop admitting; drain the rest.
-                            if failure is None:
-                                failure = exc
-            if failure is not None:
-                raise failure
+                                if not continue_on_error and failure is None:
+                                    failure = exc
+                                line = json.dumps(_error_result(row, exc), sort_keys=True)
+                            with results.open("a+", encoding="utf-8") as stream:
+                                _append_line(stream, line)
+                            try:
+                                marker.unlink()
+                            except Exception as exc:
+                                # The row is synced, but the stale marker quarantines
+                                # this match on resume. Stop admitting; drain the rest.
+                                if failure is None:
+                                    failure = exc
+                if failure is not None:
+                    raise failure
     return results
 
 
