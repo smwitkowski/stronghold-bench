@@ -3,7 +3,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from bridge import memory
+from bridge import memory, referee
 from bridge.referee import MatchReferee, _site_region, match_own_half
 
 
@@ -50,9 +50,11 @@ def test_bounds_select_exactly_the_predicates_tiles_for_both_seats(a, b):
 
 @pytest.mark.parametrize("building,peace,restricted", [("hovel", 0, True), (sorted(memory.SIEGE_ENGINES)[0], 0, False),
                                                        (sorted(memory.SIEGE_ENGINES)[0], 10, True)])
-def test_referee_region_restriction_and_probe_budget_unchanged(tmp_path, building, peace, restricted):
+def test_referee_region_restriction_and_probe_budget_unchanged(tmp_path, monkeypatch, building, peace, restricted):
     keeps = {1: (80, 90), 2: (295, 300)}
-    calls = []
+    calls, scans = [], []
+    # The referee must use the exact bounds, not the 400x400 per-tile scan (320,000 predicate calls for two seats).
+    monkeypatch.setattr(referee, "match_own_half", lambda *a: scans.append(a) or match_own_half(*a))
     world = NS(tick=0, budget=600, keeps=keeps,
                find_sites=lambda building, probe_limit="legacy", region=None, **kw: calls.append((probe_limit, region)))
     ref = MatchReferee(world, {"peace_ticks": peace}, 1, b"fixture", tmp_path)
@@ -63,3 +65,4 @@ def test_referee_region_restriction_and_probe_budget_unchanged(tmp_path, buildin
         ref.log.close()
     expected = [(None, scanned_region(keeps, p)) if restricted else ("legacy", None) for p in (1, 2)]
     assert calls == expected
+    assert not scans
