@@ -81,17 +81,25 @@ def test_short_tag_write_cannot_keep_the_previous_seats_tag(monkeypatch):
     assert struct.unpack_from("<i", game.data, game.box + 28)[0] == 2  # Seat 2's tag is still there, unpublished.
 
 
-@pytest.mark.parametrize("n", [0, 2])
-def test_short_command_write_fails_closed_without_retry(monkeypatch, n):
-    # n=0: nothing published, and seat 2's reply is still in the slot. n=2: the game may have seen a partial
-    # command word, so publication is unknown. Either way the probe must not wait, read or write again.
+def test_short_command_write_fails_closed_without_retry(monkeypatch):
+    # Nothing published and seat 2's reply is still in the slot: the probe must not wait, read or write again.
+    # A 1-3 byte command write cannot happen: the mailbox is 4-byte aligned (next test) and the kernel copies
+    # an aligned word whole or not at all.
     game = seat2_then_seat1(monkeypatch)
-    game.replies = iter([(None, 1)])  # What the game would answer to a partial word on main.
-    game.short_writes[game.box] = n
+    game.replies = iter([(None, 1)])  # What the game would answer to a stale word on main.
+    n = game.short_writes[game.box] = 0
     with pytest.raises(memory.RealGameError, match="short process memory write"):
         memory.game_refuses("armory", 105, 93, pid="fixture", menu=True, player=1)
     assert game.writes[-1] == (0, n) and [w for w in game.writes if w[0] == 0] == [(0, n)]
     assert not game.result_reads and game.now == 0
+
+
+def test_misaligned_mailbox_is_refused_before_any_write(monkeypatch):
+    game = Game(monkeypatch)
+    memory._process_memories["fixture"]._addresses["command mailbox"] = game.box + 1
+    with pytest.raises(memory.RealGameError, match="not 4-byte aligned"):
+        memory.queue_command(23, 1, pid="fixture", player=2)
+    assert not game.writes and not game.published
 
 
 def test_short_non_placement_writes_fail_closed(monkeypatch):

@@ -983,6 +983,10 @@ def queue_command(command_type, *params, pid=None, timeout=5, player=None):
     # ponytail: hook ported alone; mailbox packing stays in its own PR.
     dispatch = _rpc_timing.probe_dispatch() if command_type == 0x7F000002 else None
     box = mailbox_address(pid)
+    # /proc/pid/mem copies an aligned 4-byte word inside one page whole or fails with EIO, so an aligned command
+    # word is never half-published: the low bytes of 0x7F000002 alone would read as command 2.
+    if box % 4:
+        raise RealGameError(f"command mailbox at {box:#x} is not 4-byte aligned")
     for i, v in enumerate((list(params) + [0] * 6)[:6]):
         write_i32(pid, box + 4 + 4 * i, v)
     tag = 0 if player is None or (player == 1 and i32(pid, 0x01A275DC) == 1) else player
