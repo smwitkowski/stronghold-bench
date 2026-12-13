@@ -133,3 +133,187 @@ def test_cli_list_and_print_cmd(capsys):
     out2 = capsys.readouterr().out
     assert "vllm serve Qwen/Qwen3.8-27B-FP8" in out2
     assert "<FROM_MODAL_SECRET>" in out2
+
+
+@pytest.mark.parametrize("key", mv.PRESETS)
+def test_stock_container_boot_matches_deploy(key):
+    cfg = mv.resolve_config({"MODAL_VLLM_PRESET": key})
+    env = mv.container_env(cfg)
+    remote = mv.resolve_container_config(env, mv.config_digest(cfg))
+    assert remote == cfg
+    assert mv.build_vllm_cmd(remote, "fixture") == mv.build_vllm_cmd(cfg, "fixture")
+
+
+def test_container_round_trip_only_public_overrides():
+    cfg = mv.resolve_config({
+        "MODAL_VLLM_PRESET": "gpt-oss-120b",
+        "MODAL_VLLM_MODEL": "openai/gpt-oss-20b",
+        "MODAL_VLLM_SERVED_NAME": "oss-20b",
+        "MODAL_VLLM_TOOL_PARSER": "custom_parser",
+        "MODAL_VLLM_REASONING_PARSER": "",
+        "MODAL_VLLM_GPU": "H100",
+        "MODAL_VLLM_GPU_COUNT": "2",
+        "MODAL_VLLM_MAX_MODEL_LEN": "150000",
+        "MODAL_VLLM_MAX_NUM_SEQS": "16",
+        "MODAL_VLLM_FAST_BOOT": "true",
+        "MODAL_VLLM_SCALEDOWN_WINDOW": "90",
+        "MODAL_VLLM_STARTUP_TIMEOUT": "900",
+        "MODAL_VLLM_APP_NAME": "test-override",
+        "MODAL_VLLM_AUTH_SECRET": "private-selector",
+        "MODAL_VLLM_UNKNOWN": "private-field",
+        "VLLM_API_KEY": "private-key",
+    })
+    env = mv.container_env(cfg)
+    assert "private" not in json.dumps(env)
+    assert "MODAL_VLLM_AUTH_SECRET" not in env
+    remote = mv.resolve_container_config(env, mv.config_digest(cfg))
+    assert remote.gpu_spec == "H100:2"
+    assert (remote.scaledown_window, remote.startup_timeout, remote.app_name) == (90, 900, "test-override")
+    cmd = mv.build_vllm_cmd(remote, "fixture")
+    assert cmd == [
+        "vllm", "serve", "openai/gpt-oss-20b", "--served-model-name", "oss-20b",
+        "--host", "0.0.0.0", "--port", "8000", "--api-key", "fixture",
+        "--tensor-parallel-size", "2", "--max-model-len", "150000", "--max-num-seqs", "16",
+        "--enable-prefix-caching", "--enable-auto-tool-choice", "--tool-call-parser", "custom_parser",
+        "--uvicorn-log-level=info", "--enforce-eager",
+    ]
+
+
+def test_container_round_trip_explicit_zero_mtp_and_reasoning_override():
+    cfg = mv.resolve_config({"MODAL_VLLM_PRESET": "qwen4-35b-a3b", "MODAL_VLLM_MTP_TOKENS": "0",
+                             "MODAL_VLLM_REASONING_PARSER": "other_parser"})
+    remote = mv.resolve_container_config(mv.container_env(cfg), mv.config_digest(cfg))
+    assert remote == cfg
+    assert "--speculative-config" not in mv.build_vllm_cmd(remote, "fixture")
+
+
+def test_container_rejects_incomplete_or_stale_image_and_missing_digest():
+    preset = {"MODAL_VLLM_PRESET": "gpt-oss-120b"}
+    cfg = mv.resolve_config({**preset, "MODAL_VLLM_MODEL": "openai/gpt-oss-20b"})
+    digest = mv.config_digest(cfg)
+    env = mv.container_env(cfg)
+    assert env["MODAL_VLLM_SERVED_NAME"] == "openai/gpt-oss-20b"
+    for key in env:
+        with pytest.raises(ValueError, match="does not match"):
+            mv.resolve_container_config({k: v for k, v in env.items() if k != key}, digest)
+    with pytest.raises(ValueError, match="does not match"):
+        mv.resolve_container_config(mv.container_env(mv.resolve_config(preset)), digest)
+    with pytest.raises(ValueError, match="does not match"):
+        mv.resolve_container_config(env, "")
+
+
+@pytest.mark.parametrize(("key", "value"), [
+    ("MODEL", "https://user:password@host/model"), ("SERVED_NAME", "model'; echo"),
+    ("MODEL", "https://host/model"), ("MODEL", "org/../model"),
+    ("TOOL_PARSER", "--api-key"), ("REASONING_PARSER", "parser\nEXTRA=1"),
+])
+def test_container_rejects_unsafe_identifiers(key, value):
+    with pytest.raises(ValueError, match="invalid identifier"):
+        mv.resolve_config({"MODAL_VLLM_" + key: value})
+
+
+def deploy(monkeypatch, deploy_env):
+    """Simulate `modal deploy`: import the module under a fake Modal SDK with the deployer's environment."""
+    import os
+    import runpy
+    import sys
+    from unittest.mock import Mock
+
+    modal = Mock()
+    modal.App.return_value.cls.return_value = modal.web_server.return_value = lambda obj: obj
+    modal.concurrent.return_value = lambda obj: obj
+    monkeypatch.setitem(sys.modules, "modal", modal)
+    monkeypatch.setattr(os, "environ", dict(deploy_env))
+    runpy.run_path(mv.__file__)
+    image = modal.Image.from_registry.return_value.entrypoint.return_value
+    if not mv.resolve_config(deploy_env).docker_image:
+        image = image.uv_pip_install.return_value
+    return image.env.call_args.args[0], modal.App.return_value.cls.call_args.kwargs
+
+
+def boot(monkeypatch, container_env):
+    """Simulate Modal importing the module afresh inside a container and calling serve().
+
+    Returns the spawned argv. A refusal must raise before anything is spawned."""
+    import os
+    import runpy
+    from unittest.mock import Mock
+
+    monkeypatch.setattr(os, "environ", container_env)
+    spawn = Mock()
+    monkeypatch.setattr(mv.subprocess, "Popen", spawn)
+    try:
+        runpy.run_path(mv.__file__)["VLLMServer"]().serve()
+    except Exception:
+        spawn.assert_not_called()
+        raise
+    return spawn.call_args.args[0]
+
+
+def test_remote_serve_checks_deploy_intent_before_spawning(monkeypatch, capsys):
+    image_env, cls = deploy(monkeypatch, {
+        "MODAL_VLLM_PRESET": "gpt-oss-120b",
+        "MODAL_VLLM_MODEL": "openai/gpt-oss-20b",
+    })
+    env = {**image_env, **cls["env"], "VLLM_API_KEY": "fixture-only"}
+    cmd = boot(monkeypatch, env)
+    assert cmd[2:5] == ["openai/gpt-oss-20b", "--served-model-name", "openai/gpt-oss-20b"]
+    assert "fixture-only" not in capsys.readouterr().out
+    env["MODAL_VLLM_MODEL"] = "openai/gpt-oss-120b"
+    with pytest.raises(ValueError, match="does not match"):
+        boot(monkeypatch, env)
+
+
+@pytest.mark.parametrize("key", mv.PRESETS)
+def test_deployed_preset_and_override_boot_the_deployed_argv(monkeypatch, key):
+    overrides = {"MODAL_VLLM_PRESET": key, "MODAL_VLLM_MAX_NUM_SEQS": "8", "MODAL_VLLM_SERVED_NAME": "bench-model"}
+    for deploy_env in ({"MODAL_VLLM_PRESET": key}, overrides):
+        image_env, cls = deploy(monkeypatch, deploy_env)
+        cmd = boot(monkeypatch, {**image_env, **cls["env"], "VLLM_API_KEY": "fixture"})
+        assert cmd == mv.build_vllm_cmd(mv.resolve_config(deploy_env), "fixture")
+
+
+@pytest.mark.parametrize("key", [k for k, p in mv.PRESETS.items() if p.reasoning_parser])
+def test_disabled_reasoning_parser_stays_disabled_in_the_container(monkeypatch, key):
+    image_env, cls = deploy(monkeypatch, {"MODAL_VLLM_PRESET": key, "MODAL_VLLM_REASONING_PARSER": ""})
+    assert image_env["MODAL_VLLM_REASONING_PARSER"] == ""
+    cmd = boot(monkeypatch, {**image_env, **cls["env"], "VLLM_API_KEY": "fixture"})
+    assert "--reasoning-parser" not in cmd
+    # A container that lost the explicit empty value would re-enable the preset's parser: refuse it.
+    del image_env["MODAL_VLLM_REASONING_PARSER"]
+    with pytest.raises(ValueError, match="does not match"):
+        boot(monkeypatch, {**image_env, **cls["env"], "VLLM_API_KEY": "fixture"})
+
+
+@pytest.mark.parametrize("fault", ["missing_digest", "empty_digest", "stale_digest", "missing_image_key",
+                                   "changed_image_key", "extra_unlisted_key_changes_nothing"])
+def test_container_refuses_stale_or_missing_identity_before_spawning(monkeypatch, fault):
+    image_env, cls = deploy(monkeypatch, {"MODAL_VLLM_PRESET": "qwen38-27b"})
+    env = {**image_env, **cls["env"], "VLLM_API_KEY": "fixture"}
+    if fault == "missing_digest":
+        del env["MODAL_VLLM_EXPECTED_DIGEST"]
+    elif fault == "empty_digest":
+        env["MODAL_VLLM_EXPECTED_DIGEST"] = ""
+    elif fault == "stale_digest":
+        env["MODAL_VLLM_EXPECTED_DIGEST"] = mv.config_digest(mv.resolve_config({"MODAL_VLLM_PRESET": "gpt-oss-120b"}))
+    elif fault == "missing_image_key":
+        del env["MODAL_VLLM_MAX_MODEL_LEN"]
+    elif fault == "changed_image_key":
+        env["MODAL_VLLM_GPU_COUNT"] = "2"
+    else:
+        env["UNRELATED"] = "1"
+        assert boot(monkeypatch, env)[2] == mv.PRESETS["qwen38-27b"].model_id
+        return
+    with pytest.raises(ValueError, match="does not match"):
+        boot(monkeypatch, env)
+
+
+def test_secrets_never_enter_image_env_digest_or_class_env(monkeypatch):
+    deploy_env = {"MODAL_VLLM_PRESET": "gpt-oss-120b", "MODAL_VLLM_AUTH_SECRET": "private-secret-name",
+                  "VLLM_API_KEY": "private-key", "HF_TOKEN": "private-token"}
+    image_env, cls = deploy(monkeypatch, deploy_env)
+    assert "private" not in json.dumps(image_env) + json.dumps(cls["env"])
+    assert set(cls["env"]) == {"MODAL_VLLM_EXPECTED_DIGEST"}
+    # The key is bound only through the Modal secret, and never changes the deployment digest.
+    plain = mv.resolve_config({"MODAL_VLLM_PRESET": "gpt-oss-120b"})
+    assert cls["env"]["MODAL_VLLM_EXPECTED_DIGEST"] == mv.config_digest(plain)
