@@ -430,3 +430,26 @@ def test_error_row_encoding_failures_keep_sibling_rows(tmp_path, case):
     assert saved[rows[0]["match_id"]]["winner"] is None
     assert saved[rows[1]["match_id"]]["status"] == "finished"
     assert not list(tmp_path.glob("*.inflight"))
+
+
+def test_fifo_lock_is_refused_without_blocking(tmp_path):
+    import os
+    import signal
+
+    os.mkfifo(tmp_path / ".league.lock")
+
+    class Blocked(Exception):
+        """Not an OSError, so the lock's own error handling cannot absorb it."""
+
+    def expire(*_):
+        raise Blocked("lock open blocked")
+
+    previous = signal.signal(signal.SIGALRM, expire)
+    signal.alarm(5)
+    try:
+        with pytest.raises(RuntimeError, match="non-regular"):
+            league.run_league(league.schedule(["a", "b"], [1]), tmp_path, finish)
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+    assert not (tmp_path / "results.jsonl").exists()

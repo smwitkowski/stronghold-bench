@@ -265,7 +265,7 @@ def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_s
     directory.mkdir(parents=True, exist_ok=True)
     # One owner per directory from preflight through result collection.
     try:
-        fd = os.open(directory / ".league.lock", os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o644)
+        fd = os.open(directory / ".league.lock", os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644)
     except OSError as exc:
         raise RuntimeError(f"linked or non-regular file requires review: .league.lock ({exc.strerror})") from None
     lock = os.fdopen(fd, "a")
