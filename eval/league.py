@@ -170,7 +170,10 @@ def _check_output_paths(rows):
     # Case-insensitive and normalization-insensitive, as on default macOS volumes.
     owners = {name: None for name in SHARED_FILES}
     for row in rows:
-        match_id = str(row["match_id"])
+        match_id = row["match_id"]
+        # A str subclass (such as a str Enum) can format differently from how it concatenates.
+        if type(match_id) is not str:
+            raise ValueError(f"match_id must be a plain str, got {type(match_id).__name__}")
         for suffix in MATCH_SUFFIXES:
             name = unicodedata.normalize("NFC", match_id + suffix).casefold()
             if owners.setdefault(name, match_id) != match_id:

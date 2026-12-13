@@ -216,3 +216,23 @@ def test_lock_linked_to_spend_is_refused_before_dispatch(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="linked"):
         league.run_league(rows, tmp_path, probe, budget=1, prices={"openai/model": [1, 1]})
     assert dispatched == ["m"] and spend.read_bytes() == prior
+
+
+@pytest.mark.parametrize("name", ["SPEND", "RESULTS"])
+def test_str_enum_match_id_is_refused_before_reservation(tmp_path, monkeypatch, name):
+    from enum import Enum
+
+    class M(str, Enum):
+        SPEND = "spend"
+        RESULTS = "results"
+
+    dispatched = []
+    runner = _stopped_runner(dispatched)
+    monkeypatch.setattr(league, "run_match", runner)
+    spend = tmp_path / "spend.jsonl"
+    spend.write_text(json.dumps({"model": "openai/model", "charge": "0.5"}) + "\n")
+    prior = spend.read_bytes()
+    rows = [{"match_id": M[name], "p1": "llm:openai/model", "p2": "cpu", "seed": 1}]
+    with pytest.raises(ValueError, match="plain str"):
+        league.run_league(rows, tmp_path, runner, budget=2, prices={"openai/model": [1, 1]})
+    assert dispatched == [] and spend.read_bytes() == prior
