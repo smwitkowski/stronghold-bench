@@ -1,12 +1,11 @@
 """Correlate one private episode's server records and LLM tool spans. No key or game access."""
-import argparse
 from collections import Counter, defaultdict
 from hashlib import sha256
 import json
 import re
 
 from bridge.commands import coerce_tool_call
-from .trace_timing import _intersection, _merge, _name, _number, _spans, read_rows, run_cli
+from .trace_timing import _intersection, _merge, _name, _number, _spans, Parser, read_rows, run_cli
 
 
 _MARKS = ("arrived_ns", "dispatched_ns", "worker_ns", "waiting_ns", "acquired_ns", "returned_ns")
@@ -229,7 +228,7 @@ def analyze_episode(log, transcripts, records=()):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = Parser(prog="python3 -m eval.server_timing", description=__doc__)
     parser.add_argument("log")
     parser.add_argument("transcripts", nargs="+")
     parser.add_argument("--server", help="Private server JSONL for this episode, if recorded")

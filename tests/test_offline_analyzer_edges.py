@@ -227,3 +227,59 @@ def test_cli_failures_never_echo_input_paths_or_contents(tmp_path):
     # Undecodable transcript lines are missing evidence, not a failure, and are never echoed.
     coverage = run_module("eval.trace_timing", garbage)["coverage"]
     assert coverage["rows"] == 2 and coverage["invalid_rows"] == coverage["unkeyed_rows"] == 1
+
+
+# Blockers from the 918f589 review
+
+
+@pytest.mark.parametrize("module,args", [
+    ("eval.server_timing", ["episode.jsonl", "p1.jsonl", "--server", "server.jsonl", f"/private/{SECRET}/p2.jsonl"]),
+    ("eval.market_trace", ["first.jsonl", "--legacy-adjacent", f"/private/{SECRET}/second.jsonl"]),
+    ("eval.trace_timing", ["first.jsonl", f"-{SECRET}.jsonl"]),
+])
+def test_cli_usage_errors_never_echo_arguments(module, args):
+    done = subprocess.run([sys.executable, "-m", module, *args], cwd=ROOT, capture_output=True, text=True)
+    assert done.returncode == 2
+    assert SECRET not in done.stdout + done.stderr
+    assert not done.stdout and "Traceback" not in done.stderr and "usage" in done.stderr
+
+
+@pytest.mark.parametrize("limit,sites", [
+    (1, [{"x": 400, "y": 120}]), (1, [{"x": 100, "y": 400}]), (2, [{"x": 100, "y": 120}, {"x": 100, "y": 120}]),
+])
+def test_trace_timing_counts_off_map_and_repeated_sites_as_unknown(limit, sites):
+    call, reply = site_call("quarry", 1, limit=limit)
+    reply["result"]["result"] = sites
+    out = analyze([dict(row(), tool_calls=[call], tool_results=[reply]), row(number=2, start=1200)])
+    assert out["site_replies"] == {"p1": {"quarry": {"unknown": 1}}}
+    assert out["site_batches"] == {"unknown": {"gaps": 1, "long_gaps": 0}}
+    assert out["single_site_by_reply"] == {"quarry": {"unknown": {"gaps": 1, "long_gaps": 0}}}
+    reply["result"]["result"] = [{"x": 399, "y": 0}, {"x": 0, "y": 399}][:limit]
+    assert analyze([dict(row(), tool_calls=[call], tool_results=[reply])])["site_replies"] == {
+        "p1": {"quarry": {"filled": 1}}}
+
+
+def test_trace_timing_parse_refusal_span_is_invalid_and_adds_no_rpc_time():
+    refused = row(tool_ms=12000)
+    refused["tool_calls"] = [{"id": "a", "function": {"name": "find_sites", "arguments": "{not json"}}]
+    refused["tool_results"] = [{"tool_call_id": "a", "result": {
+        "error": "invalid JSON arguments; expected a JSON object", "stage": "parse"}}]
+    out = analyze([refused, row(number=2, start=14000)])
+    assert out["coverage"]["invalid_spans"] == 1
+    assert out["tools"] == {} and "tool_ms" not in out["spans"]
+    assert "tool_union" not in out["windows_ms"]
+    assert all("observed_tool_ms" not in batch for batch in out["batches"].values())
+    # The same span with an absent result (a partial dispatch) still counts.
+    refused["tool_results"] = []
+    assert analyze([refused])["tools"]["find_sites"] == {"calls": 1, "ms": 12000, "missing_results": 1}
+
+
+def test_run_cli_reports_output_errors_as_output_failures(monkeypatch, capsys):
+    from eval import trace_timing
+
+    def broken(*args, **kwargs):
+        raise BrokenPipeError
+    monkeypatch.setattr("builtins.print", broken)
+    with pytest.raises(SystemExit) as stop:
+        trace_timing.run_cli(lambda: {}, "trace_timing")
+    assert stop.value.code != 0 and "input" not in str(stop.value.code)

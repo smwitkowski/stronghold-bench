@@ -6,6 +6,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 
 from bridge.commands import SPECS, coerce_tool_call
+from bridge.memory import MAP_SIDE
 
 
 _BUILDINGS = frozenset(SPECS["find_sites"]["properties"]["building"]["enum"])
@@ -27,14 +28,32 @@ def _number(value, minimum=0):
     return type(value) is int and minimum <= value < 2**53
 
 
+class Parser(argparse.ArgumentParser):
+    """Usage errors print a fixed line: argparse would echo arguments, which can be private paths."""
+
+    def error(self, message):
+        self.exit(2, self.format_usage() + f"{self.prog}: error: invalid arguments\n")
+
+
 def run_cli(report, name):
     """Print a JSON report. Input failures get a fixed message: a traceback would echo paths or contents."""
     try:
-        print(json.dumps(report(), indent=2, sort_keys=True))
+        text = json.dumps(report(), indent=2, sort_keys=True)
     except OSError:
         sys.exit(f"{name}: cannot read an input file")
     except (ValueError, RecursionError):  # includes JSON and Unicode decoding errors
         sys.exit(f"{name}: an input file is malformed or inconsistent")
+    try:
+        print(text)
+    except OSError:
+        sys.exit(f"{name}: cannot write the report")
+
+
+def _sites_ok(sites):
+    """Distinct on-map coordinate pairs only. Anything else cannot be a site list the bridge returned."""
+    points = [(s.get("x"), s.get("y")) if isinstance(s, dict) else None for s in sites]
+    return (all(p and all(type(v) is int and 0 <= v < MAP_SIDE for v in p) for p in points)
+            and len(set(points)) == len(points))
 
 
 def _start(row):
@@ -92,7 +111,7 @@ def _site_outcome(call, receipt):
     _, args = coerce_tool_call("find_sites", args)
     limit, sites = args.get("limit", 5), result.get("result")
     if (type(limit) is not int or not 1 <= limit <= 50 or not isinstance(sites, list) or len(sites) > limit
-            or not all(isinstance(s, dict) and _number(s.get("x")) and _number(s.get("y")) for s in sites)):
+            or not _sites_ok(sites)):
         return building, "unknown"
     if not sites:
         return building, "empty"
@@ -148,7 +167,10 @@ def _spans(row, counts, tools):
                 counts["invalid_spans"] += 1
                 continue
             name = _name(calls[i])
-            if name in ("note", "end_turn"):
+            receipt = results[i] if i < len(results) else None
+            result = receipt.get("result") if isinstance(receipt, dict) else None
+            # Notes, end_turn and parse refusals never reach the game. An absent result may be a partial dispatch.
+            if name in ("note", "end_turn") or (isinstance(result, dict) and result.get("stage") == "parse"):
                 counts["invalid_spans"] += 1
                 continue
             last_call = i
@@ -340,7 +362,7 @@ def analyze(rows):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = Parser(prog="python3 -m eval.trace_timing", description=__doc__)
     parser.add_argument("files", nargs="+", help="One run's seat transcripts, with unique match IDs")
     files = parser.parse_args(argv).files
     run_cli(lambda: analyze(read_rows(files)), "trace_timing")

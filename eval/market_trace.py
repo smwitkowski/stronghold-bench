@@ -1,10 +1,9 @@
 """Offline counts from referee logs. No authentication or game access."""
-import argparse
 import json
 import re
 from collections import Counter
 
-from .trace_timing import run_cli
+from .trace_timing import Parser, run_cli
 
 
 def _order(value):
@@ -142,7 +141,7 @@ def summarize(entries, *, legacy_adjacent=False):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = Parser(prog="python3 -m eval.market_trace", description=__doc__)
     parser.add_argument("--legacy-adjacent", action="store_true",
                         help="Bench-v2 unindexed submissions only, with no execution attribution")
     parser.add_argument("logs", nargs="+", help="One referee JSONL per match, all of the same schema")
