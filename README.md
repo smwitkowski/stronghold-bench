@@ -89,4 +89,6 @@ The league schedules each seed twice with swapped seats. For LLM opponents use `
 
 When a match raises an exception, the league records an `error` row without a winner or outcome. It stops admitting new games, saves the results of already submitted games, then raises the original exception. Use `--continue-on-error` to keep admitting matches after a failure. Both modes preserve available usage counters and omit provider response bodies from error rows. Keep exception output private.
 
+Resume with one owner per output directory. Recorded matches, including errors, are skipped. Only a recorded `budget_stopped` attempt can be retried automatically against the existing spend ledger. A temporary `.inflight` marker spans dispatch through result sync. An unresolved marker, an external `.started` file or orphaned episode evidence blocks the pending batch before dispatch. Preserve the directory and reconcile the attempt with its owner before any recovery.
+
 For a paired evaluation, require both verified finishes on the same seed with seats reversed. A saved finish remains available for inspection when the other game fails. Exclude that pair from the fit.

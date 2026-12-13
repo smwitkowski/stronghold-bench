@@ -116,3 +116,73 @@ def test_serialization_failure_does_not_discard_verified_sibling(tmp_path):
     saved = {r["match_id"]: r for r in read_log(tmp_path / "results.jsonl")}
     assert saved[rows[0]["match_id"]]["error"] == "TypeError"
     assert saved[rows[1]["match_id"]]["status"] == "finished"
+
+
+@pytest.mark.parametrize("suffix", [
+    ".started", ".inflight", ".error.jsonl", ".jsonl", ".p1.messages.jsonl", ".p2.messages.jsonl",
+])
+def test_orphan_blocks_whole_batch_before_dispatch(tmp_path, suffix):
+    rows = league.schedule(["a", "b"], [1])
+    artifact = tmp_path / (rows[-1]["match_id"] + suffix)
+    artifact.write_bytes(b"preserve")
+    with pytest.raises(RuntimeError, match="unresolved match attempt"):
+        league.run_league(rows, tmp_path, finish, jobs=2, continue_on_error=True)
+    assert list(tmp_path.iterdir()) == [artifact]
+    assert artifact.read_bytes() == b"preserve"
+
+
+def test_interruption_before_episode_export_blocks_retry(tmp_path):
+    rows = league.schedule(["a", "b"], [1])
+
+    def interrupted(row, path):
+        assert path.with_suffix(".inflight").exists()
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        league.run_league(rows, tmp_path, interrupted)
+    with pytest.raises(RuntimeError, match="unresolved match attempt"):
+        league.run_league(rows, tmp_path, finish)
+    assert not (tmp_path / "results.jsonl").exists()
+
+
+def test_uncommitted_budget_retry_is_quarantined(tmp_path, monkeypatch):
+    rows = league.schedule(["a", "b"], [1])[:1]
+    monkeypatch.setattr(league, "verify", lambda *_: {"valid": True, "outcome": None})
+
+    def stopped(row, path):
+        return {"status": "unfinished", "unfinished_reason": "budget"}, b"fixture"
+
+    results = league.run_league(rows, tmp_path, stopped)
+    assert not list(tmp_path.glob("*.inflight"))
+    assert read_log(results)[0]["status"] == "budget_stopped"
+    marker = tmp_path / (rows[0]["match_id"] + ".inflight")
+    marker.touch()
+    prior = results.read_bytes()
+    with pytest.raises(RuntimeError, match="unresolved match attempt"):
+        league.run_league(rows, tmp_path, stopped)
+    assert marker.exists() and results.read_bytes() == prior
+
+
+def test_duplicate_pending_id_is_rejected_before_any_start(tmp_path):
+    rows = league.schedule(["a", "b"], [1])
+    with pytest.raises(ValueError, match="duplicate"):
+        league.run_league(rows + rows[:1], tmp_path, finish, jobs=3)
+    assert not list(tmp_path.iterdir())
+
+
+def test_marker_collision_during_admission_still_drains_submitted_work(tmp_path, monkeypatch):
+    rows = league.schedule(["a", "b"], [1])
+    original = type(tmp_path).touch
+    marker = tmp_path / (rows[1]["match_id"] + ".inflight")
+
+    def collide(path, *args, **kwargs):
+        if path == marker:
+            path.write_bytes(b"another owner")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(type(tmp_path), "touch", collide)
+    with pytest.raises(FileExistsError):
+        league.run_league(rows, tmp_path, finish, jobs=2, continue_on_error=True)
+    assert marker.read_bytes() == b"another owner"
+    assert [r["match_id"] for r in read_log(tmp_path / "results.jsonl")] == [rows[0]["match_id"]]
+    assert not (tmp_path / (rows[1]["match_id"] + ".jsonl")).exists()

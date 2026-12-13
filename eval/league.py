@@ -137,6 +137,30 @@ def _error_result(row, exc):
     return result
 
 
+def _pending_matches(rows, results):
+    previous = read_log(results) if results.exists() else []
+    completed = {r["match_id"] for r in previous if r.get("status") != "budget_stopped"}
+    stopped = {r["match_id"] for r in previous if r.get("status") == "budget_stopped"}
+    pending = []
+    seen = set()
+    for row in rows:
+        match_id = row["match_id"]
+        if match_id in completed:
+            continue
+        if not match_id or Path(match_id).name != match_id or match_id in seen:
+            raise ValueError("invalid or duplicate pending match ID")
+        seen.add(match_id)
+        # Check the entire batch before dispatch. An episode alone cannot prove
+        # a verified outcome, and an external owner's start marker is binding.
+        suffixes = [".inflight", ".started", ".error.jsonl"]
+        if match_id not in stopped:
+            suffixes.extend((".jsonl", ".p1.messages.jsonl", ".p2.messages.jsonl"))
+        if any(os.path.lexists(results.parent / (match_id + suffix)) for suffix in suffixes):
+            raise RuntimeError(f"unresolved match attempt requires review: {match_id}")
+        pending.append(row)
+    return pending
+
+
 def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_seconds=None, continue_on_error=False, max_output_tokens=12288, max_input_tokens=114688, timeout=180.0):
     """Run matches via runner(row, log_path) -> (result, HMAC key).
 
@@ -150,9 +174,7 @@ def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_s
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     results = directory / "results.jsonl"
-    # budget_stopped matches were cut off by the budget, not played out: re-run on resume.
-    completed = {r["match_id"] for r in read_log(results) if r.get("status") != "budget_stopped"} if results.exists() else set()
-    pending = [r for r in rows if r["match_id"] not in completed]
+    pending = _pending_matches(rows, results)
     if runner is run_match:
         for row in pending:
             for player in (row.get("p1", ""), row.get("p2", "")):
@@ -215,12 +237,20 @@ def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_s
             while True:
                 if failure is None:
                     for row in itertools.islice(remaining, jobs - len(active)):
-                        active[pool.submit(execute, row)] = row
+                        marker = directory / (row["match_id"] + ".inflight")
+                        try:
+                            marker.touch(exist_ok=False)
+                            active[pool.submit(execute, row)] = row, marker
+                        except Exception as exc:
+                            # Admission failures are not match outcomes. Drain
+                            # earlier submissions even in continue-on-error mode.
+                            failure = exc
+                            break
                 if not active:
                     break
                 done, _ = wait(active, return_when=FIRST_COMPLETED)
                 for future in done:
-                    row = active.pop(future)
+                    row, marker = active.pop(future)
                     try:
                         line = json.dumps(future.result(), sort_keys=True)
                     except Exception as exc:
@@ -229,6 +259,9 @@ def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_s
                         line = json.dumps(_error_result(row, exc), sort_keys=True)
                     with results.open("a", encoding="utf-8") as stream:
                         stream.write(line + "\n")
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                    marker.unlink()
             if failure is not None:
                 raise failure
     return results
