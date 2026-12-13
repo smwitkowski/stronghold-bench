@@ -261,18 +261,20 @@ _MAX_TIMING_SPANS = 64  # per transcript row; later spans are dropped and read a
 
 
 @contextmanager
-def _trace_span(spans, clock, origin, phase, **fields):
-    """Measure a client-side wait, including a failed dispatch. No-op unless timing was requested."""
+def _trace_span(spans, now, origin, phase, **fields):
+    """Measure a client-side wait, including a failed dispatch. No-op unless timing was requested.
+    `now` never raises, so the wrapped call's result or exception always passes through unchanged."""
     if spans is None:
         yield
         return
-    start = clock()
+    start = now()
     try:
         yield
     finally:
-        if len(spans) < _MAX_TIMING_SPANS:
+        end = now()
+        if start is not None and end is not None and len(spans) < _MAX_TIMING_SPANS:
             spans.append({"phase": phase, "offset_ms": round((start - origin) * 1000),
-                          "duration_ms": round((clock() - start) * 1000), **fields})
+                          "duration_ms": round((end - start) * 1000), **fields})
 
 
 class LLMOpponent:
@@ -312,6 +314,7 @@ class LLMOpponent:
         self.transcript_path = transcript_path
         self.match_id = match_id
         self.timing_clock = timing_clock
+        self._spans, self._timing_failed = None, False
         self._turn = 0
         self.system_prompt = default_system_prompt(player, max_requests=max_requests) if system_prompt is None else system_prompt
         self.consecutive_malformed = 0
@@ -473,10 +476,14 @@ class LLMOpponent:
         self._turn += 1
         import time
         from datetime import datetime, timezone
-        clock = self.timing_clock or (lambda: time.monotonic())  # off: the same late lookup as before
+        self._timing_failed = False
         for r in range(self.max_requests):
-            started = clock()
-            spans = [] if self.timing_clock is not None and self.transcript_path is not None else None
+            started = time.monotonic()
+            spans = origin = None
+            if self.timing_clock is not None and self.transcript_path is not None:
+                origin = self._timing_now()
+                spans = None if origin is None else []
+            self._spans = spans
             context = ({"match_id": self.match_id, "player": self.player, "slice": self._turn - 1,
                         "round": r + 1, "tick": self._tick, "ts": datetime.now(timezone.utc).isoformat()}
                        if self.match_id is not None else {})
@@ -511,7 +518,7 @@ class LLMOpponent:
                     try:
                         for attempt in range(3):
                             try:
-                                with _trace_span(spans, clock, started, "model"):
+                                with _trace_span(spans, self._timing_now, origin, "model"):
                                     response = self.client.chat.completions.create(
                                         model=self.model, messages=req_messages, tools=req_tools,
                                         max_completion_tokens=self.max_output_tokens)
@@ -519,7 +526,7 @@ class LLMOpponent:
                             except Exception as exc:
                                 if (not isinstance(exc, tuple(non_retryable))
                                         and isinstance(exc, tuple(retryable)) and attempt < 2):
-                                    with _trace_span(spans, clock, started, "backoff"):
+                                    with _trace_span(spans, self._timing_now, origin, "backoff"):
                                         time.sleep(2 ** attempt)
                                     continue
                                 raise
@@ -580,11 +587,9 @@ class LLMOpponent:
                             self.actual_cost += float(recorded)
                     elif cost is not None:
                         self.actual_cost += float(cost)
-                self._request_context = {**context, "elapsed_ms": round((clock() - started) * 1000),
+                self._request_context = {**context, "elapsed_ms": round((time.monotonic() - started) * 1000),
                                          "cost": cost if usage is not None else None,
                                          "generation_id": getattr(response, "id", None)}
-                if spans is not None:
-                    self._request_context["timing_spans"] = spans  # tool spans append below
                 choices = getattr(response, "choices", None)
                 if not choices or getattr(choices[0], "message", None) is None:
                     raise ValueError("LLM response contains no choice message")
@@ -659,7 +664,7 @@ class LLMOpponent:
                                     self.note = str(args.get("text", ""))[:1000]
                                     result = {"ok": True, "note": self.note}
                                 else:
-                                    with _trace_span(spans, clock, started, "tool", call_index=i):
+                                    with _trace_span(spans, self._timing_now, origin, "tool", call_index=i):
                                         result = game._call(name, **args)
                             except CrusaderError as exc:
                                 result = {"error": str(exc), "status": exc.status}
@@ -683,6 +688,20 @@ class LLMOpponent:
                 raise MalformedTurnForfeit(f"forfeit: {self.consecutive_malformed} consecutive malformed tool turns")
         else:
             self.consecutive_malformed = 0
+
+    def _timing_now(self):
+        """Read the optional private clock. A failure stops capture for the rest of the turn and drops
+        that turn's unwritten spans; it never raises, so play, retries and settlement are unaffected."""
+        if self._timing_failed:
+            return None
+        try:
+            value = self.timing_clock()
+            if type(value) not in (int, float) or not math.isfinite(value):
+                raise ValueError("timing clock returned a non-number")
+            return value
+        except Exception:
+            self._timing_failed = True
+            return None
 
     def _write_transcript(self, round_index, choice, message, calls, results, usage):
         if self.transcript_path is None:
@@ -708,6 +727,8 @@ class LLMOpponent:
                  "tool_calls": calls, "tool_results": results, "note": self.note,
                  "prompt_tokens": getattr(usage, "prompt_tokens", 0),
                  "cached_tokens": cached, "completion_tokens": getattr(usage, "completion_tokens", 0)}
+        if self._spans is not None and not self._timing_failed:
+            entry["timing_spans"] = self._spans
         import fcntl
         with Path(self.transcript_path).open("a", encoding="utf-8") as stream:
             fcntl.flock(stream, fcntl.LOCK_EX)

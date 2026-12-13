@@ -301,6 +301,7 @@ def play(tmp_path, monkeypatch, clock, batches, fail_on=None):
     import time
     fake = NS(s=0.0)
     monkeypatch.setattr(time, "sleep", lambda s: setattr(fake, "s", fake.s + s))
+    monkeypatch.setattr(time, "monotonic", lambda: fake.s)  # elapsed_ms and spans share one fake clock
     requests, replies, meter = [], [], Meter()
     path = tmp_path / f"{'on' if clock else 'off'}.messages.jsonl"
     bot = opponents.LLMOpponent("fixture", client=scripted_client(batches, requests), player=1, max_requests=2,
@@ -405,6 +406,8 @@ def test_recorder_output_round_trips_through_offline_analyzers(tmp_path, monkeyp
         return ref.log.path, path, bot.messages
 
     monkeypatch.setattr(rpc_timing, "perf_counter_ns", lambda: clock.ms * 1_000_000)
+    import time
+    monkeypatch.setattr(time, "monotonic", lambda: clock.ms / 1000)  # elapsed_ms and spans share one fake clock
     capture = rpc_timing.ServerTimings(include_probes=True)
     log, transcript, messages = episode(capture, "on")
     off_log, _, off_messages = episode(None, "off")
@@ -428,3 +431,101 @@ def test_recorder_output_round_trips_through_offline_analyzers(tmp_path, monkeyp
     forged = [dict(r, input_digest="0" * 64) if r is look else r for r in records]
     unlinked = server_timing.analyze_episode(list(trace_timing.read_rows([log])), rows, forged)
     assert unlinked["coverage"]["unlinked_records"] == 1 and unlinked["coverage"]["missing_server_spans"] == 1
+
+
+# ---- a failing private clock never changes play, settlement or receipts
+
+class _ProviderDown(Exception):
+    pass
+
+
+def _real_meter_turn(tmp_path, name, clock, calls, client_error=None):
+    """The scripted response and real BudgetMeter of test_usage_refund_dup.py."""
+    from decimal import Decimal
+    from eval.league import BudgetMeter
+
+    tmp_path = tmp_path / name
+    tmp_path.mkdir()
+    meter = BudgetMeter(tmp_path / "spend.jsonl", budget=10, prices={"m": [0, 1]})
+    dispatched = []
+
+    def create(**kwargs):
+        if client_error is not None:
+            raise client_error
+        tool_calls = [NS(id=f"c{i}", function=NS(name=n, arguments=a)) for i, (n, a) in enumerate(calls)]
+        usage = NS(prompt_tokens=100, completion_tokens=20, cost=None, prompt_tokens_details=None, model_extra={})
+        message = NS(content="", tool_calls=tool_calls, model_extra={})
+        return NS(id="gen", choices=[NS(message=message, finish_reason="tool_calls")], usage=usage)
+
+    def call(cmd, **args):
+        dispatched.append(cmd)
+        if cmd == "build":
+            clock.armed = True  # The next clock read lands just after an accepted tool returns.
+        return {"queued": True, "queue_order": 0} if cmd == "build" else {"ok": True}
+
+    path = tmp_path / f"{name}.messages.jsonl"
+    bot = opponents.LLMOpponent("m", client=NS(chat=NS(completions=NS(create=create))), meter=meter,
+                                match_id="m", transcript_path=path, timing_clock=clock if clock.on else None)
+    error = None
+    try:
+        bot.step(NS(state=lambda: {"tick": 100}, _call=call))
+    except Exception as exc:
+        error = exc
+
+    def total(kind):
+        ledger = tmp_path / f"{kind}.jsonl"  # Absent when a turn aborts before reserving.
+        lines = ledger.read_text().splitlines() if ledger.exists() else []
+        return sum((Decimal(json.loads(line)["charge"]) for line in lines), Decimal(0))
+
+    rows = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+    usage = (bot.request_count, bot.actual_prompt_tokens, bot.actual_completion_tokens, bot.actual_cost)
+    return dict(error=error, usage=usage, spend=total("spend"), ledger=total("usage"), dispatched=dispatched), rows
+
+
+class FailingClock:
+    """time.monotonic(), except one OSError on read `fail_at` or on the read after `armed` is set."""
+
+    def __init__(self, fail_at=None, on=True):
+        self.fail_at, self.on, self.reads, self.armed, self.raised = fail_at, on, 0, False, False
+
+    def __call__(self):
+        import time
+        self.reads += 1
+        if self.reads == self.fail_at or self.armed:
+            self.armed, self.fail_at, self.raised = False, None, True
+            raise OSError("clock unavailable")
+        return time.monotonic()
+
+
+@pytest.mark.parametrize("fail_at", [1, 2, 3, 4], ids=["round_start", "model_start", "model_finish", "elapsed"])
+def test_failing_clock_keeps_usage_and_spend_of_the_off_path(tmp_path, fail_at):
+    from decimal import Decimal
+    calls = [("end_turn", "{}")]
+    off, _ = _real_meter_turn(tmp_path, "off", FailingClock(on=False), calls)
+    clock = FailingClock(fail_at)
+    out, rows = _real_meter_turn(tmp_path, "fault", clock, calls)
+    assert off["error"] is None and off["usage"] == (1, 100, 20, 0.00002)
+    assert off["spend"] == off["ledger"] == Decimal(20) / Decimal(1_000_000)
+    assert out == off
+    # A failed read drops the affected spans. Elapsed time no longer reads the private clock at all.
+    assert len(rows) == 1 and ("timing_spans" in rows[0]) is (not clock.raised)
+
+
+def test_failing_clock_after_an_accepted_tool_keeps_both_receipts(tmp_path):
+    calls = [("build", '{"building":"hovel","x":20,"y":20}'), ("end_turn", "{}")]
+    off, off_rows = _real_meter_turn(tmp_path, "off", FailingClock(on=False), calls)
+    clock = FailingClock()
+    out, rows = _real_meter_turn(tmp_path, "fault", clock, calls)
+    assert clock.raised and out == off and out["error"] is None and out["dispatched"].count("build") == 1
+    assert [r["result"] for r in rows[0]["tool_results"]] == [r["result"] for r in off_rows[0]["tool_results"]]
+    assert len(rows[0]["tool_results"]) == 2 and rows[0]["tool_results"][0]["result"]["queued"] is True
+    assert "timing_spans" not in rows[0]
+
+
+def test_failing_clock_never_replaces_a_provider_error(tmp_path):
+    down = _ProviderDown("provider down")
+    off, _ = _real_meter_turn(tmp_path, "off", FailingClock(on=False), [], client_error=down)
+    clock = FailingClock(3)  # Fails at model finish, while the provider error propagates.
+    out, _ = _real_meter_turn(tmp_path, "fault", clock, [], client_error=down)
+    assert clock.raised and off["error"] is down and out["error"] is down
+    assert out == off  # The reservation settles exactly as without capture.
