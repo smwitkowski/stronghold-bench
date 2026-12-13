@@ -299,6 +299,15 @@ def test_lord_health_cap_and_death():
     assert decide({1: False, 2: True}, 1, 100)["winner"] == 2
 
 
+@pytest.mark.parametrize("other_hp,first_wins", [(1499, True), (1500, False), (1501, False)])
+def test_lord_health_draw_boundary_is_normalized_and_seat_symmetric(other_hp, first_wins):
+    # 800/1000 vs 1500/2000 is exactly five percentage points, still a draw.
+    for first, other in ((1, 2), (2, 1)):
+        result = decide({1: True, 2: True}, 100, 100, cap_rule="lord_health",
+                        health={first: 800, other: other_hp}, full_health={first: 1000, other: 2000})
+        assert result["winner"] == (first if first_wins else None)
+
+
 def test_lord_death_only_decide_scenario_and_referee(tmp_path):
     from pathlib import Path
 
