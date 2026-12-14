@@ -407,7 +407,10 @@ class GameMemory:
         return int.from_bytes(self.read_bytes(addr, 4), "little", signed=True)
 
     def write_i32(self, addr, value):
-        os.pwrite(self._open(), int(value).to_bytes(4, "little", signed=True), addr)
+        # Fail closed, never retry: a short tag or command write would publish a stale or partial mailbox.
+        written = os.pwrite(self._open(), int(value).to_bytes(4, "little", signed=True), addr)
+        if written != 4:
+            raise RealGameError(f"short process memory write at {addr:#x}: expected 4 bytes, got {written}")
 
     def log(self):
         if self._log is None:
@@ -977,9 +980,13 @@ def queue_command(command_type, *params, pid=None, timeout=5, player=None):
         raise ValueError("player must be an integer from 1 to 8")
     pid = pid or game_pid()
     # Private timing hook only: None unless a detailed ServerTimings is probing placements.
-    # ponytail: hook ported alone; mailbox packing and short-write checks stay in their own PRs.
+    # ponytail: hook ported alone; mailbox packing stays in its own PR.
     dispatch = _rpc_timing.probe_dispatch() if command_type == 0x7F000002 else None
     box = mailbox_address(pid)
+    # /proc/pid/mem copies an aligned 4-byte word inside one page of process RAM whole or not at all (an error),
+    # so an aligned command word is never half-published: the low bytes of 0x7F000002 alone would read as command 2.
+    if box % 4:
+        raise RealGameError(f"command mailbox at {box:#x} is not 4-byte aligned")
     for i, v in enumerate((list(params) + [0] * 6)[:6]):
         write_i32(pid, box + 4 + 4 * i, v)
     tag = 0 if player is None or (player == 1 and i32(pid, 0x01A275DC) == 1) else player
