@@ -456,9 +456,11 @@ def _first_row(path):
 
 
 def _is_replay(path):
-    """A regular file whose first row is a replay header (format 1); a signed episode starts with a start record."""
+    """A regular file whose first row has exactly the capture header's keys, kind header and format the int 1."""
+    from bridge.replay_capture import HEADER_KEYS
     first = _first_row(path)
-    return first is not None and first.get("kind") == "header" and first.get("format") == 1
+    return (first is not None and first.keys() == HEADER_KEYS and first["kind"] == "header"
+            and type(first["format"]) is int and first["format"] == 1)
 
 
 def _signed_looking(path):
@@ -488,47 +490,47 @@ def _covers(path, last_slice):
 
 
 def _export_replay(container, episode_name, log_path, last_slice=None):
-    """Best effort, after the signed episode is saved: copy that episode's capture to <match>.replay.jsonl.
-
-    The new episode makes this match's earlier replay (a replay header at its own path) stale, so that file, or a link,
-    is removed first, with or without a new capture. Anything else at the path (an empty or torn file, another
-    match's episode) is left untouched and the export skipped. The capture is copied once it reaches last_slice (the
-    episode's last signed slice), or after REPLAY_WAIT seconds, through a temp file and os.replace, leaving
-    FREE_RESERVE_BYTES free. Never raises."""
+    """Best effort, after the signed episode is saved: copy that episode's fresh capture to <match>.replay.jsonl, through
+    a temp file and os.replace, leaving FREE_RESERVE_BYTES free. It replaces only nothing, a link (detached, never
+    written through) or an earlier capture (exact header schema); anything else is left untouched and the export
+    skipped. Nothing is ever deleted: a stale capture stays, and build ignores it because its frames' fingerprints match
+    none of this episode's signed slices. The copy waits for the capture to reach last_slice (the episode's last signed
+    slice) until a hard REPLAY_WAIT deadline. Never raises."""
     import shutil
     import sys
     import tempfile
     from bridge.replay_capture import MAX_MATCH_BYTES, enabled, has_room
     target, partial = Path(log_path).with_suffix(REPLAY_SUFFIX), None
+    replaceable = lambda: not os.path.lexists(target) or os.path.islink(target) or _is_replay(target)
     try:
-        if not (episode_name or "").startswith("episode-"):
+        if not (episode_name or "").startswith("episode-") or not enabled() or not hasattr(container, "replays"):
             return
-        if os.path.islink(target) or _is_replay(target):
-            os.unlink(target)
-        elif os.path.lexists(target):
+        if not replaceable():
             print(f"replay export skipped: {target.name} is not a replay file; left untouched", file=sys.stderr)
-            return
-        if not enabled() or not hasattr(container, "replays"):
             return
         name = "replay-" + episode_name.removeprefix("episode-")
         deadline = time.perf_counter() + REPLAY_WAIT
         with tempfile.TemporaryDirectory() as tmp:
             for attempt in itertools.count():
-                stage = Path(tmp) / str(attempt)
+                stage, source = Path(tmp) / str(attempt), None
                 if not has_room(tmp, MAX_MATCH_BYTES):
                     return
-                container.replays(stage)
-                source = next((p for p in stage.rglob(name) if _is_replay(p)), None)
-                if source is not None and _covers(source, last_slice) or time.perf_counter() >= deadline:
+                try:
+                    container.replays(stage, timeout=max(deadline - time.perf_counter(), 0.001))
+                    source = next((p for p in stage.rglob(name) if _is_replay(p)), None)
+                except Exception:  # not there yet (no directory or file), or the copy ran out of time
+                    pass
+                remaining = deadline - time.perf_counter()
+                if source is not None and _covers(source, last_slice) or remaining <= 0:
                     break
                 shutil.rmtree(stage, ignore_errors=True)
-                time.sleep(0.25)
+                time.sleep(min(0.25, remaining))
             if source is None or not has_room(target.parent, source.stat().st_size):
                 return
             fd, partial = tempfile.mkstemp(prefix=".replay-", dir=target.parent)
             os.close(fd)
             shutil.copyfile(source, partial)
-            if not os.path.lexists(target):
+            if replaceable():
                 os.replace(partial, target)
                 partial = None
     except Exception:

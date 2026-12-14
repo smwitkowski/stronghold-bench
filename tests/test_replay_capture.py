@@ -4,8 +4,10 @@ import datetime
 import json
 import os
 import pathlib
+import queue
 import shutil
 import socket
+import subprocess
 import threading
 import time
 from types import SimpleNamespace as NS
@@ -166,6 +168,7 @@ def test_capture_on_and_off_keep_every_artifact_byte_identical(tmp_path, monkeyp
     assert [r["kind"] for r in rows] == ["header", "frame", "frame", "frame"]
     header, last = rows[0], rows[-1]
     assert header["sources"] == [{"kind": "capture"}] and header["ai_seat"] == 2
+    assert header.keys() == replay_capture.HEADER_KEYS  # the export's exact-schema check depends on it
     assert header["static"] == {"terrain": None, "elevation": None}  # a fixture world has no process memory
     signed = [json.loads(line) for line in on["signed"].splitlines()]
     assert [r["fingerprint"] for r in rows[1:]] == [r["fingerprint"] for r in signed if r["kind"] == "slice"]
@@ -261,8 +264,11 @@ def test_an_unexpected_fault_at_a_capture_boundary_never_reaches_the_match(tmp_p
     off, _, _ = play(tmp_path / "off", monkeypatch)
     monkeypatch.delenv(replay_capture.CAPTURE_ENV)
     monkeypatch.setattr(replay_capture.ReplayCapture, boundary, raising(RuntimeError(CANARY)))
-    on, _, _ = play(tmp_path / boundary, monkeypatch)
+    captures = []
+    on, _, _ = play(tmp_path / boundary, monkeypatch, fault=lambda ref: captures.append(ref.capture))
     assert changed(on, off) == []  # same signed bytes as capture off: no referee error, no error outcome
+    captures[0].thread.join(2)
+    assert not captures[0].thread.is_alive()  # the detached writer was retired, not left idling
     assert json.loads(on["signed"].splitlines()[-1])["outcome"] == {"winner": 1, "reason": "lord dead"}
 
 
@@ -377,6 +383,32 @@ def test_drops_behind_a_blocked_writer_are_marked_without_a_later_frame(tmp_path
     capture.close(timeout=5)
 
 
+def test_the_writer_drains_a_final_frame_queued_after_its_timeout(tmp_path, monkeypatch):
+    """Forced interleaving: the writer's get() times out, then slice 1 and finish() arrive before it looks at closed."""
+    timed_out, resume = threading.Event(), threading.Event()
+
+    class Paused(queue.Queue):
+        first = True
+
+        def get(self, *args, **kwargs):
+            if Paused.first:
+                Paused.first = False
+                timed_out.set()
+                resume.wait(5)
+                raise queue.Empty
+            return super().get(*args, **kwargs)
+    monkeypatch.setattr(replay_capture, "queue", NS(Queue=Paused, Empty=queue.Empty, Full=queue.Full))
+    path = tmp_path / "replay-x.jsonl"
+    capture = replay_capture.ReplayCapture(path, None, {}, 1, None)
+    assert timed_out.wait(5)
+    capture.frame(0, {"tick": 1, "state": [{}, {}]}, None)
+    capture.frame(1, {"tick": 2, "state": [{}, {}]}, None)
+    capture.finish()
+    resume.set()
+    capture.thread.join(5)
+    assert [r["slice"] for r in _rows(path) if r["kind"] == "frame"] == [0, 1]
+
+
 def test_a_warm_reload_never_puts_the_next_games_ground_in_a_header(tmp_path, monkeypatch):
     reading, release = threading.Event(), threading.Event()
 
@@ -443,7 +475,7 @@ def league_match(root, monkeypatch, *, capture=True, max_seconds=None, costs=(0.
             for f in (root / "data").glob("*.jsonl"):  # docker cp of DATA_DIR: everything in it, as the container would
                 shutil.copyfile(f, pathlib.Path(directory) / "bench" / f.name)
 
-        def replays(self, directory):  # docker cp of REPLAY_DIR as it is right now; it never waits for the writer
+        def replays(self, directory, timeout=None):  # docker cp of REPLAY_DIR as it is now; never waits for the writer
             if replays:
                 replays()
             shutil.copytree(root / "replay", pathlib.Path(directory) / "bench-replay")
@@ -574,8 +606,8 @@ def test_a_stray_replay_never_blocks_resume_and_a_retry_replaces_it(tmp_path, mo
 
 def test_a_stale_capture_never_merges_into_a_retry(tmp_path, monkeypatch):
     """Two fresh containers, same key, seed and start (so the same start MAC), one host output directory. The retry runs
-    with capture off and a different world: gold 601, not 101. The old capture is removed when the retry's episode is
-    saved, and even put back by hand it never merges: its frames' fingerprints match none of the retry's signed slices."""
+    with capture off and a different world: gold 601, not 101. Nothing is deleted; the old capture never merges because
+    its frames' fingerprints match none of the retry's signed slices."""
     out = tmp_path / "out"
     league_match(tmp_path / "first", monkeypatch, out=out)
     stale = (out / "m.replay.jsonl").read_bytes()
@@ -583,16 +615,98 @@ def test_a_stale_capture_never_merges_into_a_retry(tmp_path, monkeypatch):
     league_match(tmp_path / "retry", monkeypatch, capture=False, world=World(gold=600), out=out)
     first, retry = (next((tmp_path / d / "data").glob("episode-*.jsonl")) for d in ("first", "retry"))
     assert json.loads(first.read_text().splitlines()[0])["mac"] == json.loads(retry.read_text().splitlines()[0])["mac"]
-    assert not (out / "m.replay.jsonl").exists()  # identified as m's previous capture and removed
-    for restored in (False, True):
-        if restored:
-            (out / "m.replay.jsonl").write_bytes(stale)
-        site = tmp_path / f"site-{restored}"
-        _, rejected = rv.build([out], site, key=KEY)
-        built = _rows(site / "m.replay.jsonl")
-        page = json.loads((site / "m.html").read_text().split('type="application/json">', 1)[1].split("</script>", 1)[0])
-        golds = {f["players"].get(p, {}).get("gold") for frames in (built[1:], page["frames"]) for f in frames for p in "12"}
-        assert rejected == [] and not golds & {101, 102} and [x["kind"] for x in built[0]["sources"]] == ["episode"]
+    assert (out / "m.replay.jsonl").read_bytes() == stale  # left in place
+    _, rejected = rv.build([out], tmp_path / "site", key=KEY)
+    built = _rows(tmp_path / "site" / "m.replay.jsonl")
+    page = _page(tmp_path / "site" / "m.html")
+    golds = {f["players"].get(p, {}).get("gold") for frames in (built[1:], page["frames"]) for f in frames for p in "12"}
+    assert rejected == [] and not golds & {101, 102} and [x["kind"] for x in built[0]["sources"]] == ["episode"]
+
+
+def _page(path):
+    return json.loads(path.read_text().split('type="application/json">', 1)[1].split("</script>", 1)[0])
+
+
+def _capture_header(**changes):
+    keys = sorted(replay_capture.HEADER_KEYS)
+    return json.dumps({**dict.fromkeys(keys), "kind": "header", "format": 1, **changes}) + "\n"
+
+
+@pytest.mark.parametrize("case", ["user_notes", "user_notes_capture_off", "format_true", "hard_link", "outside_link", "capture"])
+def test_the_export_replaces_only_a_link_or_an_exact_capture_header(tmp_path, monkeypatch, capsys, case):
+    """Never deleted, never written through: a file that is not exactly an earlier capture is left as it is."""
+    out = tmp_path / "m" / "out"
+    out.mkdir(parents=True)
+    target, other = out / "m.replay.jsonl", tmp_path / "other.jsonl"
+    if case.startswith("user_notes"):
+        target.write_text('{"kind":"header","format":1,"document":"user notes"}\nmy plain text notes\n')
+    elif case == "format_true":
+        target.write_text(_capture_header(format=True) + "notes\n")
+    elif case == "hard_link":
+        signed_episode(other)
+        os.link(other, target)
+    elif case == "outside_link":
+        other.write_text("keep")
+        target.symlink_to(other)
+    else:
+        target.write_text(_capture_header())
+    before, kept = target.read_bytes(), other.read_bytes() if other.exists() else None
+    result, _, _ = league_match(tmp_path / "m", monkeypatch, capture=case != "user_notes_capture_off")
+    assert result["status"] == "finished" and (other.read_bytes() if other.exists() else None) == kept
+    if case in ("outside_link", "capture"):  # replaced by this run's capture; a link is detached, never followed
+        assert not target.is_symlink() and _rows(target)[0]["kind"] == "header" and len(_rows(target)) == 4
+    else:
+        assert target.read_bytes() == before
+        if case != "user_notes_capture_off":
+            assert "replay export skipped: m.replay.jsonl is not a replay file; left untouched" in capsys.readouterr().err
+    if case == "hard_link":
+        assert verify(other, KEY)["valid"]
+
+
+def test_the_export_finds_a_capture_that_appears_late(tmp_path, monkeypatch):
+    """The writer reads the ground before its first line: the replay dir exists from setup, and a missing dir or file
+    is retried until the deadline instead of ending the export."""
+    gate = threading.Event()
+    real = replay_capture.static_layer
+    monkeypatch.setattr(replay_capture, "static_layer", lambda pid: (gate.wait(5), real(pid))[1])
+    monkeypatch.setattr(league, "REPLAY_WAIT", 5.0)
+    threading.Timer(0.6, gate.set).start()  # the first ground read ends well after the episode is exported
+    result, _, target = league_match(tmp_path / "m", monkeypatch)
+    assert result["status"] == "finished" and [r["slice"] for r in _rows(target) if r["kind"] == "frame"] == [0, 1, 2]
+    source = tmp_path / "replay-x.jsonl"
+    capture = replay_capture.ReplayCapture(source, None, {}, 1, None)
+    capture.frame(0, {"tick": 1, "state": [{}, {}]}, None)
+    capture.close(timeout=5)
+    calls = []
+
+    def replays(directory, timeout=None):  # docker cp of a dir that does not exist yet fails, twice
+        calls.append(timeout)
+        if len(calls) < 3:
+            raise FileNotFoundError("no such directory")
+        directory.mkdir()
+        shutil.copyfile(source, directory / source.name)
+    league._export_replay(NS(replays=replays), "episode-x.jsonl", tmp_path / "late.jsonl", 0)
+    assert len(calls) == 3 and (tmp_path / "late.replay.jsonl").read_bytes() == source.read_bytes()
+
+
+def test_the_wait_is_a_hard_deadline(tmp_path, monkeypatch):
+    """Each docker cp gets the remaining time as its timeout; a copy that hangs ends at the deadline, not after it."""
+    monkeypatch.setattr(league, "REPLAY_WAIT", 0.5)
+    timeouts = []
+
+    def replays(directory, timeout=None):  # behaves like subprocess.run(timeout=...): a hung copy is killed in time
+        timeouts.append(timeout)
+        time.sleep(3.2 if timeout is None else min(timeout, 3.2))
+        raise subprocess.TimeoutExpired("docker cp", timeout)
+    started = time.perf_counter()
+    league._export_replay(NS(replays=replays), "episode-x.jsonl", tmp_path / "m.jsonl", 0)
+    assert time.perf_counter() - started < 0.9 and all(0 < t <= 0.5 for t in timeouts)
+    from env import container
+    seen = {}
+    monkeypatch.setattr(container.subprocess, "run", lambda cmd, **kw: seen.update(kw))
+    # unbound on a stand-in: a real BridgeContainer registers an atexit close that would call docker
+    container.BridgeContainer.replays(NS(owned=True, name="x"), tmp_path / "stage", timeout=0.25)
+    assert seen["timeout"] == 0.25
 
 
 @pytest.mark.parametrize("content", ["", '{"kind":"hea'])
@@ -721,7 +835,8 @@ def test_unsigned_capture_text_never_reaches_a_public_file(tmp_path, monkeypatch
         assert "CANARY" not in (tmp_path / "raw.html").read_text()
 
 
-@pytest.mark.parametrize("slot", ["gaps", "housing", "scenario", "map", "seats", "sources", "outcome", "commands", "events"])
+@pytest.mark.parametrize("slot", ["gaps", "housing", "scenario", "map", "seats", "sources", "outcome", "commands", "events",
+                                  "event_codes", "verified"])
 @pytest.mark.parametrize("discriminator", [False, True])
 def test_render_and_index_validate_every_replay_file(tmp_path, monkeypatch, slot, discriminator):
     """The CLI's render and index paths validate every file, whatever its sources say; names come from this repo."""
@@ -739,17 +854,38 @@ def test_render_and_index_validate_every_replay_file(tmp_path, monkeypatch, slot
         "outcome": lambda: head.update(outcome={"winner": 1, "reason": CANARY, "error": CANARY}),
         "commands": lambda: f.update(commands=[[1, "build", {"building": "hovel", "x": 1, "y": 1, "note": CANARY}, True, None]]),
         "events": lambda: f.update(events=[{"type": "match_alert", "player": 1, "text": CANARY}]),
+        "event_codes": lambda: f.update(events=[{"type": "build_refused", "player": 1, "reason": "private_canary",
+                                                 "building": "worker_host"}]),  # code-shaped, but not codes the bridge emits
+        "verified": lambda: head.update(sources=[{"kind": "episode", "verified": True}]),  # self-asserted
     }[slot]()
     site = tmp_path / "site"
     site.mkdir()
     (site / "m.replay.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
-    malformed = slot in ("housing", "commands", "events")
+    malformed = slot in ("housing", "commands", "events", "event_codes")
     with pytest.raises(ValueError) if malformed else _nothing():
         rv.main(["render", str(site / "m.replay.jsonl"), "-o", str(site / "page.html")])
     assert rv.main(["index", str(site)]) == int(malformed)  # a malformed file is listed as rejected, never rendered
     for page in site.glob("*.html"):
         text = page.read_text()
-        assert "CANARY" not in text and "worker-host" not in text and "/proc" not in text, page.name
+        assert not any(c in text for c in ("CANARY", "worker-host", "worker_host", "private_canary", "/proc")), page.name
+    if not malformed:
+        assert not any(x.get("verified") for x in _page(site / "page.html")["header"]["sources"])
+
+
+def test_a_keyless_build_validates_like_render(tmp_path, monkeypatch):
+    """Only rows from a MAC checked in this run skip validation: a keyless build of a changed episode does not."""
+    src, _ = _sources(tmp_path, monkeypatch)
+    rows = (src / "m.jsonl").read_text().splitlines()
+    start = json.loads(rows[0])
+    start["scenario_name"] = "worker-host.internal"  # the MAC no longer matches
+    (src / "m.jsonl").write_text("\n".join([json.dumps(start)] + rows[1:]) + "\n")
+    _, rejected = rv.build([src], tmp_path / "keyless")
+    assert rejected == []
+    for page in ("m.html", "index.html"):
+        assert "worker-host" not in (tmp_path / "keyless" / page).read_text(), page
+    assert _page(tmp_path / "keyless" / "m.html")["header"]["sources"] == [{"kind": "episode"}]
+    _, rejected = rv.build([src], tmp_path / "keyed", key=KEY)
+    assert [name for name, _ in rejected] == ["m.jsonl"]
 
 
 class _nothing:

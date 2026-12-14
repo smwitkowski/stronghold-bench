@@ -29,6 +29,8 @@ FREE_RESERVE_BYTES = 256 * 1024 * 1024
 QUEUE_FRAMES = 8
 JOIN_TIMEOUT = 2.0  # seconds a warm reset waits for the previous episode's writer
 END_ROOM = 64  # bytes kept under MAX_MATCH_BYTES for the capture_end marker
+# The header row's exact keys: the host export replaces a file only if its first row has exactly these.
+HEADER_KEYS = frozenset(("kind", "format", "scenario", "map", "seed", "slice_ticks", "ai_seat", "tick_budget", "static", "sources"))
 PLAYER_FIELDS = ("gold", "population", "popularity", "housing", "tax", "rations", "idle_peasants", "lord_hp", "lord_max_hp")
 REASONS = frozenset(("both lords dead", "lord dead", "lord health", "tick cap"))  # decide()'s reasons
 
@@ -123,8 +125,9 @@ def _line(row):
 
 class ReplayCapture:
     """One episode's replay file. The referee calls frame() once per resolved slice (it never raises or blocks) and
-    finish() at match end (never blocks). Construction does no file I/O; the writer thread opens the file on its first
-    line. The writer alone writes loss markers and enforces MAX_MATCH_BYTES, header included."""
+    finish() at match end (never blocks). Construction only creates the directory, so the exporter can find it at
+    once; the writer thread opens the file on its first line. The writer alone writes loss markers and enforces
+    MAX_MATCH_BYTES, header included."""
 
     def __init__(self, path, pid, scenario, seed, budget, clock=time.perf_counter_ns):
         cfg = scenario.get("mvm", scenario)
@@ -133,6 +136,7 @@ class ReplayCapture:
         self.meta = json.dumps({"scenario": scenario.get("scenario_name"), "map": scenario.get("save"), "seed": seed,
                                 "slice_ticks": cfg.get("slice_ticks"), "ai_seat": cfg.get("ai_seat"), "tick_budget": budget},
                                default=str)
+        self.path.parent.mkdir(parents=True, exist_ok=True)  # before any slow ground read: the exporter polls this dir
         self.queue = queue.Queue(QUEUE_FRAMES)
         self.lost = collections.deque()  # slices a full queue refused; appended here, written by the writer
         self.walls, self.closed, self.stopped, self.retired = None, False, False, False
@@ -189,7 +193,7 @@ class ReplayCapture:
 
     def retire(self):
         """The game is about to be replaced (warm reset): a ground layer not read yet would come from the next game."""
-        self.retired = True
+        self.retired = self.closed = True  # closed even if finish() cannot queue its sentinel: the writer still exits
         self.finish()
 
     def close(self, timeout=JOIN_TIMEOUT):
@@ -222,13 +226,17 @@ class ReplayCapture:
                     item = self.queue.get(timeout=0.2)
                 except queue.Empty:  # idle: everything queued is written, so every pending loss can be marked now
                     item = "idle"
+                    if self.closed:  # closed after the timeout: a last frame may have been queued since
+                        try:
+                            item = self.queue.get_nowait()
+                        except queue.Empty:
+                            pass
                 done = item is None or (item == "idle" and self.closed)
                 text = self._losses(item[0] if isinstance(item, tuple) else None)
                 text += item[1] if isinstance(item, tuple) else ""
                 if text:
                     if f is None:
                         header = self._header()
-                        self.path.parent.mkdir(parents=True, exist_ok=True)
                         if len(header) > MAX_MATCH_BYTES - END_ROOM or not has_room(self.path.parent, len(header) + len(text)):
                             return
                         f = self.path.open("x", encoding="utf-8")

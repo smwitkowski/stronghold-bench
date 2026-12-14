@@ -26,7 +26,7 @@ from pathlib import Path
 from urllib.parse import quote, unquote
 
 from bridge.commands import SPECS
-from bridge.memory import (BT_NAMES, BUILDINGS, ENGINE_NAMES, G2_BT, G4_BT, G5_BT, MOUNTED_ENGINES, RANGED,
+from bridge.memory import (BT_NAMES, BUILDINGS, ENGINE_NAMES, G2_BT, G4_BT, G5_BT, GOODS, MOUNTED_ENGINES, RANGED,
                            RATION_NAMES, UNIT_NAMES)
 from bridge.replay_capture import PLAYER_FIELDS, _number, frame_from_states, public_outcome  # shared with live capture
 from .replay import _READ_ONLY_CMDS, _episode, _play_slices
@@ -54,10 +54,12 @@ EVENT_TYPES = {"month_end", "match_alert", "order_stalled", "build_refused", "de
                "enemy_lord_died", "siege_arrived", "siege_defeated", "game_over", "granary_empty"}
 EVENT_NUMBERS = {"player", "tick", "month", "gold", "population", "popularity", "food_stock", "army", "enemy_army", "tax",
                  "x", "y", "tiles", "built", "qty", "completed", "lots", "target_id", "building_id", "attackers"}
-EVENT_CODES = {"reason", "building", "good", "rations"}  # snake_case codes only
+BUILDING_TYPES = frozenset(BUILDINGS) | frozenset(n for t in (BT_NAMES, G2_BT, G4_BT, G5_BT) for n in t.values()) | {"keep"}
+# Coded event fields and every value the bridge can emit for them (bridge/game.py); prose reasons are never copied.
+EVENT_CODES = {"reason": frozenset({"unreachable_target"}), "building": BUILDING_TYPES, "good": frozenset(GOODS),
+               "rations": frozenset(RATION_NAMES)}
 ALERT = re.compile(r"(Enemy soldier entered territory|Own soldier damaged): id \d+ type [a-z_0-9]+|Own lord damaged|"
                    r"Own building destroyed|Own building damaged|Granary empty|Siege engine appeared")
-CODE = re.compile(r"[a-z][a-z_]{0,39}")
 # Refused orders show one of these fixed categories, never the referee's error text (it can echo argument names).
 REFUSALS = (("crew", "no crew or ammunition"), ("ammunition", "no crew or ammunition"), ("needs", "cannot afford"),
             ("afford", "cannot afford"), ("not free", "site blocked"), ("cannot place", "site blocked"),
@@ -107,7 +109,7 @@ def public_event(row):
         return None
     e = {"type": row["type"]}
     e.update({k: v for k, v in row.items() if k in EVENT_NUMBERS and _number(v)})
-    e.update({k: v for k, v in row.items() if k in EVENT_CODES and isinstance(v, str) and CODE.fullmatch(v)})
+    e.update({k: v for k, v in row.items() if k in EVENT_CODES and isinstance(v, str) and v in EVENT_CODES[k]})
     if isinstance(row.get("units"), list):
         e["units"] = len(row["units"])
     if row["type"] == "match_alert" and isinstance(row.get("text"), str) and ALERT.fullmatch(row["text"]):
@@ -217,7 +219,6 @@ GROUND, HEIGHTS = re.compile(r"[~fT^,. ]*"), re.compile(r"[0-9a-f ]*")  # bridge
 FINGERPRINT = re.compile(r"[0-9a-f]{64}")
 UNIT_TYPES = frozenset(UNIT_NAMES.values()) | frozenset(ENGINE_NAMES.values()) | frozenset(MOUNTED_ENGINES.values())
 CIVILIAN = re.compile(r"unit_\d{1,4}")  # telemetry's unnamed civilian types (_type_name)
-BUILDING_TYPES = frozenset(BUILDINGS) | frozenset(n for t in (BT_NAMES, G2_BT, G4_BT, G5_BT) for n in t.values()) | {"keep"}
 OWNER_GAP = "P1/P2 is an owner filter, not the seat's camera"
 CAPTURE_GAP = "some slices have no capture (dropped, unmatched or past the size bound)"
 RAW_GAP = "no orders or events: build merges them from the signed episode"
@@ -345,8 +346,8 @@ def _public_replay(rows, name=None):
               "seed": num(head.get("seed")), "seats": seats, "outcome": public_outcome(head.get("outcome")),
               "slice_ticks": num(head.get("slice_ticks")), "tick_budget": num(head.get("tick_budget")), "map_size": MAP_SIZE,
               "view": "god", "visibility": None, "static": static, "types": {}, "building_sides": _SIDES,
-              "sources": [{"kind": x["kind"], **({"verified": x["verified"]} if type(x.get("verified")) is bool else {})}
-                          for x in sources if isinstance(x, dict) and x.get("kind") in ("episode", "telemetry", "capture")],
+              # never "verified": only a MAC checked in this run is, and a file cannot say so
+              "sources": [{"kind": x["kind"]} for x in sources if isinstance(x, dict) and x.get("kind") in ("episode", "telemetry", "capture")],
               "gaps": gaps}
     return _finish([header, *(frames[k] for k in sorted(frames))])
 
@@ -655,7 +656,7 @@ def _rejected(rejected, path, exc):
 def render_index(directory, transcripts=None, rejected=None, *, trusted=None):
     """Render a page per *.replay.jsonl in `directory` and an index.html listing them; a bad file is skipped and listed
     in `rejected`. transcripts: {replay stem: [transcript paths]} to excerpt (private, opt-in). trusted: {stem: rows}
-    that build just made (internal); every other file is validated."""
+    that build just made from MAC-verified logs (internal); every other file is validated."""
     directory = Path(directory)
     entries, rejected = [], [] if rejected is None else rejected
     for path in sorted(directory.glob("*.replay.jsonl")):
@@ -706,7 +707,8 @@ def build(source_dirs, out_dir, *, key=None, seats=None, include_transcripts=Fal
             rows = rows or (from_telemetry(telemetry, path, key=key, seats=seats) if telemetry != path and telemetry.exists() and _is_episode(telemetry) is False
                             else from_episode(path, key=key, seats=seats))
             write_replay(rows, out_dir / f"{stem}.replay.jsonl")
-            made[stem] = json.loads(json.dumps(rows))
+            if key is not None:  # trusted only after a MAC check in this run; a keyless build is validated like render
+                made[stem] = json.loads(json.dumps(rows))
         except Exception as exc:  # one bad file never stops the batch; a bad MAC is rejected, never downgraded
             # ponytail: deletes nothing, so pages left in OUT_DIR by an earlier build stay listed; build into a fresh dir.
             _rejected(rejected, path, exc)

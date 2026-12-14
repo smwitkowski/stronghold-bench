@@ -468,7 +468,11 @@ class MatchReferee:
                     if self.over:
                         self.capture.finish()
                 except Exception:
-                    self.capture = None
+                    capture, self.capture = self.capture, None
+                    try:
+                        capture.retire()  # best effort: let the detached writer exit instead of idling
+                    except Exception:
+                        pass
             for p in (1, 2):
                 if p != self.ai_seat:
                     self.results[current, p] = {"slice": current, "ticks_run": self.game.tick - before, "early_stop": self.game.tick - before < requested and not self.over, "alert": alerts[p], "results": [q[2] for q in self.queues[p]], "events": [redacted for e in events if (redacted := view.redact_event(e, p)) is not None], "match_over": self.over}
