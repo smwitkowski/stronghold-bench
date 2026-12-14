@@ -64,7 +64,7 @@ def test_capture_grouped_own_and_enemy_units(tmp_path, monkeypatch):
                   "unit_groups": [{"type": "archer", "owner": 2, "unit_ids": [3], "x": 7, "y": 8}]}}
     monkeypatch.setattr(viewer, "_play_slices", lambda entries, start, slices, container, capture: capture({"slice": 0}, {1: state}))
     class Container:
-        def __init__(self, *args): pass
+        def __init__(self, *args, **kwargs): pass
         def __enter__(self): return self
         def __exit__(self, *args): pass
     frames = viewer.capture_frames(source, tmp_path / "frames.jsonl", container_factory=Container)

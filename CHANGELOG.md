@@ -31,6 +31,19 @@ are grouped by date, newest first. Results live in [docs/mvm-ratings.md](docs/mv
   and event codes only from this repository. Export never deletes a file. Match IDs ending in `.replay` are refused.
 
 ### Fixed
+- The flush order of accepted orders in matches with two concurrent seats no longer depends on which seat's submit
+  reached the referee first. The shared effect
+  buffer used to flush in lock-arrival order, and on `pvp-ltn-fast` match 1 that sent 7 of 26 identical runs onto three
+  other trajectories (a 26/26 join against the order at slices 34 and 36). The referee now tags each buffered effect
+  with its seat and flushes by `alternate-by-slice`: seat 1 first on even slices, seat 2 on odd ones, each seat's own
+  order kept. Start records stamp `flush_order`; logs without it replay in `arrival` order (`BENCH_FLUSH_ORDER`, set by
+  `eval.replay` from the stamp), so a log that replayed before keeps that behaviour (an early `max_ticks` end that
+  lowered the other seat's cap still replays as `REPLAY-DIFF: expected refusal`). `/health` reports the bridge's
+  effective rule, and `replay`, `replay_watch` and `capture_frames` refuse a bridge on another rule before any input. `exec`
+  rows gain `flush_index`, counted over dispatched (or attempted) orders only; orders a failed flush never reached
+  get `null`. Acceptance at submit time can still depend on arrival: an early `max_ticks` hint lowers the other
+  seat's order cap (not in league play, which ends both turns together), post-peace siege placements and midline
+  builds claim tiles first-come, and trade/demolish refusal events follow arrival; see README "Determinism and replay".
 - Replay pages no longer draw a smaller map's off-playable border as water. Capture writes that band as `' '`, the
   off-map glyph, and `render`/`index` apply the same rule to older captures. The band is the constant per-row inset
   of the map's diamond (52 tiles on Love Thy Neighbour, 2 on full-size maps), so a river that reaches the map edge

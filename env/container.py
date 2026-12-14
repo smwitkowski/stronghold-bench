@@ -13,6 +13,7 @@ import time
 import uuid
 from crusader import Game
 
+from bridge.referee import FLUSH_ORDER_ENV
 from bridge.replay_capture import CAPTURE_ENV
 
 _active = set()
@@ -69,8 +70,9 @@ def container_signal_scope():
 
 
 class BridgeContainer:
-    def __init__(self, scenario="pvp-ltn-fast", seed=1, *, url=None, client_factory=None, image=None, log_key=None, vnc=False, vnc_port=None, speed=None):
+    def __init__(self, scenario="pvp-ltn-fast", seed=1, *, url=None, client_factory=None, image=None, log_key=None, vnc=False, vnc_port=None, speed=None, flush_order=None):
         self.scenario, self.seed = scenario, seed
+        self.flush_order = flush_order  # None: the bridge's default rule (bridge.referee.FLUSH_ORDER)
         self.vnc, self.vnc_port, self.speed = vnc, vnc_port, speed
         if vnc and vnc_port is None:
             with socket.socket() as sock:
@@ -100,6 +102,8 @@ class BridgeContainer:
                 command += ["-e", "VNC=1", "-e", "BENCH_DRAW_EVERY=1", "-p", f"127.0.0.1:{self.vnc_port}:5900"]
             if self.speed is not None:
                 command += ["-e", f"BENCH_SPEED={int(self.speed)}"]
+            if self.flush_order is not None:
+                command += ["-e", f"{FLUSH_ORDER_ENV}={self.flush_order}"]
             if CAPTURE_ENV in os.environ:  # the referee reads the replay-capture opt-out inside the container
                 command += ["-e", f"{CAPTURE_ENV}={os.environ[CAPTURE_ENV]}"]
             subprocess.run(command + [self.image], check=True, capture_output=True)

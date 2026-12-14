@@ -47,6 +47,7 @@ def test_replay():
     class Player:
         def __init__(self): self.ticks = []
         def end_turn(self, ticks): self.ticks.append(ticks)
+        def health(self): return {"ok": True}
     players = {1:Player(), 2:Player()}
     replay(episode(), players, KEY)
     assert players[1].ticks == players[2].ticks == [10]
@@ -140,6 +141,9 @@ class Player:
     def __init__(self, fail=False):
         self.calls = []
         self.fail = fail
+
+    def health(self):
+        return {"ok": True}
 
     def _call(self, cmd, **args):
         self.calls.append((cmd, args))
@@ -288,10 +292,11 @@ def test_verified_replay(change):
     calls = []
     class Player:
         def _call(self, command, **kwargs): calls.append((command, kwargs))
+        def health(self): return {"ok": True}
         def close(self): calls.append("closed")
     class Container:
         log_key = fresh_key
-        def __init__(self, scenario, seed): calls.append((scenario, seed))
+        def __init__(self, scenario, seed, flush_order): calls.append((scenario, seed, flush_order))
         def __enter__(self): return self
         def __exit__(self, *args): calls.append("container closed")
         def client(self, seat):
@@ -305,7 +310,7 @@ def test_verified_replay(change):
             replay_verified(replay_episode(original_key), original_key, container_factory=Container)
     else:
         assert replay_verified(replay_episode(original_key), original_key, container_factory=Container) == "REPLAY-SAME"
-    assert calls == [("cpu", 3), ("end_turn", {}), "closed", "container closed"]
+    assert calls == [("cpu", 3, "arrival"), ("end_turn", {}), "closed", "container closed"]
 
 
 def _make_call(call_id, name, args):
