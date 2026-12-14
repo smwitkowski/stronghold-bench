@@ -74,14 +74,19 @@ class SiegeBot(StrongholdBot):
     # While held for a gate, the wave waits on the line from the gate to the keep, out of reach of the
     # gatehouse and of every enemy tower or ranged unit in view. On Saladin the walk from home took ~17
     # turns (~10 tiles a turn) and the gate fell ~20 turns before the match ended.
-    # Staging starts only once the ram is at work: the gate it attacks is seen losing health. Staged from the
-    # first attack order (q17e), the wave walked beside the still-walking ram and shifted its path in 3/3 seeds.
+    # Staged from the first attack order (q17e), the wave walked beside the still-walking ram (slices 15-25) and
+    # shifted its path in 3/3 seeds. Staging now starts once a crewed ram is within the staging distance plus
+    # STAGE_LEAD of the gate, or the gate is seen losing health if no ram position is usable. On the q17d ram paths
+    # (Saladin, staging distance 30) that is slices 31/33/30, 21 slices before each fall; the wave's ~15-slice walk
+    # (q17e) then ends ~6 slices before the fall and stays >= 23 tiles behind the ram (gate distances).
+    # ponytail: STAGE_LEAD is calibrated on one map's three seeds; re-check it on any other gatehouse map.
     # ponytail: SHOT_RANGE is a guess at archer/tower reach in tiles, not measured; calibrate from a live trace.
     SHOT_RANGE = 25
     STAGE_STEP = 5       # candidate points every 5 tiles back from the gate
     STAGE_MAX = 60       # never further back than this (or the keep, if nearer)
     STAGE_RADIUS = 8     # a unit within this of the point is staged
     STAGE_RETRY = 4      # turns between re-issues to units standing away from the point
+    STAGE_LEAD = 80      # start staging once a ram is within the staging distance + this many tiles of the gate
     GROUP_SPREAD = 10    # a member of an 8x8-cell enemy group is within 7*sqrt(2) < 10 tiles of its centroid
 
     def __init__(self, player=1):
@@ -257,6 +262,9 @@ class SiegeBot(StrongholdBot):
     def _stage_wave(self, game, state, keep, wave, own, buildings):
         """Order the held wave toward the staging point for the gate the ram attacks now.
 
+        Nothing is sent before the ram is near: staging for a gate starts on the first turn a crewed ram with a
+        usable position is within the staging distance + STAGE_LEAD of it, or the gate has been seen losing health,
+        and then continues for that gate. Without a usable ram position, only the drop starts it.
         The whole wave is ordered when the point changes (a new target, or a threat pushing it back).
         Otherwise only strays are re-ordered: units standing still (same position as last turn) away
         from the point, at most every STAGE_RETRY turns. Walking units and units with no usable
@@ -268,10 +276,16 @@ class SiegeBot(StrongholdBot):
         if any(_tile(v) is None for v in (keep.get("x"), keep.get("y"), watch["x"], watch["y"])):
             return
         dist, point = self._stage_point(state, keep, buildings)
+        stage = self.staging if self.staging and self.staging["gate"] == watch["id"] else None
+        reach = (dist + self.STAGE_LEAD) ** 2
+        if stage is None and watch["drop"] is None and not any(
+                _dist2(u["x"], u["y"], watch["x"], watch["y"]) <= reach for u in own
+                if u.get("type") == "battering_ram" and u.get("crew") != 0
+                and _tile(u.get("x")) is not None and _tile(u.get("y")) is not None):
+            return  # the ram is still on its way: the wave would walk beside it
         members = set(wave)
         seen = {u["id"]: (u["x"], u["y"]) for u in own if u.get("id") in members
                 and _tile(u.get("x")) is not None and _tile(u.get("y")) is not None}
-        stage = self.staging if self.staging and self.staging["gate"] == watch["id"] else None
         if stage is None or stage["point"] != point:
             ids = wave
         elif self.turn - stage["turn"] >= self.STAGE_RETRY:
@@ -404,8 +418,7 @@ class SiegeBot(StrongholdBot):
                     wait += self.ARMED_WAVE_WAIT  # the armed wave is still being bought: give it a bounded few turns to fill
                 self.breached = held >= wait
         wave = sorted(self.pools["assault_wave"])
-        # No gatehouse (Wolf): never reached. A gate read at full health (the ram still walking) or never read: no staging.
-        if self.gate_watch and self.gate_watch["drop"] is not None and not self.breached and wave:
+        if self.gate_watch and not self.breached and wave:  # no gatehouse (Wolf): never reached
             self._stage_wave(game, state, keep, wave, own, buildings)
         if self.breached and wave:
             if lord:
