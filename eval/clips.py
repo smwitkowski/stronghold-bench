@@ -367,7 +367,7 @@ def output_dir(path):
 
 
 def film(episode, out_dir, *, match, key=None, replay=None, clips=None, image=None, tps=TPS, grab_fps=GRAB_FPS, fps=25,
-         width=640, region=REGION, crf=27, seconds=SECONDS, webp_quality=50, formats=("mp4",), keep_raw=False,
+         width=960, region=REGION, crf=27, seconds=SECONDS, webp_quality=50, formats=("mp4",), keep_raw=False,
          container_factory=None, log=print):
     """Film the planned clips during one replay of the log; return the manifest (also written to OUT_DIR) once the
     filmed replay is REPLAY-SAME. Everything is checked before the container starts: the match stem, the scenario
@@ -504,7 +504,7 @@ def main(argv=None):
             p.add_argument("--seconds", type=float, default=SECONDS, help="clip length")
             p.add_argument("--grab-fps", type=int, default=GRAB_FPS)
             p.add_argument("--fps", type=int, default=25)
-            p.add_argument("--width", type=int, default=640)
+            p.add_argument("--width", type=int, default=960, help="clip width; height keeps 16:9 (540 at 960)")
             p.add_argument("--region", default=REGION, help="screen region to grab, WxH+X,Y")
             p.add_argument("--crf", type=int, default=27)
             p.add_argument("--webp-quality", type=int, default=50)
