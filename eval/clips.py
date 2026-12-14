@@ -194,7 +194,7 @@ def check_telemetry(rows, entries, name="telemetry"):
         if e.get("kind") == "input" and e.get("player") == 1 and e.get("cmd") not in _READ_ONLY_CMDS and e.get("cmd") != "end_turn":
             orders.setdefault(e.get("slice"), []).append([e.get("cmd"), positional(e.get("cmd"), e.get("args") or {})])
     rows = [r for r in rows if isinstance(r, dict) and "slice" in r]
-    if [r["slice"] for r in rows] != list(signed):
+    if any(type(r["slice"]) is not int for r in rows) or [r["slice"] for r in rows] != list(signed):  # True == 1, 1.0 == 1
         raise ValueError(f"telemetry {name} does not list this episode's slices once each, in order")
     for r in rows:
         if any(not isinstance(r.get(field), list) for field in ("units", "b2", "walls2")):  # absent is not empty

@@ -264,6 +264,7 @@ def test_telemetry_beside_an_episode_must_be_its_own(tmp_path):
                      "missing order": dict(orders=((["set_tax", [0], True],), ())),
                      "short": dict(orders=((["set_tax", [0], True],),)),
                      "duplicate slice": dict(slices=(0, 0)), "extra slice": dict(slices=(0, 5)),
+                     "bool slice": dict(slices=(False, True)), "float slice": dict(slices=(0.0, 1.0)),
                      "malformed": dict(orders=((["set_tax", [0], True],), ("set_tax",)))}.items():
         with pytest.raises(ValueError, match="telemetry"):
             check_telemetry(telemetry(tmp_path / f"{name}.jsonl", **kw), entries)
