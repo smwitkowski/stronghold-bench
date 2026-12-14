@@ -422,7 +422,7 @@ class MatchReferee:
 
     def _new_slice_admission(self):
         # Seat-local paused state at each seat's first order, each accepted order's call, and this slice's contests.
-        self._openings, self._calls, self._contested, self._contest_events = {}, {}, set(), []
+        self._openings, self._calls, self._contest_events = {}, {}, []
 
     def _order_cap(self):
         return match_order_cap(self.slice_ticks if self.admission != "arrival" else min(self.hints.values()))
@@ -453,11 +453,15 @@ class MatchReferee:
         """Admission "by-slice", before the flush. Where the two seats' queued placements share a tile that would be new
         construction, the seat with priority this slice (flush_seats parity under the current rule, whatever flush_order
         the referee runs) keeps its claims, and each order of the other seat claiming one of those tiles is refused as
-        contested, whole order. The losing seat is then rewound to its slice-opening state and its surviving orders are
-        run again in submission order, so their stock, wall carry, dispatch arguments and receipts are what they would
-        have been had the lost orders never been sent; that can contest more of its orders, so it repeats until stable.
-        Each refusal is decided on the queue result and signed as a build_refused event at once, so a later dispatch
-        fault cannot erase it."""
+        contested, whole order.
+
+        One rule, in passes: each pass rewinds the losing seat to its slice-opening state and runs every one of its
+        accepted orders again in submission order, except the confirmed overlaps, which are the only thing a pass carries
+        to the next. Its orders' stock, wall carry, dispatch arguments and receipts are then what they would have been had
+        the overlapping orders never been sent. A pass that finds a new overlap (a partial wall that now covers a won
+        tile) adds it and starts again; the pass that finds none is final, and an order it refuses (a sale of stock the
+        lost wall no longer reserves) fails with a null flush index. Each contest is signed as a build_refused event once
+        the passes are stable, before the flush, so a later dispatch fault cannot erase it."""
         claims = getattr(self.game, "_claims", None)
         orders = getattr(self.game, "_mvm_pending_orders", None)
         if claims is None or not orders:
@@ -475,21 +479,26 @@ class MatchReferee:
             if not found:
                 break
             lost.update(found)
-            for index in sorted(i for _, i in found):
-                self.queues[seat][index][2].update(ok=False, error=reason)
-                self._contested.add((seat, index))
             self.game._rewind_seat(seat, self._openings[seat], orders)
             for key in [k for k, v in orders.items() if v[0] == seat]:
                 del orders[key]
             for index, (_, _, result) in enumerate(self.queues[seat]):
-                if (seat, index) in self._contested:
+                result.pop("error", None)
+                if (seat, index) in lost:
+                    result.update(ok=False, error=reason)
                     continue
                 method, args = self._calls[seat, index]
                 try:
-                    result["result"] = self._run_order(seat, index, result["input_seq"], method, args)
-                except Exception as exc:  # not expected: the rerun sees less reserved stock and fewer own claims
-                    result.update(ok=False, error=f"refused when re-run after a contest: {exc}")
-                    self._contested.add((seat, index))
+                    result.update(ok=True, result=self._run_order(seat, index, result["input_seq"], method, args))
+                except Exception as exc:  # final only if this pass is: the next one starts from the opening again
+                    result.update(ok=False, result=None, error=f"refused when re-run after a contest: {exc}")
+        if not lost:
+            return
+        # The rewind appended the seat's effects after the other seat's: put every effect back in input order (setup
+        # first), which flush_order "arrival" dispatches as is and order_by_seat regroups by seat, each seat's order kept.
+        buffer = getattr(self.game, "effect_buffer", None)
+        if buffer is not None:
+            buffer.effects.sort(key=lambda effect: -1 if effect[3] is None else effect[3][1])
         for (owner, index), item in sorted(lost.items()):
             x, y = item[1:3] if len(item) == 4 else item[1][0]
             self._contest_events.append(self.log.write("event", type="build_refused", tick=self.game.tick, player=owner,
@@ -526,7 +535,7 @@ class MatchReferee:
                             self.log.write("command", player=player, slice=current, tick=self.game.tick,
                                            cmd=cmd, input_seq=result["input_seq"], queue_order=result["queue_order"],
                                            flush_index=flush_index.get((player, result["input_seq"])), stage="exec", ok=False,
-                                           error=result["error"] if (player, index) in self._contested else str(exc))
+                                           error=str(exc) if result["ok"] else result["error"])
                     raise
                 observations = {p: self._observation(p) for p in (1, 2)} if hasattr(self.game, "pid") else None
                 demolished = {(building_id, uid) for building_id, uid, _ in getattr(self.game, "_pending_demolish", ())}
@@ -558,7 +567,7 @@ class MatchReferee:
                 for player in (1, 2):
                     for cmd, _, result in self.queues[player]:
                         details = {}
-                        if cmd == "trade":
+                        if cmd == "trade" and result["result"] is not None:  # None: refused before the flush
                             receipt = result["result"]
                             if "completed" not in receipt:
                                 raise GameError("missing trade settlement")

@@ -210,7 +210,7 @@ class Game:
             partial: If True, build maximal valid contiguous segments and skip blocked tiles.
 
         Returns:
-            The bridge's result, including the stone charged. In a two-seat match a placement is provisional: ``{"queued": true}`` now, then the turn's result says
+            The bridge's result, including the estimated stone cost. In a two-seat match a placement is provisional: ``{"queued": true}`` now, then the turn's result says
             whether it was built or refused. If both seats claim a tile in one slice, the seat with priority that slice
             (seat 1 on even slices, seat 2 on odd) keeps it and the other order is refused as ``contested``; it still
             used an order slot. Check each result's ``ok`` before trusting its costs or notes. A partial line is one order: if
@@ -694,6 +694,8 @@ class Game:
         Returns:
             The bridge's result for the turn (what was accepted, refused and happened). Each entry of
             ``results`` has ``ok``, ``cmd``, ``queue_order`` (its place in your own queue) and ``result``, or
-            ``error`` when refused, including placements refused as ``contested``.
+            ``error`` when refused, including placements refused as ``contested``. After a contest your other orders
+            are recalculated without the lost ones, so one that depended on them (a sale of all remaining stock below 5
+            that a lost wall's reservation made exact) can also come back refused.
         """
         return self._call("end_turn", max_ticks=max_ticks)

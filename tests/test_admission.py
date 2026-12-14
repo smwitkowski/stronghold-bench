@@ -220,7 +220,7 @@ class ClaimGame(PausedGame):
         self._wall_sim = {}
 
 
-def play(directory, monkeypatch, turns, fault=None, crenel=None, **kwargs):
+def play(directory, monkeypatch, turns, fault=None, crenel=None, memory=None, **kwargs):
     """turns: per slice, the (seat, cmd, args) submits in arrival order. Returns each seat's replies in its own order,
     both seats' end_turn payloads, the calls that reached the dispatch boundary per slice, and the signed log."""
     game = ClaimGame()
@@ -233,8 +233,9 @@ def play(directory, monkeypatch, turns, fault=None, crenel=None, **kwargs):
         return record
     monkeypatch.setattr(module, "queue_command", dispatch("queue_command"))
     monkeypatch.setattr(module, "build", dispatch("build"))
+    monkeypatch.setattr(module, "set_tax", dispatch("set_tax"))
     monkeypatch.setattr(module, "select", lambda ids, pid=None, player=1: ("selected", tuple(ids)))
-    monkeypatch.setattr(module, "i32", lambda pid, addr: 0)
+    monkeypatch.setattr(module, "i32", lambda pid, addr: (memory or {}).get(addr, 0))
     monkeypatch.setattr(module, "game_refuses", lambda *args, **kw: None)
     monkeypatch.setattr(module, "game_call", lambda *args, **kw: 1)
     monkeypatch.setattr(module, "open", mock_open(read_data=struct.pack("<5i", 0, 0, 0, 0, 5)), raising=False)
@@ -354,6 +355,62 @@ def test_crenels_over_existing_wall_are_not_claims(tmp_path, monkeypatch):
     assert [r["ok"] for p in (1, 2) for r in payloads[0][p]["results"]] == [True, True, True]
     assert payloads[0][2]["results"][0]["result"]["tiles"] == 1 and refused_events(log) == []
     assert {player for _, player, _ in dispatched[0]} == {1, 2}
+
+
+STONE = module.GOODS["stone"]
+STONE_MARKET = {module.TRADEABLE + 4 * STONE: 1, module.PRICES + 8 * STONE + 4: 5, module.MARKET_ID + module.STRIDE: 1}  # seat 2's
+
+
+def test_a_sale_the_rerun_invalidates_fails_and_the_turn_goes_on(tmp_path, monkeypatch):
+    """Astra's High 1a: seat 2 (8 stone) queues a partial wall on y=190-197 (4 stone reserved), sells the other 4 (all
+    its unreserved stock below 5) and sets tax 2. Once the wall loses (200,190), the sale no longer sells all remaining
+    stock: it fails with a null flush index and no settlement, and the tax still runs and is logged."""
+    turn = [(1, "build_wall", wall(190)), (2, "build_wall", wall(190, 197, partial=True)),
+            (2, "trade", {"good": "stone", "qty": -4}), (2, "set_tax", {"level": 2})]
+    replies, payloads, dispatched, log = both_orders(tmp_path / "contest", monkeypatch, [turn], memory=STONE_MARKET)
+    assert replies[0][2][1]["queued"] is True  # the sale was valid at submit
+    results = payloads[0][2]["results"]
+    assert [(r["cmd"], r["ok"]) for r in results] == [("build_wall", False), ("trade", False), ("set_tax", True)]
+    assert results[0]["error"] == contested(0, 1) and results[1]["result"] is None
+    assert results[1]["error"].startswith("refused when re-run after a contest: qty must be a multiple of 5")
+    assert results[2]["result"] == {"tax": 2} and payloads[0][2]["match_over"] is None
+    rows = [(r["player"], r["cmd"], r["ok"], r["flush_index"]) for r in exec_rows(log)]
+    assert rows == [(1, "build_wall", True, 0), (2, "build_wall", False, None), (2, "trade", False, None), (2, "set_tax", True, 1)]
+    assert [d[1] for d in dispatched[0]].count(2) == 1  # the tax only
+    _, control, control_dispatched, _ = play(tmp_path / "control", monkeypatch, [[(1, "build_wall", wall(190)), (2, "set_tax", {"level": 2})]],
+                                             memory=STONE_MARKET)
+    assert [d for d in dispatched[0] if d[1] == 2] == [d for d in control_dispatched[0] if d[1] == 2]
+
+
+def test_a_failure_on_an_intermediate_pass_is_not_final(tmp_path, monkeypatch):
+    """Astra's High 1b: seat 2 queues a tent at (200,190) (lost), a partial wall on y=190-193 (one tile beside the tent)
+    and a 15-tile wall on y=210-224. Without the tent the partial line grows to 4 tiles (2 stone) and the 15-tile wall
+    briefly lacks stone, but the grown line loses (200,190) too. The final pass must match the control without both."""
+    tent = {"engineer_ids": [1], "engine": "portable_shield", "x": 200, "y": 190}
+    turn = [(1, "build_wall", wall(190)), (2, "build_siege", tent), (2, "build_wall", wall(190, 193, partial=True)),
+            (2, "build_wall", wall(210, 224))]
+    _, payloads, dispatched, log = both_orders(tmp_path / "contest", monkeypatch, [turn])
+    results = payloads[0][2]["results"]
+    assert [(r["ok"], r.get("error")) for r in results] == [(False, contested(0, 1))] * 2 + [(True, None)]
+    _, control, control_dispatched, control_log = play(tmp_path / "control", monkeypatch, [[(1, "build_wall", wall(190)), (2, "build_wall", wall(210, 224))]])
+    assert results[2]["result"] == control[0][2]["results"][0]["result"]
+    assert [d for d in dispatched[0] if d[1] == 2] == [d for d in control_dispatched[0] if d[1] == 2]
+    assert [d for d in dispatched[0] if d[1] == 2][-1][2][-1] == 16
+    assert json.dumps(results[2]["result"]).count('"stone": -7') == 1
+    flush = {(r["player"], r["queue_order"]): r["flush_index"] for r in exec_rows(log)}
+    assert flush == {(1, 0): 0, (2, 0): None, (2, 1): None, (2, 2): 1}
+
+
+def test_survivors_keep_their_input_order_under_the_arrival_flush(tmp_path, monkeypatch):
+    """Astra's Medium 1c: admission by-slice with flush_order "arrival". Seat 2's wall at (200,210) arrived first and
+    survives seat 1's win at (200,190), so it still dispatches first, as in the control without the lost order."""
+    def run(name, turn):
+        _, _, dispatched, log = play(tmp_path / name, monkeypatch, [turn], flush_order="arrival")
+        return [d[1] for d in dispatched[0]], {(r["player"], r["queue_order"]): r["flush_index"] for r in exec_rows(log)}
+    order, flush = run("contest", [(2, "build_wall", wall(210)), (2, "build_wall", wall(190)), (1, "build_wall", wall(190))])
+    control_order, control_flush = run("control", [(2, "build_wall", wall(210)), (1, "build_wall", wall(190))])
+    assert order == control_order and order[0] == 2
+    assert flush == {(2, 0): 0, (2, 1): None, (1, 0): 1} and control_flush == {(2, 0): 0, (1, 0): 1}
 
 
 @pytest.mark.parametrize("cmd, args", [("build_siege", SHIELD), ("build_wall", MIDLINE_WALL)], ids=["post-peace-siege", "midline-wall"])

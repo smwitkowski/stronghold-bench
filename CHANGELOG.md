@@ -38,9 +38,11 @@ are grouped by date, newest first. Results live in [docs/mvm-ratings.md](docs/mv
   the same seat's queued claims only. Before the flush, where the two seats' claims share a tile that would be new
   construction (a crenel line's existing wall tiles are not claims), the seat with priority that slice keeps its
   claims, and each overlapping order of the other seat is refused whole as `contested` (one signed `build_refused`
-  event, kept even if the flush then faults). The losing seat's other orders are re-run from its slice-opening stock,
-  wall carry and toggles, so their costs, dispatch arguments and receipts match a run without the lost orders; a re-run
-  that reaches a won tile is contested too. A placement's `queued` reply is provisional, and a contested one still used
+  event, kept even if the flush then faults). The losing seat's orders are decided in passes, each from its
+  slice-opening stock, wall carry and toggles, carrying only the confirmed overlaps, so the survivors' costs, dispatch
+  arguments, receipts and input order match a run without the lost orders. A pass that reaches a won tile adds that
+  order and starts over; a refusal is final only on the pass that finds no new overlap, where a dependent order (a sale
+  the lost wall's reservation made valid) can fail on recalculation with a null `flush_index` and no settlement. A placement's `queued` reply is provisional, and a contested one still used
   a cap slot. This covers post-peace siege tents beyond the bisector and midline claims. Logs without the stamp ran
   under `arrival` and replay under it (`BENCH_ADMISSION`, set by `eval.replay` from the stamp, reported by
   `/health`); `replay`, `replay_watch`, `capture_frames` and `compare` refuse a mismatched rule as they do for
