@@ -860,3 +860,106 @@ def test_staging_changes_only_the_held_waves_moves_against_pr37():
             moves.append(staged)
         assert runs[0] == runs[1], name
         assert moves[0] == 0 and moves[1] > 0, name
+
+
+# Astra's review of #39 (69c72a9): full steps on _engines_game with the enemy lord at (80, 80).
+def _lord_game():
+    game = _engines_game()
+    game.data["units"].append({"id": 100, "type": "lord", "owner": 2, "x": 80, "y": 80})
+    bot = make_opponent("siege", player=1)
+    bot.starting_units_assigned = True
+    return game, bot
+
+
+def _steps(game, bot, turns, each=None):
+    """Full steps; each(turn) edits the game first. Returns {turn: calls}."""
+    log = {}
+    for turn in turns:
+        if each:
+            each(turn)
+        bot.turn = turn
+        game.calls.clear()
+        bot.step(game)
+        bot.resolved({"results": [{"ok": True} for _ in bot.pending]})
+        log[turn] = list(game.calls)
+    return log
+
+
+def test_a_reused_staging_distance_is_checked_against_the_threats_in_view():
+    # Finding 1: keep (100, 200), gate (200, 200); an archer at (180, 200) on turn 0, at (155, 224) from turn 1.
+    from env.bots.stronghold_bot import _dist2
+    game, bot = _lord_game()
+    game.data["buildings"][0].update(x=100, y=200)
+    game.data["enemy"]["buildings"][0].update(x=200, y=200)
+    archer = {"id": 300, "type": "archer", "owner": 2, "x": 180, "y": 200}
+    game.data["units"].append(archer)
+    assert _moves_by_turn(_steps(game, bot, [0])) == {0: [("move", WAVE, 150, 200)]}
+    archer.update(x=155, y=224)  # (150, 200) is 24.52 tiles from it; (145, 200), 55 back, is 26
+    moves = _moves_by_turn(_steps(game, bot, range(1, 4)))  # the fake never walks them, so stray retries start at 5
+    assert moves == {1: [("move", WAVE, 145, 200)]}
+    assert _dist2(145, 200, 155, 224) > bot.SHOT_RANGE ** 2
+    # With no clear step the fallback is the step with the most room, not simply the furthest one.
+    game, bot = _staging_game()
+    game.data["units"].append({"id": 301, "type": "archer", "owner": 2, "x": 50, "y": 50})
+    (point,) = [m[0][2:] for m in _moves_by_turn(_staged(game, bot, [0])).values()]
+    assert point != (36, 36) and _dist2(*point, 50, 50) > _dist2(36, 36, 50, 50)
+
+
+def test_grouped_enemy_archers_are_threats():
+    # Finding 2: past 100 units the bridge lists own units in unit_groups and enemies past the first 40 in
+    # enemy.unit_groups (by 8x8 cell, at the centroid). A lone archer there must count like a listed one.
+    from env.bots.stronghold_bot import _dist2
+    for count, x, y in ((1, 62, 63), (5, 62, 63), (1, 90, 61), (5, 90, 61)):
+        game, bot = _staging_game()
+        game.data["enemy"]["units"] = [{"id": 400 + i, "type": "swordsman", "owner": 2, "x": 200, "y": 200} for i in range(40)]
+        game.data["enemy"]["unit_groups"] = [
+            {"type": "swordsman", "owner": 2, "count": 36, "x": 200, "y": 200, "unit_ids": list(range(440, 476))},
+            {"type": "archer", "owner": 2, "count": count, "x": x, "y": y, "unit_ids": list(range(500, 500 + count))}]
+        (point,) = [m[0][2:] for m in _moves_by_turn(_staged(game, bot, [0])).values()]
+        reach = bot.SHOT_RANGE + (0 if count == 1 else bot.GROUP_SPREAD)
+        assert _dist2(*point, x, y) > reach ** 2, (count, x, y, point)
+        if (x, y) == (62, 63):  # a lone archer gets (43, 43), as when listed in enemy.units; a group of 5 is pushed further
+            assert (point == (43, 43)) == (count == 1), (count, point)
+        else:  # (60, 61) is 30 tiles away: clear of one archer, not of a group that may spread 10 tiles
+            assert (point == (60, 61)) == (count == 1), (count, point)
+
+
+def test_a_refused_staging_move_waits_like_any_other_retry():
+    # Finding 3: the game refuses every move of the assassins; the gate stays at 100 until the cap.
+    from crusader import CrusaderError
+    game, bot = _lord_game()
+
+    def move(ids, x, y):
+        game.calls.append(("move", ids, x, y))
+        if set(ids) & set(WAVE):
+            raise CrusaderError("refused")
+        return {"queued": True}
+    game.move = move
+    log = _steps(game, bot, range(0, 50))
+    tries = sorted(t for t, calls in log.items() if any(c[0] == "move" and set(c[1]) & set(WAVE) for c in calls))
+    assert tries == list(range(0, bot.GATE_HOLD_CAP, bot.STAGE_RETRY))  # 12 attempts, not 48
+    assert min(t for t, calls in log.items() if ("attack", WAVE, 100) in calls) == bot.GATE_HOLD_CAP
+
+
+def test_malformed_numbers_never_crash_staging():
+    # Finding 4: 1e200 overflows the squared distance, NaN breaks round(); neither may reach the arithmetic.
+    def unit(data, uid):
+        return next(u for u in data["units"] if u["id"] == uid)
+    cases = {
+        "tower x 1e200": (lambda d: d["enemy"]["buildings"].append(
+            {"id": 95, "type": "round_tower", "owner": 2, "x": 1e200, "y": 63, "health": 100}), (60, 61)),
+        "archer x inf": (lambda d: d["units"].append(
+            {"id": 300, "type": "archer", "owner": 2, "x": float("inf"), "y": 63}), (60, 61)),
+        "archer group y nan": (lambda d: d["enemy"].update(unit_groups=[
+            {"type": "archer", "owner": 2, "count": 1, "x": 62, "y": float("nan")}]), (60, 61)),
+        "assassin x 1e200": (lambda d: unit(d, 20).update(x=1e200), (60, 61)),
+        "gate x nan": (lambda d: d["enemy"]["buildings"][0].update(x=float("nan")), None),
+        "gate y inf": (lambda d: d["enemy"]["buildings"][0].update(y=float("inf")), None),
+    }
+    for name, (spoil, point) in cases.items():
+        game, bot = _lord_game()
+        spoil(game.data)
+        log = _steps(game, bot, range(0, 50))
+        held = [m for t, m in _moves_by_turn(log).items() if t < bot.GATE_HOLD_CAP]
+        assert all(m[0][2:] == point for m in held) and bool(held) == (point is not None), name
+        assert min(t for t, calls in log.items() if ("attack", WAVE, 100) in calls) == bot.GATE_HOLD_CAP, name

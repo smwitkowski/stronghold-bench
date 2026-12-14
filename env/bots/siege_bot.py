@@ -22,6 +22,11 @@ def _number(value):
     return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
 
+def _tile(value):
+    """A usable map coordinate: a finite number on the 400-tile map, else None (also NaN, infinities, 1e200)."""
+    return value if _number(value) is not None and 0 <= value <= 399 else None
+
+
 def _id(value):
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
@@ -68,6 +73,7 @@ class SiegeBot(StrongholdBot):
     STAGE_MAX = 60       # never further back than this (or the keep, if nearer)
     STAGE_RADIUS = 8     # a unit within this of the point is staged
     STAGE_RETRY = 4      # turns between re-issues to units standing away from the point
+    GROUP_SPREAD = 10    # a member of an 8x8-cell enemy group is within 7*sqrt(2) < 10 tiles of its centroid
 
     def __init__(self, player=1):
         super().__init__(SIEGE, player)
@@ -196,10 +202,26 @@ class SiegeBot(StrongholdBot):
                 engineers = engineers[len(chosen):]
         return [u["id"] for u in rams if u.get("crew") != 0]
 
+    def _threats(self, state, buildings):
+        """[(x, y, reach)] for every enemy tower and ranged unit in view with a usable map position. A ranged
+        group (the bridge groups enemies past the first 40 by 8x8 cell) is placed at its centroid, so its reach
+        grows by GROUP_SPREAD unless it has exactly one member; a member is never further than that from it."""
+        enemy = self._enemy(state)
+        units = [u for part in (state.get("units"), enemy.get("units")) if isinstance(part, list) for u in part]
+        groups = enemy.get("unit_groups") if isinstance(enemy.get("unit_groups"), list) else []
+        found = [(b, 0) for b in buildings if b.get("type") in TOWERS]
+        found += [(u, 0) for u in units if isinstance(u, dict) and u.get("type") in SHOOTERS
+                  and u.get("owner") not in (None, 0, self.player)]
+        found += [(g, 0 if _id(g.get("count")) == 1 else self.GROUP_SPREAD) for g in groups if isinstance(g, dict)
+                  and g.get("type") in SHOOTERS and g.get("owner") not in (None, 0, self.player)]
+        return [(t["x"], t["y"], self.SHOT_RANGE + spread) for t, spread in found
+                if _tile(t.get("x")) is not None and _tile(t.get("y")) is not None]
+
     def _stage_point(self, state, keep, buildings):
-        """(distance back from the watched gate toward the keep, point): the nearest candidate out of reach
-        of the gate and of every well-formed enemy tower or ranged unit in view; never nearer than before
-        for the same gate, so a threat that leaves the camera doesn't pull the wave in again."""
+        """(distance back from the watched gate toward the keep, point). Candidates run in STAGE_STEP steps from
+        the last distance for this gate (never nearer, so a threat leaving the camera doesn't pull the wave in)
+        to STAGE_MAX or the keep. The first one out of reach of the gate and every threat wins; if none is, the
+        one with the most room to the nearest threat."""
         watch = self.gate_watch
         gx, gy = watch["x"], watch["y"]
         dx, dy = keep["x"] - gx, keep["y"] - gy
@@ -208,35 +230,39 @@ class SiegeBot(StrongholdBot):
         def at(d):
             return (max(0, min(399, round(gx + d * dx / length))), max(0, min(399, round(gy + d * dy / length))))
 
-        units = [u for part in (state.get("units"), self._enemy(state).get("units"))
-                 if isinstance(part, list) for u in part]
-        threats = [(gx, gy)] + [
-            (t["x"], t["y"]) for t in
-            [b for b in buildings if b.get("type") in TOWERS] +
-            [u for u in units if isinstance(u, dict) and u.get("type") in SHOOTERS and u.get("owner") not in (None, 0, self.player)]
-            if _number(t.get("x")) is not None and _number(t.get("y")) is not None]
+        threats = [(gx, gy, self.SHOT_RANGE)] + self._threats(state, buildings)
         furthest = min(self.STAGE_MAX, length)
-        dist = next((d for d in range(self.STAGE_STEP, int(furthest) + 1, self.STAGE_STEP)
-                     if all(_dist2(*at(d), *t) > self.SHOT_RANGE ** 2 for t in threats)), furthest)
-        if self.staging and self.staging["gate"] == watch["id"]:
-            dist = max(dist, self.staging["dist"])
+        last = self.staging["dist"] if self.staging and self.staging["gate"] == watch["id"] else 0
+        candidates = [d for d in range(self.STAGE_STEP, int(furthest) + 1, self.STAGE_STEP) if d >= last]
+        if not candidates or candidates[-1] < furthest:
+            candidates.append(furthest)
+
+        def room(d):  # how far the point is outside the nearest threat's reach (negative: inside it)
+            x, y = at(d)
+            return min(_dist2(x, y, tx, ty) ** 0.5 - reach for tx, ty, reach in threats)
+        dist = next((d for d in candidates if room(d) > 0), None)
+        if dist is None:
+            dist = max(candidates, key=room)
         return dist, at(dist)
 
     def _stage_wave(self, game, state, keep, wave, own, buildings):
-        """Move the held wave to the staging point for the gate the ram attacks now.
+        """Order the held wave toward the staging point for the gate the ram attacks now.
 
         The whole wave is ordered when the point changes (a new target, or a threat pushing it back).
         Otherwise only strays are re-ordered: units standing still (same position as last turn) away
         from the point, at most every STAGE_RETRY turns. Walking units and units with no usable
-        position are left alone. An order the cap refuses is retried next turn.
+        position are never strays. A submission the game refuses counts as an attempt, so it too waits
+        STAGE_RETRY turns; a turn whose order cap is already spent sends nothing and retries next turn.
+        Without a usable keep or gate position there is no staging.
         """
-        if _number(keep.get("x")) is None or _number(keep.get("y")) is None:
+        watch = self.gate_watch
+        if any(_tile(v) is None for v in (keep.get("x"), keep.get("y"), watch["x"], watch["y"])):
             return
         dist, point = self._stage_point(state, keep, buildings)
         members = set(wave)
         seen = {u["id"]: (u["x"], u["y"]) for u in own if u.get("id") in members
-                and _number(u.get("x")) is not None and _number(u.get("y")) is not None}
-        stage = self.staging if self.staging and self.staging["gate"] == self.gate_watch["id"] else None
+                and _tile(u.get("x")) is not None and _tile(u.get("y")) is not None}
+        stage = self.staging if self.staging and self.staging["gate"] == watch["id"] else None
         if stage is None or stage["point"] != point:
             ids = wave
         elif self.turn - stage["turn"] >= self.STAGE_RETRY:
@@ -244,8 +270,9 @@ class SiegeBot(StrongholdBot):
                    and _dist2(*seen[i], *point) > self.STAGE_RADIUS ** 2]
         else:
             ids = []
-        if ids and self.order(game, "move", ids, *point) is not None:
-            stage = self.staging = {"gate": self.gate_watch["id"], "dist": dist, "point": point, "turn": self.turn}
+        if ids and self._orders_left > 0:
+            self.order(game, "move", ids, *point)  # accepted or refused, this is the attempt the retry clock counts
+            stage = self.staging = {"gate": watch["id"], "dist": dist, "point": point, "turn": self.turn}
         if stage is not None:
             stage["seen"] = seen
 
