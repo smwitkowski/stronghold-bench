@@ -42,6 +42,12 @@ are grouped by date, newest first. Results live in [docs/mvm-ratings.md](docs/mv
   to a block stays visible. This works on existing captures, and capture stays faithful to the fort scan.
 
 ### Changed
+- Siege bot (`siege`), described under "Siege bot" in the README:
+  - On a map with an enemy gatehouse, the ram attacks the gatehouse nearest to it.
+  - The assault wave waits for that gate to fall. It leaves early only on the current target's fall, a targeted wall tile seen gone, or 4 usable gate readings after the last drop with none lower. A 48-turn cap applies, and missing or malformed data never counts. It used to leave 6-16 turns after the first engine attack.
+  - A ram short of crew there gets its missing engineers recruited once, from gold above the reserve.
+  - Maps without a gatehouse play exactly as before, checked turn by turn against the previous bot in `tests/test_siege_bot.py`.
+  - Gatehouse-map results from before this change aren't comparable.
 - Replay pages and the replay index default to a dark theme that suits a `#08090A` page. A light theme is one button
   away; the choice is remembered in `localStorage` under `replay-theme`. Fonts are `'Inter', system-ui` and
   `'JetBrains Mono', ui-monospace`, with no font or network fetch. Match pages built by `index`/`build` link back to
