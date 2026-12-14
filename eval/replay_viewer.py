@@ -139,9 +139,10 @@ def public_args(cmd, args):
         spec = props.get(k)
         if spec is None:
             continue
-        if _number(v):
+        types = spec.get("type") if isinstance(spec.get("type"), list) else [spec.get("type")]
+        if type(v) is int and "integer" in types or _number(v) and "number" in types:
             out[k] = v
-        elif isinstance(v, list) and all(type(i) is int for i in v):
+        elif "array" in types and isinstance(v, list) and all(type(i) is int for i in v):
             out[k] = len(v)
         elif isinstance(v, str) and v in (spec.get("enum") or ()):
             out[k] = v
@@ -563,9 +564,8 @@ def build(source_dirs, out_dir, *, key=None, seats=None, include_transcripts=Fal
                     else from_episode(path, key=key, seats=seats))
             write_replay(rows, out_dir / f"{stem}.replay.jsonl")
         except Exception as exc:  # one bad file never stops the batch; a bad MAC is rejected, never downgraded
+            # ponytail: deletes nothing, so pages left in OUT_DIR by an earlier build stay listed; build into a fresh dir.
             _rejected(rejected, path, exc)
-            for stale in (f"{stem}.replay.jsonl", f"{stem}.html"):
-                (out_dir / stale).unlink(missing_ok=True)
             continue
         if include_transcripts:
             transcripts[stem] = [t for p in (1, 2) if (t := source_dir / f"{stem}.p{p}.messages.jsonl").exists()]

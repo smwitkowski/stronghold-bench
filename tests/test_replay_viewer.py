@@ -139,6 +139,33 @@ def test_build_reports_bad_files_and_keeps_going(tmp_path, capsys):
     assert '"href":"good.html"' in files["index.html"] and "tampered" not in files["index.html"]
 
 
+def test_rejected_inputs_never_delete_outputs(tmp_path, capsys):
+    # A torn telemetry companion must not remove its verified episode's replay, an unrelated bad file must not touch a
+    # same-named page, and an output path that is a directory must not stop the batch.
+    src, out = tmp_path / "src", tmp_path / "out"
+    signed(src / "a.episode.jsonl", b"k", outcome={"winner": 1, "reason": "lord dead"})
+    (src / "a.jsonl").write_text('{"slice": 0, "un')
+    (src / "notes.jsonl").write_text("not json\n")
+    (src / "b.jsonl").write_text("not json\n")
+    signed(src / "z.jsonl", b"k", outcome={"winner": 2, "reason": "lord dead"})
+    out.mkdir()
+    (out / "notes.html").write_text("mine")
+    (out / "b.html").mkdir()
+    assert rv.main(["build", str(src), "-o", str(out), "--key", "k"]) == 1
+    assert {line.split(":")[0] for line in capsys.readouterr().err.splitlines()} == {
+        "rejected a.jsonl", "rejected notes.jsonl", "rejected b.jsonl"}
+    assert (out / "notes.html").read_text() == "mine" and (out / "b.html").is_dir()
+    for stem in ("a", "z"):
+        assert (out / f"{stem}.replay.jsonl").exists() and (out / f"{stem}.html").exists()
+    assert '"href":"a.html"' in (out / "index.html").read_text()
+
+
+def test_order_arguments_keep_their_schema_type():
+    assert rv.public_args("build", {"building": [3, 4], "x": [7], "y": 1.5}) == {}
+    assert rv.public_args("build", {"building": "hovel", "x": 7, "y": 9}) == {"building": "hovel", "x": 7, "y": 9}
+    assert rv.public_args("attack", {"unit_ids": [1, 2, 3], "target_id": 4}) == {"unit_ids": 3, "target_id": 4}
+
+
 def crafted():
     p1 = [[i, 1, "spearman", 20, 20, 10000] for i in range(10, 20)]
     p2 = [[i, 2, "archer", 40 + i - 30, 40, 10000] for i in range(30, 40)]
