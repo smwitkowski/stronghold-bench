@@ -97,9 +97,10 @@ The league schedules each seed twice with swapped seats. For LLM opponents use `
   - 48 turns have passed since the first engine attack.
 
   When the ram switches gates, the 4-turn clock restarts and the 48-turn clock doesn't. A missing or garbled health value, building list or wall list counts as no information. So does a record without an id: it's never targeted, and it never shows a gate gone. If the data stays missing, only the 48-turn cap ends the wait.
+- **Staging, gatehouse maps only.** While it waits for a gate, the wave moves to a point on the line from that gate to the keep. That point is the nearest one, in 5-tile steps up to 60 tiles back (or the keep, if nearer), that is more than 25 tiles from the gate and from every enemy tower or ranged unit in view; if none is, the furthest candidate. 25 tiles is a guess at archer reach, not a measured value. The point never moves closer to the gate for the same target. The whole wave is ordered there when the point changes, including when the ram switches gates. Otherwise only units standing still away from the point are re-ordered, at most every 4 turns. Wave units without a usable position, and tower or ranged-unit records without usable coordinates, are ignored. Release conditions and timing are as above; on release the wave gets the same order as before, from the staging point instead of from home. This change hasn't been checked in a live game yet.
 - **Ram crew, gatehouse maps only.** A ram short of crew gets free engineers sent to it. If none are free, its whole shortfall is recruited once per ram, paid only from gold above the 250-gold reserve the assassins use. The shortfall is worked out from the current turn's crew and free engineers. A ram with no crew gets no orders.
 
-Runs from before 2026-12-14 are directly comparable on gatehouse-free maps only. On gatehouse maps the wave now leaves later, after the gate falls.
+Runs from before 2026-12-14 are directly comparable on gatehouse-free maps only. On gatehouse maps the wave now leaves later, after the gate falls. Staging changes gatehouse-map play again; gatehouse-free maps are unchanged.
 
 ### League failures
 

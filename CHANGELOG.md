@@ -46,6 +46,7 @@ are grouped by date, newest first. Results live in [docs/mvm-ratings.md](docs/mv
   - On a map with an enemy gatehouse, the ram attacks the gatehouse nearest to it.
   - The assault wave waits for that gate to fall. It leaves early only on the current target's fall, a targeted wall tile seen gone, or 4 usable gate readings after the last drop with none lower. A 48-turn cap applies, and missing or malformed data never counts. It used to leave 6-16 turns after the first engine attack.
   - A ram short of crew there gets its missing engineers recruited once, from gold above the reserve.
+  - While the wave waits for a gate, it stands on the gate-to-keep line, more than 25 tiles from the gate and from the enemy towers and ranged units in view, instead of at home. It's re-ordered only when that point changes or a unit stands still away from it (at most every 4 turns). Release conditions and timing are unchanged. Not yet checked in a live game.
   - Maps without a gatehouse play exactly as before, checked turn by turn against the previous bot in `tests/test_siege_bot.py`.
   - Gatehouse-map results from before this change aren't comparable.
 - Replay pages and the replay index default to a dark theme that suits a `#08090A` page. A light theme is one button

@@ -13,6 +13,8 @@ SIEGE = BotConfig(name="siege", taxes_max=3, highest_popularity=75,
 
 
 GATES = ("gatehouse", "gatehouse_turned", "large_gatehouse", "large_gatehouse_turned")
+TOWERS = ("lookout_tower", "perimeter_tower", "defense_turret", "square_tower", "round_tower")
+SHOOTERS = ("archer", "crossbowman", "arabian_archer", "slinger", "horse_archer", "fire_thrower")
 
 
 def _number(value):
@@ -57,6 +59,15 @@ class SiegeBot(StrongholdBot):
     # Dispatch anyway once its health stops dropping (health is shown in 10% steps) or at the cap.
     GATE_STALL_TURNS = 4
     GATE_HOLD_CAP = 3 * (SIEGE_ENGAGEMENT_TURNS + ARMED_WAVE_WAIT)
+    # While held for a gate, the wave waits on the line from the gate to the keep, out of reach of the
+    # gatehouse and of every enemy tower or ranged unit in view. On Saladin the walk from home took ~17
+    # turns (~10 tiles a turn) and the gate fell ~20 turns before the match ended.
+    # ponytail: SHOT_RANGE is a guess at archer/tower reach in tiles, not measured; calibrate from a live trace.
+    SHOT_RANGE = 25
+    STAGE_STEP = 5       # candidate points every 5 tiles back from the gate
+    STAGE_MAX = 60       # never further back than this (or the keep, if nearer)
+    STAGE_RADIUS = 8     # a unit within this of the point is staged
+    STAGE_RETRY = 4      # turns between re-issues to units standing away from the point
 
     def __init__(self, player=1):
         super().__init__(SIEGE, player)
@@ -70,6 +81,8 @@ class SiegeBot(StrongholdBot):
         # The gate the ram attacks now: {"id", "x", "y", "health", "drop", "readings", "seen"}; reset when it changes.
         self.gate_watch = None
         self.crew_bought = set()  # rams whose shortfall was already ordered: one purchase per ram, ever
+        # Where the held wave waits: {"gate", "dist", "point", "turn" (last order), "seen" (id -> position)}.
+        self.staging = None
 
     def _sync_pools(self, own_units):
         soldiers = [u for u in own_units if u.get("type") not in
@@ -182,6 +195,59 @@ class SiegeBot(StrongholdBot):
                 self.tent_crews.setdefault("battering_ram", set()).update(chosen)
                 engineers = engineers[len(chosen):]
         return [u["id"] for u in rams if u.get("crew") != 0]
+
+    def _stage_point(self, state, keep, buildings):
+        """(distance back from the watched gate toward the keep, point): the nearest candidate out of reach
+        of the gate and of every well-formed enemy tower or ranged unit in view; never nearer than before
+        for the same gate, so a threat that leaves the camera doesn't pull the wave in again."""
+        watch = self.gate_watch
+        gx, gy = watch["x"], watch["y"]
+        dx, dy = keep["x"] - gx, keep["y"] - gy
+        length = max(1.0, (dx * dx + dy * dy) ** 0.5)
+
+        def at(d):
+            return (max(0, min(399, round(gx + d * dx / length))), max(0, min(399, round(gy + d * dy / length))))
+
+        units = [u for part in (state.get("units"), self._enemy(state).get("units"))
+                 if isinstance(part, list) for u in part]
+        threats = [(gx, gy)] + [
+            (t["x"], t["y"]) for t in
+            [b for b in buildings if b.get("type") in TOWERS] +
+            [u for u in units if isinstance(u, dict) and u.get("type") in SHOOTERS and u.get("owner") not in (None, 0, self.player)]
+            if _number(t.get("x")) is not None and _number(t.get("y")) is not None]
+        furthest = min(self.STAGE_MAX, length)
+        dist = next((d for d in range(self.STAGE_STEP, int(furthest) + 1, self.STAGE_STEP)
+                     if all(_dist2(*at(d), *t) > self.SHOT_RANGE ** 2 for t in threats)), furthest)
+        if self.staging and self.staging["gate"] == watch["id"]:
+            dist = max(dist, self.staging["dist"])
+        return dist, at(dist)
+
+    def _stage_wave(self, game, state, keep, wave, own, buildings):
+        """Move the held wave to the staging point for the gate the ram attacks now.
+
+        The whole wave is ordered when the point changes (a new target, or a threat pushing it back).
+        Otherwise only strays are re-ordered: units standing still (same position as last turn) away
+        from the point, at most every STAGE_RETRY turns. Walking units and units with no usable
+        position are left alone. An order the cap refuses is retried next turn.
+        """
+        if _number(keep.get("x")) is None or _number(keep.get("y")) is None:
+            return
+        dist, point = self._stage_point(state, keep, buildings)
+        members = set(wave)
+        seen = {u["id"]: (u["x"], u["y"]) for u in own if u.get("id") in members
+                and _number(u.get("x")) is not None and _number(u.get("y")) is not None}
+        stage = self.staging if self.staging and self.staging["gate"] == self.gate_watch["id"] else None
+        if stage is None or stage["point"] != point:
+            ids = wave
+        elif self.turn - stage["turn"] >= self.STAGE_RETRY:
+            ids = [i for i in wave if i in seen and seen[i] == stage["seen"].get(i)
+                   and _dist2(*seen[i], *point) > self.STAGE_RADIUS ** 2]
+        else:
+            ids = []
+        if ids and self.order(game, "move", ids, *point) is not None:
+            stage = self.staging = {"gate": self.gate_watch["id"], "dist": dist, "point": point, "turn": self.turn}
+        if stage is not None:
+            stage["seen"] = seen
 
     @staticmethod
     def _enemy(state):
@@ -302,6 +368,8 @@ class SiegeBot(StrongholdBot):
                     wait += self.ARMED_WAVE_WAIT  # the armed wave is still being bought: give it a bounded few turns to fill
                 self.breached = held >= wait
         wave = sorted(self.pools["assault_wave"])
+        if self.gate_watch and not self.breached and wave:  # no gatehouse (Wolf): never reached
+            self._stage_wave(game, state, keep, wave, own, buildings)
         if self.breached and wave:
             if lord:
                 self.order(game, "attack", wave, lord["id"])

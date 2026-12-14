@@ -677,3 +677,186 @@ def test_unchanged_without_a_gatehouse_over_a_whole_siege():
                 log.append((list(game.calls), bot.breached, bot.siege_engaged_turn, copy.deepcopy(bot.pools)))
             runs.append(log)
         assert runs[0] == runs[1], ram
+
+
+# Staging: while the wave is held for a gate, it waits near that gate instead of at home.
+KEEP = {"x": 10, "y": 10}
+WAVE = list(range(20, 30))
+
+
+def _staging_game():
+    game = _engines_game()  # gate 90 at (78, 79), keep at (10, 10), assassins 20-29 at home (15, 15)
+    bot = make_opponent("siege", player=1)
+    bot.pools["assault_wave"] = set(WAVE)
+    bot.siege_engaged_turn = 0
+    return game, bot
+
+
+def _staged(game, bot, turns, each=None):
+    """Offense steps with a fresh 12-order budget; each(turn) edits the game first. Returns {turn: calls}."""
+    log = {}
+    for turn in turns:
+        if each:
+            each(turn)
+        bot.turn, bot._orders_left = turn, 12
+        game.calls.clear()
+        bot._offense_step(game, game.data, KEEP)
+        log[turn] = list(game.calls)
+    return log
+
+
+def _wave_moves(calls):
+    return [c for c in calls if c[0] == "move" and c[1] != [41]]  # 41 is the catapult
+
+
+def _moves_by_turn(log):
+    return {t: _wave_moves(calls) for t, calls in log.items() if _wave_moves(calls)}
+
+
+def test_the_held_wave_stages_on_the_home_side_of_the_gate_out_of_shot():
+    from env.bots.stronghold_bot import _dist2
+    cases = [(None, (60, 61)),
+             ({"id": 95, "type": "lookout_tower", "owner": 2, "x": 62, "y": 63, "health": 100}, (43, 43)),
+             ({"id": 300, "type": "archer", "owner": 2, "x": 62, "y": 63}, (43, 43)),
+             ({"id": 301, "type": "archer", "owner": 1, "x": 62, "y": 63}, (60, 61))]  # our own archer is no threat
+    for threat, point in cases:
+        game, bot = _staging_game()
+        if threat:
+            (game.data["enemy"]["buildings"] if "health" in threat else game.data["units"]).append(threat)
+        assert _wave_moves(_staged(game, bot, [0])[0]) == [("move", WAVE, *point)], threat
+        # Out of the gatehouse's reach (and the threat's), nearer the gate than home, on the gate-keep line.
+        assert _dist2(*point, 78, 79) > bot.SHOT_RANGE ** 2 and _dist2(*point, 10, 10) < _dist2(78, 79, 10, 10)
+        assert abs((78 - 10) * (point[1] - 10) - (79 - 10) * (point[0] - 10)) <= 2 * 97
+        if threat and threat["owner"] == 2:
+            assert _dist2(*point, 62, 63) > bot.SHOT_RANGE ** 2
+    # A threat that leaves the camera doesn't pull the wave back in; one that comes into view pushes it out.
+    game, bot = _staging_game()
+    game.data["enemy"]["buildings"].append(cases[1][0])
+    _staged(game, bot, [0])
+    game.data["enemy"]["buildings"].pop()
+    assert not _moves_by_turn(_staged(game, bot, range(1, 4)))
+    game, bot = _staging_game()
+    _staged(game, bot, [0])
+    game.data["enemy"]["buildings"].append(cases[1][0])
+    assert _moves_by_turn(_staged(game, bot, range(1, 4))) == {1: [("move", WAVE, 43, 43)]}
+
+
+def test_staging_is_ordered_once_while_the_wave_walks_there_and_waits():
+    game, bot = _staging_game()
+    bot.turn, bot._orders_left = 0, 0  # the slice's order cap is spent: nothing is recorded, the next turn retries
+    bot._offense_step(game, game.data, KEEP)
+    assert not _wave_moves(game.calls) and bot.staging is None
+
+    def walk(turn):  # 4 tiles a turn toward (60, 61), then wait there
+        for u in game.data["units"]:
+            if u["id"] in WAVE:
+                u.update(x=min(60, u["x"] + 4), y=min(61, u["y"] + 4))
+    assert _moves_by_turn(_staged(game, bot, range(1, 47), each=walk)) == {1: [("move", WAVE, 60, 61)]}
+
+
+def test_strays_get_the_order_again_at_most_every_few_turns_and_a_new_target_moves_the_whole_wave():
+    game, bot = _staging_game()
+    unit = {u["id"]: u for u in game.data["units"]}
+    _staged(game, bot, [0])
+    for i in range(21, 30):
+        unit[i].update(x=60, y=61)  # nine arrive; 20 stands at home
+    assert _moves_by_turn(_staged(game, bot, range(1, 10))) == {4: [("move", [20], 60, 61)], 8: [("move", [20], 60, 61)]}
+
+    def drift(turn):
+        unit[20]["x"] += 1  # 20 walks now: left alone
+        unit[21].update(x=75, y=75)  # 21 was pushed off the point and stands there
+    assert _moves_by_turn(_staged(game, bot, range(10, 14), each=drift)) == {12: [("move", [21], 60, 61)]}
+    # The ram switches to a nearer gate: the whole wave goes to that gate's point at once.
+    game.data["enemy"]["buildings"].append({"id": 91, "type": "gatehouse", "x": 30, "y": 30, "health": 100})
+    assert _moves_by_turn(_staged(game, bot, [14, 15])) == {14: [("move", WAVE, 12, 12)]}
+    assert bot.gate_watch["id"] == 91 and bot.staging["gate"] == 91
+
+
+def test_the_staged_wave_attacks_the_lord_from_the_point_on_release():
+    # Saladin s1 live: engaged 15, the gate shows 100 until 46, then drops every turn and falls at 52.
+    game, bot = _staging_game()
+    game.data["units"].append({"id": 100, "type": "lord", "owner": 2, "x": 80, "y": 80})
+    bot.siege_engaged_turn = 15
+    shown = {46: 90, 47: 80, 48: 60, 49: 40, 50: 30, 51: 20}
+
+    def hold(turn):
+        game.data["enemy"]["buildings"][0]["health"] = shown.get(turn, 100)
+        if turn > 15:
+            for u in game.data["units"]:
+                if u["id"] in WAVE:
+                    u.update(x=60, y=61)
+    assert _moves_by_turn(_staged(game, bot, range(15, 52), each=hold)) == {15: [("move", WAVE, 60, 61)]}
+    assert not bot.breached
+    game.data["enemy"]["buildings"] = []
+    game.data["view"] = {"rows": [[79, 70, 85]]}
+    calls = _staged(game, bot, [52])[52]
+    assert bot.breached and ("attack", WAVE, 100) in calls and not _wave_moves(calls)
+
+
+def test_malformed_positions_and_threats_never_count():
+    def unit(data, uid):
+        return next(u for u in data["units"] if u["id"] == uid)
+    cases = {
+        "unit x None": lambda d: unit(d, 20).update(x=None),
+        "unit x text": lambda d: unit(d, 20).update(x="15"),
+        "unit x bool": lambda d: unit(d, 20).update(x=True),
+        "unit y missing": lambda d: unit(d, 20).pop("y"),
+        "tower x text": lambda d: d["enemy"]["buildings"].append({"id": 95, "type": "lookout_tower", "x": "62", "y": 63}),
+        "tower no y": lambda d: d["enemy"]["buildings"].append({"id": 95, "type": "round_tower", "x": 62}),
+        "archer x None": lambda d: d["units"].append({"id": 300, "type": "archer", "owner": 2, "x": None, "y": 63}),
+        "enemy buildings garbled": lambda d: d["enemy"]["buildings"].extend(["junk", None]),
+        "enemy not a dict": lambda d: d.update(enemy=["garbled"]),
+    }
+    for name, spoil in cases.items():
+        game, bot = _staging_game()
+        _staged(game, bot, [0])
+        spoil(game.data)
+        log, release = {}, None
+        for turn in range(1, 100):
+            log.update(_staged(game, bot, [turn]))
+            release = turn if release is None and bot.breached else release
+        held = {t: m for t, m in _moves_by_turn(log).items() if t < release}
+        # The point never moves; unit 20 is re-ordered as a stray only when its position is usable;
+        # the re-issues keep their 4-turn spacing and the cap still releases the wave at 48.
+        assert all(m[0][2:] == (60, 61) for m in held.values()), name
+        assert all((20 in m[0][1]) != name.startswith("unit") for m in held.values()), name
+        assert sorted(held) == list(range(4, bot.GATE_HOLD_CAP, 4)), name
+        assert release == bot.GATE_HOLD_CAP, name
+
+
+def test_staging_changes_only_the_held_waves_moves_against_pr37():
+    """Whole sieges by full steps against #37 (b136e09): the same orders apart from the held wave's moves,
+    and the same release turn, for a gate that falls, one that stalls, one never read dropping and a lost reading."""
+    Old = _siege_bot_at("b136e09")
+    from env.bots.siege_bot import SiegeBot
+    falls = {46: 90, 47: 80, 48: 60, 49: 40, 50: 30, 51: 20}
+    profiles = {"falls at 52": (lambda t: falls.get(t, 100), 52),
+                "stalls": (lambda t: 100 if t < 30 else 80, None),
+                "never drops": (lambda t: 100, None),
+                "reading lost": (lambda t: 100 if t < 20 else (90 if t < 22 else None), None)}
+    for name, (health, gone) in profiles.items():
+        runs, moves = [], []
+        for cls in (Old, SiegeBot):
+            staged = 0
+            game = _engines_game()
+            game.data["units"].append({"id": 100, "type": "lord", "owner": 2, "x": 80, "y": 80})
+            bot = cls(player=1)
+            bot.starting_units_assigned = True
+            log = []
+            for turn in range(70):
+                if gone is not None and turn >= gone:
+                    game.data["enemy"]["buildings"] = []
+                    game.data["view"] = {"rows": [[79, 70, 85]]}
+                else:
+                    game.data["enemy"]["buildings"][0]["health"] = health(turn)
+                bot.turn = turn
+                game.calls.clear()
+                bot.step(game)
+                bot.resolved({"results": [{"ok": True} for _ in bot.pending]})
+                staging = [] if bot.breached else _wave_moves(game.calls)
+                staged += len(staging)
+                log.append(([c for c in game.calls if c not in staging], bot.breached))
+            runs.append((log, bot.gate_watch, bot.crew_bought, bot.pools))
+            moves.append(staged)
+        assert runs[0] == runs[1], name
+        assert moves[0] == 0 and moves[1] > 0, name
