@@ -409,6 +409,50 @@ def test_the_writer_drains_a_final_frame_queued_after_its_timeout(tmp_path, monk
     assert [r["slice"] for r in _rows(path) if r["kind"] == "frame"] == [0, 1]
 
 
+def test_the_writer_exits_only_on_closure_seen_before_an_empty_queue(tmp_path, monkeypatch):
+    """Forced interleaving: the writer reads closed as False after a timeout, then slice 1 and finish() land before it
+    decides to exit. It must go round again and write slice 1."""
+    timed_out, resume = threading.Event(), threading.Event()
+
+    class Paused(queue.Queue):
+        first = True
+
+        def get(self, *args, **kwargs):
+            if Paused.first:
+                Paused.first = False
+                timed_out.set()
+                resume.wait(5)
+                raise queue.Empty
+            return super().get(*args, **kwargs)
+
+    class Flipping(replay_capture.ReplayCapture):
+        flip = 0
+
+        @property
+        def closed(self):
+            if self.flip == 1:  # the writer's first look after the forced timeout
+                self.flip = 2
+                self.frame(1, {"tick": 2, "state": [{}, {}]}, None)
+                self._closed = True
+                self.queue.put_nowait(None)
+                return False
+            return self._closed
+
+        @closed.setter
+        def closed(self, value):
+            self._closed = value
+
+    monkeypatch.setattr(replay_capture, "queue", NS(Queue=Paused, Empty=queue.Empty, Full=queue.Full))
+    path = tmp_path / "replay-x.jsonl"
+    capture = Flipping(path, None, {}, 1, None)
+    assert timed_out.wait(5)
+    capture.frame(0, {"tick": 1, "state": [{}, {}]}, None)
+    capture.flip = 1
+    resume.set()
+    capture.thread.join(5)
+    assert [r["slice"] for r in _rows(path) if r["kind"] == "frame"] == [0, 1]
+
+
 def test_a_warm_reload_never_puts_the_next_games_ground_in_a_header(tmp_path, monkeypatch):
     reading, release = threading.Event(), threading.Event()
 
@@ -709,6 +753,30 @@ def test_the_wait_is_a_hard_deadline(tmp_path, monkeypatch):
     assert seen["timeout"] == 0.25
 
 
+def test_the_coverage_check_never_pushes_a_copy_past_the_deadline(tmp_path, monkeypatch):
+    """A slow check of a staged, incomplete capture must not leave a stale sleep that starts a copy after the deadline."""
+    monkeypatch.setattr(league, "REPLAY_WAIT", 0.6)
+    starts, t0 = [], time.perf_counter()
+
+    def replays(directory, timeout=None):
+        starts.append(time.perf_counter() - t0)
+        Path(directory).mkdir(parents=True, exist_ok=True)
+        (Path(directory) / "replay-x.jsonl").write_text("{}\n")
+    monkeypatch.setattr(league, "_is_replay", lambda p: True)
+    monkeypatch.setattr(league, "_covers", lambda p, s: time.sleep(0.2) or False)
+    league._export_replay(NS(replays=replays), "episode-x.jsonl", tmp_path / "m.jsonl", 5)
+    assert starts and all(s < 0.6 for s in starts), starts
+    assert time.perf_counter() - t0 < 0.85
+
+
+def test_coverage_reads_only_the_tail(tmp_path):
+    path = tmp_path / "replay-x.jsonl"
+    path.write_text('{"kind":"header"}\n' + '{"kind":"frame","slice":0}\n' + '{"kind":"frame","slice":3}\n{"kind":"fr')
+    assert league._covers(path, 3) and not league._covers(path, 4)
+    path.write_text('{"kind":"header"}\n{"kind":"capture_end","reason":"match_size"}\n')
+    assert league._covers(path, 9)
+
+
 @pytest.mark.parametrize("content", ["", '{"kind":"hea'])
 def test_a_torn_replay_header_never_blocks_resume_and_is_left_alone(tmp_path, monkeypatch, capsys, content):
     rows = league.schedule(["a", "b"], [1])
@@ -881,7 +949,7 @@ def test_a_keyless_build_validates_like_render(tmp_path, monkeypatch):
     (src / "m.jsonl").write_text("\n".join([json.dumps(start)] + rows[1:]) + "\n")
     _, rejected = rv.build([src], tmp_path / "keyless")
     assert rejected == []
-    for page in ("m.html", "index.html"):
+    for page in ("m.html", "index.html", "m.replay.jsonl"):  # the public replay file too, not only the pages
         assert "worker-host" not in (tmp_path / "keyless" / page).read_text(), page
     assert _page(tmp_path / "keyless" / "m.html")["header"]["sources"] == [{"kind": "episode"}]
     _, rejected = rv.build([src], tmp_path / "keyed", key=KEY)

@@ -478,11 +478,21 @@ def _last_slice(path):
 
 
 def _covers(path, last_slice):
-    """True once a capture has a row for the episode's last signed slice, or has ended."""
+    """True once a capture has a row for the episode's last signed slice, or has ended. Reads only the tail (two
+    frames' worth), so the check stays cheap inside the export deadline."""
+    from bridge.replay_capture import MAX_FRAME_BYTES
     try:
-        for line in Path(path).read_text(encoding="utf-8").splitlines():
-            row = json.loads(line)
-            if row.get("kind") == "capture_end" or last_slice is None or row.get("slice", -1) >= last_slice:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - 2 * MAX_FRAME_BYTES))
+            tail = f.read()
+        for line in reversed(tail.splitlines()):
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue  # torn last line, or the first partial line of the tail
+            if isinstance(row, dict) and (row.get("kind") == "capture_end" or last_slice is None
+                                          or type(row.get("slice")) is int and row["slice"] >= last_slice):
                 return True
     except Exception:
         pass
@@ -520,11 +530,13 @@ def _export_replay(container, episode_name, log_path, last_slice=None):
                     source = next((p for p in stage.rglob(name) if _is_replay(p)), None)
                 except Exception:  # not there yet (no directory or file), or the copy ran out of time
                     pass
-                remaining = deadline - time.perf_counter()
-                if source is not None and _covers(source, last_slice) or remaining <= 0:
+                if source is not None and _covers(source, last_slice):
+                    break
+                remaining = deadline - time.perf_counter()  # after the coverage check, so the sleep is never stale
+                if remaining <= 0.25:  # no room for another useful attempt: keep what this one staged
                     break
                 shutil.rmtree(stage, ignore_errors=True)
-                time.sleep(min(0.25, remaining))
+                time.sleep(0.25)
             if source is None or not has_room(target.parent, source.stat().st_size):
                 return
             fd, partial = tempfile.mkstemp(prefix=".replay-", dir=target.parent)

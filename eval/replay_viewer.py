@@ -618,7 +618,7 @@ def _load(source, trusted=False):
         rows = from_episode(source)
     if rows[0].get("kind") != "header" or rows[0].get("format") != FORMAT:
         raise ValueError("not a replay file")
-    if trusted:
+    if trusted and not path:  # only in-memory rows build just verified; a file is always projected
         return rows
     return _public_replay(rows, Path(source).name.removesuffix(".jsonl").removesuffix(".replay") if path else None)
 
@@ -706,6 +706,8 @@ def build(source_dirs, out_dir, *, key=None, seats=None, include_transcripts=Fal
                     rows = None
             rows = rows or (from_telemetry(telemetry, path, key=key, seats=seats) if telemetry != path and telemetry.exists() and _is_episode(telemetry) is False
                             else from_episode(path, key=key, seats=seats))
+            if key is None:  # unverified: the public projection applies to the replay file too, not only the pages
+                rows = _public_replay(rows, stem)
             write_replay(rows, out_dir / f"{stem}.replay.jsonl")
             if key is not None:  # trusted only after a MAC check in this run; a keyless build is validated like render
                 made[stem] = json.loads(json.dumps(rows))

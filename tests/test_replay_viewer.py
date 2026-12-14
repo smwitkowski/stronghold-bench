@@ -63,7 +63,7 @@ def test_episode_and_telemetry_converters(tmp_path):
     assert [s["kind"] for s in header["sources"]] == ["episode", "telemetry"]
     out = tmp_path / "x.replay.jsonl"
     rv.write_replay(rows, out)
-    assert rv._load(out, trusted=True) == json.loads(json.dumps(rows))
+    assert [json.loads(line) for line in out.read_text().splitlines()] == json.loads(json.dumps(rows))
     loaded = rv._load(out)  # a file is validated: frames survive as built, the header's names come from this repo
     assert loaded[1:] == json.loads(json.dumps(rows[1:]))
     assert (loaded[0]["match"], loaded[0]["map"], loaded[0]["scenario"], loaded[0]["seats"]) == ("x", None, None, {"1": "seat 1", "2": "cpu"})

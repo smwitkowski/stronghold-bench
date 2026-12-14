@@ -226,12 +226,14 @@ class ReplayCapture:
                     item = self.queue.get(timeout=0.2)
                 except queue.Empty:  # idle: everything queued is written, so every pending loss can be marked now
                     item = "idle"
-                    if self.closed:  # closed after the timeout: a last frame may have been queued since
+                    # Exit only on closure seen first and an empty queue after it: frames are queued before finish()
+                    # sets closed, so none can be left behind. Closure seen later waits for the next pass.
+                    if self.closed:
                         try:
                             item = self.queue.get_nowait()
                         except queue.Empty:
-                            pass
-                done = item is None or (item == "idle" and self.closed)
+                            item = "closed"
+                done = item is None or item == "closed"
                 text = self._losses(item[0] if isinstance(item, tuple) else None)
                 text += item[1] if isinstance(item, tuple) else ""
                 if text:
