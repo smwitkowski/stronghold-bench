@@ -435,6 +435,16 @@ def test_nan_infinite_or_negative_health_is_no_reading():
         assert bot.gate_watch["health"] == 90
 
 
+def test_a_huge_integer_health_does_not_crash():
+    # PR #39 delta review 1, finding 1: 10**309 overflowed math.isfinite, first on targeting, then on the watched gate.
+    # It is a real (if absurd) reading, so the drop back to 100 starts the stall clock, as on b136e09.
+    for huge_turn, release in ((0, 5), (2, 7)):
+        game = _engines_game()
+        bot = make_opponent("siege", player=1)
+        bot.siege_engaged_turn = 0
+        assert _hold(bot, game, range(0, 100), lambda t: 10 ** 309 if t == huge_turn else 100) == release
+
+
 def test_only_the_current_target_falling_releases_the_wave():
     # Delta review 1, finding 3: gate 90 is hit, the ram switches to nearer gate 91, then 90 vanishes in view.
     game = _engines_game()

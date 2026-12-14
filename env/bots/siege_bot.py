@@ -26,7 +26,7 @@ def _number(value):
 
 def _health(value):
     """A usable health reading: a finite number >= 0, else None (also NaN, infinities, negatives)."""
-    return value if _number(value) is not None and math.isfinite(value) and value >= 0 else None
+    return value if _number(value) is not None and 0 <= value < math.inf else None  # exact for huge ints, unlike isfinite
 
 
 def _tile(value):
