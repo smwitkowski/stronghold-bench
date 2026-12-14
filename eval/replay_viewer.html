@@ -122,11 +122,13 @@ for(let i=0;i<N;i++)for(const k in SERIES){const row={};for(const p of [1,2]){le
 // content box for fit and minimap
 let bx0=1e9,by0=1e9,bx1=-1e9,by1=-1e9,iu0=1e9,iu1=-1e9,iv0=1e9,iv1=-1e9;const grow=(x,y)=>{if(x==null||y==null)return;bx0=Math.min(bx0,x);by0=Math.min(by0,y);bx1=Math.max(bx1,x);by1=Math.max(by1,y);iu0=Math.min(iu0,x-y);iu1=Math.max(iu1,x-y);iv0=Math.min(iv0,x+y);iv1=Math.max(iv1,x+y)};
 for(const f of F){for(const u of f.units||[])if(cls(u[2])!=='worker')grow(u[3],u[4]);for(const b of f.buildings||[]){grow(b[3],b[4]);grow(b[3]+(SIDES[b[2]]||3),b[4]+(SIDES[b[2]]||3))}for(const o in f.walls||{})for(const t of f.walls[o])grow(t[0],t[1]);for(const c of f.commands||[])grow(c[2].x,c[2].y)}
-const IB=bx1<bx0?null:{u0:iu0-20,u1:iu1+20,v0:iv0-20,v1:iv1+20};
+const IB=bx1<bx0?null:{u0:iu0-12,u1:iu1+12,v0:iv0-12,v1:iv1+12};
+// the keeps: when the fitted view cannot show all of the content, it is centred on them
+let ku0=1e9,ku1=-1e9,kv0=1e9,kv1=-1e9;for(const b of (F[0]||{}).buildings||[])if(b[2]==='keep'){const s=SIDES.keep||7;ku0=Math.min(ku0,b[3]-b[4]-s-3);ku1=Math.max(ku1,b[3]-b[4]+s+3);kv0=Math.min(kv0,b[3]+b[4]);kv1=Math.max(kv1,b[3]+b[4]+2*s)}
 const BOX=bx1<bx0?{x:0,y:0,w:H.map_size||400,h:H.map_size||400}:(()=>{const pad=14,x=bx0-pad,y=by0-pad,ww=bx1-bx0+2*pad,hh=by1-by0+2*pad,s=Math.max(ww,hh,60);return{x:x-(s-ww)/2,y:y-(s-hh)/2,w:s,h:s}})();
 // ---- state
-const cv=$('map'),ctx=cv.getContext('2d'),mini=$('mini'),mc=mini.getContext('2d'),tl=$('timeline'),tc=tl.getContext('2d');
-let W=0,Hh=0,dpr=1,cam={x:BOX.x+BOX.w/2,y:BOX.y+BOX.h/2,s:2},fly=null,pos=0,playing=false,view='god',reel=null,spot=null,activeMark=null,shown=-1,dirty=true,picks=[],last=0,captionUntil=0;
+const cv=$('map'),mini=$('mini'),mc=mini.getContext('2d'),tl=$('timeline'),tc=tl.getContext('2d');
+let ctx=cv.getContext('2d'),W=0,Hh=0,dpr=1,cam={x:BOX.x+BOX.w/2,y:BOX.y+BOX.h/2,s:2},fly=null,pos=0,playing=false,view='god',reel=null,spot=null,activeMark=null,shown=-1,dirty=true,picks=[],last=0,captionUntil=0;
 const vis=o=>view==='god'||String(o)===view;
 function resize(){const r=cv.getBoundingClientRect();dpr=window.devicePixelRatio||1;W=r.width;Hh=r.height;cv.width=Math.round(W*dpr);cv.height=Math.round(Hh*dpr);
   for(const c of [mini,tl]){const q=c.getBoundingClientRect();c.width=Math.round(q.width*dpr);c.height=Math.round(q.height*dpr)}dirty=true}
@@ -135,9 +137,19 @@ const R2=Math.SQRT1_2;let mode='iso';try{if(localStorage.getItem('replay-mode')=
 function off(px,py){if(mode==='iso'){const k=cam.s*R2,a=(px-W/2)/k,b=2*(py-Hh/2)/k;return[(a+b)/2,(b-a)/2]}return[(px-W/2)/cam.s,(py-Hh/2)/cam.s]}
 const sx=x=>W/2+(x-cam.x)*cam.s,sy=y=>Hh/2+(y-cam.y)*cam.s,wx=px=>cam.x+(px-W/2)/cam.s,wy=py=>cam.y+(py-Hh/2)/cam.s;
 const clampS=s=>Math.max(0.6,Math.min(48,s));
-function fitScale(){if(mode==='iso'){const b=isoBox();return clampS(Math.min(W/((b.u1-b.u0)*R2),2*Hh/((b.v1-b.v0)*R2)))}return clampS(Math.min(W/BOX.w,Hh/BOX.h))}
-function fitCentre(){if(mode==='iso'){const b=isoBox(),u=(b.u0+b.u1)/2,v=(b.v0+b.v1)/2;return[(u+v)/2,(v-u)/2]}return[BOX.x+BOX.w/2,BOX.y+BOX.h/2]}
+// 2.5D fit: the playable ground projects to a 2:1 rectangle (u=x-y across, v=x+y down). Zoom in at least until it fills
+// the frame (at most FIT_M px off-map at an edge), centre on what happened, then slide the view back inside the ground.
+const FIT_M=6;
+function isoFit(){const b=isoBox(),tu=U1-U0,tv=V1-V0,kc=Math.max(Math.min(W/(b.u1-b.u0),2*Hh/(b.v1-b.v0)),(W-2*FIT_M)/tu,2*(Hh-2*FIT_M)/tv),
+    su=W/kc,sv=2*Hh/kc,inside=(c,lo,hi,span)=>span>=hi-lo?(lo+hi)/2:Math.max(lo+span/2,Math.min(hi-span/2,c)),
+    pick=(c0,c1,k0,k1,span)=>c1-c0>span&&k1>=k0&&k1-k0<=span?(k0+k1)/2:(c0+c1)/2,
+    u=inside(pick(b.u0,b.u1,ku0,ku1,su),U0,U1,su),v=inside(pick(b.v0,b.v1,kv0,kv1,sv),V0+1,V1+1,sv);return{s:clampS(kc/R2),x:(u+v)/2,y:(v-u)/2}}
+function fitScale(){return mode==='iso'?isoFit().s:clampS(Math.min(W/BOX.w,Hh/BOX.h))}
+function fitCentre(){if(mode==='iso'){const f=isoFit();return[f.x,f.y]}return[BOX.x+BOX.w/2,BOX.y+BOX.h/2]}
 function fit(animate=true){const [x,y]=fitCentre();flyTo(x,y,fitScale(),animate?500:0)}
+// widest gap, in CSS px, between the frame's edge and the ground at the current camera (2.5D)
+function offMap(){const kc=cam.s*R2,u=cam.x-cam.y,v=cam.x+cam.y,su=W/kc/2,sv=Hh/kc;
+  return Math.max(0,(U0-(u-su))*kc,((u+su)-U1)*kc,(V0+1-(v-sv))*kc/2,((v+sv)-V1-1)*kc/2)}
 function zoomAt(px,py,f){const [ax,ay]=off(px,py),x=cam.x+ax,y=cam.y+ay;cam.s=clampS(cam.s*f);const [bx,by]=off(px,py);cam.x=x-bx;cam.y=y-by;fly=null;dirty=true}
 function flyTo(x,y,s,ms=700){if(x==null||y==null){x=cam.x;y=cam.y}if(!ms){cam={x,y,s};fly=null;dirty=true;return}fly={from:{...cam},to:{x,y,s},t0:performance.now(),ms}}
 const ease=t=>t<.5?4*t*t*t:1-Math.pow(-2*t+2,3)/2;
@@ -370,8 +382,8 @@ function figure(g,X,Y,k,t,c,o,dir,ph){const tc=TCOL[o]||'#555',big=c==='lord'?1.
   if(riding){g.fillStyle='#6E5034';g.beginPath();g.ellipse(0,-u*1.3,u*1.35,u*.5,0,0,7);g.fill();g.fillRect(u*.9,-u*2.1,u*.45,u*.9);g.strokeStyle='#4C3826';g.lineWidth=lw;g.beginPath();for(const a of [-.9,-.4,.5,1])g.moveTo(u*a,-u*1.1),g.lineTo(u*a+Math.sin(ph+a)*u*.2,0);g.stroke();b=-u*1.3}
   else{const sw=Math.sin(ph)*u*.3;g.strokeStyle='#3A3129';g.lineWidth=lw;g.beginPath();g.moveTo(-u*.2,-u*.9);g.lineTo(-u*.2+sw,0);g.moveTo(u*.2,-u*.9);g.lineTo(u*.2-sw,0);g.stroke()}
   if(c==='lord'){g.fillStyle=tc;g.beginPath();g.moveTo(-u*.35,b-u*2);g.lineTo(u*.35,b-u*2);g.lineTo(u*.6,b-u*.75);g.lineTo(-u*.75,b-u*.75);g.closePath();g.fill()}
-  const body=c==='worker'?'#BBA47F':c==='engineer'?'#8A7A5C':c==='assassin'?'#2A2623':c==='lord'?'#3C352E':CLOTH;
-  g.fillStyle=body;g.beginPath();g.moveTo(-u*.42,b-u*2);g.lineTo(u*.42,b-u*2);g.lineTo(u*.5,b-u*.85);g.lineTo(-u*.5,b-u*.85);g.closePath();g.fill();
+  const small=u<5.5,body=c==='worker'?'#BBA47F':c==='engineer'?'#8A7A5C':c==='assassin'?'#2A2623':small?tc:c==='lord'?'#3C352E':CLOTH;
+  g.fillStyle=body;g.beginPath();g.moveTo(-u*.42,b-u*2);g.lineTo(u*.42,b-u*2);g.lineTo(u*.5,b-u*.85);g.lineTo(-u*.5,b-u*.85);g.closePath();g.fill();if(small){g.strokeStyle='#241C14';g.lineWidth=.8;g.stroke()}
   if(c==='assassin'){g.strokeStyle=tc;g.lineWidth=lw;g.beginPath();g.moveTo(-u*.42,b-u*1.95);g.lineTo(u*.45,b-u*1.1);g.stroke()}
   else if(c!=='worker'){g.fillStyle=tc;g.fillRect(-u*.15,b-u*1.95,u*.3,u*1.08)}else{g.fillStyle=tc;g.fillRect(-u*.48,b-u*1.25,u*.96,u*.16)}
   if(c==='engineer'){g.fillStyle='#D8C9A3';g.fillRect(-u*.32,b-u*1.5,u*.64,u*.62)}
@@ -395,18 +407,45 @@ function figure(g,X,Y,k,t,c,o,dir,ph){const tc=TCOL[o]||'#555',big=c==='lord'?1.
   else if(t==='tunneler'){g.strokeStyle='#6B5034';g.beginPath();g.moveTo(-u*.3,b-u*.6);g.lineTo(u*.6,b-u*2.6);g.stroke()}
   g.lineCap='butt';g.restore();return u*(riding?4.2:c==='lord'?4.6:3)}
 const ENGINES=new Set(['battering_ram','catapult','trebuchet','siege_tower','portable_shield','fire_ballista','mangonel','ballista']);
+// siege engines: drawn at least KE px a tile and after everything else, so a wall or gatehouse never hides one.
+// zoomed() draws fn at g times the scale, the world point (ax,ay,az) staying where it is on screen.
+const KE=8,KMIN=10;
+function zoomed(ax,ay,az,g,fn){if(g<=1.001)return fn();const c0=cam,k0=kc,du=(ax-c0.x)-(ay-c0.y),dv=(ax-c0.x)+(ay-c0.y)-az,d=du/g,p=dv/g+az;
+  cam={x:ax-(p+d)/2,y:ay-(p-d)/2,s:c0.s};kc=k0*g;try{return fn()}finally{cam=c0;kc=k0}}
+function contact(x,y,w,d,z){ctx.fillStyle='rgba(40,26,12,.38)';ctx.beginPath();for(const [a,b] of [[x-.1,y-.1],[x+w+.1,y-.1],[x+w+.1,y+d+.1],[x-.1,y+d+.1]])ctx.lineTo(PX(a,b),PY(a,b,z));ctx.closePath();ctx.fill()}
 function engine(t,x,y,z,tc,ax,sg){const H2=ax==='x';
-  if(t==='battering_ram'){const L=1.25,Wd=.6,x0=H2?x-L:x-Wd,y0=H2?y-Wd:y-L,w=H2?2*L:2*Wd,d=H2?2*Wd:2*L;shadow(x0,y0,w,d,z,2.6);
-    const head=(sg>=0?1:-1),HL2=1.1,hx=H2?(head>0?x+L-.2:x-L-HL2+.2):x-.2,hy=H2?y-.2:(head>0?y+L-.2:y-L-HL2+.2),RAM=['#5E4A36','#4C3B2A','#3A2C1F'];
-    if(head<0){box(hx,hy,H2?HL2:.4,H2?.4:HL2,z+.75,.4,RAM);box(H2?hx-.12:hx-.06,H2?hy-.06:hy-.12,H2?.2:.52,H2?.52:.2,z+.68,.54,STONE2)}
-    box(x0,y0,w,d,z+.35,1,WOOD);gable(x0,y0,w,d,z+1.35,1.3,ax,ROOF.hide,WOOD);trim(x0,y0,w,d,z+1.35,tc);
-    if(head>0){box(hx,hy,H2?HL2:.4,H2?.4:HL2,z+.75,.4,RAM);box(H2?hx+HL2-.08:hx-.06,H2?hy-.06:hy+HL2-.08,H2?.2:.52,H2?.52:.2,z+.68,.54,STONE2)}
-    if(kc>=3){ctx.fillStyle='#3E3022';for(const a of [.25,.75]){const px=H2?x0+w*a:x0+w,py=H2?y0+d:y0+d*a;ctx.beginPath();ctx.ellipse(PX(px,py),PY(px,py,z+.35),kc*.22,kc*.26,0,0,7);ctx.fill()}}return 3}
-  if(t==='siege_tower'){shadow(x-.8,y-.8,1.6,1.6,z,8);box(x-.8,y-.8,1.6,1.6,z,7.5,WOOD);merlons(x-.8,y-.8,1.6,1.6,z+7.5,WOOD);banner(x,y,z+7.5,2,tc,.8);return 9}
-  if(t==='portable_shield'){box(x-.6,y-.15,1.2,.3,z,1.6,WOOD);trim(x-.6,y-.15,1.2,.3,z+1.6,tc);return 2}
-  const big=t==='trebuchet'?1.5:1;shadow(x-.7*big,y-.5*big,1.4*big,big,z,2*big);box(x-.7*big,y-.5*big,1.4*big,big,z+.3,.5,WOOD);trim(x-.7*big,y-.5*big,1.4*big,big,z+.8,tc);
-  if(kc>=2){const X=PX(x,y),Y=PY(x,y,z+1.2),r=kc*1.9*big,a=sg>=0?-2.2:-.9;ctx.strokeStyle='#6B5034';ctx.lineWidth=Math.max(1.2,kc*.2);ctx.lineCap='round';ctx.beginPath();ctx.moveTo(X-kc*.5,Y+kc*.3);ctx.lineTo(X,Y-kc*.9*big);ctx.lineTo(X+kc*.5,Y+kc*.3);
-    ctx.moveTo(X,Y-kc*.4);ctx.lineTo(X+Math.cos(a)*r,Y+Math.sin(a)*r);ctx.stroke();ctx.lineCap='butt';ctx.fillStyle='#4E3B28';ctx.beginPath();ctx.arc(X+Math.cos(a)*r,Y+Math.sin(a)*r,kc*.22,0,7);ctx.fill()}return 3*big}
+  if(t==='battering_ram'){const L=1.5,Wd=.8,x0=H2?x-L:x-Wd,y0=H2?y-Wd:y-L,w=H2?2*L:2*Wd,d=H2?2*Wd:2*L;shadow(x0,y0,w,d,z,3);contact(x0,y0,w,d,z);
+    const head=(sg>=0?1:-1),HL2=1.3,hx=H2?(head>0?x+L-.2:x-L-HL2+.2):x-.22,hy=H2?y-.22:(head>0?y+L-.2:y-L-HL2+.2),RAM=['#5E4A36','#4C3B2A','#3A2C1F'],
+      log=()=>{box(hx,hy,H2?HL2:.44,H2?.44:HL2,z+.8,.44,RAM);box(H2?(head>0?hx+HL2-.1:hx-.12):hx-.1,H2?hy-.1:(head>0?hy+HL2-.1:hy-.12),H2?.22:.64,H2?.64:.22,z+.7,.64,STONE2)};
+    if(head<0)log();
+    if(kc>=2){ctx.fillStyle='#3E3022';for(const a of [.2,.8]){const px=H2?x0+w*a:x0+w+.05,py=H2?y0+d+.05:y0+d*a;ctx.beginPath();ctx.ellipse(PX(px,py),PY(px,py,z+.3),kc*.24,kc*.28,0,0,7);ctx.fill()}}
+    box(x0,y0,w,d,z+.3,.9,WOOD);gable(x0,y0,w,d,z+1.2,1.5,ax,ROOF.hide,WOOD);trim(x0,y0,w,d,z+1.2,tc);
+    if(head>0)log();return 3}
+  if(t==='siege_tower'){shadow(x-.8,y-.8,1.6,1.6,z,8);contact(x-.8,y-.8,1.6,1.6,z);box(x-.8,y-.8,1.6,1.6,z,7.5,WOOD);merlons(x-.8,y-.8,1.6,1.6,z+7.5,WOOD);banner(x,y,z+7.5,2,tc,.8);return 9}
+  if(t==='portable_shield'){contact(x-.6,y-.15,1.2,.3,z);box(x-.6,y-.15,1.2,.3,z,1.6,WOOD);trim(x-.6,y-.15,1.2,.3,z+1.6,tc);return 2}
+  // catapult and kin: a timber bed on wheels, an A-frame, and the throwing arm cocked back with its sling cup
+  const big=t==='trebuchet'?1.8:1.3,bx=x-.7*big,by=y-.5*big,bw=1.4*big,bd=big;shadow(bx,by,bw,bd,z,2.4*big);contact(bx,by,bw,bd,z);
+  if(kc>=2){ctx.fillStyle='#3E3022';for(const a of [.15,.85]){const px=bx+bw*a,py=by+bd+.05;ctx.beginPath();ctx.ellipse(PX(px,py),PY(px,py,z+.3),kc*.22*big,kc*.26*big,0,0,7);ctx.fill()}}
+  box(bx,by,bw,bd,z+.3,.45,WOOD);trim(bx,by,bw,bd,z+.75,tc);
+  const X=PX(x,y),Y=PY(x,y,z+.75),r=kc*1.7*big,a=sg>=0?-2.3:-.85,lw=Math.max(1.6,kc*.28);ctx.strokeStyle='#5E4630';ctx.lineWidth=lw;ctx.lineCap='round';ctx.beginPath();
+  ctx.moveTo(X-kc*.55*big,Y+kc*.2);ctx.lineTo(X,Y-kc*1.1*big);ctx.lineTo(X+kc*.55*big,Y+kc*.2);ctx.stroke();
+  const ex=X+Math.cos(a)*r,ey=Y-kc*.9*big+Math.sin(a)*r;ctx.strokeStyle='#6B5034';ctx.lineWidth=lw*1.15;ctx.beginPath();ctx.moveTo(X-Math.cos(a)*r*.3,Y-kc*.9*big-Math.sin(a)*r*.3);ctx.lineTo(ex,ey);ctx.stroke();ctx.lineCap='butt';
+  ctx.fillStyle='#3A2C1F';ctx.beginPath();ctx.arc(ex,ey,kc*.3*big,0,7);ctx.fill();ctx.fillStyle='#857965';ctx.beginPath();ctx.arc(ex,ey-kc*.12*big,kc*.16*big,0,7);ctx.fill();return 3*big}
+// the enemy structure an engine is working on: within reach, a building losing health first, then the nearest gate, tower,
+// keep or wall; else null
+function engineTarget(u,x,y,f,wl,hurt){let best=null,bd=4.5;const near=(px,py,b,bias=0)=>{const d=Math.hypot(px-x,py-y);if(d-bias<bd){bd=d-bias;best={x:px,y:py,b,d}}};
+  for(const b of f.buildings||[]){if(b[1]===u[1]||!hurt.has(b[0])&&!/defense|keep/.test(bclass(b[2])))continue;const s=SIDES[b[2]]||3;near(Math.max(b[3],Math.min(b[3]+s,x)),Math.max(b[4],Math.min(b[4]+s,y)),b,hurt.has(b[0])?3:0)}
+  for(const o in wl.list)if(o!=u[1])for(const [wx_,wy_] of wl.list[o])if(Math.abs(wx_+.5-x)<5&&Math.abs(wy_+.5-y)<5)near(Math.max(wx_,Math.min(wx_+1,x)),Math.max(wy_,Math.min(wy_+1,y)),null);return best}
+let EC=null,ET=null;
+// draw one engine on top; when a wall or building in front of it would have hidden it, ring it with its seat's colour
+function lateEngine(t,x,y,z,tc,ax,sg,g,anchor,hidden){const [px,py]=anchor,pz=z,draw=()=>zoomed(px,py,pz,g,()=>engine(t,x,y,z,tc,ax,sg));
+  if(!hidden)return draw();
+  const K=kc*g,X=PX(x,y),Y=PY(x,y,z),x0=Math.max(0,Math.floor((X-5*K)*dpr)),y0=Math.max(0,Math.floor((Y-6*K)*dpr)),x1=Math.min(cv.width,Math.ceil((X+5*K)*dpr)),y1=Math.min(cv.height,Math.ceil((Y+3*K)*dpr)),w=x1-x0,h=y1-y0;
+  if(w<=0||h<=0)return draw();
+  if(!EC){EC=document.createElement('canvas');ET=document.createElement('canvas')}for(const c of [EC,ET])if(c.width!==cv.width||c.height!==cv.height){c.width=cv.width;c.height=cv.height}
+  const e=EC.getContext('2d'),q=ET.getContext('2d');e.setTransform(1,0,0,1,0,0);e.clearRect(x0,y0,w,h);e.setTransform(dpr,0,0,dpr,0,0);const m=ctx;ctx=e;let top;try{top=draw()}finally{ctx=m}
+  q.setTransform(1,0,0,1,0,0);q.globalCompositeOperation='copy';q.drawImage(EC,x0,y0,w,h,x0,y0,w,h);q.globalCompositeOperation='source-in';q.fillStyle=tc;q.fillRect(x0,y0,w,h);q.globalCompositeOperation='source-over';
+  const o=Math.max(1.5,1.2*dpr);ctx.save();ctx.setTransform(1,0,0,1,0,0);ctx.globalAlpha=.85;for(const [dx,dy] of [[-o,0],[o,0],[0,-o],[0,o]])ctx.drawImage(ET,x0,y0,w,h,x0+dx,y0+dy,w,h);ctx.globalAlpha=1;ctx.drawImage(EC,x0,y0,w,h,x0,y0,w,h);ctx.restore();return top}
 // ---- per-frame derived layers
 const FACE=new Map(),EAX=new Map(),WISO=new Map(),PILES=new Map(),RUINS=[],FALLS=[];
 // a frame can keep a dead unit at 0 HP (the match-end frame keeps the dead lord): it is drawn as fallen, not standing
@@ -440,7 +479,7 @@ function drawIso(now){const i=Math.min(N-1,Math.floor(pos)),t=pos-i,moving=(play
   for(const b of f.buildings||[]){if(!vis(b[1])||GROUND_B.test(b[2])&&b[2]!=='stockpile'||ruin.has('b'+b[0]))continue;const s=SIDES[b[2]]||3;if(inView(b[3],b[4],s))objs.push([b[3]+b[4]+s,1,b])}
   for(const o in pl)if(vis(o))for(const [x,y] of pl[o].recs)if(inView(x,y,3))objs.push([x+y+2,4,x,y]);
   for(const r of ruin.values())if(vis(r[3])&&inView(r[0],r[1],r[2]))objs.push([r[0]+r[1]+r[2],2,r]);
-  const small=kc<3.2,groups=new Map(),bars=[];
+  const bars=[],late=[],KF=Math.max(kc,KMIN);
   for(const u of f.units||[]){if(!vis(u[1])||!alive(u))continue;const n=nx&&nx.get(u[0]),same=n&&n[2]===u[2]&&alive(n);let x=u[3],y=u[4],hp=u[5];if(same&&t>0){x+=(n[3]-x)*t;y+=(n[4]-y)*t;hp+=(n[5]-hp)*t}
     if(!inView(x,y,1))continue;if(same){const du=(n[3]-u[3])-(n[4]-u[4]),ex=n[3]-u[3],ey=n[4]-u[4];if(du)FACE.set(u[0],du>0?1:-1);if(ex||ey)EAX.set(u[0],Math.abs(ex)>=Math.abs(ey)?['x',Math.sign(ex)]:['y',Math.sign(ey)])}
     objs.push([x+y+1,3,u,x+.5,y+.5,hp,moving&&same&&(n[3]!==u[3]||n[4]!==u[4]),moving&&F[i+1].units&&!same?1-t*.9:1])}
@@ -457,11 +496,21 @@ function drawIso(now){const i=Math.min(N-1,Math.floor(pos)),t=pos-i,moving=(play
     else if(kind===5){const [,,x,y,o]=ob,z=at(LV,x,y)*LIFT;ctx.strokeStyle='#3B3127';ctx.lineWidth=Math.max(1,kc*.1);ctx.beginPath();ctx.moveTo(PX(x-1.2,y+.3),PY(x-1.2,y+.3,z));ctx.lineTo(PX(x+.9,y-.2),PY(x+.9,y-.2,z));ctx.stroke();
       poly([[x-1.1,y+.3,z],[x-1.1,y+1.2,z],[x-.6,y+1,z],[x-.2,y+1.3,z],[x-.2,y+.2,z]],TCOL[o]||INK)}
     else{const [,,u,x,y,hp,walk,alpha]=ob;ctx.globalAlpha=alpha;const c=cls(u[2]),z=at(LV,x,y)*LIFT,X=PX(x,y),Y=PY(x,y,z),m=maxhp(u[2]);let top;
-      if(small){const r=Math.max(1.6,kc*.55)*(c==='lord'?1.8:c==='siege'?1.3:c==='worker'?.6:1),key=u[1]+'|'+c;if(!groups.has(key))groups.set(key,{o:u[1],c,p:new Path2D()});glyph(groups.get(key).p,c,X,Y-r,r);top=2*r}
-      else if(ENGINES.has(u[2])){const [ax,sg]=EAX.get(u[0])||['x',FACE.get(u[0])||1];top=engine(u[2],x,y,z,TCOL[u[1]]||'#555',ax,sg)*kc/2+kc}
-      else top=figure(ctx,X,Y,kc,u[2],c,u[1],FACE.get(u[0])||(u[0]&1?1:-1),walk?now/85+u[0]:0);
-      picks.push({kind:'u',x:X,y:Y-top/2,r:Math.max(top/2,5),u,hp});if(m&&(c==='lord'||c==='siege'||hp<m))bars.push([X,Y-top-3,Math.max(10,kc*1.1),hp/m,u[1],c==='lord']);ctx.globalAlpha=1}}
-  for(const G of groups.values()){ctx.fillStyle=TCOL[G.o]||INK;ctx.fill(G.p);if(G.c==='lord'){ctx.strokeStyle='#F4EBD6';ctx.lineWidth=1.2;ctx.stroke(G.p)}}
+      if(ENGINES.has(u[2])){late.push(ob);ctx.globalAlpha=1;continue}
+      top=figure(ctx,X,Y,KF,u[2],c,u[1],FACE.get(u[0])||(u[0]&1?1:-1),walk?now/85+u[0]:0);
+      picks.push({kind:'u',x:X,y:Y-top/2,r:Math.max(top/2,5),u,hp});if(m&&(c==='lord'||hp<m&&kc>=4))bars.push([X,Y-top-3,Math.max(10,kc*1.1),hp/m,u[1],c==='lord']);ctx.globalAlpha=1}}
+  // siege engines last: aimed at what they attack (a ram's head on the face it hits), never hidden, ringed when something stands in front
+  const g=Math.max(1,KE/kc),prevB=new Map((((moving?F[i]:F[i-1])||{}).buildings||[]).map(b=>[b[0],b[5]])),hurt=new Set();for(const b of (moving?F[i+1]:f).buildings||[])if(prevB.has(b[0])&&b[5]<prevB.get(b[0]))hurt.add(b[0]);
+  for(const ob of late){const [,,u,x0,y0,hp,,alpha]=ob;let x=x0,y=y0;const tg=engineTarget(u,x,y,f,wl,hurt),ram=u[2]==='battering_ram';let [ax,sg]=EAX.get(u[0])||['x',FACE.get(u[0])||1],anchor=[x,y],hit=false;
+    if(tg){const dx=tg.x-x,dy=tg.y-y,d=tg.d;ax=Math.abs(dx)>=Math.abs(dy)?'x':'y';sg=Math.sign(ax==='x'?dx:dy)||1;
+      if(ram&&d<=3){const b=tg.b,s=b?SIDES[b[2]]||3:1,reach=1.5+1.3-.2-.35,gate=b&&/gatehouse/.test(b[2]),side=(c,o)=>gate?o+s/2:Math.max(o+.9,Math.min(o+s-.9,c));if(ax==='y'){if(b)x=side(x,b[3]);y=tg.y-sg*reach}else{if(b)y=side(y,b[4]);x=tg.x-sg*reach}
+        anchor=ax==='y'?[x,tg.y]:[tg.x,y];hit=!!b&&hurt.has(b[0])}}
+    const z=at(LV,x,y)*LIFT,X=PX(x,y),Y=PY(x,y,z),K=kc*g,d0=x+y;let hidden=false;
+    for(const p of picks)if(p.kind==='b'&&!hidden){const b=p.b,s=SIDES[b[2]]||3;hidden=b[3]+b[4]+s>d0&&p.x<X+1.5*K&&p.x+p.w>X-1.5*K&&p.y<Y+.5*K&&p.y+p.h>Y-2.5*K}
+    if(!hidden)for(const o in wl.list){for(const [a,b] of wl.list[o]){const dv=a+b-d0;if(dv>-1&&dv<7&&Math.abs((a-b)-(x-y))<1.6*g){hidden=true;break}}if(hidden)break}
+    ctx.globalAlpha=alpha;const top=lateEngine(u[2],x,y,z,TCOL[u[1]]||'#555',ax,sg,g,anchor,hidden)*K/2+kc;ctx.globalAlpha=1;
+    if(hit){const e=moving?1-phase*.6:.7;flash(PX(anchor[0],anchor[1]),PY(anchor[0],anchor[1],z+1.1),K*.9,.9*e)}
+    picks.push({kind:'u',x:X,y:Y-top/2,r:Math.max(top/2,6),u,hp});const m=maxhp(u[2]);if(m)bars.push([X,Y-top-3,Math.max(14,K*1.6),hp/m,u[1],false])}
   // effects of the transition being played: hit sparks, dust where soldiers fall, dust and stones where walls or gates go
   const d=DIFF[k],e=moving?1-phase:.3,gr=Math.max(3,kc);
   if(e>0){for(const [x,y,o,ty] of d.deaths){if(!vis(o))continue;const L2=ty==='lord'?2.2:1;puff(PX(x+.5,y+.5),PY(x+.5,y+.5,at(LV,x,y)*LIFT),gr*L2*(1.4-e*.5),Math.min(1,e*.8*L2),x*31+y)}
@@ -605,5 +654,5 @@ function emptyState(){ctx.setTransform(dpr,0,0,dpr,0,0);ctx.fillStyle=PAPER;ctx.
   ctx.fillText('This match recorded no slices: nothing to play.',W/2,Hh/2);ctx.textAlign='left'}
 if(N){cam.s=fitScale();[cam.x,cam.y]=fitCentre();showMode();onSlice(0);requestAnimationFrame(tick)}
 else{for(const id of ['play','back','fwd','reel','skip','speed','zin','zout','fit'])$(id).disabled=true;$('clock').textContent='No slices recorded';emptyState()}
-window.__replay={N,marks:MARKS.length,walls:WSHOW.map(w=>Object.values(w).reduce((n,l)=>n+l.length,0)),ready:true};
+window.__replay={N,offMap:()=>offMap(),fitS:()=>isoFit().s,look:(x,y,s)=>flyTo(x,y,s,0),marks:MARKS.length,walls:WSHOW.map(w=>Object.values(w).reduce((n,l)=>n+l.length,0)),ready:true};
 </script></body></html>

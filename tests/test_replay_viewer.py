@@ -301,7 +301,7 @@ globalThis.localStorage = {getItem: k => k === 'replay-mode' ? process.env.MODE 
 globalThis.requestAnimationFrame = f => frames.push(f);
 new Function(code)();
 for (let i = 0; i < 3 && frames.length; i++) frames.shift()(1000 + 16 * i);
-console.log(JSON.stringify(window.__replay));
+const r = window.__replay; console.log(JSON.stringify({...r, offMap: r.offMap && r.offMap(), fitS: r.fitS && r.fitS()}));
 """
 
 
@@ -466,3 +466,21 @@ def test_projected_seats_keep_bot_names_and_drop_free_text(tmp_path):
     rows[0]["seats"] = {"1": "rush", "2": "llm:some/model </script>"}
     rv.write_replay(rows, tmp_path / "m.replay.jsonl")
     assert rv._load(tmp_path / "m.replay.jsonl")[0]["seats"] == {"1": "rush", "2": "seat 2"}
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_iso_fit_fills_the_frame_with_ground(tmp_path):
+    # keeps far apart along the bottom of the map (Saladin's layout): fitting only the content left a band of
+    # off-map dark below the ground; Fit must zoom until the ground fills the frame, with a thin margin at most
+    rows = crafted()
+    rows[0]["map_size"], rows[0]["building_sides"] = 400, {"keep": 7}
+    for f in rows[1:]:
+        f["buildings"] = [[1, 1, "keep", 180, 340, 1000, 1000], [2, 2, "keep", 300, 170, 1000, 1000]]
+        for u in f["units"]:
+            u[3], u[4] = (190, 330) if u[1] == 1 else (290, 180)
+    rv.write_replay(rows, tmp_path / "m.replay.jsonl")
+    assert rv.main(["render", str(tmp_path / "m.replay.jsonl"), "-o", str(tmp_path / "m.html")]) == 0
+    run = subprocess.run(["node", "-e", NODE_HARNESS, str(tmp_path / "m.html")], capture_output=True, text=True, timeout=60,
+                         env={**os.environ, "MODE": "iso"})
+    assert run.returncode == 0, run.stderr[-2000:]
+    assert json.loads(run.stdout)["offMap"] <= 6.5
