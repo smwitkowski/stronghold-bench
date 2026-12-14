@@ -521,21 +521,27 @@ def _export_replay(container, episode_name, log_path, last_slice=None):
         name = "replay-" + episode_name.removeprefix("episode-")
         deadline = time.perf_counter() + REPLAY_WAIT
         with tempfile.TemporaryDirectory() as tmp:
+            source = kept = None  # the newest complete copy so far, and its stage; kept until a newer one succeeds
             for attempt in itertools.count():
-                stage, source = Path(tmp) / str(attempt), None
-                if not has_room(tmp, MAX_MATCH_BYTES):
-                    return
+                remaining = deadline - time.perf_counter()  # checked right before every copy: none starts late
+                if remaining <= 0 or not has_room(tmp, MAX_MATCH_BYTES):
+                    break
+                stage, found = Path(tmp) / str(attempt), None
                 try:
-                    container.replays(stage, timeout=max(deadline - time.perf_counter(), 0.001))
-                    source = next((p for p in stage.rglob(name) if _is_replay(p)), None)
+                    container.replays(stage, timeout=remaining)
+                    found = next((p for p in stage.rglob(name) if _is_replay(p)), None)
                 except Exception:  # not there yet (no directory or file), or the copy ran out of time
                     pass
-                if source is not None and _covers(source, last_slice):
+                if found is None:
+                    shutil.rmtree(stage, ignore_errors=True)
+                else:  # the writer only appends: a newer copy holds everything the older one did
+                    if source is not None:
+                        shutil.rmtree(kept, ignore_errors=True)
+                    source, kept = found, stage
+                    if _covers(source, last_slice):
+                        break
+                if deadline - time.perf_counter() <= 0.25:  # no room for another useful attempt
                     break
-                remaining = deadline - time.perf_counter()  # after the coverage check, so the sleep is never stale
-                if remaining <= 0.25:  # no room for another useful attempt: keep what this one staged
-                    break
-                shutil.rmtree(stage, ignore_errors=True)
                 time.sleep(0.25)
             if source is None or not has_room(target.parent, source.stat().st_size):
                 return

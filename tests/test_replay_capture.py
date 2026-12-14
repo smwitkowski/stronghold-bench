@@ -753,20 +753,57 @@ def test_the_wait_is_a_hard_deadline(tmp_path, monkeypatch):
     assert seen["timeout"] == 0.25
 
 
-def test_the_coverage_check_never_pushes_a_copy_past_the_deadline(tmp_path, monkeypatch):
-    """A slow check of a staged, incomplete capture must not leave a stale sleep that starts a copy after the deadline."""
+class FakeClock:
+    """Stands in for league.time: perf_counter reads it, sleep advances it, so deadline tests don't race the host."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def perf_counter(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+@pytest.mark.parametrize("check, cleanup", [(0.4, 0.0), (0.0, 0.4)])
+def test_no_copy_starts_at_or_after_the_deadline(tmp_path, monkeypatch, check, cleanup):
+    """A slow coverage check or a slow cleanup of a staged, incomplete capture never lets a copy start late."""
+    clock, starts, checks, real_rmtree = FakeClock(), [], [], shutil.rmtree
+    monkeypatch.setattr(league, "time", clock)
     monkeypatch.setattr(league, "REPLAY_WAIT", 0.6)
-    starts, t0 = [], time.perf_counter()
+    monkeypatch.setattr(league, "_is_replay", lambda p: True)
+    monkeypatch.setattr(league, "_covers", lambda p, s: checks.append(clock.sleep(check)) and False)
+    monkeypatch.setattr(shutil, "rmtree", lambda *a, **kw: (clock.sleep(cleanup), real_rmtree(*a, **kw)))
 
     def replays(directory, timeout=None):
-        starts.append(time.perf_counter() - t0)
-        Path(directory).mkdir(parents=True, exist_ok=True)
-        (Path(directory) / "replay-x.jsonl").write_text("{}\n")
-    monkeypatch.setattr(league, "_is_replay", lambda p: True)
-    monkeypatch.setattr(league, "_covers", lambda p, s: time.sleep(0.2) or False)
+        starts.append((clock.now, timeout))
+        directory.mkdir(parents=True)
+        (directory / "replay-x.jsonl").write_text(f"{len(starts)}\n")
+        clock.sleep(0.1)
     league._export_replay(NS(replays=replays), "episode-x.jsonl", tmp_path / "m.jsonl", 5)
-    assert starts and all(s < 0.6 for s in starts), starts
-    assert time.perf_counter() - t0 < 0.85
+    assert checks and starts and all(at < 0.6 and timeout > 0 for at, timeout in starts), starts
+    assert (tmp_path / "m.replay.jsonl").read_text() == f"{len(starts)}\n"  # the newest staged copy is exported
+
+
+def test_a_failed_retry_keeps_the_earlier_staged_copy(tmp_path, monkeypatch):
+    clock, calls = FakeClock(), []
+    monkeypatch.setattr(league, "time", clock)
+    monkeypatch.setattr(league, "REPLAY_WAIT", 3.0)
+    monkeypatch.setattr(league, "_is_replay", lambda p: True)
+    monkeypatch.setattr(league, "_covers", lambda p, s: False)
+
+    def replays(directory, timeout=None):
+        calls.append(timeout)
+        clock.sleep(0.1)
+        if len(calls) > 1:  # the retry dies mid-copy, leaving a torn file behind
+            directory.mkdir(parents=True)
+            (directory / "replay-x.jsonl").write_text("torn")
+            raise subprocess.TimeoutExpired("docker cp", timeout)
+        directory.mkdir(parents=True)
+        (directory / "replay-x.jsonl").write_text("first\n")
+    league._export_replay(NS(replays=replays), "episode-x.jsonl", tmp_path / "m.jsonl", 5)
+    assert len(calls) > 1 and (tmp_path / "m.replay.jsonl").read_text() == "first\n"
 
 
 def test_coverage_reads_only_the_tail(tmp_path):
