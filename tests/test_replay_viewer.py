@@ -290,10 +290,14 @@ const any = new Proxy(function () {}, {get: (t, k) => k === Symbol.toPrimitive ?
 const frames = [];
 globalThis.window = globalThis;
 globalThis.devicePixelRatio = 1;
-globalThis.document = {getElementById: id => id === 'replay-data' ? {textContent: data} : any, createElement: () => any,
+// page elements measure 600x600, so the map draws what lies in view (a 0x0 canvas culls every building)
+const sized = new Proxy(function () {}, {get: (t, k) => k === 'width' || k === 'height' ? 600 : k === Symbol.toPrimitive ? () => 0 : k === Symbol.iterator ? undefined : sized,
+  apply: () => sized, construct: () => any, set: () => true});
+globalThis.document = {getElementById: id => id === 'replay-data' ? {textContent: data} : sized, createElement: () => any,
   documentElement: {dataset: {theme: process.env.THEME}},
   querySelectorAll: () => [], addEventListener: () => {}};
 globalThis.ResizeObserver = any; globalThis.Path2D = any; globalThis.alert = () => {};
+globalThis.localStorage = {getItem: k => k === 'replay-mode' ? process.env.MODE || null : null, setItem: () => {}};
 globalThis.requestAnimationFrame = f => frames.push(f);
 new Function(code)();
 for (let i = 0; i < 3 && frames.length; i++) frames.shift()(1000 + 16 * i);
@@ -302,12 +306,14 @@ console.log(JSON.stringify(window.__replay));
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+@pytest.mark.parametrize("mode", ["iso", "2d"])  # 2.5D is the default; 2D is the remembered alternative
 @pytest.mark.parametrize("slices", [0, 2])
-def test_page_script_runs_with_and_without_slices(tmp_path, slices):
+def test_page_script_runs_with_and_without_slices(tmp_path, slices, mode):
     src = tmp_path / "src"
     signed(src / "m.jsonl", b"k", slices=slices)
     assert rv.main(["build", str(src), "-o", str(tmp_path / "out")]) == 0
-    run = subprocess.run(["node", "-e", NODE_HARNESS, str(tmp_path / "out" / "m.html")], capture_output=True, text=True, timeout=60)
+    run = subprocess.run(["node", "-e", NODE_HARNESS, str(tmp_path / "out" / "m.html")], capture_output=True, text=True, timeout=60,
+                         env={**os.environ, "MODE": mode})
     assert run.returncode == 0, run.stderr[-2000:]
     assert json.loads(run.stdout)["N"] == slices
 
@@ -417,8 +423,9 @@ def test_alert_unit_tokens_are_unit_names_or_numbers():
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+@pytest.mark.parametrize("mode", ["iso", "2d"])
 @pytest.mark.parametrize("theme", ["dark", "light"])
-def test_stockpile_cells_draw_as_the_stockpile_not_as_wall(tmp_path, theme):
+def test_stockpile_cells_draw_as_the_stockpile_not_as_wall(tmp_path, theme, mode):
     rows = crafted()
     block = [[x, y] for x in range(60, 65) for y in range(60, 65)]  # the fort scan lists each seat's stockpile block
     gate = [[x, y] for x in range(80, 85) for y in range(80, 85)]  # a gatehouse stays fortification
@@ -432,7 +439,7 @@ def test_stockpile_cells_draw_as_the_stockpile_not_as_wall(tmp_path, theme):
     rv.write_replay(rows, tmp_path / "m.replay.jsonl")
     assert rv.main(["render", str(tmp_path / "m.replay.jsonl"), "-o", str(tmp_path / "m.html")]) == 0
     run = subprocess.run(["node", "-e", NODE_HARNESS, str(tmp_path / "m.html")], capture_output=True, text=True, timeout=60,
-                         env={**os.environ, "THEME": theme})
+                         env={**os.environ, "THEME": theme, "MODE": mode})
     assert run.returncode == 0, run.stderr[-2000:]
     shown = json.loads(run.stdout)["walls"]
     assert shown[0] == 10 + 25 + 8 and shown[5] == 9 + 25 + 8  # ring, gatehouse and the wall below, never the stockpile's 25
