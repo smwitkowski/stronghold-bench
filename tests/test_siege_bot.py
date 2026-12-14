@@ -227,7 +227,7 @@ def test_reserve_buys_assassins_once_both_engines_stand_and_not_after_dispatch()
 
 def _engines_game(gate=True):
     game = FakeGame()
-    game.data["units"] += [{"id": 40, "type": "battering_ram", "owner": 1, "x": 16, "y": 16},
+    game.data["units"] += [{"id": 40, "type": "battering_ram", "owner": 1, "x": 16, "y": 16, "crew": 4, "max_crew": 4},
                            {"id": 41, "type": "catapult", "owner": 1, "x": 60, "y": 60}]
     if not gate:
         game.data["enemy"]["buildings"] = []
@@ -924,6 +924,7 @@ def test_staging_waits_for_the_ram_and_changes_nothing_else_against_pr39():
             assert not new, case
         else:
             assert min(new) == first and new[first] == [("move", WAVE, 60, 61)], case
+            assert len(new) <= len(old) and all(t in old for t in new if t != first), case  # never more often
             assert {m[0][2:] for m in [*old.values(), *new.values()]} == {(60, 61)}, case
 
 
@@ -971,10 +972,11 @@ def test_no_staging_before_a_usable_ram_is_near_or_the_gate_drops():
             assert release == bot.SIEGE_ENGAGEMENT_TURNS + bot.ARMED_WAVE_WAIT and not bot.siege_targets.get("gates")
         else:
             assert release == bot.GATE_HOLD_CAP and bot.siege_targets["gates"], name  # the ram did target the gate
-    # Control: the same far ram walked in to 100 tiles stages on that turn, with the gate still at full health.
+    # Control: the same far ram walked in to 100 tiles stages the whole wave on that turn, gate still at full health.
     game, bot = _lord_game()
     log = _steps(game, bot, range(0, 10), each=lambda t: _ram_at(game, 200 if t < 6 else 100), engaged=False)
-    assert sorted(_moves_by_turn(log)) == [6]
+    moves = _moves_by_turn(log)
+    assert min(moves) == 6 and moves[6] == [("move", WAVE, 60, 61)]
 
 
 # Astra's review of #39 (69c72a9): full steps on _engines_game with the enemy lord at (80, 80).
@@ -1008,6 +1010,7 @@ def test_a_reused_staging_distance_is_checked_against_the_threats_in_view():
     game, bot = _lord_game()
     game.data["buildings"][0].update(x=100, y=200)
     game.data["enemy"]["buildings"][0].update(x=200, y=200)
+    next(u for u in game.data["units"] if u["id"] == 40).update(x=190, y=210)  # the ram is at the gate
     archer = {"id": 300, "type": "archer", "owner": 2, "x": 180, "y": 200}
     game.data["units"].append(archer)
     assert _moves_by_turn(_steps(game, bot, [0])) == {0: [("move", WAVE, 150, 200)]}
@@ -1080,3 +1083,118 @@ def test_malformed_numbers_never_crash_staging():
         held = [m for t, m in _moves_by_turn(log).items() if t < bot.GATE_HOLD_CAP]
         assert all(m[0][2:] == point for m in held) and bool(held) == (point is not None), name
         assert min(t for t, calls in log.items() if ("attack", WAVE, 100) in calls) == bot.GATE_HOLD_CAP, name
+
+
+# Astra's review of #40 (fb6e9af). Gate 90 at (78, 79), keep (10, 10): the staging point is (60, 61), 25 tiles
+# back, so a crewed ram starts staging within 105 tiles of the gate.
+def _ram(game):
+    return next(u for u in game.data["units"] if u["id"] == 40)
+
+
+def test_only_a_ram_with_a_known_positive_crew_counts_as_near():
+    # Finding 1: targeted from 106 tiles on turn 0, the ram is 105 tiles away from turn 1 on.
+    def run(crew, grouped=False):
+        game, bot = _lord_game()
+
+        def each(turn):
+            if grouped and turn > 1:
+                return  # the groups made on turn 1 stay as they are
+            ram = _ram(game)
+            ram.update(x=78, y=185 if turn == 0 else 184)
+            if turn and crew != "keep":
+                ram.pop("crew", None)
+                if crew != "missing":
+                    ram["crew"] = crew
+            if turn and grouped:  # over 100 units: own units only as 8x8-cell groups, which carry no crew
+                own = [u for u in game.data["units"] if u.get("owner") == 1]
+                game.data["units"] = [u for u in game.data["units"] if u.get("owner") != 1]
+                cells = {}
+                for u in own:
+                    cells.setdefault((u["type"], u["x"] // 8, u["y"] // 8), []).append(u)
+                game.data["unit_groups"] = [{"type": k[0], "owner": 1, "count": len(v), "x": v[0]["x"], "y": v[0]["y"],
+                                             "unit_ids": [u["id"] for u in v]} for k, v in cells.items()]
+        return _moves_by_turn(_steps(game, bot, range(0, 6), each=each, engaged=False))
+    staged = run("keep")  # crew 4: the whole wave on the first turn in reach
+    assert min(staged) == 1 and staged[1] == [("move", WAVE, 60, 61)]
+    for crew in ("missing", None, True, "0", -1, 2.5, 0):
+        assert run(crew) == {}, crew
+    assert run("keep", grouped=True) == {}
+
+
+def test_staging_starts_only_from_this_turns_record_of_the_targeted_gate():
+    # Finding 2: the ram targets gate 90 from 200 tiles on turn 0; on turn 1 it is beside the gate (or still far
+    # while the gate seems to drop), but this turn's record is gone, moved or not that gatehouse.
+    def gate(d):
+        return d["enemy"]["buildings"][0]
+    spoils = {
+        "gate moved": (1, lambda d: gate(d).update(x=350, y=350)),
+        "buildings gone": (1, lambda d: d["enemy"].pop("buildings")),
+        "gate x gone": (1, lambda d: gate(d).pop("x")),
+        "gate x off the map": (1, lambda d: gate(d).update(x=400)),
+        "a granary with the gate's id drops": (200, lambda d: d["enemy"].update(buildings=[
+            {"id": 90, "type": "granary", "x": 78, "y": 79, "health": 90}])),
+        "a bare record with the gate's id drops": (200, lambda d: d["enemy"].update(buildings=[{"id": 90, "health": 90}])),
+    }
+    for name, (distance, spoil) in spoils.items():
+        game, bot = _lord_game()
+
+        def each(turn):
+            _ram_at(game, 200 if turn == 0 else distance)
+            if turn == 1:
+                spoil(game.data)
+        log = _steps(game, bot, range(0, 6), each=each, engaged=False)
+        assert bot.gate_watch["id"] == 90 and not _moves_by_turn(log), name
+    # Control: the real gate dropping 100 -> 90 with the ram still far starts staging on that turn.
+    game, bot = _lord_game()
+    log = _steps(game, bot, range(0, 6), each=lambda t: (_ram_at(game, 200), gate(game.data).update(
+        health=100 if t < 3 else 90)), engaged=False)
+    assert min(_moves_by_turn(log)) == 3
+
+
+def test_returning_to_a_former_target_needs_the_ram_near_again():
+    # Finding 3: gate 91 at (350, 79). The ram stages for 90 at 104 tiles (turn 0), switches to 91 at turn 4 and
+    # back to 90 at turn 5, 131 tiles out: no move for either switch.
+    game, bot = _lord_game()
+    game.data["enemy"]["buildings"].append({"id": 91, "type": "gatehouse", "x": 350, "y": 79, "health": 100})
+    xs = [182, 191, 200, 209, 218, 209]
+    log = _steps(game, bot, range(0, 6), each=lambda t: _ram(game).update(x=xs[t], y=79), engaged=False)
+    targets = [next(c[2] for c in calls if c[0] == "attack_building") for calls in log.values()]
+    assert targets == [90, 90, 90, 90, 91, 90]
+    assert _moves_by_turn(log) == {0: [("move", WAVE, 60, 61)]}
+
+
+def test_a_later_start_never_sends_more_staging_moves_than_pr39():
+    # Finding 4: the ram walks in to 105 tiles by turn 2; an archer at (62, 63) shows on turn 0 and from 3 on.
+    # #39 ordered (43, 43) on turn 0 and kept that distance while the archer was hidden: 12 moves to release.
+    Old = _siege_bot_at("5c40207")
+    from env.bots.siege_bot import SiegeBot
+    archer = {"id": 300, "type": "archer", "owner": 2, "x": 62, "y": 63}
+    ys = [211, 195]
+    moves = []
+    for cls in (Old, SiegeBot):
+        game, _ = _lord_game()
+        bot = cls(player=1)
+        bot.starting_units_assigned = True
+
+        def each(turn):
+            _ram(game).update(x=78, y=ys[turn] if turn < 2 else 184)
+            game.data["units"] = [u for u in game.data["units"] if u["id"] != 300] + ([] if turn in (1, 2) else [archer])
+        log = _steps(game, bot, range(0, 50), each=each, engaged=False)
+        moves.append({t: m for t, m in _moves_by_turn(log).items() if t < bot.GATE_HOLD_CAP})
+    old, new = moves
+    assert len(old) == 12 and len(new) <= len(old)
+    # Turn 1 (116 tiles): within the remembered 50-tile staging distance + 80. After the first move, only #39's turns.
+    assert min(new) == 1 and all(t in old for t in new if t != min(new))
+    assert {m[0][2:] for m in new.values()} == {(43, 43)}
+
+
+def test_a_start_seen_with_no_orders_left_is_kept_for_the_next_turn():
+    # Finding 5: in reach (105 tiles) on turn 0 with 3 order slots, all spent before staging; 106 tiles from turn 1.
+    game, bot = _lord_game()
+
+    def each(turn):
+        game.data["orders_remaining"] = 3 if turn == 0 else 12
+        _ram_at(game, 105 if turn == 0 else 106)
+    log = _steps(game, bot, range(0, 10), each=each, engaged=False)
+    assert len(log[0]) == 3 and not _wave_moves(log[0])
+    assert min(_moves_by_turn(log)) == 1 and _moves_by_turn(log)[1] == [("move", WAVE, 60, 61)]
