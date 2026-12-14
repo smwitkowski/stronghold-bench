@@ -156,7 +156,9 @@ def create_runtime():
         pid = loader.reload_save(new_scenario["save"], speed=new_scenario.get("speed", 1000),
                                  seed=new_seed, start_tick=old.saved_tick if old.save == new_scenario["save"] else None)
         return prepare(Game(new_scenario, new_seed, pid=pid), new_scenario)
-    ref = MatchReferee(game, scenario, seed, key, os.environ.get("DATA_DIR", "/var/lib/bench"), game_factory=warm, scenario_loader=load)
+    # Replays live outside DATA_DIR so retrieving the signed logs never has to copy, or wait for, an unsigned capture.
+    ref = MatchReferee(game, scenario, seed, key, os.environ.get("DATA_DIR", "/var/lib/bench"), game_factory=warm, scenario_loader=load,
+                       replay_dir=os.environ.get("REPLAY_DIR", "/var/lib/bench-replay"))
     for p in (1, 2):
         ref.tokens[p] = os.environ.get(f"BENCH_P{p}_TOKEN", ref.tokens[p])
     return ref, key

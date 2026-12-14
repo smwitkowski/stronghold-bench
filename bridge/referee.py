@@ -9,10 +9,10 @@ import uuid
 from pathlib import Path
 
 try:
-    from . import rpc_timing
+    from . import replay_capture, rpc_timing
     from .errors import GameError
 except ImportError:
-    import rpc_timing
+    import replay_capture, rpc_timing
     from errors import GameError
 
 
@@ -106,9 +106,10 @@ class MatchReferee:
     READS = frozenset({"state", "events", "look", "ascii_map", "find_sites", "report", "building_info", "commands"})
     PEACE_REFUSED = frozenset({"attack", "attack_building", "attack_ground", "attack_wall", "dig_tunnel", "throw_cow", "set_ladder", "fill_moat"})
 
-    def __init__(self, game, scenario, seed, key, data_dir, *, timeout=180, game_factory=None, scenario_loader=None):
+    def __init__(self, game, scenario, seed, key, data_dir, *, timeout=180, game_factory=None, scenario_loader=None, replay_dir=None):
         self.game, self.scenario, self.seed, self.key = game, scenario, seed, key
         self.data_dir, self.timeout = Path(data_dir), timeout
+        self.replay_dir = Path(replay_dir) if replay_dir is not None else self.data_dir  # the server keeps them apart
         self.game_factory, self.scenario_loader = game_factory, scenario_loader
         self.condition = threading.Condition(threading.RLock())
         self.tokens = {p: hmac.new(key, f"mvm-player-{p}".encode(), hashlib.sha256).hexdigest() for p in (1, 2)}
@@ -164,6 +165,16 @@ class MatchReferee:
         self.log.write("start", scenario=self.scenario, seed=self.seed, tick=self.game.tick,
                        tick_budget=self.game.budget, scenario_name=scenario_name, scenario_sha256=scenario_sha256,
                        **(self.game.pins() if hasattr(self.game, "pins") else {}))
+        # Unsigned spectator replay, set up only after the signed start record exists. Each frame carries the fingerprint
+        # signed for its slice. It never touches the log, replies or results; a setup failure just means no replay.
+        self.capture = None
+        if replay_capture.enabled():
+            try:
+                self.capture = replay_capture.ReplayCapture(
+                    self.replay_dir / ("replay-" + self.log.path.name.removeprefix("episode-")), getattr(self.game, "pid", None),
+                    self.scenario, self.seed, getattr(self.game, "budget", None))
+            except Exception:
+                self.capture = None
 
     def player(self, request):
         auth = request.headers.get("authorization", "")
@@ -451,6 +462,17 @@ class MatchReferee:
                 import view
             snapshot = {"tick": self.game.tick, "state": [self.game.state(player=p) for p in (1, 2)]}
             fingerprint = hashlib.sha256(json.dumps(snapshot, sort_keys=True, default=str).encode()).hexdigest()
+            if getattr(self, "capture", None) is not None:  # builds the frame (~1 ms) and queues it; never waits
+                try:  # frame() and finish() catch their own faults; this guard keeps any other one out of the match
+                    self.capture.frame(current, snapshot, self.over, getattr(self, "_forts", None), fingerprint)
+                    if self.over:
+                        self.capture.finish()
+                except Exception:
+                    capture, self.capture = self.capture, None
+                    try:
+                        capture.retire()  # best effort: let the detached writer exit instead of idling
+                    except Exception:
+                        pass
             for p in (1, 2):
                 if p != self.ai_seat:
                     self.results[current, p] = {"slice": current, "ticks_run": self.game.tick - before, "early_stop": self.game.tick - before < requested and not self.over, "alert": alerts[p], "results": [q[2] for q in self.queues[p]], "events": [redacted for e in events if (redacted := view.redact_event(e, p)) is not None], "match_over": self.over}
@@ -670,8 +692,19 @@ class MatchReferee:
                 next_seed = seed
             if self.game_factory is None:
                 raise GameError("warm reset is unavailable")
+            capture, self.capture = getattr(self, "capture", None), None
+            if capture is not None:
+                try:
+                    capture.retire()  # before the reload: an unread ground layer would be the next game's
+                except Exception:
+                    pass
             game = self.game_factory(self.game, next_scenario, next_seed)
             self.game, self.scenario, self.seed = game, next_scenario, next_seed
             self.log.close()
+            if capture is not None:
+                try:
+                    capture.close()  # bounded join: replay_capture.JOIN_TIMEOUT
+                except Exception:
+                    pass
             self._initialize()
             return {"ok": True, "seed": self.seed}

@@ -20,6 +20,11 @@ import unicodedata
 # Per-match outputs, and files every match in the directory shares.
 MATCH_SUFFIXES = (".jsonl", ".p1.messages.jsonl", ".p2.messages.jsonl", ".error.jsonl", ".inflight", ".started")
 SHARED_FILES = ("results.jsonl", "spend.jsonl", "usage.jsonl", ".league.lock")
+# The live replay capture is a by-product, not evidence of an attempt: an earlier replay never blocks resume, and a retry
+# replaces it. Its name joins the collision checks, and it never replaces a file that is not a replay.
+REPLAY_SUFFIX = ".replay.jsonl"
+# ponytail: polls docker cp; a 32 MB capture copied ~12 times at worst. Use a docker exec check if waits get long.
+REPLAY_WAIT = 3.0  # seconds after the signed episode is saved for the writer to reach the episode's last slice
 
 
 def _append_line(stream, line):
@@ -174,7 +179,10 @@ def _check_output_paths(rows):
         # A str subclass (such as a str Enum) can format differently from how it concatenates.
         if type(match_id) is not str:
             raise ValueError(f"match_id must be a plain str, got {type(match_id).__name__}")
-        for suffix in MATCH_SUFFIXES:
+        # <id>.replay.jsonl is the replay of <id>: an ID ending in .replay would share it with another match's.
+        if unicodedata.normalize("NFC", match_id).casefold().endswith(".replay"):
+            raise ValueError(f"match_id must not end in .replay: {match_id}")
+        for suffix in MATCH_SUFFIXES + (REPLAY_SUFFIX,):
             name = unicodedata.normalize("NFC", match_id + suffix).casefold()
             if owners.setdefault(name, match_id) != match_id:
                 raise ValueError(f"match output path collides with another file: {match_id}")
@@ -229,12 +237,18 @@ def _pending_matches(rows, results, metered=False):
                 raise RuntimeError(f"{name} names a match with no result row; reconcile manually: {min(map(str, unaccounted))}")
     pending = []
     seen = set()
+    # Directories written before .replay IDs were refused can hold a recorded <id>.replay whose episode is <id>'s replay name.
+    recorded = {unicodedata.normalize("NFC", str(r.get("match_id"))).casefold() for r in previous}
     for row in rows:
         match_id = row["match_id"]
         if match_id in completed:
             continue
         if not match_id or Path(match_id).name != match_id or match_id in seen:
             raise ValueError("invalid or duplicate pending match ID")
+        # Another match's output blocks the batch; an empty or torn file does not (export leaves it untouched).
+        if unicodedata.normalize("NFC", match_id + ".replay").casefold() in recorded \
+                or _signed_looking(results.parent / (match_id + REPLAY_SUFFIX)):
+            raise RuntimeError(f"replay path holds another match's output; reconcile manually: {match_id}")
         seen.add(match_id)
         # Check the entire batch before dispatch. An episode alone cannot prove
         # a verified outcome, and an external owner's start marker is binding.
@@ -429,6 +443,126 @@ def main(argv=None):
                max_input_tokens=args.max_input_tokens, timeout=args.timeout)
 
 
+def _first_row(path):
+    """The first JSON row of a regular file (never a link), or None if absent, empty, torn or not an object."""
+    try:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return None
+        with open(path, "rb") as stream:
+            first = json.loads(stream.readline(1 << 20))
+        return first if isinstance(first, dict) else None
+    except Exception:
+        return None
+
+
+def _is_replay(path):
+    """A regular file whose first row has exactly the capture header's keys, kind header and format the int 1."""
+    from bridge.replay_capture import HEADER_KEYS
+    first = _first_row(path)
+    return (first is not None and first.keys() == HEADER_KEYS and first["kind"] == "header"
+            and type(first["format"]) is int and first["format"] == 1)
+
+
+def _signed_looking(path):
+    """A regular file whose first row is a signed start record: some match's episode, never replaced or removed."""
+    first = _first_row(path)
+    return first is not None and first.get("kind") == "start" and "mac" in first
+
+
+def _last_slice(path):
+    """The episode's last signed slice number, or None; a hint for _export_replay, so it never raises."""
+    try:
+        return max((r["slice"] for r in read_log(path) if r.get("kind") == "slice" and type(r.get("slice")) is int), default=None)
+    except Exception:
+        return None
+
+
+def _covers(path, last_slice):
+    """True once a capture has a row for the episode's last signed slice, or has ended. Reads only the tail (two
+    frames' worth), so the check stays cheap inside the export deadline."""
+    from bridge.replay_capture import MAX_FRAME_BYTES
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - 2 * MAX_FRAME_BYTES))
+            tail = f.read()
+        for line in reversed(tail.splitlines()):
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue  # torn last line, or the first partial line of the tail
+            if isinstance(row, dict) and (row.get("kind") == "capture_end" or last_slice is None
+                                          or type(row.get("slice")) is int and row["slice"] >= last_slice):
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def _export_replay(container, episode_name, log_path, last_slice=None):
+    """Best effort, after the signed episode is saved: copy that episode's fresh capture to <match>.replay.jsonl, through
+    a temp file and os.replace, leaving FREE_RESERVE_BYTES free. It replaces only nothing, a link (detached, never
+    written through) or an earlier capture (exact header schema); anything else is left untouched and the export
+    skipped. Nothing is ever deleted: a stale capture stays, and build ignores it because its frames' fingerprints match
+    none of this episode's signed slices. The copy waits for the capture to reach last_slice (the episode's last signed
+    slice) until a hard REPLAY_WAIT deadline. Never raises."""
+    import shutil
+    import sys
+    import tempfile
+    from bridge.replay_capture import MAX_MATCH_BYTES, enabled, has_room
+    target, partial = Path(log_path).with_suffix(REPLAY_SUFFIX), None
+    replaceable = lambda: not os.path.lexists(target) or os.path.islink(target) or _is_replay(target)
+    try:
+        if not (episode_name or "").startswith("episode-") or not enabled() or not hasattr(container, "replays"):
+            return
+        if not replaceable():
+            print(f"replay export skipped: {target.name} is not a replay file; left untouched", file=sys.stderr)
+            return
+        name = "replay-" + episode_name.removeprefix("episode-")
+        deadline = time.perf_counter() + REPLAY_WAIT
+        with tempfile.TemporaryDirectory() as tmp:
+            source = kept = None  # the newest complete copy so far, and its stage; kept until a newer one succeeds
+            for attempt in itertools.count():
+                if not has_room(tmp, MAX_MATCH_BYTES):
+                    break
+                stage, found = Path(tmp) / str(attempt), None
+                remaining = deadline - time.perf_counter()  # the last step before the copy: none starts late
+                if remaining <= 0:
+                    break
+                try:
+                    container.replays(stage, timeout=remaining)
+                    found = next((p for p in stage.rglob(name) if _is_replay(p)), None)
+                except Exception:  # not there yet (no directory or file), or the copy ran out of time
+                    pass
+                if found is None:
+                    shutil.rmtree(stage, ignore_errors=True)
+                else:  # the writer only appends: a newer copy holds everything the older one did
+                    if source is not None:
+                        shutil.rmtree(kept, ignore_errors=True)
+                    source, kept = found, stage
+                    if _covers(source, last_slice):
+                        break
+                if deadline - time.perf_counter() <= 0.25:  # no room for another useful attempt
+                    break
+                time.sleep(0.25)
+            if source is None or not has_room(target.parent, source.stat().st_size):
+                return
+            fd, partial = tempfile.mkstemp(prefix=".replay-", dir=target.parent)
+            os.close(fd)
+            shutil.copyfile(source, partial)
+            if replaceable():
+                os.replace(partial, target)
+                partial = None
+    except Exception:
+        pass
+    finally:
+        if partial is not None:
+            try:
+                os.unlink(partial)
+            except Exception:
+                pass
+
+
 def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=12288, max_input_tokens=114688, timeout=180.0):
     """Play one match in an owned container and export its log."""
     from env.container import BridgeContainer
@@ -537,10 +671,12 @@ def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=
                                "requests": sum(getattr(b, "request_count", 0) for b in bots.values())}
             raise
         finally:
+            episode_name = last_slice = None
             try:
                 with tempfile.TemporaryDirectory() as tmp:
                     container.logs(tmp)
-                    candidates = [p for p in Path(tmp).rglob("*.jsonl") if verify(p, container.log_key)["valid"]]
+                    candidates = [p for p in Path(tmp).rglob("*.jsonl")
+                                  if not p.name.startswith("replay-") and verify(p, container.log_key)["valid"]]
                     if len(candidates) != 1:
                         if not failed:
                             raise ValueError("expected one canonical episode log")
@@ -549,9 +685,13 @@ def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=
                         shutil.copyfile(candidates[0], destination)
                         if forfeit_player is not None:
                             shutil.copyfile(candidates[0], Path(log_path).with_suffix(".error.jsonl"))
+                        episode_name = candidates[0].name
+                        last_slice = _last_slice(candidates[0])
             finally:
                 for client in clients.values():
                     client.close()
+            # Only after the signed episode is saved: the replay is a separate, best-effort retrieval.
+            _export_replay(container, episode_name, log_path, last_slice)
 
 
 if __name__ == "__main__":
