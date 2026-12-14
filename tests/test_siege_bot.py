@@ -196,3 +196,41 @@ def test_siege_attack_opens_assault_after_six_turns_and_reissues():
         bot.step(game)
         attacks = [c for c in game.calls if c[0] == "attack" and c[-1] == 100]
         assert bool(attacks) == (turn >= 6)
+
+
+def test_reserve_buys_assassins_once_both_engines_stand_and_not_after_dispatch():
+    game = FakeGame()
+    game.data["gold"] = 470  # held as the 400-gold reserve: an 18-assassin wave meets the lord's guard alone
+    game.data["idle_peasants"] = 20
+    bot = make_opponent("siege", player=1)
+    bot.pools.update(home_guard=set(range(10, 16)), engineers=set(range(1, 7)), assault_wave=set(range(20, 38)))
+    bot._recruit_step(game, game.data)
+    assert not any(c[0] == "recruit" for c in game.calls)
+    game.data["units"] += [{"id": 40, "type": "battering_ram", "owner": 1, "x": 16, "y": 16},
+                           {"id": 41, "type": "catapult", "owner": 1, "x": 16, "y": 16}]
+    bot._recruit_step(game, game.data)
+    assert [c for c in game.calls if c[0] == "recruit"] == [("recruit", "assassin", 7)]
+    game.calls.clear()
+    bot.breached = True
+    bot._recruit_step(game, game.data)
+    assert not any(c[0] == "recruit" for c in game.calls)
+
+
+def test_timer_waits_for_the_armed_wave_but_not_forever():
+    game = FakeGame()
+    game.data["units"] += [{"id": 40, "type": "battering_ram", "owner": 1, "x": 16, "y": 16},
+                           {"id": 41, "type": "catapult", "owner": 1, "x": 16, "y": 16}]
+    bot = make_opponent("siege", player=1)
+    bot.pools["assault_wave"] = set(range(20, 30))
+    bot.siege_engaged_turn = 0
+    bot.turn = 6
+    bot._offense_step(game, game.data, {"x": 10, "y": 10})
+    assert not bot.breached
+    bot.turn = 16
+    bot._offense_step(game, game.data, {"x": 10, "y": 10})
+    assert bot.breached
+    bot = make_opponent("siege", player=1)
+    bot.pools["assault_wave"] = set(range(20, 46))
+    bot.siege_engaged_turn, bot.turn = 0, 6
+    bot._offense_step(game, game.data, {"x": 10, "y": 10})
+    assert bot.breached
