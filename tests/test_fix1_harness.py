@@ -58,6 +58,8 @@ def test_cpu_alerts_do_not_stop_slice_and_are_deduplicated():
     ref.ai_seat = 2
     ref.slice = 0
     ref.slice_ticks = 4
+    ref.admission = "by-slice"
+    ref._new_slice_admission()
     ref.alert_min_ticks = 1
     ref.hints = {1: 4, 2: 4}
     ref.queues = {1: [], 2: []}

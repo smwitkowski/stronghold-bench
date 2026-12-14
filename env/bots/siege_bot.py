@@ -137,6 +137,8 @@ class SiegeBot(StrongholdBot):
                 sites = game.find_sites(kind, limit=1, near=near)
                 if sites:
                     if self.order(game, "build", kind, sites[0]["x"], sites[0]["y"]) is not None:
+                        # Provisional: if the other seat wins the site this turn, search again next turn.
+                        self.on_contested(lambda kind=kind: self.site_retry.pop(kind, None))
                         return
             except CrusaderError:
                 continue
@@ -356,6 +358,9 @@ class SiegeBot(StrongholdBot):
                                                 sites[0]["x"], sites[0]["y"]) is not None:
                             self.tent_turn[kind] = self.turn
                             self.tent_crews[kind] = set(chosen)
+                            # A contested tent is never built: free its crew and let it try again next turn.
+                            self.on_contested(lambda kind=kind: (self.tent_crews.pop(kind, None),
+                                                                 self.tent_turn.pop(kind, None)))
                             break
                     except CrusaderError:
                         pass

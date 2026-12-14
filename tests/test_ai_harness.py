@@ -127,7 +127,7 @@ def test_build_wall_partial_splits_around_blocker():
     queued = []
     game._queue_command = lambda *a, **k: queued.append(a)
     game._check_budget = lambda: None
-    game._taken = lambda: {}
+    game._taken = lambda *args, **kwargs: {}
 
     class Terrain:
         logic = [0] * 10000

@@ -31,6 +31,30 @@ are grouped by date, newest first. Results live in [docs/mvm-ratings.md](docs/mv
   and event codes only from this repository. Export never deletes a file. Match IDs ending in `.replay` are refused.
 
 ### Fixed
+- Which orders a seat may queue in a slice no longer depends on which seat's submit reached the referee first, in the
+  two known cases. New start records stamp `admission: "by-slice"`. The order cap is fixed at slice open
+  (`match_order_cap(slice_ticks)`), so an early `end_turn` with a small `max_ticks` hint shortens the slice but no
+  longer lowers the other seat's cap. Placements (`build`, `build_siege`, `build_wall`) are checked at submit against
+  the same seat's queued claims only. Before the flush, where the two seats' claims share a tile that would be new
+  construction (a crenel line's existing wall tiles are not claims), the seat with priority that slice keeps its
+  claims, and each overlapping order of the other seat is refused whole as `contested` (one signed `build_refused`
+  event, kept even if the flush then faults). The losing seat's orders are decided in passes, each from its
+  slice-opening stock, wall carry and toggles, carrying only the confirmed overlaps, so the survivors' costs, dispatch
+  arguments, receipts and input order match a run without the lost orders. A pass that reaches a won tile adds that
+  order and starts over; a refusal is final only on the pass that finds no new overlap, where a dependent order (a sale
+  the lost wall's reservation made valid) can fail on recalculation with a null `flush_index` and no settlement. A placement's `queued` reply is provisional, and a contested one still used
+  a cap slot. This covers post-peace siege tents beyond the bisector and midline claims. Logs without the stamp ran
+  under `arrival` and replay under it (`BENCH_ADMISSION`, set by `eval.replay` from the stamp, reported by
+  `/health`); `replay`, `replay_watch`, `capture_frames` and `compare` refuse a mismatched rule as they do for
+  `flush_order`. End-of-turn results drop `input_seq` (a log position, so arrival order) and keep the seat-local
+  `queue_order`; signed rows keep `input_seq`. The model reference (`GAME_REFERENCE`, part of every LLM opponent's
+  system prompt) and the SDK placement and `end_turn` docstrings describe the provisional reply. SiegeBot frees a
+  contested tent's crew and retries a contested building next turn, and the ring builder retries a contested ring.
+  League play already ended both turns together, so its cap is unchanged; a rerun can still resolve a shared-tile slice
+  differently. A report-only scan of 85 recorded arrival-rule episode logs found no candidate slice (it can't see
+  search replies or partial-line segments, so it proves nothing about reruns). Trade/demolish refusal events,
+  `build_refused`/`order_stalled` event rows for game refusals and submit-time probes still follow arrival; see README
+  "Determinism and replay".
 - The flush order of accepted orders in matches with two concurrent seats no longer depends on which seat's submit
   reached the referee first. The shared effect
   buffer used to flush in lock-arrival order, and on `pvp-ltn-fast` match 1 that sent 7 of 26 identical runs onto three
@@ -41,9 +65,8 @@ are grouped by date, newest first. Results live in [docs/mvm-ratings.md](docs/mv
   lowered the other seat's cap still replays as `REPLAY-DIFF: expected refusal`). `/health` reports the bridge's
   effective rule, and `replay`, `replay_watch` and `capture_frames` refuse a bridge on another rule before any input. `exec`
   rows gain `flush_index`, counted over dispatched (or attempted) orders only; orders a failed flush never reached
-  get `null`. Acceptance at submit time can still depend on arrival: an early `max_ticks` hint lowers the other
-  seat's order cap (not in league play, which ends both turns together), post-peace siege placements and midline
-  builds claim tiles first-come, and trade/demolish refusal events follow arrival; see README "Determinism and replay".
+  get `null`. This change left acceptance at submit time dependent on arrival; the `admission` entry above fixes the
+  order cap and placement-claim cases.
 - Replay pages no longer draw a smaller map's off-playable border as water. Capture writes that band as `' '`, the
   off-map glyph, and `render`/`index` apply the same rule to older captures. The band is the constant per-row inset
   of the map's diamond (52 tiles on Love Thy Neighbour, 2 on full-size maps), so a river that reaches the map edge

@@ -40,6 +40,12 @@ class StrongholdBot:
         self._last_event_seq = 0
         self._stalled_targets: set[int] = set()
         self._orders_left = 12
+        self._contest_hooks: dict = {}  # pending index -> callback, for placements the turn may still refuse
+
+    def on_contested(self, callback) -> None:
+        """Run callback() if the order just queued comes back refused as contested when the turn resolves. A placement
+        reply of "queued" is provisional in matches: the other seat can win the same tiles that slice."""
+        self._contest_hooks[len(self.pending) - 1] = callback
 
     def order(self, game, name: str, *args, **kwargs):
         if self._orders_left <= 0:
@@ -57,10 +63,14 @@ class StrongholdBot:
     def resolved(self, result):
         results = result.get("results") if isinstance(result, dict) else None
         if isinstance(results, list) and len(results) == len(self.pending):
-            for name, item in zip(self.pending, results):
+            for index, (name, item) in enumerate(zip(self.pending, results)):
                 target = self.effective if item.get("ok") is True else self.execution_refused
                 target[name] = target.get(name, 0) + 1
+                if (index in self._contest_hooks and item.get("ok") is False
+                        and str(item.get("error", "")).startswith("contested")):
+                    self._contest_hooks[index]()
         self.pending.clear()
+        self._contest_hooks.clear()
         events = result.get("events") if isinstance(result, dict) else None
         if isinstance(events, list):
             for ev in events:
@@ -216,7 +226,9 @@ class StrongholdBot:
                 (cx - r, cy - r + 1, cx - r, cy + r - 1),
                 (cx + r, cy - r + 1, cx + r, cy + r - 1),
             ):
-                self.order(game, "build_wall", x1, y1, x2, y2, kind="wall", partial=True)
+                if self.order(game, "build_wall", x1, y1, x2, y2, kind="wall", partial=True) is not None:
+                    # A contested side is refused whole: try the ring again rather than leave that side open.
+                    self.on_contested(lambda: setattr(self, "_ring_attempted", False))
             self._ring_attempted = True
 
         if cfg.tower_count > 0 and keep and counts.get(cfg.tower_type, 0) < cfg.tower_count:

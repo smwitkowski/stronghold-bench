@@ -65,6 +65,16 @@ FLUSH_ORDERS = ("arrival", FLUSH_ORDER)
 FLUSH_ORDER_ENV = "BENCH_FLUSH_ORDER"  # read by bridge/server.py; set by env.container.BridgeContainer(flush_order=)
 
 
+# What each seat may queue in a slice. Stamped as `admission` in every start record. "by-slice": the order cap is fixed
+# when the slice opens (an early end_turn hint only shortens the slice), and placement claims of the two seats that
+# share a tile are decided before the flush by the slice's seat priority (flush_seats). A log without the stamp was
+# played under "arrival": the cap followed the lowest end_turn hint received so far, and a claim on a tile the other
+# seat had already queued this slice was refused at submit, so both depended on which submit arrived first.
+ADMISSION = "by-slice"
+ADMISSIONS = ("arrival", ADMISSION)
+ADMISSION_ENV = "BENCH_ADMISSION"  # read by bridge/server.py; set by env.container.BridgeContainer(admission=)
+
+
 def flush_seats(rule, slice_number):
     """Seat priority for one slice's flush, or None to keep arrival order. Seat 1 first on even slices, 2 on odd."""
     if rule == "arrival":
@@ -121,11 +131,13 @@ class MatchReferee:
     READS = frozenset({"state", "events", "look", "ascii_map", "find_sites", "report", "building_info", "commands"})
     PEACE_REFUSED = frozenset({"attack", "attack_building", "attack_ground", "attack_wall", "dig_tunnel", "throw_cow", "set_ladder", "fill_moat"})
 
-    def __init__(self, game, scenario, seed, key, data_dir, *, timeout=180, game_factory=None, scenario_loader=None, replay_dir=None, flush_order=FLUSH_ORDER):
+    def __init__(self, game, scenario, seed, key, data_dir, *, timeout=180, game_factory=None, scenario_loader=None, replay_dir=None, flush_order=FLUSH_ORDER, admission=ADMISSION):
         if flush_order not in FLUSH_ORDERS:
             raise ValueError(f"flush_order must be one of {FLUSH_ORDERS}")
+        if admission not in ADMISSIONS:
+            raise ValueError(f"admission must be one of {ADMISSIONS}")
         self.game, self.scenario, self.seed, self.key = game, scenario, seed, key
-        self.flush_order = flush_order
+        self.flush_order, self.admission = flush_order, admission
         self.data_dir, self.timeout = Path(data_dir), timeout
         self.replay_dir = Path(replay_dir) if replay_dir is not None else self.data_dir  # the server keeps them apart
         self.game_factory, self.scenario_loader = game_factory, scenario_loader
@@ -148,6 +160,7 @@ class MatchReferee:
         self.ready = {2} if self.ai_seat else set()
         self.hints = {1: self.slice_ticks, 2: self.slice_ticks}
         self.queues, self.results = {1: [], 2: []}, {}
+        self._new_slice_admission()
         self.timeouts = {1: 0, 2: 0}
         self.opened = None
         self.cameras = {}
@@ -156,6 +169,7 @@ class MatchReferee:
         self.full_hp = {1: {}, 2: {}}
         self.keeps = getattr(self.game, "keeps", {})
         self.start_health = None
+        self.game._mvm_own_claims = self.admission != "arrival"  # Game._taken: check placements against own claims only
         if hasattr(self.game, "pid"):
             disable_pvp_ai(self.game, self.scenario)
             try:
@@ -182,7 +196,7 @@ class MatchReferee:
             json.dumps(self.scenario, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
         self.log.write("start", scenario=self.scenario, seed=self.seed, tick=self.game.tick,
                        tick_budget=self.game.budget, scenario_name=scenario_name, scenario_sha256=scenario_sha256,
-                       flush_order=self.flush_order, **(self.game.pins() if hasattr(self.game, "pins") else {}))
+                       flush_order=self.flush_order, admission=self.admission, **(self.game.pins() if hasattr(self.game, "pins") else {}))
         # Unsigned spectator replay, set up only after the signed start record exists. Each frame carries the fingerprint
         # signed for its slice. It never touches the log, replies or results; a setup failure just means no replay.
         self.capture = None
@@ -406,6 +420,90 @@ class MatchReferee:
                 if building not in allowed:
                     raise GameError("target is not a visible enemy building")
 
+    def _new_slice_admission(self):
+        # Seat-local paused state at each seat's first order, each accepted order's call, and this slice's contests.
+        self._openings, self._calls, self._contest_events = {}, {}, []
+
+    def _order_cap(self):
+        return match_order_cap(self.slice_ticks if self.admission != "arrival" else min(self.hints.values()))
+
+    def _run_order(self, player, index, input_seq, method, args):
+        """Run one accepted order's game method: tag its buffered effects with the seat and map its queued placements
+        (and demolitions) to (seat, queue index) for refusal events."""
+        pending_before = {id(item) for name in ("_pending", "_pending_walls", "_pending_demolish")
+                          for item in getattr(self.game, name, ())}
+        buffer = getattr(self.game, "effect_buffer", None)
+        if buffer is not None:
+            buffer.tag = (player, input_seq)  # every effect this order buffers is this seat's
+        try:
+            value = method(**args, player=player)
+        finally:
+            if buffer is not None:
+                buffer.tag = None
+        pending_orders = getattr(self.game, "_mvm_pending_orders", None)
+        if pending_orders is None:
+            pending_orders = self.game._mvm_pending_orders = {}
+        for name in ("_pending", "_pending_walls", "_pending_demolish"):
+            for item in getattr(self.game, name, ()):
+                if id(item) not in pending_before:
+                    pending_orders[id(item)] = (player, index)
+        return value
+
+    def _resolve_claims(self, current):
+        """Admission "by-slice", before the flush. Where the two seats' queued placements share a tile that would be new
+        construction, the seat with priority this slice (flush_seats parity under the current rule, whatever flush_order
+        the referee runs) keeps its claims, and each order of the other seat claiming one of those tiles is refused as
+        contested, whole order.
+
+        One rule, in passes: each pass rewinds the losing seat to its slice-opening state and runs every one of its
+        accepted orders again in submission order, except the confirmed overlaps, which are the only thing a pass carries
+        to the next. Its orders' stock, wall carry, dispatch arguments and receipts are then what they would have been had
+        the overlapping orders never been sent. A pass that finds a new overlap (a partial wall that now covers a won
+        tile) adds it and starts again; the pass that finds none is final, and an order it refuses (a sale of stock the
+        lost wall no longer reserves) fails with a null flush index. Each contest is signed as a build_refused event once
+        the passes are stable, before the flush, so a later dispatch fault cannot erase it."""
+        claims = getattr(self.game, "_claims", None)
+        orders = getattr(self.game, "_mvm_pending_orders", None)
+        if claims is None or not orders:
+            return
+        first = flush_seats(FLUSH_ORDER, current)[0]
+        seat = 3 - first
+        reason = f"contested: seat {first} has priority on slice {current} and claimed a tile of it"
+        lost = {}
+        while True:
+            held = {tile for _, owner, tiles in claims(new_only=True) if owner == first for tile in tiles}
+            found = {}
+            for item, owner, tiles in claims(new_only=True):
+                if owner == seat and id(item) in orders and not held.isdisjoint(tiles):
+                    found.setdefault(orders[id(item)], item)
+            if not found:
+                break
+            lost.update(found)
+            self.game._rewind_seat(seat, self._openings[seat], orders)
+            for key in [k for k, v in orders.items() if v[0] == seat]:
+                del orders[key]
+            for index, (_, _, result) in enumerate(self.queues[seat]):
+                result.pop("error", None)
+                if (seat, index) in lost:
+                    result.update(ok=False, error=reason)
+                    continue
+                method, args = self._calls[seat, index]
+                try:
+                    result.update(ok=True, result=self._run_order(seat, index, result["input_seq"], method, args))
+                except Exception as exc:  # final only if this pass is: the next one starts from the opening again
+                    result.update(ok=False, result=None, error=f"refused when re-run after a contest: {exc}")
+        if not lost:
+            return
+        # The rewind appended the seat's effects after the other seat's: put every effect back in input order (setup
+        # first), which flush_order "arrival" dispatches as is and order_by_seat regroups by seat, each seat's order kept.
+        buffer = getattr(self.game, "effect_buffer", None)
+        if buffer is not None:
+            buffer.effects.sort(key=lambda effect: -1 if effect[3] is None else effect[3][1])
+        for (owner, index), item in sorted(lost.items()):
+            x, y = item[1:3] if len(item) == 4 else item[1][0]
+            self._contest_events.append(self.log.write("event", type="build_refused", tick=self.game.tick, player=owner,
+                                                       building=item[0], x=x, y=y, reason=reason))
+
     def _resolve(self):
         current, before = self.slice, self.game.tick
         requested = min(*self.hints.values()) if self.game.budget is None else min(*self.hints.values(), max(0, self.game.budget - before))
@@ -414,6 +512,8 @@ class MatchReferee:
         try:
             flush_index = {}
             if requested:
+                if self.admission != "arrival":
+                    self._resolve_claims(current)
                 buffer = getattr(self.game, "effect_buffer", None)
                 if buffer is not None:
                     seats = flush_seats(self.flush_order, current)
@@ -431,10 +531,11 @@ class MatchReferee:
                 except Exception as exc:
                     flush_index = dispatched()
                     for player in (1, 2):
-                        for cmd, _, result in self.queues[player]:
+                        for index, (cmd, _, result) in enumerate(self.queues[player]):
                             self.log.write("command", player=player, slice=current, tick=self.game.tick,
                                            cmd=cmd, input_seq=result["input_seq"], queue_order=result["queue_order"],
-                                           flush_index=flush_index.get((player, result["input_seq"])), stage="exec", ok=False, error=str(exc))
+                                           flush_index=flush_index.get((player, result["input_seq"])), stage="exec", ok=False,
+                                           error=str(exc) if result["ok"] else result["error"])
                     raise
                 observations = {p: self._observation(p) for p in (1, 2)} if hasattr(self.game, "pid") else None
                 demolished = {(building_id, uid) for building_id, uid, _ in getattr(self.game, "_pending_demolish", ())}
@@ -466,7 +567,7 @@ class MatchReferee:
                 for player in (1, 2):
                     for cmd, _, result in self.queues[player]:
                         details = {}
-                        if cmd == "trade":
+                        if cmd == "trade" and result["result"] is not None:  # None: refused before the flush
                             receipt = result["result"]
                             if "completed" not in receipt:
                                 raise GameError("missing trade settlement")
@@ -489,7 +590,7 @@ class MatchReferee:
                         elif cmd == "delete_wall":
                             removed[p].add(("wall", receipt["x"], receipt["y"]))
                 self._update_forts(removed)
-            events = self._flush_events()
+            events = self._contest_events + self._flush_events()
             try:
                 from . import view
             except ImportError:
@@ -509,7 +610,7 @@ class MatchReferee:
                         pass
             for p in (1, 2):
                 if p != self.ai_seat:
-                    self.results[current, p] = {"slice": current, "ticks_run": self.game.tick - before, "early_stop": self.game.tick - before < requested and not self.over, "alert": alerts[p], "results": [q[2] for q in self.queues[p]], "events": [redacted for e in events if (redacted := view.redact_event(e, p)) is not None], "match_over": self.over}
+                    self.results[current, p] = {"slice": current, "ticks_run": self.game.tick - before, "early_stop": self.game.tick - before < requested and not self.over, "alert": alerts[p], "results": [{k: v for k, v in q[2].items() if k != "input_seq"} for q in self.queues[p]], "events": [redacted for e in events if (redacted := view.redact_event(e, p)) is not None], "match_over": self.over}
             self.log.write("slice", slice=current, tick=self.game.tick, ticks_run=self.game.tick-before, fingerprint=fingerprint, match_over=self.over)
             if self.over:
                 self.log.write("match_end", tick=self.game.tick, outcome=self.over,
@@ -522,6 +623,7 @@ class MatchReferee:
         self.ready = {2} if self.ai_seat else set()
         self.hints = {1: self.slice_ticks, 2: self.slice_ticks}
         self.queues = {1: [], 2: []}
+        self._new_slice_admission()
         self._reset_seen_regions()
         self.opened = None
         self.condition.notify_all()
@@ -642,7 +744,7 @@ class MatchReferee:
                         self.full_hp[player][lord_kind] = self.start_health[player]
                 state = view.redact_state(self.game.state(player=player), player, camera, live, buildings, self.game.unit_names, camera.building_ids(terrain), self.full_hp[player], walls=walls)
                 state["peace_ticks_left"] = max(0, self.peace - self.game.tick)
-                state["order_cap"] = match_order_cap(min(self.hints.values()))
+                state["order_cap"] = self._order_cap()
                 state["orders_remaining"] = max(0, state["order_cap"] - sum(item[1] for item in self.queues[player]))
                 return state
             args = dict(args)
@@ -691,30 +793,17 @@ class MatchReferee:
                 if cfg.get("allowed_commands") is not None and cmd not in cfg["allowed_commands"]:
                     raise GameError("command not allowed by scenario")
                 self._validate_order(player, cmd, args)
-                if sum(item[1] for item in self.queues[player]) >= match_order_cap(min(self.hints.values())):
+                if sum(item[1] for item in self.queues[player]) >= self._order_cap():
                     raise GameError("order cap exceeded")
-                pending_before = {id(item) for name in ("_pending", "_pending_walls", "_pending_demolish")
-                                  for item in getattr(self.game, name, ())}
-                buffer = getattr(self.game, "effect_buffer", None)
-                if buffer is not None:
-                    buffer.tag = (player, input_seq)  # every effect this order buffers is this seat's
-                try:
-                    value = method(**args, player=player)
-                finally:
-                    if buffer is not None:
-                        buffer.tag = None
-                pending_orders = getattr(self.game, "_mvm_pending_orders", None)
-                if pending_orders is None:
-                    pending_orders = self.game._mvm_pending_orders = {}
-                for name in ("_pending", "_pending_walls", "_pending_demolish"):
-                    for item in getattr(self.game, name, ()):
-                        if id(item) not in pending_before:
-                            pending_orders[id(item)] = (player, len(self.queues[player]))
+                if self.admission != "arrival" and player not in self._openings and hasattr(self.game, "_seat_opening"):
+                    self._openings[player] = self.game._seat_opening(player)  # before this seat's first order of the slice
+                value = self._run_order(player, queue_order, input_seq, method, args)
             except Exception as exc:
                 self.log.write("submission", player=player, slice=self.slice, cmd=cmd, input_seq=input_seq, queue_order=queue_order, stage="submit", ok=False, error=str(exc))
                 raise
             self.log.write("submission", player=player, slice=self.slice, cmd=cmd, input_seq=input_seq, queue_order=queue_order, stage="submit", ok=True, error=None)
             self.queues[player].append((cmd, 1, {"ok": True, "result": value, "cmd": cmd, "queue_order": queue_order, "input_seq": input_seq}))
+            self._calls[player, queue_order] = (method, args)
             return {"queued": True, "queue_order": len(self.queues[player])-1}
 
     def reset(self, scenario=None, seed=None):

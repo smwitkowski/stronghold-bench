@@ -296,7 +296,7 @@ def test_verified_replay(change):
         def close(self): calls.append("closed")
     class Container:
         log_key = fresh_key
-        def __init__(self, scenario, seed, flush_order): calls.append((scenario, seed, flush_order))
+        def __init__(self, scenario, seed, flush_order, admission): calls.append((scenario, seed, flush_order, admission))
         def __enter__(self): return self
         def __exit__(self, *args): calls.append("container closed")
         def client(self, seat):
@@ -310,7 +310,7 @@ def test_verified_replay(change):
             replay_verified(replay_episode(original_key), original_key, container_factory=Container)
     else:
         assert replay_verified(replay_episode(original_key), original_key, container_factory=Container) == "REPLAY-SAME"
-    assert calls == [("cpu", 3, "arrival"), ("end_turn", {}), "closed", "container closed"]
+    assert calls == [("cpu", 3, "arrival", "arrival"), ("end_turn", {}), "closed", "container closed"]
 
 
 def _make_call(call_id, name, args):
