@@ -21,6 +21,8 @@ class SiegeBot(StrongholdBot):
     RESERVE = 250
     SITE_RETRY_TURNS = 12
     SIEGE_ENGAGEMENT_TURNS = 6
+    ARMED_WAVE = 26
+    ARMED_WAVE_WAIT = 10
 
     def __init__(self, player=1):
         super().__init__(SIEGE, player)
@@ -77,13 +79,20 @@ class SiegeBot(StrongholdBot):
                 continue
 
     def _recruit_step(self, game, state):
-        # Leave room for a tent queued in the same slice, as state is a snapshot.
-        gold = max(0, state.get("gold", 0) - self.RESERVE - 150)
         idle = state.get("idle_peasants", 0)
         buildings = {b.get("type") for b in state.get("buildings", [])}
-        plans = [("slinger", 6 - len(self.pools["home_guard"]), 12, "mercenary_post"),
-                 ("engineer", 6 - len(self.pools["engineers"]), 30, "engineers_guild"),
-                 ("assassin", 18 - len(self.pools["assault_wave"]), 60, "mercenary_post")]
+        engines = {u.get("type") for u in self._own_units(state)}
+        if not self.breached and {"battering_ram", "catapult"} <= engines:
+            # Both engines stand, so the reserve has nothing left to pay for. Before the wave
+            # leaves, spend it on assassins: an 18-unit wave reaches the lord and loses to his guard.
+            gold = state.get("gold", 0)
+            plans = [("assassin", self.ARMED_WAVE - len(self.pools["assault_wave"]), 60, "mercenary_post")]
+        else:
+            # Leave room for a tent queued in the same slice, as state is a snapshot.
+            gold = max(0, state.get("gold", 0) - self.RESERVE - 150)
+            plans = [("slinger", 6 - len(self.pools["home_guard"]), 12, "mercenary_post"),
+                     ("engineer", 6 - len(self.pools["engineers"]), 30, "engineers_guild"),
+                     ("assassin", 18 - len(self.pools["assault_wave"]), 60, "mercenary_post")]
         for kind, want, cost, building in plans:
             n = min(max(0, want), max(0, idle - 2), gold // cost, 10)
             if n and building in buildings:
@@ -169,8 +178,10 @@ class SiegeBot(StrongholdBot):
                         self.siege_targets.setdefault("walls", set()).add((wall[0], wall[1]))
                         if self.siege_engaged_turn is None:
                             self.siege_engaged_turn = self.turn
-        if (self.siege_engaged_turn is not None
-                and self.turn - self.siege_engaged_turn >= self.SIEGE_ENGAGEMENT_TURNS):
+        wait = self.SIEGE_ENGAGEMENT_TURNS
+        if len(self.pools["assault_wave"]) < self.ARMED_WAVE and {"battering_ram", "catapult"} <= {u.get("type") for u in own}:
+            wait += self.ARMED_WAVE_WAIT  # the armed wave is still being bought: give it a bounded few turns to fill
+        if self.siege_engaged_turn is not None and self.turn - self.siege_engaged_turn >= wait:
             self.breached = True
         wave = sorted(self.pools["assault_wave"])
         if self.breached and wave:
