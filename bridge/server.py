@@ -15,11 +15,11 @@ from starlette.routing import Route
 try:
     from . import rpc_timing
     from .errors import GameError
-    from .referee import MatchReferee, disable_pvp_ai
+    from .referee import FLUSH_ORDER_ENV, MatchReferee, disable_pvp_ai
 except ImportError:
     import rpc_timing
     from errors import GameError
-    from referee import MatchReferee, disable_pvp_ai
+    from referee import FLUSH_ORDER_ENV, MatchReferee, disable_pvp_ai
 
 
 def reset_token(key):
@@ -158,7 +158,9 @@ def create_runtime():
         return prepare(Game(new_scenario, new_seed, pid=pid), new_scenario)
     # Replays live outside DATA_DIR so retrieving the signed logs never has to copy, or wait for, an unsigned capture.
     ref = MatchReferee(game, scenario, seed, key, os.environ.get("DATA_DIR", "/var/lib/bench"), game_factory=warm, scenario_loader=load,
-                       replay_dir=os.environ.get("REPLAY_DIR", "/var/lib/bench-replay"))
+                       replay_dir=os.environ.get("REPLAY_DIR", "/var/lib/bench-replay"),
+                       # Unset: the referee's FLUSH_ORDER. A replay of a log from before the stamp sets "arrival".
+                       **({"flush_order": os.environ[FLUSH_ORDER_ENV]} if os.environ.get(FLUSH_ORDER_ENV) else {}))
     for p in (1, 2):
         ref.tokens[p] = os.environ.get(f"BENCH_P{p}_TOKEN", ref.tokens[p])
     return ref, key

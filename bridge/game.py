@@ -35,16 +35,28 @@ class ReservationOverlay:
 
 
 class EffectBuffer:
-    """Deferred game effects, dispatched in precisely submission order."""
+    """Deferred game effects, dispatched in buffer order: submission order unless order_by_seat() reorders them.
+
+    While the referee runs one seat's order it sets `tag` to (seat, input_seq), and every effect appended then
+    carries it. Effects appended with no tag (match setup, e.g. loader.equalize_start) are not seat-attributable."""
     def __init__(self):
         self.effects = []
+        self.tag = None
 
     def append(self, fn, *args, **kwargs):
-        self.effects.append((fn, args, kwargs))
+        self.effects.append((fn, args, kwargs, self.tag))
+
+    def order_by_seat(self, seats):
+        """Stable reorder: untagged effects first, then each seat's effects in `seats` order, each seat's own order kept.
+
+        Untagged effects go first because they come from outside any seat's turn (setup, flushed before play), so
+        no seat's order can have been placed ahead of them, and putting them first never depends on the slice."""
+        rank = {seat: i + 1 for i, seat in enumerate(seats)}
+        self.effects.sort(key=lambda effect: 0 if effect[3] is None else rank[effect[3][0]])
 
     def flush(self):
         while self.effects:
-            fn, args, kwargs = self.effects.pop(0)
+            fn, args, kwargs, _ = self.effects.pop(0)
             args = tuple(arg.resolve() if isinstance(arg, _DeferredSelection) else arg for arg in args)
             fn(*args, **kwargs)
 

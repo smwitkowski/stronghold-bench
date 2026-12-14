@@ -7,10 +7,17 @@ from tempfile import TemporaryDirectory
 from env.container import BridgeContainer
 
 
+def flush_order(start):
+    """The cross-seat flush rule a log was played under: its stamp, or "arrival" for logs from before the stamp."""
+    return start.get("flush_order", "arrival")
+
+
 def compare(original, replayed, key, replay_key=None):
     left, right = verify(original, key), verify(replayed, replay_key or key)
     if not left["valid"] or not right["valid"]:
         raise ValueError("REPLAY-DIFF: invalid log")
+    if flush_order(left["start"]) != flush_order(right["start"]):
+        raise ValueError("REPLAY-DIFF: start flush_order")
     for field in ("scenario", "seed", "scenario_sha256", "tick", "tick_budget",
                   "exe_sha256", "ucp3_version", "module_sha256", "save_sha256"):
         if left["start"].get(field) != right["start"].get(field):
@@ -84,7 +91,7 @@ def replay_verified(original, key, *, container_factory=None):
     ai = scenario.get("mvm", scenario).get("ai_seat")
     active = {1, 2} - ({ai} if ai in (1, 2) else set())
     factory = container_factory or BridgeContainer
-    with factory(start["scenario_name"], start["seed"]) as container:
+    with factory(start["scenario_name"], start["seed"], flush_order=flush_order(start)) as container:
         players = {}
         try:
             for seat in sorted(active):
@@ -174,7 +181,7 @@ def replay_watch(original, *, key=None, vnc_port=5900, slice_delay=0.0, start_sl
         raise ValueError("start_slice and slice_delay must be non-negative")
     entries, start, slices = _episode(original, key)
     factory = container_factory or BridgeContainer
-    kwargs = {"vnc": True, "vnc_port": vnc_port}
+    kwargs = {"vnc": True, "vnc_port": vnc_port, "flush_order": flush_order(start)}
     if factory is BridgeContainer:
         kwargs["speed"] = speed
     with factory(start["scenario_name"], start["seed"], **kwargs) as container:
