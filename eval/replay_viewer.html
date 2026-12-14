@@ -123,8 +123,6 @@ for(let i=0;i<N;i++)for(const k in SERIES){const row={};for(const p of [1,2]){le
 let bx0=1e9,by0=1e9,bx1=-1e9,by1=-1e9,iu0=1e9,iu1=-1e9,iv0=1e9,iv1=-1e9;const grow=(x,y)=>{if(x==null||y==null)return;bx0=Math.min(bx0,x);by0=Math.min(by0,y);bx1=Math.max(bx1,x);by1=Math.max(by1,y);iu0=Math.min(iu0,x-y);iu1=Math.max(iu1,x-y);iv0=Math.min(iv0,x+y);iv1=Math.max(iv1,x+y)};
 for(const f of F){for(const u of f.units||[])if(cls(u[2])!=='worker')grow(u[3],u[4]);for(const b of f.buildings||[]){grow(b[3],b[4]);grow(b[3]+(SIDES[b[2]]||3),b[4]+(SIDES[b[2]]||3))}for(const o in f.walls||{})for(const t of f.walls[o])grow(t[0],t[1]);for(const c of f.commands||[])grow(c[2].x,c[2].y)}
 const IB=bx1<bx0?null:{u0:iu0-12,u1:iu1+12,v0:iv0-12,v1:iv1+12};
-// the keeps: when the fitted view cannot show all of the content, it is centred on them
-let ku0=1e9,ku1=-1e9,kv0=1e9,kv1=-1e9;for(const b of (F[0]||{}).buildings||[])if(b[2]==='keep'){const s=SIDES.keep||7;ku0=Math.min(ku0,b[3]-b[4]-s-3);ku1=Math.max(ku1,b[3]-b[4]+s+3);kv0=Math.min(kv0,b[3]+b[4]);kv1=Math.max(kv1,b[3]+b[4]+2*s)}
 const BOX=bx1<bx0?{x:0,y:0,w:H.map_size||400,h:H.map_size||400}:(()=>{const pad=14,x=bx0-pad,y=by0-pad,ww=bx1-bx0+2*pad,hh=by1-by0+2*pad,s=Math.max(ww,hh,60);return{x:x-(s-ww)/2,y:y-(s-hh)/2,w:s,h:s}})();
 // ---- state
 const cv=$('map'),mini=$('mini'),mc=mini.getContext('2d'),tl=$('timeline'),tc=tl.getContext('2d');
@@ -137,19 +135,37 @@ const R2=Math.SQRT1_2;let mode='iso';try{if(localStorage.getItem('replay-mode')=
 function off(px,py){if(mode==='iso'){const k=cam.s*R2,a=(px-W/2)/k,b=2*(py-Hh/2)/k;return[(a+b)/2,(b-a)/2]}return[(px-W/2)/cam.s,(py-Hh/2)/cam.s]}
 const sx=x=>W/2+(x-cam.x)*cam.s,sy=y=>Hh/2+(y-cam.y)*cam.s,wx=px=>cam.x+(px-W/2)/cam.s,wy=py=>cam.y+(py-Hh/2)/cam.s;
 const clampS=s=>Math.max(0.6,Math.min(48,s));
-// 2.5D fit: the playable ground projects to a 2:1 rectangle (u=x-y across, v=x+y down). Zoom in at least until it fills
-// the frame (at most FIT_M px off-map at an edge), centre on what happened, then slide the view back inside the ground.
-const FIT_M=6;
-function isoFit(){const b=isoBox(),tu=U1-U0,tv=V1-V0,kc=Math.max(Math.min(W/(b.u1-b.u0),2*Hh/(b.v1-b.v0)),(W-2*FIT_M)/tu,2*(Hh-2*FIT_M)/tv),
-    su=W/kc,sv=2*Hh/kc,inside=(c,lo,hi,span)=>span>=hi-lo?(lo+hi)/2:Math.max(lo+span/2,Math.min(hi-span/2,c)),
-    pick=(c0,c1,k0,k1,span)=>c1-c0>span&&k1>=k0&&k1-k0<=span?(k0+k1)/2:(c0+c1)/2,
-    u=inside(pick(b.u0,b.u1,ku0,ku1,su),U0,U1,su),v=inside(pick(b.v0,b.v1,kv0,kv1,sv),V0+1,V1+1,sv);return{s:clampS(kc/R2),x:(u+v)/2,y:(v-u)/2}}
+// 2.5D fit: both castles (each seat's first keep, its walls, gates and towers within 48 tiles and its other buildings
+// but fields within 24) always in full, with what happened around them as far as zooming out to 90% of the castles' own fit,
+// framed in the larger clear part of the map: left of the minimap and above the legend, or above both. One castle
+// (or none) frames all of the action. Boxes are in u=x-y (across) and v=x+y (down); v starts 16 higher for keep and tower height.
+const KEEPS=[],CASTLES=(()=>{const seen={};for(const f of F)for(const b of f.buildings||[])if(b[2]==='keep'&&!seen[b[1]]){seen[b[1]]=1;KEEPS.push(b)}
+  return KEEPS.map(k=>{const s=SIDES.keep||7,cx=k[3]+s/2,cy=k[4]+s/2,o=k[1],near=(x,y)=>Math.abs(x-cx)<=48&&Math.abs(y-cy)<=48;
+    let u0=k[3]-k[4]-s,u1=k[3]-k[4]+s,v0=k[3]+k[4],v1=k[3]+k[4]+2*s;const add=(x,y,d)=>{u0=Math.min(u0,x-y-d);u1=Math.max(u1,x-y+d);v0=Math.min(v0,x+y);v1=Math.max(v1,x+y+2*d)};
+    WSHOW.forEach(w=>{for(const t of w[o]||[])if(near(t[0],t[1]))add(t[0],t[1],1)});
+    for(const f of F)for(const b of f.buildings||[])if(b[1]===o&&(bclass(b[2])==='defense'?near(b[3],b[4]):!/farm|orchard/.test(b[2])&&Math.hypot(b[3]+(SIDES[b[2]]||3)/2-cx,b[4]+(SIDES[b[2]]||3)/2-cy)<=24))add(b[3],b[4],SIDES[b[2]]||3);
+    return{u0:u0-3,u1:u1+3,v0:v0-16,v1:v1+4}})})();
+// overlays the framing keeps clear of, in canvas px: the minimap and legend (bottom) and the button bars (top)
+function insets(){const c=cv.getBoundingClientRect(),r=[];for(const id of ['mini','legend','zin']){const q=$(id).getBoundingClientRect();if(q.width>0&&q.height>0)r.push([q.left-c.left,q.top-c.top,q.right-c.left,q.bottom-c.top,id])}return r}
+function isoFit(){const box=(a,b)=>({u0:Math.min(a.u0,b.u0),u1:Math.max(a.u1,b.u1),v0:Math.min(a.v0,b.v0),v1:Math.max(a.v1,b.v1)});
+  let C=null;for(const c of CASTLES)C=C?box(C,c):c;const A=C?box(IB||C,C):IB||{u0:U0,u1:U1,v0:V0,v1:V1};C=C||A;
+  const m=14,ins=insets(),top=Math.max(m,...ins.filter(r=>r[4]==='zin').map(r=>r[3]+8)),low=ins.filter(r=>r[4]!=='zin'),
+    mm=low.find(r=>r[4]==='mini'),lg=low.find(r=>r[4]==='legend'),fitK=(B,R)=>Math.min((R[2]-R[0])/(B.u1-B.u0),2*(R[3]-R[1])/(B.v1-B.v0));
+  let R=null,kc=0;for(const r of [[m,top,(mm?mm[0]:W)-m,(lg?lg[1]:Hh)-m],[m,top,W-m,Math.min(...low.map(q=>q[1]),Hh)-m]]){if(r[2]-r[0]<40||r[3]-r[1]<40)continue;
+    const kC=fitK(C,r),k=CASTLES.length>1?Math.min(kC,Math.max(fitK(A,r),.9*kC)):fitK(A,r);if(k>kc){kc=k;R=r}}
+  if(!R){R=[0,0,W,Hh];kc=fitK(A,R)}
+  // the action's centre on the region's centre, slid onto the ground where the castles allow, never past a castle
+  const s=clampS(kc/R2);kc=s*R2;const clamp=(c,lo,hi)=>lo>hi?(lo+hi)/2:Math.max(lo,Math.min(hi,c)),
+    axis=(a0,a1,c0,c1,g0,g1,r0,r1,mid,full,f)=>{const want=(a0+a1)/2-((r0+r1)/2-mid)*f/kc,half=full*f/(2*kc);
+      return clamp(clamp(want,g0+half,g1-half),c1-(r1-mid)*f/kc,c0-(r0-mid)*f/kc)},
+    u=axis(A.u0,A.u1,C.u0,C.u1,U0,U1,R[0],R[2],W/2,W,1),v=axis(A.v0,A.v1,C.v0,C.v1,V0+1,V1+1,R[1],R[3],Hh/2,Hh,2);
+  return{s,x:(u+v)/2,y:(v-u)/2}}
 function fitScale(){return mode==='iso'?isoFit().s:clampS(Math.min(W/BOX.w,Hh/BOX.h))}
 function fitCentre(){if(mode==='iso'){const f=isoFit();return[f.x,f.y]}return[BOX.x+BOX.w/2,BOX.y+BOX.h/2]}
 function fit(animate=true){const [x,y]=fitCentre();flyTo(x,y,fitScale(),animate?500:0)}
-// widest gap, in CSS px, between the frame's edge and the ground at the current camera (2.5D)
-function offMap(){const kc=cam.s*R2,u=cam.x-cam.y,v=cam.x+cam.y,su=W/kc/2,sv=Hh/kc;
-  return Math.max(0,(U0-(u-su))*kc,((u+su)-U1)*kc,(V0+1-(v-sv))*kc/2,((v+sv)-V1-1)*kc/2)}
+// where each keep (footprint up to its banner) lies on screen at the current camera, for the fit test
+function keepRects(){const k=cam.s*R2,P=(x,y,z)=>[W/2+((x-cam.x)-(y-cam.y))*k,Hh/2+((x-cam.x)+(y-cam.y)-z)*k/2],s=SIDES.keep||7;
+  return KEEPS.map(b=>{const z=at(LV,b[3]+s/2,b[4]+s/2)*LIFT,l=P(b[3],b[4]+s,z),r=P(b[3]+s,b[4],z),t=P(b[3],b[4],z+12),d=P(b[3]+s,b[4]+s,z);return[l[0],t[1],r[0],d[1]]})}
 function zoomAt(px,py,f){const [ax,ay]=off(px,py),x=cam.x+ax,y=cam.y+ay;cam.s=clampS(cam.s*f);const [bx,by]=off(px,py);cam.x=x-bx;cam.y=y-by;fly=null;dirty=true}
 function flyTo(x,y,s,ms=700){if(x==null||y==null){x=cam.x;y=cam.y}if(!ms){cam={x,y,s};fly=null;dirty=true;return}fly={from:{...cam},to:{x,y,s},t0:performance.now(),ms}}
 const ease=t=>t<.5?4*t*t*t:1-Math.pow(-2*t+2,3)/2;
@@ -464,8 +480,15 @@ function piles(i){let r=PILES.get(i);if(r)return r;const by={};for(const b of F[
 function puff(X,Y,r,a,seed){ctx.fillStyle='rgba(232,216,184,'+(a*.6)+')';ctx.beginPath();for(let j=0;j<4;j++){const dx=(hsh(seed,j,41)-.5)*r*1.4,dy=(hsh(seed,j,42)-.7)*r*.8;ctx.moveTo(X+dx+r*.6,Y+dy);ctx.arc(X+dx,Y+dy,r*(.45+hsh(seed,j,43)*.3),0,7)}ctx.fill();
   ctx.fillStyle='rgba(90,70,45,'+(a*.7)+')';for(let j=0;j<6;j++)ctx.fillRect(X+(hsh(seed,j,44)-.5)*r*2,Y+(hsh(seed,j,45)-.8)*r,Math.max(1,r*.08),Math.max(1,r*.08))}
 function flash(X,Y,r,a){ctx.fillStyle='rgba(255,246,214,'+a+')';ctx.beginPath();ctx.moveTo(X,Y-r);ctx.lineTo(X+r*.22,Y-r*.22);ctx.lineTo(X+r,Y);ctx.lineTo(X+r*.22,Y+r*.22);ctx.lineTo(X,Y+r);ctx.lineTo(X-r*.22,Y+r*.22);ctx.lineTo(X-r,Y);ctx.lineTo(X-r*.22,Y-r*.22);ctx.closePath();ctx.fill()}
+// beyond the playable edge: muted sand, flat with a sparse stipple, darker and greyer than the map's own sand; it moves
+// with the camera so a pan reads as one world
+let OFF=null;
+function offSand(){if(!OFF||OFF.d!==dpr){const c=document.createElement('canvas'),n=48,g=c.getContext('2d');c.width=c.height=Math.round(n*dpr);g.scale(dpr,dpr);
+    g.fillStyle='#A39579';g.fillRect(0,0,n,n);for(let j=0;j<26;j++){g.fillStyle=j%3?'#93856B':'#B2A58B';g.fillRect(Math.floor(hsh(j,1,61)*n),Math.floor(hsh(j,2,62)*n),1.4,1.4)}
+    OFF={d:dpr,p:ctx.createPattern(c,'repeat'),n}}
+  const o=PX(0,0)%OFF.n,q=PY(0,0)%OFF.n;if(OFF.p&&OFF.p.setTransform)OFF.p.setTransform(new DOMMatrix([1/dpr,0,0,1/dpr,o,q]));return OFF.p||'#A39579'}
 function drawIso(now){const i=Math.min(N-1,Math.floor(pos)),t=pos-i,moving=(playing||reel||t>0)&&i+1<N,k=moving?i+1:i,phase=moving?t:1,f=F[i],nx=i+1<N?UM[i+1]:null;
-  kc=cam.s*R2;ctx.setTransform(dpr,0,0,dpr,0,0);ctx.fillStyle=PAPER;ctx.fillRect(0,0,W,Hh);
+  kc=cam.s*R2;ctx.setTransform(dpr,0,0,dpr,0,0);ctx.fillStyle=offSand();ctx.fillRect(0,0,W,Hh);
   const cu=cam.x-cam.y,cv2=cam.x+cam.y,mx0=W/2+(U0-cu)*kc,mx1=W/2+(U1-cu)*kc,my0=Hh/2+(V0+1-cv2)*kc/2,my1=Hh/2+(V1+1-cv2)*kc/2,sl=Math.max(5,kc*1.4);
   // the board: the map as a slab, cut straight along the diamond's half tiles, with an earth edge at the front
   ctx.fillStyle='#6E5A42';ctx.fillRect(mx0,my1,mx1-mx0,sl);ctx.fillStyle='#5A4934';ctx.fillRect(mx0,my1+sl*.5,mx1-mx0,sl*.5);
@@ -654,5 +677,5 @@ function emptyState(){ctx.setTransform(dpr,0,0,dpr,0,0);ctx.fillStyle=PAPER;ctx.
   ctx.fillText('This match recorded no slices: nothing to play.',W/2,Hh/2);ctx.textAlign='left'}
 if(N){cam.s=fitScale();[cam.x,cam.y]=fitCentre();showMode();onSlice(0);requestAnimationFrame(tick)}
 else{for(const id of ['play','back','fwd','reel','skip','speed','zin','zout','fit'])$(id).disabled=true;$('clock').textContent='No slices recorded';emptyState()}
-window.__replay={N,offMap:()=>offMap(),fitS:()=>isoFit().s,look:(x,y,s)=>flyTo(x,y,s,0),marks:MARKS.length,walls:WSHOW.map(w=>Object.values(w).reduce((n,l)=>n+l.length,0)),ready:true};
+window.__replay={N,keeps:()=>keepRects(),insets:()=>insets(),view:()=>[W,Hh],look:(x,y,s)=>flyTo(x,y,s,0),marks:MARKS.length,walls:WSHOW.map(w=>Object.values(w).reduce((n,l)=>n+l.length,0)),ready:true};
 </script></body></html>

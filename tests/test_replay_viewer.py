@@ -2,6 +2,7 @@ import copy
 import os
 import json
 import random
+import re
 import shutil
 import subprocess
 
@@ -293,15 +294,28 @@ globalThis.devicePixelRatio = 1;
 // page elements measure 600x600, so the map draws what lies in view (a 0x0 canvas culls every building)
 const sized = new Proxy(function () {}, {get: (t, k) => k === 'width' || k === 'height' ? 600 : k === Symbol.toPrimitive ? () => 0 : k === Symbol.iterator ? undefined : sized,
   apply: () => sized, construct: () => any, set: () => true});
-globalThis.document = {getElementById: id => id === 'replay-data' ? {textContent: data} : sized, createElement: () => any,
+// the map, minimap, legend and a top-bar button get page-like boxes (px in the 600x600 map); the map's 2D context records
+// every fillRect with its fill (a string colour, or 'pattern')
+const RECTS = {map: [0, 0, 600, 600], mini: [420, 420, 590, 590], legend: [10, 560, 300, 590], zin: [520, 10, 550, 36]}, fills = [];
+let fill = null;
+const pen = new Proxy(function () {}, {get: (t, k) => k === 'fillRect' ? (x, y, w, h) => fills.push([x, y, w, h, typeof fill === "string" ? fill : "pattern"]) :
+  k === "fillStyle" ? fill : k === Symbol.toPrimitive ? () => 0 : k === Symbol.iterator ? undefined : any,
+  set: (t, k, v) => { if (k === "fillStyle") fill = v; return true }, apply: () => any});
+const boxed = id => { const R = RECTS[id]; return new Proxy(function () {}, {get: (t, k) => k === 'getBoundingClientRect' ?
+  () => ({left: R[0], top: R[1], right: R[2], bottom: R[3], width: R[2] - R[0], height: R[3] - R[1]}) :
+  k === 'getContext' && id === 'map' ? () => pen : k === 'width' || k === 'height' ? 600 : k === Symbol.toPrimitive ? () => 0 :
+  k === Symbol.iterator ? undefined : sized, apply: () => sized, construct: () => any, set: () => true}) };
+globalThis.document = {getElementById: id => id === 'replay-data' ? {textContent: data} : RECTS[id] ? boxed(id) : sized, createElement: () => any,
   documentElement: {dataset: {theme: process.env.THEME}},
   querySelectorAll: () => [], addEventListener: () => {}};
-globalThis.ResizeObserver = any; globalThis.Path2D = any; globalThis.alert = () => {};
+globalThis.ResizeObserver = any; globalThis.Path2D = any; globalThis.DOMMatrix = any; globalThis.alert = () => {};
 globalThis.localStorage = {getItem: k => k === 'replay-mode' ? process.env.MODE || null : null, setItem: () => {}};
 globalThis.requestAnimationFrame = f => frames.push(f);
 new Function(code)();
 for (let i = 0; i < 3 && frames.length; i++) frames.shift()(1000 + 16 * i);
-const r = window.__replay; console.log(JSON.stringify({...r, offMap: r.offMap && r.offMap(), fitS: r.fitS && r.fitS()}));
+const r = window.__replay;
+console.log(JSON.stringify({...r, keeps: r.keeps && r.keeps(), insets: r.insets && r.insets(), view: r.view && r.view(),
+  backdrops: fills.filter(f => f[0] <= 0 && f[1] <= 0 && f[2] >= 600 && f[3] >= 600).map(f => f[4])}));
 """
 
 
@@ -469,18 +483,31 @@ def test_projected_seats_keep_bot_names_and_drop_free_text(tmp_path):
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
-def test_iso_fit_fills_the_frame_with_ground(tmp_path):
-    # keeps far apart along the bottom of the map (Saladin's layout): fitting only the content left a band of
-    # off-map dark below the ground; Fit must zoom until the ground fills the frame, with a thin margin at most
+def test_iso_fit_frames_both_castles_clear_of_the_overlays(tmp_path):
+    # keeps far apart along the bottom of the map (Saladin's layout), each inside a wall ring: Fit must show both keeps
+    # in full, clear of the minimap, legend and button bar, and paint off-map ground, never the bare page background
     rows = crafted()
     rows[0]["map_size"], rows[0]["building_sides"] = 400, {"keep": 7}
+    ring = lambda cx, cy: [[x, y] for x in range(cx - 15, cx + 16) for y in range(cy - 15, cy + 16) if max(abs(x - cx), abs(y - cy)) == 15]
     for f in rows[1:]:
         f["buildings"] = [[1, 1, "keep", 180, 340, 1000, 1000], [2, 2, "keep", 300, 170, 1000, 1000]]
         for u in f["units"]:
             u[3], u[4] = (190, 330) if u[1] == 1 else (290, 180)
+        if "walls" in f:
+            f["walls"] = {"1": ring(183, 343), "2": ring(303, 173)}
     rv.write_replay(rows, tmp_path / "m.replay.jsonl")
     assert rv.main(["render", str(tmp_path / "m.replay.jsonl"), "-o", str(tmp_path / "m.html")]) == 0
-    run = subprocess.run(["node", "-e", NODE_HARNESS, str(tmp_path / "m.html")], capture_output=True, text=True, timeout=60,
-                         env={**os.environ, "MODE": "iso"})
-    assert run.returncode == 0, run.stderr[-2000:]
-    assert json.loads(run.stdout)["offMap"] <= 6.5
+    html = (tmp_path / "m.html").read_text()
+    for theme in ("dark", "light"):
+        run = subprocess.run(["node", "-e", NODE_HARNESS, str(tmp_path / "m.html")], capture_output=True, text=True, timeout=60,
+                             env={**os.environ, "MODE": "iso", "THEME": theme})
+        assert run.returncode == 0, run.stderr[-2000:]
+        out = json.loads(run.stdout)
+        w, h = out["view"]
+        assert len(out["keeps"]) == 2 and {i[4] for i in out["insets"]} == {"mini", "legend", "zin"}
+        for x0, y0, x1, y1 in out["keeps"]:
+            assert 0 <= x0 < x1 <= w and 0 <= y0 < y1 <= h  # in full
+            for a0, b0, a1, b1, _ in out["insets"]:
+                assert x1 <= a0 or x0 >= a1 or y1 <= b0 or y0 >= b1  # clear of each overlay
+        papers = set(re.findall(r"paper:'(#[0-9A-Fa-f]{6})'", html))
+        assert len(papers) == 2 and out["backdrops"] and not papers & set(out["backdrops"])
