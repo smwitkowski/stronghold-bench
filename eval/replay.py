@@ -1,4 +1,5 @@
 """Strict replay of the referee's signed input stream."""
+import re
 from concurrent.futures import ThreadPoolExecutor
 from .verify import read_log, verify
 from pathlib import Path
@@ -35,8 +36,31 @@ def check_bridge_protocol(player, start):
             raise ValueError(f"REPLAY-DIFF: bridge {name} {bridge[name]!r}, log {log[name]!r}")
 
 
+UNAUTHENTICATED = "REPLAY-SAME (unauthenticated original)"
+_MAC = re.compile(r"[0-9a-f]{64}")
+
+
+def unauthenticated(entries):
+    """verify() for a log whose key is lost (a run with a throwaway key): its chain, pins, records and MAC shapes are
+    checked, its MACs cannot be. The result says authenticated: False. Never a substitute for verify where the key
+    exists."""
+    audit = verify(entries, b"")
+    errors = [e for e in audit["errors"] if not e.startswith("invalid MAC")]
+    errors += [f"malformed MAC at entry {i}" for i, e in enumerate(entries) if not _MAC.fullmatch(str(e.get("mac")))]
+    return {**audit, "errors": errors, "valid": not errors, "authenticated": False}
+
+
 def compare(original, replayed, key, replay_key=None):
-    left, right = verify(original, key), verify(replayed, replay_key or key)
+    """REPLAY-SAME when the replayed log matches the original's pins, slices and outcome. key=None: the original cannot
+    be authenticated (see unauthenticated), so the replayed log's own key is required and a match is reported as
+    UNAUTHENTICATED, never as plain REPLAY-SAME."""
+    if key is None:
+        if not replay_key:
+            raise ValueError("compare without the original's key needs the replayed log's key (replay_key)")
+        left = unauthenticated(original)
+    else:
+        left = verify(original, key)
+    right = verify(replayed, replay_key or key)
     if not left["valid"] or not right["valid"]:
         raise ValueError("REPLAY-DIFF: invalid log")
     a, b = protocol(left["start"]), protocol(right["start"])
@@ -56,7 +80,7 @@ def compare(original, replayed, key, replay_key=None):
                 raise ValueError(f"REPLAY-DIFF: slice {x['slice']} {field}")
     if left["outcome"] != right["outcome"]:
         raise ValueError("REPLAY-DIFF: outcome")
-    return "REPLAY-SAME"
+    return "REPLAY-SAME" if key is not None else UNAUTHENTICATED
 
 
 def replay(original, players, key):
