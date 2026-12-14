@@ -131,6 +131,11 @@ class BridgeContainer:
         if not self.owned: raise RuntimeError("log retrieval requires an owned container")
         subprocess.run(["docker", "cp", f"{self.name}:/var/lib/bench", str(destination)], check=True)
 
+    def replays(self, destination):
+        """Copy the unsigned replay captures, kept apart from the canonical logs (bridge REPLAY_DIR)."""
+        if not self.owned: raise RuntimeError("replay retrieval requires an owned container")
+        subprocess.run(["docker", "cp", f"{self.name}:/var/lib/bench-replay", str(destination)], check=True, capture_output=True)
+
     def close(self):
         atexit.unregister(self.close)
         _unregister_signals(self)

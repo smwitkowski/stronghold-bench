@@ -20,7 +20,8 @@ import unicodedata
 # Per-match outputs, and files every match in the directory shares.
 MATCH_SUFFIXES = (".jsonl", ".p1.messages.jsonl", ".p2.messages.jsonl", ".error.jsonl", ".inflight", ".started")
 SHARED_FILES = ("results.jsonl", "spend.jsonl", "usage.jsonl", ".league.lock")
-# The live replay capture is a by-product, not evidence of an attempt: it never blocks resume, and a retry replaces it.
+# The live replay capture is a by-product, not evidence of an attempt: an earlier replay never blocks resume, and a retry
+# replaces it. Its name joins the collision checks, and it never replaces a file that is not a replay.
 REPLAY_SUFFIX = ".replay.jsonl"
 
 
@@ -176,6 +177,9 @@ def _check_output_paths(rows):
         # A str subclass (such as a str Enum) can format differently from how it concatenates.
         if type(match_id) is not str:
             raise ValueError(f"match_id must be a plain str, got {type(match_id).__name__}")
+        # <id>.replay.jsonl is the replay of <id>: an ID ending in .replay would share it with another match's.
+        if unicodedata.normalize("NFC", match_id).casefold().endswith(".replay"):
+            raise ValueError(f"match_id must not end in .replay: {match_id}")
         for suffix in MATCH_SUFFIXES + (REPLAY_SUFFIX,):
             name = unicodedata.normalize("NFC", match_id + suffix).casefold()
             if owners.setdefault(name, match_id) != match_id:
@@ -231,12 +235,17 @@ def _pending_matches(rows, results, metered=False):
                 raise RuntimeError(f"{name} names a match with no result row; reconcile manually: {min(map(str, unaccounted))}")
     pending = []
     seen = set()
+    # Directories written before .replay IDs were refused can hold a recorded <id>.replay whose episode is <id>'s replay name.
+    recorded = {unicodedata.normalize("NFC", str(r.get("match_id"))).casefold() for r in previous}
     for row in rows:
         match_id = row["match_id"]
         if match_id in completed:
             continue
         if not match_id or Path(match_id).name != match_id or match_id in seen:
             raise ValueError("invalid or duplicate pending match ID")
+        if unicodedata.normalize("NFC", match_id + ".replay").casefold() in recorded \
+                or not _replaceable(results.parent / (match_id + REPLAY_SUFFIX)):
+            raise RuntimeError(f"replay path holds another match's output; reconcile manually: {match_id}")
         seen.add(match_id)
         # Check the entire batch before dispatch. An episode alone cannot prove
         # a verified outcome, and an external owner's start marker is binding.
@@ -431,21 +440,61 @@ def main(argv=None):
                max_input_tokens=args.max_input_tokens, timeout=args.timeout)
 
 
-def _export_replay(episode, log_path):
-    """Copy the container's live capture to <match>.replay.jsonl. Best effort: a retry starts the replay over, and
-    any failure leaves no replay rather than changing the match's result."""
-    import shutil
-    target = Path(log_path).with_suffix(REPLAY_SUFFIX)
+def _replaceable(path):
+    """True if path is absent, a link (replaced, never followed) or an earlier replay. Anything else, such as a signed
+    episode, is never replaced or removed."""
     try:
-        target.unlink(missing_ok=True)  # drop an earlier attempt's replay; never write through a link
-        source = episode and episode.with_name(episode.name.replace("episode-", "replay-", 1))
-        if source and source.is_file():
-            shutil.copyfile(source, target)
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return True
+    return stat.S_ISLNK(info.st_mode) or _is_replay(path)
+
+
+def _is_replay(path):
+    """A regular file whose first row is a replay header (format 1); a signed episode starts with a start record."""
+    try:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return False
+        with open(path, "rb") as stream:
+            first = json.loads(stream.readline(1 << 20))
+        return isinstance(first, dict) and first.get("kind") == "header" and first.get("format") == 1
     except Exception:
-        try:
-            target.unlink(missing_ok=True)
-        except Exception:
-            pass
+        return False
+
+
+def _export_replay(container, episode_name, log_path):
+    """Best effort, after the signed episode is saved: copy that episode's capture to <match>.replay.jsonl. It replaces
+    only an earlier replay or a link, writes through a temp file and os.replace, leaves FREE_RESERVE_BYTES free, and
+    never raises. With no capture, an earlier replay stays; build ignores it because it is bound to another episode."""
+    import shutil
+    import tempfile
+    from bridge.replay_capture import MAX_MATCH_BYTES, has_room
+    target, partial = Path(log_path).with_suffix(REPLAY_SUFFIX), None
+    try:
+        if not (episode_name or "").startswith("episode-") or not hasattr(container, "replays") or not _replaceable(target):
+            return
+        with tempfile.TemporaryDirectory() as tmp:
+            if not has_room(tmp, MAX_MATCH_BYTES):
+                return
+            container.replays(tmp)
+            name = "replay-" + episode_name.removeprefix("episode-")
+            source = next((p for p in Path(tmp).rglob(name) if _is_replay(p)), None)
+            if source is None or not has_room(target.parent, source.stat().st_size):
+                return
+            fd, partial = tempfile.mkstemp(prefix=".replay-", dir=target.parent)
+            os.close(fd)
+            shutil.copyfile(source, partial)
+            if _replaceable(target):
+                os.replace(partial, target)
+                partial = None
+    except Exception:
+        pass
+    finally:
+        if partial is not None:
+            try:
+                os.unlink(partial)
+            except Exception:
+                pass
 
 
 def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=12288, max_input_tokens=114688, timeout=180.0):
@@ -556,12 +605,12 @@ def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=
                                "requests": sum(getattr(b, "request_count", 0) for b in bots.values())}
             raise
         finally:
+            episode_name = None
             try:
                 with tempfile.TemporaryDirectory() as tmp:
                     container.logs(tmp)
                     candidates = [p for p in Path(tmp).rglob("*.jsonl")
                                   if not p.name.startswith("replay-") and verify(p, container.log_key)["valid"]]
-                    _export_replay(candidates[0] if len(candidates) == 1 else None, log_path)
                     if len(candidates) != 1:
                         if not failed:
                             raise ValueError("expected one canonical episode log")
@@ -570,9 +619,12 @@ def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=
                         shutil.copyfile(candidates[0], destination)
                         if forfeit_player is not None:
                             shutil.copyfile(candidates[0], Path(log_path).with_suffix(".error.jsonl"))
+                        episode_name = candidates[0].name
             finally:
                 for client in clients.values():
                     client.close()
+            # Only after the signed episode is saved: the replay is a separate, best-effort retrieval.
+            _export_replay(container, episode_name, log_path)
 
 
 if __name__ == "__main__":

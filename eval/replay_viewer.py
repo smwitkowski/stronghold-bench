@@ -24,7 +24,8 @@ from pathlib import Path
 from urllib.parse import quote, unquote
 
 from bridge.commands import SPECS
-from bridge.memory import BUILDINGS, ENGINE_NAMES, RANGED, UNIT_NAMES
+from bridge.memory import (BT_NAMES, BUILDINGS, ENGINE_NAMES, G2_BT, G4_BT, G5_BT, MOUNTED_ENGINES, RANGED,
+                           RATION_NAMES, UNIT_NAMES)
 from bridge.replay_capture import PLAYER_FIELDS, _number, frame_from_states, public_outcome  # shared with live capture
 from .replay import _READ_ONLY_CMDS, _episode, _play_slices
 from .verify import read_log, verify
@@ -55,7 +56,7 @@ EVENT_CODES = {"reason", "building", "good", "rations"}  # snake_case codes only
 ALERT = re.compile(r"(Enemy soldier entered territory|Own soldier damaged): id \d+ type [a-z_0-9]+|Own lord damaged|"
                    r"Own building destroyed|Own building damaged|Granary empty|Siege engine appeared")
 CODE = re.compile(r"[a-z][a-z_]{0,39}")
-TYPE_NAME = re.compile(r"[a-z][a-z0-9_]{0,39}")  # unit and building type names, rations
+CODE_NAME = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}")  # scenario and save names in a raw capture header
 # Refused orders show one of these fixed categories, never the referee's error text (it can echo argument names).
 REFUSALS = (("crew", "no crew or ammunition"), ("ammunition", "no crew or ammunition"), ("needs", "cannot afford"),
             ("afford", "cannot afford"), ("not free", "site blocked"), ("cannot place", "site blocked"),
@@ -212,46 +213,113 @@ def from_telemetry(telemetry_path, episode_path, *, key=None, seats=None):
 
 
 GROUND, HEIGHTS = re.compile(r"[~fT^,. ]*"), re.compile(r"[0-9a-f ]*")  # bridge.replay_capture.static_layer's alphabet
+UNIT_TYPES = frozenset(UNIT_NAMES.values()) | frozenset(ENGINE_NAMES.values()) | frozenset(MOUNTED_ENGINES.values())
+BUILDING_TYPES = frozenset(BUILDINGS) | frozenset(n for t in (BT_NAMES, G2_BT, G4_BT, G5_BT) for n in t.values()) | {"keep"}
+OWNER_GAP = "P1/P2 is an owner filter, not the seat's camera"
 
 
-def _world_value(v):
-    return v is None or _number(v) or (isinstance(v, str) and TYPE_NAME.fullmatch(v) is not None)
+def _int(v):
+    return type(v) is int
+
+
+def _hp(v):
+    return v is None or _number(v)
+
+
+def _player_value(k, v):
+    return (v in RATION_NAMES or _int(v)) if k == "rations" else _number(v)
+
+
+def _project_capture(rows, start_mac=None):
+    """Re-validate an unsigned capture (bridge.replay_capture) slot by slot: exact row shapes, typed numbers, known unit
+    and building names, ration names. Returns (static, {slice: world fields}, complete) or raises ValueError on the first
+    malformed slot, so a caller falls back to the episode alone and no capture text reaches a page."""
+    def need(ok):
+        if not ok:
+            raise ValueError("malformed replay capture")
+    need(rows and isinstance(rows[0], dict) and rows[0].get("kind") == "header" and rows[0].get("format") == FORMAT)
+    head = rows[0]
+    need(start_mac is None or head.get("episode_mac") == start_mac)  # bound to its own episode, never a stale one
+    static = head.get("static")
+    need(isinstance(static, dict))
+    out_static = {}
+    for layer, chars in (("terrain", GROUND), ("elevation", HEIGHTS)):
+        rows_ = static.get(layer)
+        need(rows_ is None or (isinstance(rows_, list) and len(rows_) == MAP_SIZE
+                               and all(isinstance(r, str) and len(r) == MAP_SIZE and chars.fullmatch(r) for r in rows_)))
+        out_static[layer] = rows_
+    frames, complete = {}, True
+    for row in rows[1:]:
+        need(isinstance(row, dict))
+        if row.get("kind") in ("dropped", "capture_end"):
+            complete = False
+            continue
+        need(row.get("kind") == "frame" and _int(row.get("slice")) and _int(row.get("tick")) and row["slice"] not in frames)
+        units, buildings, crew, players = row.get("units"), row.get("buildings"), row.get("crew"), row.get("players")
+        need(isinstance(units, list) and all(isinstance(u, list) and len(u) == 6 and _int(u[0]) and _int(u[1]) and u[2] in UNIT_TYPES
+                                             and _int(u[3]) and _int(u[4]) and _hp(u[5]) for u in units))
+        need(isinstance(buildings, list) and all(isinstance(b, list) and len(b) == 7 and _int(b[0]) and _int(b[1])
+                                                 and b[2] in BUILDING_TYPES and _int(b[3]) and _int(b[4]) and _hp(b[5]) and _hp(b[6])
+                                                 for b in buildings))
+        need(isinstance(crew, dict) and all(isinstance(i, str) and i.isdigit() and isinstance(c, list) and len(c) == 2
+                                            and _int(c[0]) and (c[1] is None or _int(c[1])) for i, c in crew.items()))
+        need(isinstance(players, dict) and set(players) <= {"1", "2"} and all(
+            isinstance(v, dict) and set(v) <= set(PLAYER_FIELDS) and all(_player_value(k, x) for k, x in v.items())
+            for v in players.values()))
+        world = {"units": units, "buildings": buildings, "crew": crew, "players": players,
+                 "match_over": public_outcome(row.get("match_over"))}
+        if "walls" in row:
+            walls = row["walls"]
+            need(isinstance(walls, dict) and set(walls) <= {"1", "2"} and all(
+                isinstance(ts, list) and all(isinstance(t, list) and len(t) == 2 and _int(t[0]) and _int(t[1]) for t in ts)
+                for ts in walls.values()))
+            world["walls"] = walls
+        frames[row["slice"]] = (row["tick"], world)
+    return out_static, frames, complete
+
+
+def _capture_gaps(static, complete):
+    """Gap labels are generated here, never copied from the unsigned capture."""
+    return ([OWNER_GAP] + ([] if static.get("terrain") else ["no terrain layer"])
+            + ([] if complete else ["some slices have no capture (dropped or past the size bound)"]))
 
 
 def from_capture(capture_path, episode_path, *, key=None, seats=None):
-    """Episode replay plus a live capture (<match>.replay.jsonl from bridge.replay_capture): the episode keeps orders,
-    events and the outcome; the capture adds the ground layer and each slice's units, buildings, walls, crew and economy."""
+    """Episode replay plus its live capture (<match>.replay.jsonl from bridge.replay_capture): the signed episode keeps
+    orders, events and the outcome; the validated capture adds the ground layer and each slice's units, buildings, walls,
+    crew and economy. Raises ValueError for a malformed capture or one bound to another episode."""
     rows = from_episode(episode_path, key=key, seats=seats)
     header, frames = rows[0], {f["slice"]: f for f in rows[1:]}
-    captured = read_log(capture_path)
-    if not captured or captured[0].get("kind") != "header" or captured[0].get("format") != FORMAT:
-        raise ValueError("not a replay capture")
-    static = captured[0].get("static") or {}
-    for layer, chars in (("terrain", GROUND), ("elevation", HEIGHTS)):  # the capture is unsigned: re-project every field
-        rows_ = static.get(layer)
-        if isinstance(rows_, list) and len(rows_) == MAP_SIZE and all(isinstance(r, str) and chars.fullmatch(r) for r in rows_):
-            header["static"][layer] = rows_
-    for row in captured[1:]:
-        frame = frames.get(row.get("slice")) if isinstance(row, dict) and row.get("kind") == "frame" else None
-        if frame is None:
+    static, captured, complete = _project_capture(read_log(capture_path), read_log(episode_path)[0].get("mac"))
+    header["static"] = static
+    for number, frame in frames.items():
+        if number not in captured:
+            complete = False
             continue
-        for k in ("units", "buildings"):
-            if isinstance(row.get(k), list):
-                frame[k] = [u for u in row[k] if isinstance(u, list) and all(map(_world_value, u))]
-        if isinstance(row.get("walls"), dict):
-            frame["walls"] = {o: [t for t in ts if isinstance(t, list) and len(t) == 2 and all(type(v) is int for v in t)]
-                              for o, ts in row["walls"].items() if o in ("1", "2") and isinstance(ts, list)}
-        if isinstance(row.get("crew"), dict):
-            frame["crew"] = {i: c for i, c in row["crew"].items() if i.isdigit() and isinstance(c, list) and all(map(_world_value, c))}
-        for seat, values in (row.get("players") or {}).items():
-            if seat in ("1", "2") and isinstance(values, dict):
-                frame["players"].setdefault(seat, {}).update(
-                    {k: v for k, v in values.items() if k in PLAYER_FIELDS and _world_value(v)})
+        world = captured[number][1]
+        frame.update({k: world[k] for k in ("units", "buildings", "crew", "walls") if k in world})
+        for seat, values in world["players"].items():
+            frame["players"].setdefault(seat, {}).update(values)
     header["sources"].append({"kind": "capture", "file": Path(capture_path).name})
-    header["gaps"] = [g for g in captured[0].get("gaps", []) if not g.startswith("no orders")]
-    if any(row.get("kind") in ("dropped", "capture_end") for row in captured):
-        header["gaps"].append("some slices have no capture (dropped or past the size bound)")
+    header["gaps"] = _capture_gaps(static, complete)
     return _finish([header, *frames.values()])
+
+
+def _raw_capture(rows, name):
+    """A capture rendered alone: validated world rows under a locally generated header; no orders or events."""
+    static, captured, complete = _project_capture(rows)
+    head = rows[0]
+    code = lambda v: v if isinstance(v, str) and CODE_NAME.fullmatch(v) else None
+    num = lambda v: v if _int(v) else None
+    header = {"kind": "header", "format": FORMAT, "match": name, "scenario": code(head.get("scenario")), "map": code(head.get("map")),
+              "seed": num(head.get("seed")), "seats": {"1": "seat 1", "2": "cpu" if head.get("ai_seat") == 2 else "seat 2"},
+              "outcome": None, "slice_ticks": num(head.get("slice_ticks")), "tick_budget": num(head.get("tick_budget")),
+              "map_size": MAP_SIZE, "view": "god", "visibility": None, "static": static, "types": {}, "building_sides": _SIDES,
+              "sources": [{"kind": "capture"}],
+              "gaps": ["no orders or events: build merges them from the signed episode"] + _capture_gaps(static, complete)}
+    frames = [{"kind": "frame", "slice": s, "tick": tick, "commands": [], "events": [], **world}
+              for s, (tick, world) in sorted(captured.items())]
+    return _finish([header, *frames])
 
 
 def capture_frames(episode_path, out_path, *, key=None, container_factory=None):
@@ -486,7 +554,9 @@ def _load(source):
         rows = from_episode(source)
     if rows[0].get("kind") != "header" or rows[0].get("format") != FORMAT:
         raise ValueError("not a replay file")
-    return _finish([r for r in rows if r.get("kind") in ("header", "frame")])  # a raw capture has no type table yet
+    if rows[0].get("sources") == [{"kind": "capture"}]:  # a raw, unsigned capture: validate before anything renders
+        return _raw_capture(rows, Path(source).name.removesuffix(".jsonl") if isinstance(source, (str, Path)) else None)
+    return rows
 
 
 def render_match(source, out_path, *, title=None, transcripts=()):

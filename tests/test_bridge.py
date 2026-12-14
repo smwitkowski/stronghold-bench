@@ -264,7 +264,7 @@ def test_runtime_warm_factory_reloads_and_preserves_saved_tick(monkeypatch, tmp_
         def _snapshot_stock(self):
             setup.append("snapshot")
     class RuntimeRef:
-        def __init__(self, game, scenario, seed, key, data_dir, *, game_factory, scenario_loader):
+        def __init__(self, game, scenario, seed, key, data_dir, *, game_factory, scenario_loader, replay_dir=None):
             self.game, self.scenario, self.game_factory, self.tokens = game, scenario, game_factory, {1: "one", 2: "two"}
     monkeypatch.setattr(game_module, "Game", RuntimeGame)
     monkeypatch.setattr(server_module, "MatchReferee", RuntimeRef)
