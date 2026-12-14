@@ -425,6 +425,16 @@ def test_malformed_wall_and_gate_records_neither_crash_nor_breach():
     assert _hold(bot, game, [1]) is None
 
 
+def test_nan_infinite_or_negative_health_is_no_reading():
+    # PR #39 review, finding 5: these used to count toward a stall (or as a drop) and released on turn 5 or 6.
+    for bad in (float("nan"), float("inf"), -1):
+        game = _engines_game()
+        bot = make_opponent("siege", player=1)
+        bot.siege_engaged_turn = 0
+        assert _hold(bot, game, range(0, 100), lambda t: {0: 100, 1: 90}.get(t, bad)) == bot.GATE_HOLD_CAP, bad
+        assert bot.gate_watch["health"] == 90
+
+
 def test_only_the_current_target_falling_releases_the_wave():
     # Delta review 1, finding 3: gate 90 is hit, the ram switches to nearer gate 91, then 90 vanishes in view.
     game = _engines_game()

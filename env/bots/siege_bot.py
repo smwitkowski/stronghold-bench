@@ -1,4 +1,6 @@
 """Conservative economy and mobile siege policy for CPU ladder experiments."""
+import math
+
 from crusader import CrusaderError
 
 from .config import BotConfig
@@ -20,6 +22,11 @@ SHOOTERS = ("archer", "crossbowman", "arabian_archer", "slinger", "horse_archer"
 def _number(value):
     """A usable int/float observation, else None (missing, None, bool or garbled)."""
     return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def _health(value):
+    """A usable health reading: a finite number >= 0, else None (also NaN, infinities, negatives)."""
+    return value if _number(value) is not None and math.isfinite(value) and value >= 0 else None
 
 
 def _tile(value):
@@ -323,7 +330,7 @@ class SiegeBot(StrongholdBot):
             # Only the gate the ram attacks now can release the wave, and only once it has fallen:
             # gone from a trusted list with its tile in view, or at health 0. A damaged one still blocks.
             observed = next((b for b in buildings if _id(b.get("id")) == watch["id"]), None)
-            health = _number(observed.get("health")) if observed else None
+            health = _health(observed.get("health")) if observed else None
             if (trusted and observed is None and visible(watch["x"], watch["y"])) or health == 0:
                 self.breached = True
             elif health is not None and watch["seen"] != self.turn:  # a usable reading; anything else is no information
@@ -364,7 +371,7 @@ class SiegeBot(StrongholdBot):
                             gate["id"], (gate["x"], gate["y"], gate.get("health")))
                         if not self.gate_watch or self.gate_watch["id"] != gate["id"]:
                             # A new target: its progress starts from this reading; the cap keeps counting.
-                            health = _number(gate.get("health"))
+                            health = _health(gate.get("health"))
                             self.gate_watch = {"id": gate["id"], "x": gate["x"], "y": gate["y"], "health": health,
                                                "drop": None, "readings": 0,
                                                "seen": self.turn if health is not None else None}
