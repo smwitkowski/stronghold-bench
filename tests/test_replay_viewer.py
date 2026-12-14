@@ -537,7 +537,8 @@ globalThis.requestAnimationFrame = f => frames.push(f);
 new Function(code)();
 for (let i = 0; i < 3 && frames.length; i++) frames.shift()(1000);
 const r = window.__replay, out = {};
-for (const view of ['1', 'god']) { r.seek(+process.env.SLICE, view); r.look(30, 30, 24); trace.length = 0; frames.shift()(2000); out[view] = trace.slice() }
+const [lx, ly] = (process.env.LOOK || '30,30').split(',').map(Number);
+for (const view of (process.env.VIEWS || '1,god').split(',')) { r.seek(+process.env.SLICE, view); r.look(lx, ly, 24); trace.length = 0; frames.shift()(2000); out[view] = trace.slice() }
 console.log(JSON.stringify(out));
 """
 
@@ -564,3 +565,57 @@ def test_iso_player_view_ignores_hidden_enemy_structures(tmp_path):
     hurt, kept, bare = build(950, True), build(1000, True), build(1000, False)
     assert hurt["1"] and hurt["1"] == kept["1"] == bare["1"]
     assert hurt["god"] != kept["god"]  # God view still shows the impact
+
+
+def _trace(tmp_path, frames, name, slice_, look, views):
+    header = {"kind": "header", "format": rv.FORMAT, "match": "c", "types": {}, "building_sides": {}, "seats": {},
+              "outcome": None, "map_size": 256}
+    rows = rv._finish([header, *frames])
+    rv.write_replay(rows, tmp_path / f"{name}.replay.jsonl")
+    assert rv.main(["render", str(tmp_path / f"{name}.replay.jsonl"), "-o", str(tmp_path / f"{name}.html")]) == 0
+    run = subprocess.run(["node", "-e", TRACE_HARNESS, str(tmp_path / f"{name}.html")], capture_output=True, text=True, timeout=60,
+                         env={**os.environ, "SLICE": str(slice_), "LOOK": look, "VIEWS": views})
+    assert run.returncode == 0, run.stderr[-2000:]
+    return json.loads(run.stdout)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+@pytest.mark.parametrize("own", [1, 2])
+@pytest.mark.parametrize("case", ["breach_after_enemy_ruin", "own_building_reuses_enemy_id", "enemy_wall_on_own_rubble",
+                                  "enemy_building_over_own_wall"])
+def test_iso_player_view_rubble_and_walls_ignore_the_hidden_seat(tmp_path, own, case):
+    # each case draws the viewer's own wall, rubble or building at slice 3 beside something of the hidden seat's; the
+    # viewer's 2.5D map must not change when only the hidden seat's structure (or its health) changes
+    enemy, lord = 3 - own, [1, own, "lord", 190, 190, 100]
+
+    def frames(variant):
+        out = []
+        for s in range(4):
+            b, w = [], {str(own): [], str(enemy): []}
+            if case == "breach_after_enemy_ruin":  # hidden granary dies at slice 1; own wall stands at slice 2 only
+                if s == 0:
+                    b.append([60, enemy, "granary", 200, 200, 250 if variant else 300, 300])
+                if s == 2:
+                    w[str(own)] = [[201, 201]]
+            elif case == "own_building_reuses_enemy_id":  # hidden granary 60 dies; own granary 60 appears later
+                if s == 0:
+                    b.append([60, enemy, "granary", 200, 200, 250 if variant else 300, 300])
+                if s >= 2:
+                    b.append([60, own, "granary", 215, 215, 300, 300])
+            elif case == "enemy_wall_on_own_rubble":  # own wall falls at slice 2; a hidden wall there falls at slice 3
+                if s == 1:
+                    w[str(own)] = [[201, 201]]
+                if s == 2 and variant:
+                    w[str(enemy)] = [[201, 201]]
+            else:  # own wall throughout under a hidden granary, or no granary
+                w[str(own)] = [[201, 201]]
+                if variant:
+                    b.append([60, enemy, "granary", 200, 200, 300, 300])
+            out.append({"kind": "frame", "slice": s, "tick": 200 * (s + 1), "players": {}, "units": [lord], "buildings": b,
+                        "walls": w, "commands": [], "events": [], "match_over": None})
+        return out
+
+    look = "216,216" if case == "own_building_reuses_enemy_id" else "201,201"
+    a = _trace(tmp_path, frames(False), "a", 3, look, str(own))
+    b = _trace(tmp_path, frames(True), "b", 3, look, str(own))
+    assert a[str(own)] and a[str(own)] == b[str(own)]

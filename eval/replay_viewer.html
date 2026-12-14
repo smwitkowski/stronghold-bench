@@ -99,6 +99,7 @@ for(let i=0;i<N;i++){const f=F[i];for(const p of [1,2])carry[p]=Object.assign({}
   const m=new Map(),lord={};for(const u of f.units||[]){m.set(u[0],u);if(u[2]==='lord')lord[u[1]]=u}UM.push(m);LORD.push(lord)}
 // Shown walls: the fort scan also lists cells under buildings (each seat's stockpile block); a wall tile inside a
 // non-defence building's footprint draws as that building, not as fortification. Gatehouses and towers stay walls.
+// Each seat's walls are trimmed only by that seat's own buildings, so one seat's buildings never hide the other's walls.
 // One stockpile placement is 4 records 3 tiles apart covering a 5x5 square: only a record whose 3 partners exist marks
 // a placement, so a block's edge records never claim tiles beyond it; a record left over covers its own 2x2.
 const cover=(cov,x,y,s)=>{for(let dx=0;dx<s;dx++)for(let dy=0;dy<s;dy++)cov.add((x+dx)+','+(y+dy))};
@@ -106,10 +107,10 @@ function stockCover(cov,recs){const has=new Set(recs.map(r=>r[0]+','+r[1])),used
   for(const [x,y] of [...recs].sort((a,b)=>a[1]-b[1]||a[0]-b[0])){const q=[k(x,y),k(x+3,y),k(x,y+3),k(x+3,y+3)];
     if(q.every(c=>has.has(c)&&!used.has(c))){q.forEach(c=>used.add(c));cover(cov,x,y,5)}}
   for(const [x,y] of recs)if(!used.has(k(x,y)))cover(cov,x,y,2)}
-const WSHOW=WALLS.map((w,i)=>{const cov=new Set(),piles={};for(const b of F[i].buildings||[]){if(bclass(b[2])==='defense')continue;
-    if(b[2]==='stockpile')(piles[b[1]]=piles[b[1]]||[]).push([b[3],b[4]]);else cover(cov,b[3],b[4],SIDES[b[2]]||3)}
-  for(const o in piles)stockCover(cov,piles[o]);
-  const out={};for(const o in w)out[o]=w[o].list.filter(t=>!cov.has(t[0]+','+t[1]));return out});
+const WSHOW=WALLS.map((w,i)=>{const cov={},piles={},C=o=>cov[o]=cov[o]||new Set();for(const b of F[i].buildings||[]){if(bclass(b[2])==='defense')continue;const o=String(b[1]);
+    if(b[2]==='stockpile')(piles[o]=piles[o]||[]).push([b[3],b[4]]);else cover(C(o),b[3],b[4],SIDES[b[2]]||3)}
+  for(const o in piles)stockCover(C(o),piles[o]);
+  const out={};for(const o in w)out[o]=w[o].list.filter(t=>!C(o).has(t[0]+','+t[1]));return out});
 const HASWORLD=F.some(f=>f.units&&f.units.length||f.buildings&&f.buildings.length),markAt=new Set(MARKS.map(h=>h.slice));
 for(let i=0;i<N;i++){const d={deaths:[],hits:[],breach:[]};DIFF.push(d);if(!i)continue;const a=F[i-1],b=F[i];
   if(a.units&&b.units)for(const u of a.units){const c=cls(u[2]);if(c==='worker'||!(u[5]>0))continue;const n=UM[i].get(u[0]);
@@ -463,16 +464,20 @@ function lateEngine(t,x,y,z,tc,ax,sg,g,anchor,hidden){const [px,py]=anchor,pz=z,
   q.setTransform(1,0,0,1,0,0);q.globalCompositeOperation='copy';q.drawImage(EC,x0,y0,w,h,x0,y0,w,h);q.globalCompositeOperation='source-in';q.fillStyle=tc;q.fillRect(x0,y0,w,h);q.globalCompositeOperation='source-over';
   const o=Math.max(1.5,1.2*dpr);ctx.save();ctx.setTransform(1,0,0,1,0,0);ctx.globalAlpha=.85;for(const [dx,dy] of [[-o,0],[o,0],[0,-o],[0,o]])ctx.drawImage(ET,x0,y0,w,h,x0+dx,y0+dy,w,h);ctx.globalAlpha=1;ctx.drawImage(EC,x0,y0,w,h,x0,y0,w,h);ctx.restore();return top}
 // ---- per-frame derived layers
-const FACE=new Map(),EAX=new Map(),WISO=new Map(),PILES=new Map(),RUINS=[],FALLS=[];
+const FACE=new Map(),EAX=new Map(),WISO=new Map(),PILES=new Map(),RH={};
 // a frame can keep a dead unit at 0 HP (the match-end frame keeps the dead lord): it is drawn as fallen, not standing
 const alive=u=>!(u&&u[5]!=null&&!(u[5]>0)),FALLEN=[];for(let i=1;i<N;i++)if(F[i].units)for(const p of [1,2]){const l=LORD[i-1][p];if(l&&alive(l)&&!alive(LORD[i][p]))FALLEN.push([i,l[3],l[4],p])}
-(function ruins(){let cur=new Map(),prev=new Map();for(let i=0;i<N;i++){const f=F[i],fall=[];
-  if(f.buildings){const now2=new Map(f.buildings.map(b=>[b[0],b]));
-    for(const [id,b] of prev)if(!now2.has(id)&&(b[6]>0&&b[5]<b[6]||bclass(b[2])==='defense')){cur=new Map(cur);cur.set('b'+id,[b[3],b[4],SIDES[b[2]]||3,b[1]]);fall.push(b)}
-    for(const b of f.buildings)if(b[6]>0&&!(b[5]>0)&&!cur.has('b'+b[0])){cur=new Map(cur);cur.set('b'+b[0],[b[3],b[4],SIDES[b[2]]||3,b[1]])}prev=now2}
-  if(i&&DIFF[i].breach.length){const big=[...cur.values()].filter(r=>r[2]>1);for(const [x,y,o] of DIFF[i].breach)if(!big.some(r=>x>=r[0]&&x<r[0]+r[2]&&y>=r[1]&&y<r[1]+r[2])){if(cur===RUINS[i-1])cur=new Map(cur);cur.set('w'+x+','+y,[x,y,1,o])}}
+// rubble history per view, built from the structures that view shows (God: both seats), keyed by owner, so a hidden
+// enemy ruin never hides or replaces one of the viewer's own
+function ruinHist(v){if(RH[v])return RH[v];const keep=o=>v==='god'||String(o)===v,RUINS=[],FALLS=[];let cur=new Map(),prev=new Map();
+  for(let i=0;i<N;i++){const f=F[i],fall=[];
+  if(f.buildings){const now2=new Map(f.buildings.filter(b=>keep(b[1])).map(b=>['b'+b[1]+':'+b[0],b]));
+    for(const [id,b] of prev)if(!now2.has(id)&&(b[6]>0&&b[5]<b[6]||bclass(b[2])==='defense')){cur=new Map(cur);cur.set(id,[b[3],b[4],SIDES[b[2]]||3,b[1]]);fall.push(b)}
+    for(const [id,b] of now2)if(b[6]>0&&!(b[5]>0)&&!cur.has(id)){cur=new Map(cur);cur.set(id,[b[3],b[4],SIDES[b[2]]||3,b[1]])}prev=now2}
+  if(i&&DIFF[i].breach.length){const big=[...cur.values()].filter(r=>r[2]>1);for(const [x,y,o] of DIFF[i].breach)if(keep(o)&&!big.some(r=>x>=r[0]&&x<r[0]+r[2]&&y>=r[1]&&y<r[1]+r[2])){if(cur===RUINS[i-1])cur=new Map(cur);cur.set('w'+o+':'+x+','+y,[x,y,1,o])}}
   if(cur.size&&f.walls){for(const [key,r] of cur)if(r[2]===1&&WALLS[i][r[3]]&&WALLS[i][r[3]].set.has(r[0]+','+r[1])){if(cur===RUINS[i-1])cur=new Map(cur);cur.delete(key)}} // rebuilt
-  RUINS.push(cur);FALLS.push(fall)}})();
+  RUINS.push(cur);FALLS.push(fall)}
+  return RH[v]={RUINS,FALLS}}
 // per view: a player view joins and trims walls against its own structures only
 function isoWalls(i){const key=i+':'+view;let r=WISO.get(key);if(r)return r;const cov=new Set();for(const b of F[i].buildings||[]){const c=bclass(b[2]);if(vis(b[1])&&(c==='defense'||c==='keep'))cover(cov,b[3],b[4],SIDES[b[2]]||3)}
   const list={},set=new Set(cov);for(const o in WSHOW[i]){if(!vis(o))continue;list[o]=WSHOW[i][o].filter(t=>!cov.has(t[0]+','+t[1]));for(const t of list[o])set.add(t[0]+','+t[1])}r={list,set};WISO.set(key,r);return r}
@@ -498,9 +503,9 @@ function drawIso(now){const i=Math.min(N-1,Math.floor(pos)),t=pos-i,moving=(play
   for(const b of f.buildings||[])if(GROUND_B.test(b[2])&&b[2]!=='stockpile'&&vis(b[1])&&inView(b[3],b[4],SIDES[b[2]]||3))groundB(b,at(LV,b[3],b[4])*LIFT);
   const pl=piles(i);for(const o in pl)if(vis(o))deck(pl[o].cells,0);ctx.restore();
   ctx.strokeStyle=A(.4);ctx.lineWidth=1;ctx.strokeRect(Math.round(mx0)+.5,Math.round(my0)+.5,Math.round(mx1-mx0)-1,Math.round(my1-my0+sl)-1);
-  picks=[];const objs=[],wl=isoWalls(i),ruin=RUINS[i];
+  picks=[];const objs=[],wl=isoWalls(i),ruin=ruinHist(view).RUINS[i];
   for(const o in wl.list){if(!vis(o))continue;for(const [x,y] of wl.list[o])if(inView(x,y,1))objs.push([x+y+1,0,x,y])}
-  for(const b of f.buildings||[]){if(!vis(b[1])||GROUND_B.test(b[2])&&b[2]!=='stockpile'||ruin.has('b'+b[0]))continue;const s=SIDES[b[2]]||3;if(inView(b[3],b[4],s))objs.push([b[3]+b[4]+s,1,b])}
+  for(const b of f.buildings||[]){if(!vis(b[1])||GROUND_B.test(b[2])&&b[2]!=='stockpile'||ruin.has('b'+b[1]+':'+b[0]))continue;const s=SIDES[b[2]]||3;if(inView(b[3],b[4],s))objs.push([b[3]+b[4]+s,1,b])}
   for(const o in pl)if(vis(o))for(const [x,y] of pl[o].recs)if(inView(x,y,3))objs.push([x+y+2,4,x,y]);
   for(const r of ruin.values())if(vis(r[3])&&inView(r[0],r[1],r[2]))objs.push([r[0]+r[1]+r[2],2,r]);
   const bars=[],late=[],KF=Math.max(kc,KMIN);
@@ -540,7 +545,7 @@ function drawIso(now){const i=Math.min(N-1,Math.floor(pos)),t=pos-i,moving=(play
   if(e>0){for(const [x,y,o,ty] of d.deaths){if(!vis(o))continue;const L2=ty==='lord'?2.2:1;puff(PX(x+.5,y+.5),PY(x+.5,y+.5,at(LV,x,y)*LIFT),gr*L2*(1.4-e*.5),Math.min(1,e*.8*L2),x*31+y)}
     for(const [x,y,o,c] of d.hits){if(!vis(o)||!moving||phase>.55)continue;const z=at(LV,x,y)*LIFT;flash(PX(x+.5,y+.5)+kc*.3,PY(x+.5,y+.5,z)-kc*1.1,gr*(c==='lord'?.9:.6),moving?(1-phase/.55)*.85:.5)}
     for(const [x,y,o] of d.breach){if(!vis(o)||(x+y)%2)continue;puff(PX(x+.5,y+.5),PY(x+.5,y+.5,3.4*(1-e)),gr*(1.6-e*.6),e,x*17+y)}
-    for(const b of FALLS[k]||[]){if(!vis(b[1]))continue;const s=SIDES[b[2]]||3;for(let j=0;j<4;j++){const a=hsh(b[0],j,51)*s,c2=hsh(b[0],j,52)*s;puff(PX(b[3]+a,b[4]+c2),PY(b[3]+a,b[4]+c2,4*(1-e)),gr*(2.2-e),e,b[0]*9+j)}}}
+    for(const b of ruinHist(view).FALLS[k]||[]){if(!vis(b[1]))continue;const s=SIDES[b[2]]||3;for(let j=0;j<4;j++){const a=hsh(b[0],j,51)*s,c2=hsh(b[0],j,52)*s;puff(PX(b[3]+a,b[4]+c2),PY(b[3]+a,b[4]+c2,4*(1-e)),gr*(2.2-e),e,b[0]*9+j)}}}
   for(const [X,Y,w2,fr,o,big] of bars){const h=big?3.5:2.5;ctx.fillStyle='rgba(30,24,18,.55)';ctx.fillRect(X-w2/2-1,Y-h-1,w2+2,h+2);ctx.fillStyle=TCOL[o]||INK;ctx.fillRect(X-w2/2,Y-h,w2*Math.max(0,Math.min(1,fr)),h)}
   for(const c of F[k].commands||[]){const a=c[2];if(a.x==null||a.y==null||!vis(c[0]))continue;const X=PX(a.x+.5,a.y+.5),Y=PY(a.x+.5,a.y+.5,at(LV,a.x,a.y)*LIFT),r=6;ctx.strokeStyle=TCOL[c[0]]||INK;ctx.globalAlpha=c[3]?.85:.4;ctx.lineWidth=1.3;
     ctx.beginPath();ctx.moveTo(X-r,Y);ctx.lineTo(X,Y-r/2);ctx.lineTo(X+r,Y);ctx.lineTo(X,Y+r/2);ctx.closePath();ctx.moveTo(X-r-3,Y);ctx.lineTo(X+r+3,Y);ctx.stroke();ctx.globalAlpha=1}
