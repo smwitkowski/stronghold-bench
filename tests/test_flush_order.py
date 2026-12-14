@@ -263,3 +263,26 @@ def test_health_reports_the_effective_rule(tmp_path):
             assert client.get("/health").json()["flush_order"] == "arrival"
     finally:
         ref.log.close()
+
+
+@pytest.mark.parametrize("health, match", [
+    ({"ok": True}, "bridge flush_order 'arrival'"),                    # older image ignores the stamped rule
+    ({"ok": True, "flush_order": "arrival"}, "bridge flush_order 'arrival'"),
+    (None, "bridge health"), ([], "bridge health"), ({"ok": False}, "bridge health"),
+])
+def test_direct_replay_refuses_a_bridge_on_another_rule(tmp_path, health, match):
+    from eval.replay import replay
+    path = stamped_episode(tmp_path / "episode-x.jsonl", b"k", "alternate-by-slice")
+    calls = []
+    bridge = IgnoringBridge(health, calls)
+    with pytest.raises(ValueError, match=match):
+        replay(path, {1: bridge.client(1), 2: bridge.client(2)}, b"k")
+    assert calls == []  # refused before any input reached the bridge
+
+
+def test_unhealthy_reply_is_not_read_as_arrival(tmp_path):
+    from eval.replay import replay_watch
+    path = stamped_episode(tmp_path / "episode-x.jsonl", b"k", "arrival")
+    for health in (None, [], {"ok": False}, {}):
+        with pytest.raises(ValueError, match="bridge health"):
+            replay_watch(path, key=b"k", container_factory=IgnoringBridge(health, []))
