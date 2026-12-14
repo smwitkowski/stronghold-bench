@@ -143,9 +143,10 @@ def refusal(row):
     return next((label for pattern, label in REFUSALS if pattern in error), STAGE_REFUSAL.get(row.get("stage"), "refused"))
 
 
-def from_episode(path, *, key=None, seats=None):
-    """Replay rows from a signed episode log alone: orders, events, monthly economy and the outcome; no world snapshots."""
-    rows = read_log(path)
+def from_episode(path, *, key=None, seats=None, rows=None):
+    """Replay rows from a signed episode log alone: orders, events, monthly economy and the outcome; no world snapshots.
+    rows: the log's rows already read (path still names the match)."""
+    rows = read_log(path) if rows is None else rows
     if key is not None and not (audit := verify(rows, key))["valid"]:
         raise ValueError("invalid episode log: " + "; ".join(audit["errors"]))
     if not rows or rows[0].get("kind") != "start":
@@ -193,12 +194,13 @@ def from_episode(path, *, key=None, seats=None):
     return _finish([header, *frames])
 
 
-def from_telemetry(telemetry_path, episode_path, *, key=None, seats=None):
-    """Episode replay plus sh-q17 per-slice ground truth: units of both seats, seat-2 buildings and walls."""
-    rows = from_episode(episode_path, key=key, seats=seats)
+def from_telemetry(telemetry_path, episode_path, *, key=None, seats=None, rows=None, telemetry=None):
+    """Episode replay plus sh-q17 per-slice ground truth: units of both seats, seat-2 buildings and walls. rows,
+    telemetry: the two files' rows already read."""
+    rows = from_episode(episode_path, key=key, seats=seats, rows=rows)
     header, frames = rows[0], {f["slice"]: f for f in rows[1:]}
     last_walls = None
-    for row in read_log(telemetry_path):
+    for row in read_log(telemetry_path) if telemetry is None else telemetry:
         frame = frames.get(row.get("slice"))
         if frame is None:
             continue
@@ -362,15 +364,17 @@ def _capture_gaps(static, complete):
     return [OWNER_GAP] + ([] if static.get("terrain") else ["no terrain layer"]) + ([] if complete else [CAPTURE_GAP])
 
 
-def from_capture(capture_path, episode_path, *, key=None, seats=None):
+def from_capture(capture_path, episode_path, *, key=None, seats=None, rows=None, capture=None):
     """Episode replay plus its live capture (<match>.replay.jsonl from bridge.replay_capture): the signed episode keeps
     orders, events and the outcome; the validated capture adds the ground layer and each slice's units, buildings, walls,
     crew and economy. A captured frame is used only if its fingerprint and tick equal the ones signed for that slice, so a
-    stale capture from another attempt never merges. Raises ValueError for a malformed capture or one that matches no slice."""
-    rows = from_episode(episode_path, key=key, seats=seats)
+    stale capture from another attempt never merges. Raises ValueError for a malformed capture or one that matches no slice.
+    rows, capture: the two files' rows already read."""
+    entries = read_log(episode_path) if rows is None else rows
+    rows = from_episode(episode_path, key=key, seats=seats, rows=entries)
     header, frames = rows[0], {f["slice"]: f for f in rows[1:]}
-    signed = {r.get("slice"): (r.get("tick"), r.get("fingerprint")) for r in read_log(episode_path) if r.get("kind") == "slice"}
-    capture = _public_replay(read_log(capture_path))
+    signed = {r.get("slice"): (r.get("tick"), r.get("fingerprint")) for r in entries if r.get("kind") == "slice"}
+    capture = _public_replay(read_log(capture_path) if capture is None else capture)
     captured = {f["slice"]: f for f in capture[1:] if "fingerprint" in f and signed.get(f["slice"]) == (f["tick"], f["fingerprint"])}
     if not captured:
         raise ValueError("replay capture matches no signed slice")

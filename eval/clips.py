@@ -5,8 +5,12 @@
       on the game host, as root, beside the bridge image, holding the bench lock
 
 Highlights come from eval.replay_viewer.highlights on the match's replay rows (ROWS: a *.replay.jsonl, else the episode's
-own capture or telemetry beside it, else the episode alone). Rows must be this episode's: same scenario, seed and slice
-length, and one frame per signed slice with the signed tick (and fingerprint, where a frame carries one). `film`
+own capture or telemetry beside it, else the episode alone). Each file is read once and the rows checked are the rows
+used. Rows must be consistent with this episode: same scenario, seed and slice length, and one frame per signed slice
+with the signed tick and fingerprint (telemetry: the episode's seat-1 orders per slice instead). That is a consistency
+check against mix-ups, not proof of identity: copied fingerprints or orders with other camera targets would pass. A
+capture beside the episode is used only when it passes the same check (else the next source); unit and building
+snapshots must be on every frame or none. `film`
 replays the log in a fresh container with every frame drawn, writes the game's view position before each clip's first
 slice so the highlight's tile sits mid-screen, and records the container's Xvfb with the host's ffmpeg (nsenter into
 the game's network and IPC namespaces: the X server's abstract socket and MIT-SHM). Camera writes and drawing leave a
@@ -16,7 +20,9 @@ ticks/s, whatever its speed setting) is slowed to TPS ticks/s from a 60 fps grab
 
 STEM is the public name of the match (the replay page's file stem: lowercase letters, digits, single hyphens). Every
 output is named from it, the highlight kind and slice: <stem>-<kind>-s<slice>.clip.<ext> and <stem>.clips.json, which
-.gitignore covers; `film` refuses an output directory inside a checkout of this repository. The log key is read from a
+.gitignore covers; `film` refuses an output directory inside a checkout of this repository, and one already holding any
+of the stem's published names unless --replace is given (then the old manifest goes first, the new one last).
+Destination checks assume no other writer renames the destination during a run. The log key is read from a
 private file (mode 0600) or a file descriptor (/dev/fd/N), never from the command line. Without one the original log
 is compared on its records only and the verdict says so. Clips are gameplay footage: publish only the media files and
 the manifest, never the output directory itself.
@@ -33,8 +39,10 @@ import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from .replay import UNAUTHENTICATED, _episode, _play_slices, compare, protocol
-from .replay_viewer import _SCENARIOS, _load, from_capture, from_episode, from_telemetry, highlights
+from bridge.commands import SPECS
+
+from .replay import _READ_ONLY_CMDS, UNAUTHENTICATED, _episode, _play_slices, compare, protocol
+from .replay_viewer import _SCENARIOS, FINGERPRINT, _load, from_capture, from_episode, from_telemetry, highlights
 from .verify import read_log
 
 FORMAT = 1
@@ -100,43 +108,99 @@ def _slice_ticks(start):
 
 # ---- plan (offline)
 
-def match_rows(episode, *, key=None, replay=None):
-    """Replay rows for an episode: ROWS if given, else its capture or telemetry beside it (as replay_viewer.build pairs
-    them), else the episode alone."""
+def match_rows(episode, entries, start, slices, *, key=None, replay=None):
+    """Replay rows for an episode (its log already read as ENTRIES): ROWS if given, else its capture or telemetry
+    beside it (as replay_viewer.build pairs them), else the episode alone. Each file is read once; the rows checked
+    are the rows projected."""
     if replay:
-        return _load(replay)
+        raw = read_log(replay)
+        check_pairing(raw, start, slices)
+        return _load(raw)
     episode = Path(episode)
     stem = episode.name.removesuffix(".jsonl").removesuffix(".episode")
     capture, telemetry = episode.with_name(f"{stem}.replay.jsonl"), episode.with_name(f"{stem}.jsonl")
     if capture.exists():
-        try:
-            return from_capture(capture, episode, key=key)
-        except ValueError:  # a capture whose frames match no signed slice (an older head's): as build, fall back
-            pass
+        raw = read_log(capture)
+        try:  # clips take a capture only when complete and matched, as explicit rows; the viewer shows partial ones
+            check_pairing(raw, start, slices)
+        except ValueError:  # a dropped or unmatched slice, or an older head's capture: fall back to a complete source
+            raw = None
+        if raw is not None:
+            return from_capture(capture, episode, key=key, rows=entries, capture=raw)
     if telemetry != episode and telemetry.exists():
-        return from_telemetry(telemetry, episode, key=key)
-    return from_episode(episode, key=key)
+        raw = read_log(telemetry)
+        check_telemetry(raw, entries, telemetry.name)
+        return from_telemetry(telemetry, episode, key=key, rows=entries, telemetry=raw)
+    return from_episode(episode, key=key, rows=entries)
 
 
 def check_pairing(rows, start, slices):
-    """Refuse replay rows that are not this episode's match: scenario, seed and slice length must agree, and the rows
-    must hold exactly one frame per signed slice, at the signed tick (and fingerprint, where a frame carries one)."""
+    """Refuse replay rows, as read from their file (before any projection drops a row or field), that are inconsistent
+    with this episode: scenario, seed and slice length (required) must agree, and the rows must hold exactly one
+    `frame` row per signed slice, each with the signed tick and the signed fingerprint (exactly: a 64-hex string).
+    Dropped and capture_end rows count as missing. A consistency check: it does not authenticate camera targets."""
     header, frames = rows[0], rows[1:]
-    if header.get("scenario") != start["scenario_name"] or header.get("seed") != start["seed"]:
+    if not isinstance(header, dict) or header.get("kind") != "header":
+        raise ValueError("replay rows must start with a header")
+    if header.get("scenario") != start["scenario_name"] or type(header.get("seed")) is not int or header["seed"] != start["seed"]:
         raise ValueError(f"replay rows are {header.get('scenario')!r} seed {header.get('seed')!r}, "
                          f"the episode is {start['scenario_name']!r} seed {start['seed']!r}")
-    if header.get("slice_ticks") not in (None, start["scenario"].get("slice_ticks")):
+    if type(header.get("slice_ticks")) is not int or header["slice_ticks"] != _slice_ticks(start):
         raise ValueError("replay rows have another slice length than the episode")
     signed, seen = {s["slice"]: s for s in slices}, set()
     for frame in frames:
-        number = frame.get("slice")
-        if number in seen or number not in signed:
+        number = frame.get("slice") if isinstance(frame, dict) and frame.get("kind") == "frame" else None
+        if type(number) is not int or number in seen or number not in signed:
             raise ValueError(f"replay rows hold slice {number!r} twice or outside the episode")
         seen.add(number)
-        if frame.get("tick") != signed[number].get("tick") or frame.get("fingerprint", signed[number].get("fingerprint")) != signed[number].get("fingerprint"):
-            raise ValueError(f"replay rows slice {number} is not the episode's (tick or fingerprint)")
+        fingerprint = frame.get("fingerprint")
+        if (type(frame.get("tick")) is not int or frame["tick"] != signed[number].get("tick") or not isinstance(fingerprint, str)
+                or not FINGERPRINT.fullmatch(fingerprint) or fingerprint != signed[number].get("fingerprint")):
+            raise ValueError(f"replay rows slice {number} does not match the episode's (tick or fingerprint)")
     if seen != set(signed):
         raise ValueError("replay rows do not cover every signed slice")
+    check_snapshots(frames)
+
+
+def check_snapshots(frames):
+    """Highlights diff each frame's unit and building lists against the last known ones, so a list must be on every
+    frame or on none: a null or absent list between two known ones would diff slices apart as one."""
+    for field in ("units", "buildings"):
+        if len({isinstance(f.get(field), list) for f in frames}) > 1:
+            raise ValueError(f"replay rows have {field} on some slices only")
+
+
+def check_telemetry(rows, entries, name="telemetry"):
+    """sh-q17 telemetry (ROWS, read from file NAME) has no fingerprint, so it is taken as this episode's only when it
+    covers every signed slice exactly once with its units, b2 and walls2 lists (an absent list is not an empty one), any
+    tick it gives is the signed tick, and each slice's issued orders are
+    the episode's seat-1 orders, in order, argument by argument (telemetry lists them positionally in the command's
+    parameter order, the log by name; sh-q17's driver wrote id lists of 6 or more as "<n>ids:<first 3>.."). A
+    consistency check: abbreviated orders cannot prove the camera targets are the episode's."""
+    brief = lambda v: f"{len(v)}ids:{v[:3]}.." if isinstance(v, list) and len(v) >= 6 else v  # noqa: E731
+
+    def positional(cmd, args):
+        values = [args.get(p) for p in SPECS.get(cmd, {}).get("properties", {})]
+        while values and values[-1] is None:
+            values.pop()
+        return [brief(v) for v in values]
+
+    signed, orders = {e["slice"]: e.get("tick") for e in entries if e.get("kind") == "slice"}, {}
+    for e in entries:
+        if e.get("kind") == "input" and e.get("player") == 1 and e.get("cmd") not in _READ_ONLY_CMDS and e.get("cmd") != "end_turn":
+            orders.setdefault(e.get("slice"), []).append([e.get("cmd"), positional(e.get("cmd"), e.get("args") or {})])
+    rows = [r for r in rows if isinstance(r, dict) and "slice" in r]
+    if sorted(r["slice"] for r in rows if type(r["slice"]) is int) != sorted(signed) or len(rows) != len(signed):
+        raise ValueError(f"telemetry {name} does not cover this episode's slices once each")
+    for r in rows:
+        if any(not isinstance(r.get(field), list) for field in ("units", "b2", "walls2")):  # absent is not empty
+            raise ValueError(f"telemetry {name} slice {r['slice']}: units, b2 and walls2 must each be a list")
+        if r.get("tick") is not None and (type(r["tick"]) is not int or r["tick"] != signed[r["slice"]]):
+            raise ValueError(f"telemetry {name} slice {r['slice']}: tick {r['tick']!r} is not the signed tick")
+        issued = r.get("issued")
+        if not isinstance(issued, list) or not all(isinstance(i, list) and len(i) == 3 and isinstance(i[1], list) for i in issued) or \
+                [[i[0], [brief(v) for v in i[1]]] for i in issued] != orders.get(r["slice"], []):
+            raise ValueError(f"telemetry {name} slice {r['slice']}: its orders are not this episode's")
 
 
 def plan(marks, *, end_tick, match, kinds=KINDS, top=3, lead=LEAD, tail=TAIL):
@@ -154,10 +218,14 @@ def plan(marks, *, end_tick, match, kinds=KINDS, top=3, lead=LEAD, tail=TAIL):
 
 
 def paired(episode, *, key=None, replay=None):
-    """(entries, start, slices, highlights) of an episode, the highlights from replay rows checked to be its own."""
+    """(entries, start, slices, highlights) of an episode, the highlights from replay rows checked against it. After
+    projection the rows must still hold one frame per signed slice, in order, with the signed tick: highlights diff
+    consecutive frames, so a gap would merge two slices into one."""
     entries, start, slices = _episode(episode, key)
-    rows = match_rows(episode, key=key, replay=replay)
-    check_pairing(rows, start, slices)
+    rows = match_rows(episode, entries, start, slices, key=key, replay=replay)
+    if [(f.get("slice"), f.get("tick")) for f in rows[1:]] != [(s["slice"], s.get("tick")) for s in slices]:
+        raise ValueError("replay rows do not hold one frame per signed slice after projection")
+    check_snapshots(rows[1:])
     return entries, start, slices, highlights(rows)
 
 
@@ -167,13 +235,14 @@ def plan_episode(episode, *, match, key=None, replay=None, **kw):
 
 
 def _identity(h):
-    return h["kind"], h["slice"], h["tick"], h["x"], h["y"], sorted(h.get("players") or [])
+    return h["kind"], h["slice"], h["tick"], h["x"], h["y"], tuple(sorted(h.get("players") or []))
 
 
 def check_clips(clips, match, slices, marks):
     """Clips as `film` will use them: every field typed, every clip one of this match's highlights (kind, slice, tick,
     target tile and players) on a signed slice. Returns new dicts holding only the known fields."""
-    signed, out, known = {s["slice"]: s for s in slices}, [], [_identity(h) for h in marks if h.get("x") is not None]
+    signed, out = {s["slice"]: s for s in slices}, []
+    known = {_identity(h): h["label"] for h in marks if h.get("x") is not None}
     for c in clips:
         if not isinstance(c, dict):
             raise ValueError("a clip must be an object")
@@ -181,9 +250,6 @@ def check_clips(clips, match, slices, marks):
         clean = {"id": clip_id(match, kind, number), "kind": kind, "slice": number}
         if c.get("id") not in (None, clean["id"]):
             raise ValueError(f"clip id {c.get('id')!r} is not {clean['id']!r}")
-        if not isinstance(c.get("label"), str) or not LABEL.fullmatch(c["label"]):
-            raise ValueError(f"clip {clean['id']}: label must be plain text")
-        clean["label"] = c["label"]
         for field in ("tick", "x", "y", "from_tick", "to_tick"):
             clean[field] = _count(c.get(field), f"clip {clean['id']} {field}")
         players = c.get("players", [])
@@ -194,6 +260,9 @@ def check_clips(clips, match, slices, marks):
             raise ValueError(f"clip {clean['id']} is not on a signed slice of this match")
         if _identity(clean) not in known:
             raise ValueError(f"clip {clean['id']} is not one of this match's highlights")
+        clean["label"] = known[_identity(clean)]  # the highlight's own label, never the caller's
+        if not isinstance(clean["label"], str) or not LABEL.fullmatch(clean["label"]):
+            raise ValueError(f"clip {clean['id']}: label must be plain text")
         if not clean["from_tick"] <= clean["tick"] <= clean["to_tick"]:
             raise ValueError(f"clip {clean['id']}: its window must hold its tick")
         out.append(clean)
@@ -274,7 +343,7 @@ class Recorder:
         self.offset = offset  # game tick at match tick 0
         size, at = region.split("+")
         self.proc = subprocess.Popen(
-            ["nsenter", "-t", str(pid), "-n", "-i", "ffmpeg", "-loglevel", "error", "-y", "-f", "x11grab",
+            ["nsenter", "-t", str(pid), "-n", "-i", "ffmpeg", "-loglevel", "error", "-n", "-f", "x11grab",
              "-framerate", str(fps), "-video_size", size, "-i", ":99+" + at, "-copyts", "-c:v", "libx264", "-preset",
              "ultrafast", "-qp", "0", "-pix_fmt", "yuv444p", str(path)], stdin=subprocess.PIPE)
         self.thread = threading.Thread(target=self._clock, daemon=True)
@@ -343,7 +412,7 @@ def encode(raw, spans, files, poster, *, ticks, tps, grab_fps, fps, width, crf, 
     timeline = f"{select_filter(spans, origin, grab_fps, slow)},fps={fps}"
     start, end = cut(played * slow, seconds, peak(raw, timeline) if anchor == "peak" else None)
     vf = f"{timeline},trim={start:.3f}:{end:.3f},setpts=PTS-STARTPTS,{look}"
-    run = lambda *args: subprocess.run(["ffmpeg", "-loglevel", "error", "-y", *args], check=True)  # noqa: E731
+    run = lambda *args: subprocess.run(["ffmpeg", "-loglevel", "error", "-n", *args], check=True)  # noqa: E731  -n: fresh scratch names only
     codecs = {"mp4": ["-c:v", "libx264", "-preset", "slow", "-crf", str(crf), "-pix_fmt", "yuv420p", "-movflags", "+faststart",
                       "-r", str(fps)],
               "webm": ["-c:v", "libvpx-vp9", "-crf", str(crf + 6), "-b:v", "0", "-r", str(fps)],
@@ -358,21 +427,35 @@ def encode(raw, spans, files, poster, *, ticks, tps, grab_fps, fps, width, crf, 
 
 
 def output_dir(path):
-    """The private destination, resolved; never inside a checkout of this repository (clips are game footage)."""
-    out = Path(path).expanduser().resolve()
+    """The private destination: an absolute path with no symlink in it, never inside a git checkout (any revision of
+    this repository, or any other) or a tree holding this module (clips are game footage)."""
+    out = Path(path).expanduser().absolute()
     for folder in (out, *out.parents):
-        if (folder / "eval" / "clips.py").is_file() or folder == Path(__file__).resolve().parents[1]:
+        if folder.is_symlink():
+            raise ValueError(f"output directory {out} must not be or pass through a symlink ({folder})")
+        if (folder / ".git").exists() or (folder / "eval" / "clips.py").is_file() or folder == Path(__file__).resolve().parents[1]:
             raise ValueError(f"output directory {out} is inside a checkout of this repository; film outside it")
     return out
 
 
+def publish(scratch, out_dir, name):
+    """Move a finished file from the private scratch directory into OUT_DIR by rename: an entry already at the name,
+    even a symlink, is replaced, never written through."""
+    if (out_dir / name).is_symlink():
+        raise ValueError(f"{out_dir / name} is a symlink; refusing to publish over it")
+    os.replace(Path(scratch) / name, out_dir / name)
+
+
 def film(episode, out_dir, *, match, key=None, replay=None, clips=None, image=None, tps=TPS, grab_fps=GRAB_FPS, fps=25,
          width=960, region=REGION, crf=27, seconds=SECONDS, webp_quality=50, formats=("mp4",), keep_raw=False,
-         container_factory=None, log=print):
+         replace=False, container_factory=None, log=print):
     """Film the planned clips during one replay of the log; return the manifest (also written to OUT_DIR) once the
     filmed replay is REPLAY-SAME. Everything is checked before the container starts: the match stem, the scenario
     (one of this repository's), the seed, every clip and the output directory. Raises ValueError("REPLAY-DIFF...")
-    when the replay differs."""
+    when the replay differs. OUT_DIR must not already hold this match's published files (any <stem>-*.clip.* or
+    <stem>.clips.json) unless REPLACE: a report must never sit beside footage it does not describe. With REPLACE the
+    old manifest is removed before any media is published and the new one is published last. Destination checks
+    assume no other writer renames the destination during a run."""
     from env.container import BridgeContainer
     match = public_stem(match)
     out_dir = output_dir(out_dir)
@@ -397,7 +480,16 @@ def film(episode, out_dir, *, match, key=None, replay=None, clips=None, image=No
     clips = check_clips(clips, match, slices, marks)
     if not clips:
         raise ValueError("no highlight to film")
+    names = [f"{match}.clips.json"] + [clip_file(match, c["kind"], c["slice"], ext) for c in clips for ext in (*formats, "png", "mkv")]
+    if any((out_dir / n).is_symlink() for n in names):
+        raise ValueError(f"an output name in {out_dir} is a symlink; refusing to write through it")
+    kinds = "|".join(k.replace("_", "-") for k in KINDS)
+    ours = re.compile(rf"{re.escape(match)}(\.clips\.json|-({kinds})-s[0-9]+\.clip\.[a-z0-9]+)")
+    old = sorted(n for n in (os.listdir(out_dir) if out_dir.is_dir() else ()) if ours.fullmatch(n))
+    if old and not replace:
+        raise ValueError(f"{out_dir} already holds {match}'s published files ({', '.join(old)}); pass --replace to film over them")
     out_dir.mkdir(parents=True, exist_ok=True)
+    output_dir(out_dir)  # still no symlink after creating it
     slice_ticks = _slice_ticks(start)
     factory = container_factory or BridgeContainer
     kwargs = {"vnc": True, "speed": SPEED, **protocol(start)}  # vnc also draws every frame (BENCH_DRAW_EVERY=1)
@@ -450,20 +542,25 @@ def film(episode, out_dir, *, match, key=None, replay=None, clips=None, image=No
             played, ticks = sum(b - a for a, b in spans), clip["to_tick"] - clip["from_tick"]
             log(f"clip {clip['id']}: {ticks} ticks in {played:.2f} s of play ({ticks / max(played, 1e-9):.0f} ticks/s), "
                 f"{grabbed(rec.path, spans)} frames grabbed of {played * grab_fps:.0f} at {grab_fps} fps")
-            files = {fmt: out_dir / clip_file(match, clip["kind"], clip["slice"], fmt) for fmt in formats}
-            poster = out_dir / clip_file(match, clip["kind"], clip["slice"], "png")
+            files = {fmt: Path(scratch) / clip_file(match, clip["kind"], clip["slice"], fmt) for fmt in formats}
+            poster = Path(scratch) / clip_file(match, clip["kind"], clip["slice"], "png")
             span = encode(rec.path, spans, files, poster, ticks=ticks, tps=tps, grab_fps=grab_fps, fps=fps, width=width,
                           crf=crf, seconds=seconds, anchor="peak" if clip["kind"] in PEAK else "end", webp_quality=webp_quality)
-            if keep_raw:
-                rec.path.replace(out_dir / rec.path.name)
             made.append(manifest_clip(match, clip, span, {fmt: (path, probe(path)) for fmt, path in files.items()}, poster))
             log(f"clip {clip['id']}: " + ", ".join(f"{m['src']} {m['bytes']} B {m['width']}x{m['height']} {m['duration']} s {m['codec']}"
                                                   for m in made[-1]["media"].values()))
-    manifest = {"format": FORMAT, "match": match,
-                "replay": {"verdict": verdict, "authenticated": VERDICTS[verdict], "keyed": key is not None,
-                           "slices": len(slices), "scenario": scenario, "seed": seed},
-                "clips": made}
-    (out_dir / f"{match}.clips.json").write_text(json.dumps(manifest, indent=1) + "\n")
+        manifest = {"format": FORMAT, "match": match,
+                    "replay": {"verdict": verdict, "authenticated": VERDICTS[verdict], "keyed": key is not None,
+                               "slices": len(slices), "scenario": scenario, "seed": seed},
+                    "clips": made}
+        fd = os.open(Path(scratch) / names[0], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        with os.fdopen(fd, "w") as f:
+            f.write(json.dumps(manifest, indent=1) + "\n")
+        (out_dir / names[0]).unlink(missing_ok=True)  # an old report goes before the media it describes changes
+        for clip in clips:  # media and posters first, the manifest last
+            for ext in (*formats, "png", *(("mkv",) if keep_raw else ())):
+                publish(scratch, out_dir, clip_file(match, clip["kind"], clip["slice"], ext))
+        publish(scratch, out_dir, names[0])
     return manifest
 
 
@@ -510,6 +607,8 @@ def main(argv=None):
             p.add_argument("--webp-quality", type=int, default=50)
             p.add_argument("--formats", default="mp4", help="some of mp4, webm, webp")
             p.add_argument("--keep-raw", action="store_true", help="keep the lossless recordings beside the clips")
+            p.add_argument("--replace", action="store_true", help="film over this match's published files in --out "
+                           "(the old manifest is removed first, the new one published last)")
     a = parser.parse_args(argv)
     key = read_key(a.key_file) if a.key_file else None
     kinds = tuple(a.kinds.split(","))
@@ -526,7 +625,7 @@ def main(argv=None):
     try:
         film(a.episode, a.out, match=a.match, key=key, replay=a.replay, clips=clips, image=a.image, tps=a.tps, seconds=a.seconds,
              grab_fps=a.grab_fps, fps=a.fps, width=a.width, region=a.region, crf=a.crf, webp_quality=a.webp_quality,
-             formats=tuple(a.formats.split(",")), keep_raw=a.keep_raw)
+             formats=tuple(a.formats.split(",")), keep_raw=a.keep_raw, replace=a.replace)
     except ValueError as exc:
         if "REPLAY-DIFF" in str(exc):
             print(exc, file=sys.stderr)
