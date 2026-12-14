@@ -531,14 +531,16 @@ const map = new Proxy(function () {}, {get: (t, k) => k === 'getContext' ? () =>
   k === Symbol.toPrimitive ? () => 0 : k === Symbol.iterator ? undefined : sized, apply: () => sized, construct: () => any, set: () => true});
 globalThis.document = {getElementById: id => id === 'replay-data' ? {textContent: data} : id === 'map' ? map : sized, createElement: () => any,
   documentElement: {dataset: {theme: 'dark'}}, querySelectorAll: () => [], addEventListener: () => {}};
-globalThis.ResizeObserver = any; globalThis.Path2D = any; globalThis.DOMMatrix = any; globalThis.alert = () => {};
-globalThis.localStorage = {getItem: k => k === 'replay-mode' ? 'iso' : null, setItem: () => {}};
+// Path2D records its geometry too (the 2D map batches unit glyphs into paths)
+globalThis.ResizeObserver = any; globalThis.Path2D = function () { return new Proxy({}, {get: (t, k) => typeof k === 'symbol' ? undefined : (...a) => { trace.push(['path.' + k, ...a.map(v)]) }}) };
+globalThis.DOMMatrix = any; globalThis.alert = () => {};
+globalThis.localStorage = {getItem: k => k === 'replay-mode' ? process.env.MODE || 'iso' : null, setItem: () => {}};
 globalThis.requestAnimationFrame = f => frames.push(f);
 new Function(code)();
 for (let i = 0; i < 3 && frames.length; i++) frames.shift()(1000);
 const r = window.__replay, out = {};
 const [lx, ly] = (process.env.LOOK || '30,30').split(',').map(Number);
-for (const view of (process.env.VIEWS || '1,god').split(',')) { r.seek(+process.env.SLICE, view); r.look(lx, ly, 24); trace.length = 0; frames.shift()(2000); out[view] = trace.slice() }
+for (const spec of (process.env.VIEWS || '1,god').split(',')) { const [view, at] = spec.split('@'); r.seek(+(at ?? process.env.SLICE), view); r.look(lx, ly, 24); trace.length = 0; frames.shift()(2000); out[spec] = trace.slice() }
 console.log(JSON.stringify(out));
 """
 
@@ -567,14 +569,14 @@ def test_iso_player_view_ignores_hidden_enemy_structures(tmp_path):
     assert hurt["god"] != kept["god"]  # God view still shows the impact
 
 
-def _trace(tmp_path, frames, name, slice_, look, views):
+def _trace(tmp_path, frames, name, slice_, look, views, mode="iso"):
     header = {"kind": "header", "format": rv.FORMAT, "match": "c", "types": {}, "building_sides": {}, "seats": {},
               "outcome": None, "map_size": 256}
     rows = rv._finish([header, *frames])
     rv.write_replay(rows, tmp_path / f"{name}.replay.jsonl")
     assert rv.main(["render", str(tmp_path / f"{name}.replay.jsonl"), "-o", str(tmp_path / f"{name}.html")]) == 0
     run = subprocess.run(["node", "-e", TRACE_HARNESS, str(tmp_path / f"{name}.html")], capture_output=True, text=True, timeout=60,
-                         env={**os.environ, "SLICE": str(slice_), "LOOK": look, "VIEWS": views})
+                         env={**os.environ, "SLICE": str(slice_), "LOOK": look, "VIEWS": views, "MODE": mode})
     assert run.returncode == 0, run.stderr[-2000:]
     return json.loads(run.stdout)
 
@@ -619,3 +621,48 @@ def test_iso_player_view_rubble_and_walls_ignore_the_hidden_seat(tmp_path, own, 
     a = _trace(tmp_path, frames(False), "a", 3, look, str(own))
     b = _trace(tmp_path, frames(True), "b", 3, look, str(own))
     assert a[str(own)] and a[str(own)] == b[str(own)]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+@pytest.mark.parametrize("own", [1, 2])
+@pytest.mark.parametrize("mode", ["iso", "2d"])
+@pytest.mark.parametrize("case", ["hidden_unit_takes_over_an_id", "hidden_unit_hands_over_an_id", "god_view_direction_of_a_hidden_id"])
+def test_player_view_units_never_borrow_a_hidden_units_identity(tmp_path, own, mode, case):
+    # a unit is its owner and id: a hidden unit with a friendly unit's id never moves it, hits it or turns it, during
+    # fractional playback or after a God-view draw, in either mode
+    enemy, lord = 3 - own, [1, own, "lord", 190, 190, 100]
+    if case == "god_view_direction_of_a_hidden_id" and mode == "2d":
+        pytest.skip("2D draws no facing")
+
+    def frames(variant):
+        out = []
+        for s in range(4):
+            u = [lord]
+            if case == "hidden_unit_takes_over_an_id":  # friendly archer 7 at slice 2, hidden archer 7 at slice 3
+                if s == 2:
+                    u.append([7, own, "archer", 200, 200, 100])
+                if s == 3:
+                    u.append([7, enemy, "archer", 208 if variant else 200, 200, 100])
+            elif case == "hidden_unit_hands_over_an_id":  # hidden archer 7 at slice 2, friendly archer 7 at slice 3
+                u.append([8, own, "archer", 192, 190, 100])
+                if s == 2:
+                    u.append([7, enemy, "archer", 210, 200, 50 if variant else 100])
+                if s == 3:
+                    u.append([7, own, "archer", 200, 200, 50])
+            else:  # hidden ram 7 moves in God view; a friendly ram 7 stands at slice 3
+                if s == 0:
+                    u.append([7, enemy, "battering_ram", 200, 200, 100])
+                if s == 1:
+                    u.append([7, enemy, "battering_ram", 205 if variant else 200, 200 if variant else 205, 100])
+                if s == 3:
+                    u.append([7, own, "battering_ram", 200, 200, 100])
+            out.append({"kind": "frame", "slice": s, "tick": 200 * (s + 1), "players": {}, "units": u, "buildings": [],
+                        "walls": {"1": [], "2": []}, "commands": [], "events": [], "match_over": None})
+        return out
+
+    views = {"hidden_unit_takes_over_an_id": f"{own}@2.5", "hidden_unit_hands_over_an_id": f"{own}@2.25",
+             "god_view_direction_of_a_hidden_id": f"god@0.5,{own}@3"}[case]
+    last = views.split(",")[-1]
+    a = _trace(tmp_path, frames(False), "a", 0, "201,201", views, mode)
+    b = _trace(tmp_path, frames(True), "b", 0, "201,201", views, mode)
+    assert a[last] and a[last] == b[last]

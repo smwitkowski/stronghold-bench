@@ -93,10 +93,10 @@ const TYPES=H.types||{},SIDES=H.building_sides||{},cls=t=>(TYPES[t]&&TYPES[t].cl
 const maxhp=t=>(TYPES[t]&&TYPES[t].max_hp)||0;
 const KLABEL={first_blood:'First blood',casualties:'Losses',siege:'Siege',breach:'Breach',lord_damage:'Lord hit',lord_kill:'Lord kill',army_spike:'Army',economy:'Economy',match_end:'End'};
 // ---- preprocessing: carried players and walls, unit maps, per-transition diffs, series
-const PL=[],WALLS=[],UM=[],LORD=[],DIFF=[],QUIET=[];let carry={1:{},2:{}},w={};
+const PL=[],WALLS=[],UM=[],LORD=[],DIFF=[],QUIET=[],uk=u=>u[1]+':'+u[0];let carry={1:{},2:{}},w={};
 for(let i=0;i<N;i++){const f=F[i];for(const p of [1,2])carry[p]=Object.assign({},carry[p],(f.players||{})[p]||{});PL.push(carry);carry={1:carry[1],2:carry[2]};
   if(f.walls){w=Object.assign({},w);for(const o in f.walls)w[o]={list:f.walls[o],set:new Set(f.walls[o].map(t=>t[0]+','+t[1]))}}WALLS.push(w);
-  const m=new Map(),lord={};for(const u of f.units||[]){m.set(u[0],u);if(u[2]==='lord')lord[u[1]]=u}UM.push(m);LORD.push(lord)}
+  const m=new Map(),lord={};for(const u of f.units||[]){m.set(uk(u),u);if(u[2]==='lord')lord[u[1]]=u}UM.push(m);LORD.push(lord)}
 // Shown walls: the fort scan also lists cells under buildings (each seat's stockpile block); a wall tile inside a
 // non-defence building's footprint draws as that building, not as fortification. Gatehouses and towers stay walls.
 // Each seat's walls are trimmed only by that seat's own buildings, so one seat's buildings never hide the other's walls.
@@ -113,7 +113,7 @@ const WSHOW=WALLS.map((w,i)=>{const cov={},piles={},C=o=>cov[o]=cov[o]||new Set(
   const out={};for(const o in w)out[o]=w[o].list.filter(t=>!C(o).has(t[0]+','+t[1]));return out});
 const HASWORLD=F.some(f=>f.units&&f.units.length||f.buildings&&f.buildings.length),markAt=new Set(MARKS.map(h=>h.slice));
 for(let i=0;i<N;i++){const d={deaths:[],hits:[],breach:[]};DIFF.push(d);if(!i)continue;const a=F[i-1],b=F[i];
-  if(a.units&&b.units)for(const u of a.units){const c=cls(u[2]);if(c==='worker'||!(u[5]>0))continue;const n=UM[i].get(u[0]);
+  if(a.units&&b.units)for(const u of a.units){const c=cls(u[2]);if(c==='worker'||!(u[5]>0))continue;const n=UM[i].get(uk(u));
     if(!n||n[2]!==u[2]||!(n[5]>0))d.deaths.push([u[3],u[4],u[1],u[2]]);else if(n[5]<u[5]&&(c==='lord'||c==='siege'||u[5]-n[5]>=0.1*maxhp(u[2])))d.hits.push([n[3],n[4],n[1],c])}
   if(b.walls)for(const o in b.walls){const before=WALLS[i-1][o];if(!before)continue;for(const t of before.list)if(!WALLS[i][o].set.has(t[0]+','+t[1]))d.breach.push([t[0],t[1],+o])}
   QUIET[i]=!markAt.has(F[i].slice)&&!d.deaths.length&&!d.breach.length&&!d.hits.some(h=>h[3]==='lord')}
@@ -205,7 +205,7 @@ function draw(now){if(mode==='iso')return drawIso(now);const i=Math.min(N-1,Math
   for(const c of F[k].commands||[]){const a=c[2];if(a.x==null||a.y==null||!vis(c[0]))continue;const X=sx(a.x+.5),Y=sy(a.y+.5),r=5;ctx.strokeStyle=COL[c[0]]||INK;ctx.globalAlpha=c[3]?.75:.35;ctx.lineWidth=1.2;ctx.beginPath();ctx.moveTo(X-r,Y);ctx.lineTo(X+r,Y);ctx.moveTo(X,Y-r);ctx.lineTo(X,Y+r);ctx.stroke();ctx.globalAlpha=1}
   // units, interpolated toward the next slice and batched by owner and class
   const g=Math.max(2.4,Math.min(10,cam.s*.8)),groups=new Map(),bars=[];
-  for(const u of f.units||[]){if(!vis(u[1]))continue;const n=nx&&nx.get(u[0]);let x=u[3],y=u[4],hp=u[5];if(n&&n[2]===u[2]&&t>0){x+=(n[3]-x)*t;y+=(n[4]-y)*t;hp+=(n[5]-hp)*t}
+  for(const u of f.units||[]){if(!vis(u[1]))continue;const n=nx&&nx.get(uk(u));let x=u[3],y=u[4],hp=u[5];if(n&&n[2]===u[2]&&t>0){x+=(n[3]-x)*t;y+=(n[4]-y)*t;hp+=(n[5]-hp)*t}
     const X=sx(x+.5),Y=sy(y+.5);if(X<-20||Y<-20||X>W+20||Y>Hh+20)continue;const c=cls(u[2]),r=c==='lord'?g*1.8:c==='siege'?g*1.25:c==='worker'?g*.55:g*.62;
     const key=u[1]+'|'+c;if(!groups.has(key))groups.set(key,{o:u[1],c,p:new Path2D(),list:[]});const G=groups.get(key);glyph(G.p,c,X,Y,r);G.list.push([X,Y,r]);
     picks.push({kind:'u',x:X,y:Y,r:Math.max(r,5),u,hp});const m=maxhp(u[2]);if(m&&(c==='lord'||c==='siege'||hp<m)&&(cam.s>=2.5||c==='lord'))bars.push([X,Y-r-4,Math.max(9,r*2),hp/m,u[1],c==='lord'])}
@@ -509,8 +509,8 @@ function drawIso(now){const i=Math.min(N-1,Math.floor(pos)),t=pos-i,moving=(play
   for(const o in pl)if(vis(o))for(const [x,y] of pl[o].recs)if(inView(x,y,3))objs.push([x+y+2,4,x,y]);
   for(const r of ruin.values())if(vis(r[3])&&inView(r[0],r[1],r[2]))objs.push([r[0]+r[1]+r[2],2,r]);
   const bars=[],late=[],KF=Math.max(kc,KMIN);
-  for(const u of f.units||[]){if(!vis(u[1])||!alive(u))continue;const n=nx&&nx.get(u[0]),same=n&&n[2]===u[2]&&alive(n);let x=u[3],y=u[4],hp=u[5];if(same&&t>0){x+=(n[3]-x)*t;y+=(n[4]-y)*t;hp+=(n[5]-hp)*t}
-    if(!inView(x,y,1))continue;if(same){const du=(n[3]-u[3])-(n[4]-u[4]),ex=n[3]-u[3],ey=n[4]-u[4];if(du)FACE.set(u[0],du>0?1:-1);if(ex||ey)EAX.set(u[0],Math.abs(ex)>=Math.abs(ey)?['x',Math.sign(ex)]:['y',Math.sign(ey)])}
+  for(const u of f.units||[]){if(!vis(u[1])||!alive(u))continue;const n=nx&&nx.get(uk(u)),same=n&&n[2]===u[2]&&alive(n);let x=u[3],y=u[4],hp=u[5];if(same&&t>0){x+=(n[3]-x)*t;y+=(n[4]-y)*t;hp+=(n[5]-hp)*t}
+    if(!inView(x,y,1))continue;if(same){const du=(n[3]-u[3])-(n[4]-u[4]),ex=n[3]-u[3],ey=n[4]-u[4];if(du)FACE.set(uk(u),du>0?1:-1);if(ex||ey)EAX.set(uk(u),Math.abs(ex)>=Math.abs(ey)?['x',Math.sign(ex)]:['y',Math.sign(ey)])}
     objs.push([x+y+1,3,u,x+.5,y+.5,hp,moving&&same&&(n[3]!==u[3]||n[4]!==u[4]),moving&&F[i+1].units&&!same?1-t*.9:1])}
   for(const [j,x,y,o] of FALLEN)if(j<=i&&vis(o)&&inView(x,y,1))objs.push([x+y+1,5,x+.5,y+.5,o]);
   objs.sort((a,b)=>a[0]-b[0]);
@@ -526,11 +526,11 @@ function drawIso(now){const i=Math.min(N-1,Math.floor(pos)),t=pos-i,moving=(play
       poly([[x-1.1,y+.3,z],[x-1.1,y+1.2,z],[x-.6,y+1,z],[x-.2,y+1.3,z],[x-.2,y+.2,z]],TCOL[o]||INK)}
     else{const [,,u,x,y,hp,walk,alpha]=ob;ctx.globalAlpha=alpha;const c=cls(u[2]),z=at(LV,x,y)*LIFT,X=PX(x,y),Y=PY(x,y,z),m=maxhp(u[2]);let top;
       if(ENGINES.has(u[2])){late.push(ob);ctx.globalAlpha=1;continue}
-      top=figure(ctx,X,Y,KF,u[2],c,u[1],FACE.get(u[0])||(u[0]&1?1:-1),walk?now/85+u[0]:0);
+      top=figure(ctx,X,Y,KF,u[2],c,u[1],FACE.get(uk(u))||(u[0]&1?1:-1),walk?now/85+u[0]:0);
       picks.push({kind:'u',x:X,y:Y-top/2,r:Math.max(top/2,5),u,hp});if(m&&(c==='lord'||hp<m&&kc>=4))bars.push([X,Y-top-3,Math.max(10,kc*1.1),hp/m,u[1],c==='lord']);ctx.globalAlpha=1}}
   // siege engines last: aimed at what they attack (a ram's head on the face it hits), never hidden, ringed when something stands in front
   const g=Math.max(1,KE/kc),prevB=new Map((((moving?F[i]:F[i-1])||{}).buildings||[]).map(b=>[b[0],b[5]])),hurt=new Set();for(const b of (moving?F[i+1]:f).buildings||[])if(prevB.has(b[0])&&b[5]<prevB.get(b[0]))hurt.add(b[0]);
-  for(const ob of late){const [,,u,x0,y0,hp,,alpha]=ob;let x=x0,y=y0;const tg=engineTarget(u,x,y,f,wl,hurt),ram=u[2]==='battering_ram';let [ax,sg]=EAX.get(u[0])||['x',FACE.get(u[0])||1],anchor=[x,y],hit=false;
+  for(const ob of late){const [,,u,x0,y0,hp,,alpha]=ob;let x=x0,y=y0;const tg=engineTarget(u,x,y,f,wl,hurt),ram=u[2]==='battering_ram';let [ax,sg]=EAX.get(uk(u))||['x',FACE.get(uk(u))||1],anchor=[x,y],hit=false;
     if(tg){const dx=tg.x-x,dy=tg.y-y,d=tg.d;ax=Math.abs(dx)>=Math.abs(dy)?'x':'y';sg=Math.sign(ax==='x'?dx:dy)||1;
       if(ram&&d<=3){const b=tg.b,s=b?SIDES[b[2]]||3:1,reach=1.5+1.3-.2-.35,gate=b&&/gatehouse/.test(b[2]),side=(c,o)=>gate?o+s/2:Math.max(o+.9,Math.min(o+s-.9,c));if(ax==='y'){if(b)x=side(x,b[3]);y=tg.y-sg*reach}else{if(b)y=side(y,b[4]);x=tg.x-sg*reach}
         anchor=ax==='y'?[x,tg.y]:[tg.x,y];hit=!!b&&hurt.has(b[0])}}
