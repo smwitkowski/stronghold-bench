@@ -37,13 +37,18 @@ are grouped by date, newest first. Results live in [docs/mvm-ratings.md](docs/mv
   stays water.
 - Replay pages draw each seat's stockpile block as the stockpile rather than as wall. The referee's fort scan lists those
   cells as wall tiles. The viewer now hides any wall tile inside a non-defence building's footprint; gatehouses and
-  towers still draw as fortification. This works on existing captures, and capture stays faithful to the fort scan.
+  towers still draw as fortification. One stockpile placement is four records 3 tiles apart covering a 5x5 square, so
+  only a record with all three partners marks a placement, and a leftover record covers its own 2x2: a wall right next
+  to a block stays visible. This works on existing captures, and capture stays faithful to the fort scan.
 
 ### Changed
 - Replay pages and the replay index default to a dark theme that suits a `#08090A` page. A light theme is one button
   away; the choice is remembered in `localStorage` under `replay-theme`. Fonts are `'Inter', system-ui` and
   `'JetBrains Mono', ui-monospace`, with no font or network fetch. Match pages built by `index`/`build` link back to
   `index.html`, and `--home HREF --home-label TEXT` adds a link from the index to the page that hosts the library.
+  `--home` takes a same-site path only: a scheme (`javascript:`, `data:`), host, `//`, backslash, whitespace or control
+  character is a usage error.
+- Match alerts keep their text only when the unit token is a unit name or a type number, as the referee writes it.
 - Public projections keep a seat label that names one of this repository's bot policies (`rush`, `turtle`, `siege`,
   ...) as well as the CPU labels. Model names and other free text still become `seat N`.
 

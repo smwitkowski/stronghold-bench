@@ -108,6 +108,8 @@ def void_border(terrain, elevation=None):
         return terrain, elevation
 
     def cut(row, lo, hi):
+        if hi <= lo:  # an all-padding row has nothing to trim
+            return row
         a = min(lo + band, hi)
         z = max(hi - band, a)
         return row[:lo] + " " * (a - lo) + row[a:z] + " " * (hi - z) + row[hi:]

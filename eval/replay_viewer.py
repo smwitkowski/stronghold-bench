@@ -23,7 +23,7 @@ import json
 import re
 import sys
 from pathlib import Path
-from urllib.parse import quote, unquote
+from urllib.parse import quote, unquote, urlsplit
 
 from bridge.commands import SPECS
 from bridge.memory import (BT_NAMES, BUILDINGS, ENGINE_NAMES, G2_BT, G4_BT, G5_BT, GOODS, MOUNTED_ENGINES, RANGED,
@@ -59,7 +59,9 @@ BUILDING_TYPES = frozenset(BUILDINGS) | frozenset(n for t in (BT_NAMES, G2_BT, G
 # Coded event fields and every value the bridge can emit for them (bridge/game.py); prose reasons are never copied.
 EVENT_CODES = {"reason": frozenset({"unreachable_target"}), "building": BUILDING_TYPES, "good": frozenset(GOODS),
                "rations": frozenset(RATION_NAMES)}
-ALERT = re.compile(r"(Enemy soldier entered territory|Own soldier damaged): id \d+ type [a-z_0-9]+|Own lord damaged|"
+# The unit token is what bridge/referee.py writes: a UNIT_NAMES name, or the raw type number when it has none.
+ALERT = re.compile(r"(Enemy soldier entered territory|Own soldier damaged): id \d+ type (\d+|"
+                   + "|".join(sorted(map(re.escape, UNIT_NAMES.values()), key=len, reverse=True)) + r")|Own lord damaged|"
                    r"Own building destroyed|Own building damaged|Granary empty|Siege engine appeared")
 # Refused orders show one of these fixed categories, never the referee's error text (it can echo argument names).
 REFUSALS = (("crew", "no crew or ammunition"), ("ammunition", "no crew or ammunition"), ("needs", "cannot afford"),
@@ -662,6 +664,17 @@ def _rejected(rejected, path, exc):
     rejected.append((Path(path).name, type(exc).__name__))
 
 
+def home_href(href):
+    """--home must be a same-site path such as ../: no scheme (javascript:, data:), host or //, backslash, whitespace or
+    control character. Raises ValueError otherwise; argparse turns that into a usage error."""
+    if not isinstance(href, str) or not href or any(c.isspace() or c == "\\" or ord(c) < 32 or ord(c) == 127 for c in href):
+        raise ValueError(f"--home must be a relative path, got {href!r}")
+    parts = urlsplit(href)
+    if parts.scheme or parts.netloc or href.startswith("//"):
+        raise ValueError(f"--home must be a relative path, got {href!r}")
+    return href
+
+
 def render_index(directory, transcripts=None, rejected=None, *, trusted=None, home=None, home_label="Home"):
     """Render a page per *.replay.jsonl in `directory` and an index.html listing them; a bad file is skipped and listed
     in `rejected`. transcripts: {replay stem: [transcript paths]} to excerpt (private, opt-in). trusted: {stem: rows}
@@ -678,7 +691,7 @@ def render_index(directory, transcripts=None, rejected=None, *, trusted=None, ho
             entries.append(summarize(rows, f"{stem}.html"))
         except Exception as exc:
             _rejected(rejected, path, exc)
-    (directory / "index.html").write_text(_fill(_INDEX, DATA=_json_for_html(entries), HOME=_link(home, home_label) if home else ""),
+    (directory / "index.html").write_text(_fill(_INDEX, DATA=_json_for_html(entries), HOME=_link(home_href(home), home_label) if home else ""),
                                           encoding="utf-8")
     return entries, rejected
 
@@ -792,7 +805,7 @@ def main(argv=None):
             p.add_argument("--p1", help="label for seat 1 where the logs do not name it")
             p.add_argument("--p2", help="label for seat 2 where the logs do not name it")
         if name in ("build", "index"):
-            p.add_argument("--home", help="relative href the index links back to, e.g. ../ (the page hosting the library)")
+            p.add_argument("--home", type=home_href, help="relative href the index links back to, e.g. ../ (the page hosting the library)")
             p.add_argument("--home-label", default="Home", help="text of that link")
         if name == "build":
             p.add_argument("--include-transcripts", action="store_true",

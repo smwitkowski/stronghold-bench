@@ -99,7 +99,16 @@ for(let i=0;i<N;i++){const f=F[i];for(const p of [1,2])carry[p]=Object.assign({}
   const m=new Map(),lord={};for(const u of f.units||[]){m.set(u[0],u);if(u[2]==='lord')lord[u[1]]=u}UM.push(m);LORD.push(lord)}
 // Shown walls: the fort scan also lists cells under buildings (each seat's stockpile block); a wall tile inside a
 // non-defence building's footprint draws as that building, not as fortification. Gatehouses and towers stay walls.
-const WSHOW=WALLS.map((w,i)=>{const cov=new Set();for(const b of F[i].buildings||[])if(bclass(b[2])!=='defense'){const s=SIDES[b[2]]||3;for(let dx=0;dx<s;dx++)for(let dy=0;dy<s;dy++)cov.add((b[3]+dx)+','+(b[4]+dy))}
+// One stockpile placement is 4 records 3 tiles apart covering a 5x5 square: only a record whose 3 partners exist marks
+// a placement, so a block's edge records never claim tiles beyond it; a record left over covers its own 2x2.
+const cover=(cov,x,y,s)=>{for(let dx=0;dx<s;dx++)for(let dy=0;dy<s;dy++)cov.add((x+dx)+','+(y+dy))};
+function stockCover(cov,recs){const has=new Set(recs.map(r=>r[0]+','+r[1])),used=new Set(),k=(x,y)=>x+','+y;
+  for(const [x,y] of [...recs].sort((a,b)=>a[1]-b[1]||a[0]-b[0])){const q=[k(x,y),k(x+3,y),k(x,y+3),k(x+3,y+3)];
+    if(q.every(c=>has.has(c)&&!used.has(c))){q.forEach(c=>used.add(c));cover(cov,x,y,5)}}
+  for(const [x,y] of recs)if(!used.has(k(x,y)))cover(cov,x,y,2)}
+const WSHOW=WALLS.map((w,i)=>{const cov=new Set(),piles={};for(const b of F[i].buildings||[]){if(bclass(b[2])==='defense')continue;
+    if(b[2]==='stockpile')(piles[b[1]]=piles[b[1]]||[]).push([b[3],b[4]]);else cover(cov,b[3],b[4],SIDES[b[2]]||3)}
+  for(const o in piles)stockCover(cov,piles[o]);
   const out={};for(const o in w)out[o]=w[o].list.filter(t=>!cov.has(t[0]+','+t[1]));return out});
 const HASWORLD=F.some(f=>f.units&&f.units.length||f.buildings&&f.buildings.length),markAt=new Set(MARKS.map(h=>h.slice));
 for(let i=0;i<N;i++){const d={deaths:[],hits:[],breach:[]};DIFF.push(d);if(!i)continue;const a=F[i-1],b=F[i];

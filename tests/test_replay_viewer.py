@@ -382,23 +382,59 @@ def test_the_off_map_band_never_renders_as_water(tmp_path):
     assert rv._public_replay(rv.read_log(tmp_path / "old.replay.jsonl"))[0]["static"] == static  # idempotent
 
 
+def test_an_all_padding_row_survives_the_band_rule_and_reprojection(tmp_path):
+    terrain, elevation = inset_ground()
+    terrain[0] = elevation[0] = " " * rv.MAP_SIZE  # valid: a row with no tiles at all
+    rows = crafted()
+    rows[0]["static"] = {"terrain": terrain, "elevation": elevation}
+    once = rv._public_replay(rows)
+    assert all(len(r) == rv.MAP_SIZE for r in once[0]["static"]["terrain"] + once[0]["static"]["elevation"])
+    assert once[0]["static"]["terrain"][0] == " " * rv.MAP_SIZE and rv._public_replay(once)[0]["static"] == once[0]["static"]
+
+
+@pytest.mark.parametrize("href", ["javascript:alert(1)", " JavaScript:alert(1)", "java\tscript:alert(1)", "JAVASCRIPT:x",
+                                  "data:text/html,<script>alert(1)</script>", "//evil.example/", "https://evil.example/",
+                                  "..\\x", "../\x00", "", "vbscript:x"])
+@pytest.mark.parametrize("action", ["index", "build"])
+def test_home_takes_only_a_same_site_path(tmp_path, href, action, capsys):
+    rv.write_replay(crafted(), tmp_path / "m.replay.jsonl")
+    args = [action, str(tmp_path)] + (["-o", str(tmp_path / "out")] if action == "build" else [])
+    with pytest.raises(SystemExit) as exit_:
+        rv.main(args + ["--home", href])
+    assert exit_.value.code == 2 and not (tmp_path / "index.html").exists() and not (tmp_path / "out").exists()
+    if href:  # the API takes an empty home as "no link"
+        with pytest.raises(ValueError):
+            rv.render_index(tmp_path, home=href)
+    assert rv.home_href("../") == "../" and rv.home_href("/stronghold-bench/") == "/stronghold-bench/"
+
+
+def test_alert_unit_tokens_are_unit_names_or_numbers():
+    ok = ["Enemy soldier entered territory: id 7 type spearman", "Own soldier damaged: id 9 type 57"]
+    bad = ["Own soldier damaged: id 9 type private_canary", "Own soldier damaged: id 9 type spearmanx"]
+    assert all(rv.public_event({"type": "match_alert", "text": t})["text"] == t for t in ok)
+    assert all("text" not in rv.public_event({"type": "match_alert", "text": t}) for t in bad)
+
+
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 @pytest.mark.parametrize("theme", ["dark", "light"])
 def test_stockpile_cells_draw_as_the_stockpile_not_as_wall(tmp_path, theme):
     rows = crafted()
     block = [[x, y] for x in range(60, 65) for y in range(60, 65)]  # the fort scan lists each seat's stockpile block
     gate = [[x, y] for x in range(80, 85) for y in range(80, 85)]  # a gatehouse stays fortification
+    below = [[x, 65] for x in range(60, 68)]  # a real wall right under the block (the Wolf's wall on y=250)
+    # one placement is 4 records 3 tiles apart; a 5x5 drawn from each record would hide the wall below
+    piles = [[5 + n, 2, "stockpile", 60 + dx, 60 + dy, 500, 500] for n, (dx, dy) in enumerate([(0, 0), (3, 0), (0, 3), (3, 3)])]
     for f in rows[1:]:
-        f["buildings"] = [[5, 2, "stockpile", 60, 60, 500, 500], [6, 2, "gatehouse", 80, 80, 1000, 1000]]
+        f["buildings"] = piles + [[9, 2, "gatehouse", 80, 80, 1000, 1000]]
         if "walls" in f:
-            f["walls"] = {"2": f["walls"]["2"] + block + gate}
+            f["walls"] = {"2": f["walls"]["2"] + block + gate + below}
     rv.write_replay(rows, tmp_path / "m.replay.jsonl")
     assert rv.main(["render", str(tmp_path / "m.replay.jsonl"), "-o", str(tmp_path / "m.html")]) == 0
     run = subprocess.run(["node", "-e", NODE_HARNESS, str(tmp_path / "m.html")], capture_output=True, text=True, timeout=60,
                          env={**os.environ, "THEME": theme})
     assert run.returncode == 0, run.stderr[-2000:]
     shown = json.loads(run.stdout)["walls"]
-    assert shown[0] == 10 + 25 and shown[5] == 9 + 25  # ring and gatehouse tiles only, never the stockpile's 25
+    assert shown[0] == 10 + 25 + 8 and shown[5] == 9 + 25 + 8  # ring, gatehouse and the wall below, never the stockpile's 25
 
 
 def test_pages_default_to_a_dark_self_contained_theme_with_a_remembered_toggle(tmp_path):
@@ -413,6 +449,7 @@ def test_pages_default_to_a_dark_self_contained_theme_with_a_remembered_toggle(t
         for external in ("http://", "https://", "@import", "@font-face", "url(", "<link"):
             assert external not in text
     assert '<a class="back" href="index.html">← All replays</a>' in page
+    assert '<button data-tab="agents">Orders</button>' in page  # public bundles carry no reasoning
     assert '<a class="back" href="../">← Stronghold Bench</a>' in index
 
 
