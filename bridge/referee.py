@@ -66,6 +66,27 @@ def match_own_half(keeps, player, x, y):
     return (x-a[0])**2 + (y-a[1])**2 <= (x-b[0])**2 + (y-b[1])**2
 
 
+def _site_region(keeps, player):
+    """Inclusive row bounds for match_own_half, including ties for both seats."""
+    ax, ay = keeps[player]
+    bx, by = keeps[3-player]
+    # Expand the squared distances and cancel x². Each row satisfies dx*x <= rhs.
+    dx = 2 * (bx - ax)
+    region = {}
+    for y in range(400):
+        rhs = bx*bx - ax*ax + (y - by)**2 - (y - ay)**2
+        lo, hi = 0, 399
+        if dx > 0:
+            hi = min(hi, rhs // dx)
+        elif dx < 0:
+            lo = max(lo, -((-rhs) // dx))  # ceil(rhs / dx), without floats
+        elif rhs < 0:
+            continue
+        if lo <= hi:
+            region[y] = (lo, hi)
+    return region
+
+
 def disable_pvp_ai(game, scenario):
     """Disable the built-in second-seat AI before PvP setup or play."""
     if not hasattr(game, "pid") or scenario.get("mvm", scenario).get("ai_seat") is not None:
@@ -588,12 +609,7 @@ class MatchReferee:
                 if set(self.keeps) == {1, 2} and (args.get("building") not in memory.SIEGE_ENGINES or self.game.tick < self.peace):
                     if timing is not None:
                         region_start = rpc_timing.perf_counter_ns()
-                    region = {}
-                    for y in range(400):
-                        xs = [x for x in range(400) if match_own_half(self.keeps, player, x, y)]
-                        if xs:
-                            region[y] = (xs[0], xs[-1])
-                    args["region"] = region
+                    args["region"] = _site_region(self.keeps, player)
                     if timing is not None:
                         timing["region_ns"] = rpc_timing.perf_counter_ns() - region_start
                     args["probe_limit"] = None
