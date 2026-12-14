@@ -63,7 +63,11 @@ def test_episode_and_telemetry_converters(tmp_path):
     assert [s["kind"] for s in header["sources"]] == ["episode", "telemetry"]
     out = tmp_path / "x.replay.jsonl"
     rv.write_replay(rows, out)
-    assert rv._load(out) == json.loads(json.dumps(rows))
+    assert rv._load(out, trusted=True) == json.loads(json.dumps(rows))
+    loaded = rv._load(out)  # a file is validated: frames survive as built, the header's names come from this repo
+    assert loaded[1:] == json.loads(json.dumps(rows[1:]))
+    assert (loaded[0]["match"], loaded[0]["map"], loaded[0]["scenario"], loaded[0]["seats"]) == ("x", None, None, {"1": "seat 1", "2": "cpu"})
+    assert loaded[0]["gaps"] == header["gaps"] and loaded[0]["types"] == header["types"]
     # league ids name the seats; seat 2 of a pair swaps them
     league = episode(tmp_path / "llm%3Aa-vs-bot%3Ab-s3-2.jsonl")
     assert rv.from_episode(league)[0]["seats"] == {"1": "bot:b", "2": "llm:a"}
@@ -225,7 +229,7 @@ def test_page_escapes_embedded_data(tmp_path):
     rows[0]["match"] = evil
     rows[1]["events"] = [{"type": "match_alert", "player": 1, "text": evil + " __DATA__ __TITLE__ &  "}]
     out = tmp_path / "page.html"
-    data = rv.render_match(rows, out)
+    data = rv.render_match(rows, out, trusted=True)  # even trusted rows are escaped; untrusted ones are validated too
     text = out.read_text()
     template = (rv.Path(rv.__file__).with_name("replay_viewer.html")).read_text()
     assert text.count("</script>") == template.count("</script>") and "<script>alert" not in text and "<!--" not in text

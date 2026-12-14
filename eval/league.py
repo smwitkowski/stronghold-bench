@@ -23,6 +23,8 @@ SHARED_FILES = ("results.jsonl", "spend.jsonl", "usage.jsonl", ".league.lock")
 # The live replay capture is a by-product, not evidence of an attempt: an earlier replay never blocks resume, and a retry
 # replaces it. Its name joins the collision checks, and it never replaces a file that is not a replay.
 REPLAY_SUFFIX = ".replay.jsonl"
+# ponytail: polls docker cp; a 32 MB capture copied ~12 times at worst. Use a docker exec check if waits get long.
+REPLAY_WAIT = 3.0  # seconds after the signed episode is saved for the writer to reach the episode's last slice
 
 
 def _append_line(stream, line):
@@ -243,8 +245,9 @@ def _pending_matches(rows, results, metered=False):
             continue
         if not match_id or Path(match_id).name != match_id or match_id in seen:
             raise ValueError("invalid or duplicate pending match ID")
+        # Another match's output blocks the batch; an empty or torn file does not (export leaves it untouched).
         if unicodedata.normalize("NFC", match_id + ".replay").casefold() in recorded \
-                or not _replaceable(results.parent / (match_id + REPLAY_SUFFIX)):
+                or _signed_looking(results.parent / (match_id + REPLAY_SUFFIX)):
             raise RuntimeError(f"replay path holds another match's output; reconcile manually: {match_id}")
         seen.add(match_id)
         # Check the entire batch before dispatch. An episode alone cannot prove
@@ -440,51 +443,92 @@ def main(argv=None):
                max_input_tokens=args.max_input_tokens, timeout=args.timeout)
 
 
-def _replaceable(path):
-    """True if path is absent, a link (replaced, never followed) or an earlier replay. Anything else, such as a signed
-    episode, is never replaced or removed."""
+def _first_row(path):
+    """The first JSON row of a regular file (never a link), or None if absent, empty, torn or not an object."""
     try:
-        info = os.lstat(path)
-    except FileNotFoundError:
-        return True
-    return stat.S_ISLNK(info.st_mode) or _is_replay(path)
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return None
+        with open(path, "rb") as stream:
+            first = json.loads(stream.readline(1 << 20))
+        return first if isinstance(first, dict) else None
+    except Exception:
+        return None
 
 
 def _is_replay(path):
     """A regular file whose first row is a replay header (format 1); a signed episode starts with a start record."""
+    first = _first_row(path)
+    return first is not None and first.get("kind") == "header" and first.get("format") == 1
+
+
+def _signed_looking(path):
+    """A regular file whose first row is a signed start record: some match's episode, never replaced or removed."""
+    first = _first_row(path)
+    return first is not None and first.get("kind") == "start" and "mac" in first
+
+
+def _last_slice(path):
+    """The episode's last signed slice number, or None; a hint for _export_replay, so it never raises."""
     try:
-        if not stat.S_ISREG(os.lstat(path).st_mode):
-            return False
-        with open(path, "rb") as stream:
-            first = json.loads(stream.readline(1 << 20))
-        return isinstance(first, dict) and first.get("kind") == "header" and first.get("format") == 1
+        return max((r["slice"] for r in read_log(path) if r.get("kind") == "slice" and type(r.get("slice")) is int), default=None)
     except Exception:
-        return False
+        return None
 
 
-def _export_replay(container, episode_name, log_path):
-    """Best effort, after the signed episode is saved: copy that episode's capture to <match>.replay.jsonl. It replaces
-    only an earlier replay or a link, writes through a temp file and os.replace, leaves FREE_RESERVE_BYTES free, and
-    never raises. With no capture, an earlier replay stays; build ignores it because it is bound to another episode."""
+def _covers(path, last_slice):
+    """True once a capture has a row for the episode's last signed slice, or has ended."""
+    try:
+        for line in Path(path).read_text(encoding="utf-8").splitlines():
+            row = json.loads(line)
+            if row.get("kind") == "capture_end" or last_slice is None or row.get("slice", -1) >= last_slice:
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def _export_replay(container, episode_name, log_path, last_slice=None):
+    """Best effort, after the signed episode is saved: copy that episode's capture to <match>.replay.jsonl.
+
+    The new episode makes this match's earlier replay (a replay header at its own path) stale, so that file, or a link,
+    is removed first, with or without a new capture. Anything else at the path (an empty or torn file, another
+    match's episode) is left untouched and the export skipped. The capture is copied once it reaches last_slice (the
+    episode's last signed slice), or after REPLAY_WAIT seconds, through a temp file and os.replace, leaving
+    FREE_RESERVE_BYTES free. Never raises."""
     import shutil
+    import sys
     import tempfile
-    from bridge.replay_capture import MAX_MATCH_BYTES, has_room
+    from bridge.replay_capture import MAX_MATCH_BYTES, enabled, has_room
     target, partial = Path(log_path).with_suffix(REPLAY_SUFFIX), None
     try:
-        if not (episode_name or "").startswith("episode-") or not hasattr(container, "replays") or not _replaceable(target):
+        if not (episode_name or "").startswith("episode-"):
             return
+        if os.path.islink(target) or _is_replay(target):
+            os.unlink(target)
+        elif os.path.lexists(target):
+            print(f"replay export skipped: {target.name} is not a replay file; left untouched", file=sys.stderr)
+            return
+        if not enabled() or not hasattr(container, "replays"):
+            return
+        name = "replay-" + episode_name.removeprefix("episode-")
+        deadline = time.perf_counter() + REPLAY_WAIT
         with tempfile.TemporaryDirectory() as tmp:
-            if not has_room(tmp, MAX_MATCH_BYTES):
-                return
-            container.replays(tmp)
-            name = "replay-" + episode_name.removeprefix("episode-")
-            source = next((p for p in Path(tmp).rglob(name) if _is_replay(p)), None)
+            for attempt in itertools.count():
+                stage = Path(tmp) / str(attempt)
+                if not has_room(tmp, MAX_MATCH_BYTES):
+                    return
+                container.replays(stage)
+                source = next((p for p in stage.rglob(name) if _is_replay(p)), None)
+                if source is not None and _covers(source, last_slice) or time.perf_counter() >= deadline:
+                    break
+                shutil.rmtree(stage, ignore_errors=True)
+                time.sleep(0.25)
             if source is None or not has_room(target.parent, source.stat().st_size):
                 return
             fd, partial = tempfile.mkstemp(prefix=".replay-", dir=target.parent)
             os.close(fd)
             shutil.copyfile(source, partial)
-            if _replaceable(target):
+            if not os.path.lexists(target):
                 os.replace(partial, target)
                 partial = None
     except Exception:
@@ -605,7 +649,7 @@ def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=
                                "requests": sum(getattr(b, "request_count", 0) for b in bots.values())}
             raise
         finally:
-            episode_name = None
+            episode_name = last_slice = None
             try:
                 with tempfile.TemporaryDirectory() as tmp:
                     container.logs(tmp)
@@ -620,11 +664,12 @@ def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=
                         if forfeit_player is not None:
                             shutil.copyfile(candidates[0], Path(log_path).with_suffix(".error.jsonl"))
                         episode_name = candidates[0].name
+                        last_slice = _last_slice(candidates[0])
             finally:
                 for client in clients.values():
                     client.close()
             # Only after the signed episode is saved: the replay is a separate, best-effort retrieval.
-            _export_replay(container, episode_name, log_path)
+            _export_replay(container, episode_name, log_path, last_slice)
 
 
 if __name__ == "__main__":

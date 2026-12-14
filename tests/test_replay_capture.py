@@ -31,13 +31,14 @@ def _env(monkeypatch):
     """Tests pick capture explicitly; an operator's opt-out must not leak in. Client spans are #30's, not ours."""
     monkeypatch.delenv(replay_capture.CAPTURE_ENV, raising=False)
     monkeypatch.setenv(opponents.TIMING_CAPTURE_ENV, "0")
+    monkeypatch.setattr(league, "REPLAY_WAIT", 0.5)  # exports with no capture to wait for stay quick
 
 
 class World:
     """A paused two-seat game that records every action and state read with its tick; the match ends at tick 30."""
 
-    def __init__(self, outcome=None, fail_at=None, defer=0):
-        self.tick, self.budget, self.events, self.actions = 0, 600, [], []
+    def __init__(self, outcome=None, fail_at=None, defer=0, gold=100):
+        self.tick, self.budget, self.events, self.actions, self.gold = 0, 600, [], [], gold
         self.outcome = outcome or {"winner": 1, "reason": "lord dead"}
         self.fail_at, self.defer = fail_at, defer
 
@@ -47,7 +48,7 @@ class World:
                  {"id": 2, "type": "lord", "owner": 2, "x": 90, "y": 90, "hp": 100 - self.tick},
                  {"id": 3, "type": "catapult", "owner": 1, "x": 12, "y": 12, "hp": 50,
                   **({"crew": 2, "max_crew": 4} if player == 1 else {})}]
-        return {"tick": self.tick, "gold": 100 + player, "popularity": 50, "population": 10, "housing": 12, "tax": 0,
+        return {"tick": self.tick, "gold": self.gold + player, "popularity": 50, "population": 10, "housing": 12, "tax": 0,
                 "rations": "normal", "idle_peasants": 3, "stock": {"gold": 100}, "units": units,
                 "buildings": [{"id": 10 + player, "type": "keep", "x": 10, "y": 10, "hp": 0, "max_hp": 0}]}
 
@@ -166,7 +167,8 @@ def test_capture_on_and_off_keep_every_artifact_byte_identical(tmp_path, monkeyp
     header, last = rows[0], rows[-1]
     assert header["sources"] == [{"kind": "capture"}] and header["ai_seat"] == 2
     assert header["static"] == {"terrain": None, "elevation": None}  # a fixture world has no process memory
-    assert header["episode_mac"] == json.loads(on["signed"].splitlines()[0])["mac"]
+    signed = [json.loads(line) for line in on["signed"].splitlines()]
+    assert [r["fingerprint"] for r in rows[1:]] == [r["fingerprint"] for r in signed if r["kind"] == "slice"]
     assert [f["slice"] for f in rows[1:]] == [0, 1, 2] and last["tick"] == 30
     assert last["players"]["1"] == {"gold": 101, "population": 10, "popularity": 50, "housing": 12, "tax": 0,
                                    "rations": "normal", "idle_peasants": 3}
@@ -252,9 +254,21 @@ def test_capture_faults_never_change_play(tmp_path, monkeypatch, kind):
         assert rows is None
 
 
+@pytest.mark.parametrize("boundary", ["frame", "finish"])
+def test_an_unexpected_fault_at_a_capture_boundary_never_reaches_the_match(tmp_path, monkeypatch, boundary):
+    """frame() and finish() catch their own faults; the referee's outer guard catches anything else they raise."""
+    monkeypatch.setenv(replay_capture.CAPTURE_ENV, "0")
+    off, _, _ = play(tmp_path / "off", monkeypatch)
+    monkeypatch.delenv(replay_capture.CAPTURE_ENV)
+    monkeypatch.setattr(replay_capture.ReplayCapture, boundary, raising(RuntimeError(CANARY)))
+    on, _, _ = play(tmp_path / boundary, monkeypatch)
+    assert changed(on, off) == []  # same signed bytes as capture off: no referee error, no error outcome
+    assert json.loads(on["signed"].splitlines()[-1])["outcome"] == {"winner": 1, "reason": "lord dead"}
+
+
 def test_a_failed_static_read_costs_only_the_backdrop(tmp_path, monkeypatch):
     monkeypatch.setattr(memory, "Terrain", raising(OSError("/proc/1/mem")))
-    capture = replay_capture.ReplayCapture(tmp_path / "replay-x.jsonl", 1, {}, 1, None, "mac")
+    capture = replay_capture.ReplayCapture(tmp_path / "replay-x.jsonl", 1, {}, 1, None)
     capture.frame(0, {"tick": 1, "state": [{}, {}]}, None)
     capture.close(timeout=5)
     header, frame = [json.loads(line) for line in (tmp_path / "replay-x.jsonl").read_text().splitlines()]
@@ -289,29 +303,44 @@ def test_a_failed_slice_writes_no_exception_text(tmp_path, monkeypatch):
 
 # ---- 4. size bounds and a stalled writer
 
-def test_frames_and_matches_are_bounded_with_markers(tmp_path, monkeypatch):
+def _full_ground(monkeypatch):
+    """A full-size ground layer: 400 rows of 400 chars in both layers, as a real map gives."""
+    side = replay_capture.MAP_SIZE
+    monkeypatch.setattr(replay_capture, "static_layer", lambda pid: {"terrain": ["." * side] * side, "elevation": ["0" * side] * side})
+
+
+def _rows(path):
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+def test_the_byte_cap_counts_the_header_and_a_frame_cap_drops_one_frame(tmp_path, monkeypatch):
+    _full_ground(monkeypatch)
     path = tmp_path / "replay-x.jsonl"
-    capture = replay_capture.ReplayCapture(path, None, {}, 1, None, "mac")
-    big = {"tick": 1, "state": [{"units": [{"id": i, "type": "archer", "x": 1, "y": 1, "hp": 1} for i in range(200)]}, {}]}
-    small = {"tick": 1, "state": [{}, {}]}
+    probe = replay_capture.ReplayCapture(tmp_path / "replay-probe.jsonl", 1, {}, 1, None)
+    probe.frame(0, {"tick": 1, "state": [{}, {}]}, None)
+    probe.close(timeout=5)
+    header = len((tmp_path / "replay-probe.jsonl").read_text().splitlines()[0]) + 1
+    frame = {"tick": 1, "state": [{"units": [{"id": i, "type": "archer", "x": 1, "y": 1, "hp": 1} for i in range(20)]}, {}]}
+    monkeypatch.setattr(replay_capture, "MAX_MATCH_BYTES", header + 3000)  # room for the header and a few frames only
     monkeypatch.setattr(replay_capture, "MAX_FRAME_BYTES", 2000)
-    capture.frame(0, big, None)
-    capture.frame(1, small, None)
-    monkeypatch.setattr(replay_capture, "MAX_MATCH_BYTES", capture.size + 400)
-    for s in range(2, 10):
-        capture.frame(s, small, None)
+    capture = replay_capture.ReplayCapture(path, 1, {}, 1, None)
+    capture.frame(0, {"tick": 1, "state": [{"units": [{"id": i, "type": "archer", "x": 1, "y": 1, "hp": 1} for i in range(200)]}, {}]}, None)
+    for s in range(1, 8):
+        capture.frame(s, frame, None)
+        time.sleep(0.01)  # keep the queue from filling: this test is about bytes, not drops
     capture.close(timeout=5)
-    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    rows = _rows(path)
+    assert path.stat().st_size <= replay_capture.MAX_MATCH_BYTES  # on disk, header included
+    assert rows[0]["kind"] == "header" and len(rows[0]["static"]["terrain"]) == replay_capture.MAP_SIZE
     assert rows[1] == {"kind": "dropped", "slice": 0, "reason": "frame_size"} and rows[2]["kind"] == "frame"
-    assert rows[-1] == {"kind": "capture_end", "slice": rows[-1]["slice"], "reason": "match_size"}
-    assert sum(r["kind"] == "capture_end" for r in rows) == 1
+    assert rows[-1] == {"kind": "capture_end", "reason": "match_size"} and sum(r["kind"] == "capture_end" for r in rows) == 1
 
 
 def test_a_stalled_writer_drops_frames_and_never_blocks(tmp_path, monkeypatch):
     gate = threading.Event()
     replay_files(monkeypatch, lambda line, real: (gate.wait(10), real(line))[1])
     monkeypatch.setattr(replay_capture, "QUEUE_FRAMES", 1)
-    capture = replay_capture.ReplayCapture(tmp_path / "replay-x.jsonl", None, {}, 1, None, "mac")
+    capture = replay_capture.ReplayCapture(tmp_path / "replay-x.jsonl", None, {}, 1, None)
     started = time.perf_counter()
     for s in range(6):
         capture.frame(s, {"tick": s, "state": [{}, {}]}, None)
@@ -320,22 +349,69 @@ def test_a_stalled_writer_drops_frames_and_never_blocks(tmp_path, monkeypatch):
     assert time.perf_counter() - started < 2  # six frames and finish() never waited for the stalled write
     gate.set()
     capture.thread.join(5)
-    rows = [json.loads(line) for line in (tmp_path / "replay-x.jsonl").read_text().splitlines()]
+    rows = _rows(tmp_path / "replay-x.jsonl")
     kept = [r["slice"] for r in rows if r["kind"] == "frame"]
     assert kept[0] == 0 and len(kept) < 6 and not capture.thread.is_alive()
+    assert sorted(r["slice"] for r in rows[1:]) == list(range(6))  # every refused slice has a marker
+
+
+def test_drops_behind_a_blocked_writer_are_marked_without_a_later_frame(tmp_path, monkeypatch):
+    """13 frames against a blocked writer and an 8-frame queue: the last slices have no later frame to carry their
+    markers, and the match never calls finish() (an unfinished match). The writer marks them once it is free."""
+    gate = threading.Event()
+    replay_files(monkeypatch, lambda line, real: (gate.wait(10), real(line))[1])
+    path = tmp_path / "replay-x.jsonl"
+    capture = replay_capture.ReplayCapture(path, None, {}, 1, None)
+    for s in range(13):
+        capture.frame(s, {"tick": s, "state": [{}, {}]}, None)
+        time.sleep(0.01)
+    assert list(capture.lost)  # some slices were refused while the writer was blocked
+    gate.set()
+    deadline = time.perf_counter() + 5
+    while time.perf_counter() < deadline and len(_rows(path)) < 14:
+        time.sleep(0.05)
+    rows = _rows(path)
+    dropped = [r["slice"] for r in rows if r["kind"] == "dropped"]
+    assert dropped and all(r == {"kind": "dropped", "slice": r["slice"], "reason": "queue_full"} for r in rows if r["kind"] == "dropped")
+    assert sorted(r["slice"] for r in rows[1:]) == list(range(13))
+    capture.close(timeout=5)
+
+
+def test_a_warm_reload_never_puts_the_next_games_ground_in_a_header(tmp_path, monkeypatch):
+    reading, release = threading.Event(), threading.Event()
+
+    def slow_ground(pid):  # the read is still running when the reset reloads the game
+        reading.set()
+        release.wait(5)
+        return {"terrain": ["." * 400] * 400, "elevation": None}
+    monkeypatch.setattr(replay_capture, "static_layer", slow_ground)
+    seen = []
+    ref = MatchReferee(World(), SCENARIO, 1, KEY, tmp_path, game_factory=lambda old, scenario, seed: (
+        seen.append(getattr(previous, "retired", False)), release.set(), World())[2])
+    previous = ref.capture
+    ref.call(1, "end_turn", {})
+    assert reading.wait(5)
+    ref.reset()
+    assert seen == [True]  # retired before the reload started
+    previous.thread.join(5)
+    ref.log.close()
+    ref.capture.close(timeout=5)
+    assert _rows(previous.path)[0]["static"] == {"terrain": None, "elevation": None}  # never the next game's ground
 
 
 # ---- 2/4. run_match with the real referee: storage failures and a slow writer never change the result
 
-def league_match(root, monkeypatch, *, capture=True, max_seconds=None, costs=(0.0,), replays=None, wait=5):
-    """run_match against an in-process referee. Each turn advances a controlled clock by the next cost."""
-    for d in ("data", "replay", "out"):
-        (root / d).mkdir(parents=True, exist_ok=True)
+def league_match(root, monkeypatch, *, capture=True, max_seconds=None, costs=(0.0,), replays=None, world=None, out=None):
+    """run_match against an in-process referee (a fresh container: its own data and replay dirs). Each turn advances a
+    controlled clock by the next cost. out: the host output directory, shared across calls for a retry."""
+    out_dir = out or root / "out"
+    for d in (root / "data", root / "replay", out_dir):
+        d.mkdir(parents=True, exist_ok=True)
     if capture:
         monkeypatch.delenv(replay_capture.CAPTURE_ENV, raising=False)
     else:
         monkeypatch.setenv(replay_capture.CAPTURE_ENV, "0")
-    ref = MatchReferee(World(), SCENARIO, 1, KEY, root / "data", replay_dir=root / "replay")
+    ref = MatchReferee(world or World(), SCENARIO, 1, KEY, root / "data", replay_dir=root / "replay")
     clock, spend = [0.0], iter(list(costs) + [0.001] * 10)
     monkeypatch.setattr(league.time, "monotonic", lambda: clock[0])
 
@@ -367,31 +443,28 @@ def league_match(root, monkeypatch, *, capture=True, max_seconds=None, costs=(0.
             for f in (root / "data").glob("*.jsonl"):  # docker cp of DATA_DIR: everything in it, as the container would
                 shutil.copyfile(f, pathlib.Path(directory) / "bench" / f.name)
 
-        def replays(self, directory):
-            if ref.capture is not None:
-                ref.capture.thread.join(wait)  # docker cp runs after the writer has drained, as in the container
+        def replays(self, directory):  # docker cp of REPLAY_DIR as it is right now; it never waits for the writer
             if replays:
                 replays()
             shutil.copytree(root / "replay", pathlib.Path(directory) / "bench-replay")
     import env.container
     monkeypatch.setattr(env.container, "BridgeContainer", Container)
     row = {"match_id": "m", "scenario": "s", "seed": 1, "p1": "nop", "p2": "cpu"}
-    out = {}
+    result = {}
 
     def run():
         try:
-            out["result"] = league.run_match(row, root / "out" / "m.jsonl", max_seconds=max_seconds)[0]
+            result["value"] = league.run_match(row, out_dir / "m.jsonl", max_seconds=max_seconds)[0]
         except Exception as exc:
-            out["error"] = exc
+            result["error"] = exc
     worker = threading.Thread(target=run, daemon=True)
     worker.start()
     worker.join(10)
     assert not worker.is_alive(), "run_match blocked on replay capture"
     ref.log.close()
-    if "error" in out:
-        raise out["error"]
-    episode = root / "out" / "m.jsonl"
-    return out["result"], episode.read_bytes(), root / "out" / "m.replay.jsonl"
+    if "error" in result:
+        raise result["error"]
+    return result["value"], (out_dir / "m.jsonl").read_bytes(), out_dir / "m.replay.jsonl"
 
 
 def test_a_slow_writer_never_changes_which_turns_run(tmp_path, monkeypatch):
@@ -400,8 +473,9 @@ def test_a_slow_writer_never_changes_which_turns_run(tmp_path, monkeypatch):
     assert off["status"] == "finished" and off["outcome"]["winner"] == 1
     gate = threading.Event()
     replay_files(monkeypatch, lambda line, real: (gate.wait(30), real(line))[1])  # every replay write stalls
+    monkeypatch.setattr(league, "REPLAY_WAIT", 0.5)
     try:
-        on, on_episode, _ = league_match(tmp_path / "slow", monkeypatch, max_seconds=1.0, costs=(0.99,), wait=0.1)
+        on, on_episode, _ = league_match(tmp_path / "slow", monkeypatch, max_seconds=1.0, costs=(0.99,))
     finally:
         gate.set()
     assert on == off and on_episode == off_episode
@@ -476,7 +550,8 @@ def test_a_later_schedule_never_erases_another_matchs_signed_episode(tmp_path, m
     (tmp_path / "direct" / "out" / "m.replay.jsonl").unlink()
     signed_episode(tmp_path / "direct" / "out" / "m.replay.jsonl")
     before = (tmp_path / "direct" / "out" / "m.replay.jsonl").read_bytes()
-    assert league._replaceable(tmp_path / "direct" / "out" / "m.replay.jsonl") is False
+    assert league._signed_looking(tmp_path / "direct" / "out" / "m.replay.jsonl") and not league._is_replay(
+        tmp_path / "direct" / "out" / "m.replay.jsonl")
     league._export_replay(NS(replays=raising(AssertionError("never staged"))), "episode-x.jsonl", tmp_path / "direct" / "out" / "m.jsonl")
     assert (tmp_path / "direct" / "out" / "m.replay.jsonl").read_bytes() == before
     assert (tmp_path / "m.replay.jsonl").read_bytes() == kept and verify(tmp_path / "m.replay.jsonl", KEY)["valid"]
@@ -497,6 +572,59 @@ def test_a_stray_replay_never_blocks_resume_and_a_retry_replaces_it(tmp_path, mo
     assert league._export_replay(NS(), "canonical.jsonl", out / "m.jsonl") is None  # only an episode-* name has a sibling
 
 
+def test_a_stale_capture_never_merges_into_a_retry(tmp_path, monkeypatch):
+    """Two fresh containers, same key, seed and start (so the same start MAC), one host output directory. The retry runs
+    with capture off and a different world: gold 601, not 101. The old capture is removed when the retry's episode is
+    saved, and even put back by hand it never merges: its frames' fingerprints match none of the retry's signed slices."""
+    out = tmp_path / "out"
+    league_match(tmp_path / "first", monkeypatch, out=out)
+    stale = (out / "m.replay.jsonl").read_bytes()
+    assert b'"gold":101' in stale
+    league_match(tmp_path / "retry", monkeypatch, capture=False, world=World(gold=600), out=out)
+    first, retry = (next((tmp_path / d / "data").glob("episode-*.jsonl")) for d in ("first", "retry"))
+    assert json.loads(first.read_text().splitlines()[0])["mac"] == json.loads(retry.read_text().splitlines()[0])["mac"]
+    assert not (out / "m.replay.jsonl").exists()  # identified as m's previous capture and removed
+    for restored in (False, True):
+        if restored:
+            (out / "m.replay.jsonl").write_bytes(stale)
+        site = tmp_path / f"site-{restored}"
+        _, rejected = rv.build([out], site, key=KEY)
+        built = _rows(site / "m.replay.jsonl")
+        page = json.loads((site / "m.html").read_text().split('type="application/json">', 1)[1].split("</script>", 1)[0])
+        golds = {f["players"].get(p, {}).get("gold") for frames in (built[1:], page["frames"]) for f in frames for p in "12"}
+        assert rejected == [] and not golds & {101, 102} and [x["kind"] for x in built[0]["sources"]] == ["episode"]
+
+
+@pytest.mark.parametrize("content", ["", '{"kind":"hea'])
+def test_a_torn_replay_header_never_blocks_resume_and_is_left_alone(tmp_path, monkeypatch, capsys, content):
+    rows = league.schedule(["a", "b"], [1])
+    (tmp_path / (rows[0]["match_id"] + ".replay.jsonl")).write_text(content)
+    assert league._pending_matches(rows, tmp_path / "results.jsonl") == rows
+    out = tmp_path / "m" / "out"
+    out.mkdir(parents=True)
+    (out / "m.replay.jsonl").write_text(content)
+    result, _, target = league_match(tmp_path / "m", monkeypatch)
+    assert result["status"] == "finished" and target.read_text() == content
+    assert "replay export skipped: m.replay.jsonl is not a replay file; left untouched" in capsys.readouterr().err
+
+
+def test_the_export_waits_for_the_writer_to_reach_the_last_signed_slice(tmp_path, monkeypatch):
+    """docker cp copies the replay dir as it is; a writer still busy after the match keeps the export waiting (bounded)."""
+    gate = threading.Event()
+    replay_files(monkeypatch, lambda line, real: (gate.wait(10), real(line))[1])
+    monkeypatch.setattr(league, "REPLAY_WAIT", 5.0)
+    threading.Timer(0.6, gate.set).start()  # the writer is released well after the episode is exported
+    result, _, target = league_match(tmp_path / "m", monkeypatch)
+    rows = _rows(target)
+    assert result["status"] == "finished" and [r["slice"] for r in rows if r["kind"] == "frame"] == [0, 1, 2]
+    gate.clear()  # a writer that never catches up costs at most REPLAY_WAIT, then the export goes on without it
+    monkeypatch.setattr(league, "REPLAY_WAIT", 0.3)
+    started = time.perf_counter()
+    result, _, target = league_match(tmp_path / "stuck", monkeypatch)
+    assert result["status"] == "finished" and not target.exists() and time.perf_counter() - started < 3
+    gate.set()
+
+
 # ---- static ground layer and walls from the referee's fort scan
 
 def test_static_layer_and_walls_reuse_referee_reads(tmp_path, monkeypatch):
@@ -510,7 +638,7 @@ def test_static_layer_and_walls_reuse_referee_reads(tmp_path, monkeypatch):
                  row_hi=[y * 201 + (201 if y else 3) for y in range(side)])  # 400 rows of 201 tiles; row 0 ends at x 3
     monkeypatch.setattr(memory, "Terrain", lambda pid: terrain)
     path = tmp_path / "replay-x.jsonl"
-    capture = replay_capture.ReplayCapture(path, 1, {}, 1, None, "mac")
+    capture = replay_capture.ReplayCapture(path, 1, {}, 1, None)
     snapshot = {"tick": 1, "state": [{}, {}]}
     forts = {1: {("wall", 5, 6): 7, ("building", 9, 1): 3}, 2: {("wall", 1, 2): 7}}
     capture.frame(0, snapshot, None, forts)
@@ -547,7 +675,8 @@ def test_build_merges_capture_world_with_episode_orders(tmp_path, monkeypatch):
     data = rv.render_match(tmp_path / "out" / "m.replay.jsonl", tmp_path / "page.html")
     assert data["header"]["types"]["catapult"]["class"] == "siege"
     raw = rv.render_match(src / "m.replay.jsonl", tmp_path / "raw.html")  # a raw capture renders alone, validated
-    assert len(raw["frames"]) == 3 and raw["header"]["scenario"] == "fixture" and raw["frames"][0]["commands"] == []
+    assert (raw["header"]["match"], raw["header"]["scenario"]) == ("m", None)  # "fixture" is no scenario in this repo
+    assert len(raw["frames"]) == 3 and raw["frames"][0]["commands"] == [] and rv.RAW_GAP in raw["header"]["gaps"]
 
 
 def _tamper(rows, slot):
@@ -566,12 +695,12 @@ def _tamper(rows, slot):
         "unit_mixed_id": lambda: f["units"][0].__setitem__(0, "1"),
         "building_extra": lambda: f["buildings"][0].append(CANARY),
         "walls": lambda: f.update(walls={"1": [[1, CANARY]]}),
-        "stale_episode": lambda: head.update(episode_mac="0" * 64),
+        "fingerprint": lambda: [r.update(fingerprint="0" * 64) for r in rows[1:]],  # another state: no slice matches
     }[slot]()
 
 
 @pytest.mark.parametrize("slot", ["gaps", "header_extra", "static", "housing", "rations", "player_key", "seat", "crew_extra",
-                                  "unit_extra", "unit_name", "unit_mixed_id", "building_extra", "walls", "stale_episode"])
+                                  "unit_extra", "unit_name", "unit_mixed_id", "building_extra", "walls", "fingerprint"])
 def test_unsigned_capture_text_never_reaches_a_public_file(tmp_path, monkeypatch, slot):
     src, rows = _sources(tmp_path, monkeypatch)
     _tamper(rows, slot)
@@ -586,10 +715,41 @@ def test_unsigned_capture_text_never_reaches_a_public_file(tmp_path, monkeypatch
         assert [s["kind"] for s in out["sources"]] == ["episode"]
     if slot in ("header_extra", "gaps"):
         assert out["gaps"] == [rv.OWNER_GAP, "no terrain layer"]
-    with pytest.raises(ValueError) if slot not in ("header_extra", "gaps", "stale_episode") else _nothing():
+    with pytest.raises(ValueError) if slot not in ("header_extra", "gaps", "fingerprint") else _nothing():
         rv.render_match(src / "m.replay.jsonl", tmp_path / "raw.html")  # raw rendering validates the same way
     if (tmp_path / "raw.html").exists():
         assert "CANARY" not in (tmp_path / "raw.html").read_text()
+
+
+@pytest.mark.parametrize("slot", ["gaps", "housing", "scenario", "map", "seats", "sources", "outcome", "commands", "events"])
+@pytest.mark.parametrize("discriminator", [False, True])
+def test_render_and_index_validate_every_replay_file(tmp_path, monkeypatch, slot, discriminator):
+    """The CLI's render and index paths validate every file, whatever its sources say; names come from this repo."""
+    _, rows, _ = play(tmp_path / "run", monkeypatch)
+    head, f = rows[0], rows[1]
+    if not discriminator:
+        head.pop("sources")
+    {
+        "gaps": lambda: head.update(gaps=[CANARY]),
+        "housing": lambda: f["players"]["1"].update(housing=CANARY),
+        "scenario": lambda: head.update(scenario="worker-host.internal"),  # a plausible code name is still not ours
+        "map": lambda: head.update(map="worker-host.internal"),
+        "seats": lambda: head.update(seats={"1": "worker-host.internal", "2": CANARY}),
+        "sources": lambda: head.update(sources=[{"kind": "episode", "file": CANARY, "verified": True}]),
+        "outcome": lambda: head.update(outcome={"winner": 1, "reason": CANARY, "error": CANARY}),
+        "commands": lambda: f.update(commands=[[1, "build", {"building": "hovel", "x": 1, "y": 1, "note": CANARY}, True, None]]),
+        "events": lambda: f.update(events=[{"type": "match_alert", "player": 1, "text": CANARY}]),
+    }[slot]()
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "m.replay.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    malformed = slot in ("housing", "commands", "events")
+    with pytest.raises(ValueError) if malformed else _nothing():
+        rv.main(["render", str(site / "m.replay.jsonl"), "-o", str(site / "page.html")])
+    assert rv.main(["index", str(site)]) == int(malformed)  # a malformed file is listed as rejected, never rendered
+    for page in site.glob("*.html"):
+        text = page.read_text()
+        assert "CANARY" not in text and "worker-host" not in text and "/proc" not in text, page.name
 
 
 class _nothing:

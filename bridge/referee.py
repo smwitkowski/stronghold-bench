@@ -165,14 +165,14 @@ class MatchReferee:
         self.log.write("start", scenario=self.scenario, seed=self.seed, tick=self.game.tick,
                        tick_budget=self.game.budget, scenario_name=scenario_name, scenario_sha256=scenario_sha256,
                        **(self.game.pins() if hasattr(self.game, "pins") else {}))
-        # Unsigned spectator replay, set up only after the signed start record exists and bound to it by its MAC. It
-        # never touches the log, replies or results; a setup failure just leaves the episode without a replay.
+        # Unsigned spectator replay, set up only after the signed start record exists. Each frame carries the fingerprint
+        # signed for its slice. It never touches the log, replies or results; a setup failure just means no replay.
         self.capture = None
         if replay_capture.enabled():
             try:
                 self.capture = replay_capture.ReplayCapture(
                     self.replay_dir / ("replay-" + self.log.path.name.removeprefix("episode-")), getattr(self.game, "pid", None),
-                    self.scenario, self.seed, getattr(self.game, "budget", None), self.log.prev)
+                    self.scenario, self.seed, getattr(self.game, "budget", None))
             except Exception:
                 self.capture = None
 
@@ -462,10 +462,13 @@ class MatchReferee:
                 import view
             snapshot = {"tick": self.game.tick, "state": [self.game.state(player=p) for p in (1, 2)]}
             fingerprint = hashlib.sha256(json.dumps(snapshot, sort_keys=True, default=str).encode()).hexdigest()
-            if getattr(self, "capture", None) is not None:  # builds the frame (~1 ms) and queues it; never raises or waits
-                self.capture.frame(current, snapshot, self.over, getattr(self, "_forts", None))
-                if self.over:
-                    self.capture.finish()
+            if getattr(self, "capture", None) is not None:  # builds the frame (~1 ms) and queues it; never waits
+                try:  # frame() and finish() catch their own faults; this guard keeps any other one out of the match
+                    self.capture.frame(current, snapshot, self.over, getattr(self, "_forts", None), fingerprint)
+                    if self.over:
+                        self.capture.finish()
+                except Exception:
+                    self.capture = None
             for p in (1, 2):
                 if p != self.ai_seat:
                     self.results[current, p] = {"slice": current, "ticks_run": self.game.tick - before, "early_stop": self.game.tick - before < requested and not self.over, "alert": alerts[p], "results": [q[2] for q in self.queues[p]], "events": [redacted for e in events if (redacted := view.redact_event(e, p)) is not None], "match_over": self.over}
@@ -685,10 +688,19 @@ class MatchReferee:
                 next_seed = seed
             if self.game_factory is None:
                 raise GameError("warm reset is unavailable")
+            capture, self.capture = getattr(self, "capture", None), None
+            if capture is not None:
+                try:
+                    capture.retire()  # before the reload: an unread ground layer would be the next game's
+                except Exception:
+                    pass
             game = self.game_factory(self.game, next_scenario, next_seed)
             self.game, self.scenario, self.seed = game, next_scenario, next_seed
             self.log.close()
-            if getattr(self, "capture", None) is not None:
-                self.capture.close()  # bounded join: replay_capture.JOIN_TIMEOUT
+            if capture is not None:
+                try:
+                    capture.close()  # bounded join: replay_capture.JOIN_TIMEOUT
+                except Exception:
+                    pass
             self._initialize()
             return {"ok": True, "seed": self.seed}

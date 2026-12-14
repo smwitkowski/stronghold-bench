@@ -26,7 +26,9 @@ are grouped by date, newest first. Results live in [docs/mvm-ratings.md](docs/mv
   `replay-<episode>.jsonl` in `/var/lib/bench-replay`, and the league copies it to `<match_id>.replay.jsonl` after the
   signed episode. On by default; `STRONGHOLD_REPLAY_CAPTURE=0` turns it off. Prompts, replies, signed logs, results and
   ledgers are byte-identical either way. Capture fails open, keeps 256 MB free for signed output and never blocks a
-  reply. `build` validates a capture before merging it with its episode. Match IDs ending in `.replay` are refused.
+  reply. Frames carry the slice fingerprint the referee signs; `build` validates a capture and merges only frames that
+  match the verified episode. `render` and `index` validate every replay file and take public names only from this
+  repository's scenarios. Match IDs ending in `.replay` are refused.
 
 ### Security
 - The Codex relay requires a bearer token (`CODEX_RELAY_TOKEN`, sent by the seat as `OPENROUTER_API_KEY`) and caps

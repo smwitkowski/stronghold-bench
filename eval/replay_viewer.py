@@ -4,8 +4,8 @@
       episodes (+ a live <match>.replay.jsonl capture, or sh-q17 telemetry) -> replays, pages, index. Model transcripts (<log>.p1/.p2.messages.jsonl) are
       private: their reasoning goes into a page only with --include-transcripts; without it pages carry signed-log orders.
   python -m eval.replay_viewer convert EPISODE -o X.replay.jsonl [--telemetry T]
-  python -m eval.replay_viewer render X.replay.jsonl -o X.html
-  python -m eval.replay_viewer index DIR                                 a page per replay in DIR + DIR/index.html
+  python -m eval.replay_viewer render X.replay.jsonl -o X.html          any replay file, validated first
+  python -m eval.replay_viewer index DIR                                 a page per replay in DIR + DIR/index.html, validated
   python -m eval.replay_viewer capture EPISODE -o X.replay.jsonl         re-simulate in Docker for world snapshots
 
 A replay (format 1) is a header row {kind: header, format, match, scenario, map, seed, seats, outcome, static, types,
@@ -13,7 +13,9 @@ building_sides, sources, gaps}, then one row per slice {kind: frame, slice, tick
 popularity, army, lord_hp, ...}}, units: [[id, owner, type, x, y, hp]] or null, buildings: [[id, owner, type, x, y, hp, max_hp]],
 walls: {owner: [[x, y]]} (only when changed), crew: {id: [crew, max_crew]}, commands: [[player, cmd, args, ok, error]], events,
 match_over}. static is {terrain: 400 row strings, elevation: 400 hex-digit rows} or nulls. A live capture
-(bridge/replay_capture.py) writes the same rows without commands or events, plus {kind: dropped|capture_end} markers.
+(bridge/replay_capture.py) writes the same rows without commands or events, plus each frame's signed slice fingerprint
+and {kind: dropped|capture_end} markers. A replay file is unsigned: render and index rebuild every row from typed,
+allow-listed slots (_public_replay) before it reaches a page.
 """
 import argparse
 import html
@@ -56,7 +58,6 @@ EVENT_CODES = {"reason", "building", "good", "rations"}  # snake_case codes only
 ALERT = re.compile(r"(Enemy soldier entered territory|Own soldier damaged): id \d+ type [a-z_0-9]+|Own lord damaged|"
                    r"Own building destroyed|Own building damaged|Granary empty|Siege engine appeared")
 CODE = re.compile(r"[a-z][a-z_]{0,39}")
-CODE_NAME = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}")  # scenario and save names in a raw capture header
 # Refused orders show one of these fixed categories, never the referee's error text (it can echo argument names).
 REFUSALS = (("crew", "no crew or ammunition"), ("ammunition", "no crew or ammunition"), ("needs", "cannot afford"),
             ("afford", "cannot afford"), ("not free", "site blocked"), ("cannot place", "site blocked"),
@@ -213,9 +214,22 @@ def from_telemetry(telemetry_path, episode_path, *, key=None, seats=None):
 
 
 GROUND, HEIGHTS = re.compile(r"[~fT^,. ]*"), re.compile(r"[0-9a-f ]*")  # bridge.replay_capture.static_layer's alphabet
+FINGERPRINT = re.compile(r"[0-9a-f]{64}")
 UNIT_TYPES = frozenset(UNIT_NAMES.values()) | frozenset(ENGINE_NAMES.values()) | frozenset(MOUNTED_ENGINES.values())
+CIVILIAN = re.compile(r"unit_\d{1,4}")  # telemetry's unnamed civilian types (_type_name)
 BUILDING_TYPES = frozenset(BUILDINGS) | frozenset(n for t in (BT_NAMES, G2_BT, G4_BT, G5_BT) for n in t.values()) | {"keep"}
 OWNER_GAP = "P1/P2 is an owner filter, not the seat's camera"
+CAPTURE_GAP = "some slices have no capture (dropped, unmatched or past the size bound)"
+RAW_GAP = "no orders or events: build merges them from the signed episode"
+# Every gap label this module writes; a replay file keeps only these.
+KNOWN_GAPS = frozenset({OWNER_GAP, CAPTURE_GAP, RAW_GAP, "no terrain layer", "economy is monthly",
+                        "no unit, building or wall snapshots (episode log only)", "no seat-1 buildings or walls",
+                        "civilian unit types unnamed (unit_<n>)", "economy is monthly except seat-1 gold"})
+# Public names for a replay file come from this repository's scenarios, never from the file.
+_SCENARIOS = {p.stem: json.loads(p.read_text(encoding="utf-8")).get("save")
+              for p in (Path(__file__).resolve().parent.parent / "bridge" / "scenarios").glob("*.json")}
+SEAT_LABELS = frozenset({"seat 1", "seat 2", "cpu"} | {"cpu:" + n.split("-")[1] for n in _SCENARIOS if n.startswith("cpu-")})
+REFUSAL_LABELS = frozenset({label for _, label in REFUSALS} | set(STAGE_REFUSAL.values()) | {"refused"})
 
 
 def _int(v):
@@ -227,99 +241,145 @@ def _hp(v):
 
 
 def _player_value(k, v):
-    return (v in RATION_NAMES or _int(v)) if k == "rations" else _number(v)
+    return v is None or ((v in RATION_NAMES or _int(v)) if k == "rations" else _number(v))
 
 
-def _project_capture(rows, start_mac=None):
-    """Re-validate an unsigned capture (bridge.replay_capture) slot by slot: exact row shapes, typed numbers, known unit
-    and building names, ration names. Returns (static, {slice: world fields}, complete) or raises ValueError on the first
-    malformed slot, so a caller falls back to the episode alone and no capture text reaches a page."""
+def _args_ok(cmd, args):
+    """args as public_args leaves them: declared fields only, numbers, id-list counts and enum strings."""
+    props = SPECS.get(cmd, {}).get("properties", {})
+    if not isinstance(args, dict):
+        return False
+    for k, v in args.items():
+        spec = props.get(k)
+        if spec is None:
+            return False
+        types = spec.get("type") if isinstance(spec.get("type"), list) else [spec.get("type")]
+        if not (_int(v) and ("integer" in types or "array" in types) or _number(v) and "number" in types
+                or isinstance(v, str) and v in (spec.get("enum") or ())):
+            return False
+    return True
+
+
+def _event_ok(e):
+    if not isinstance(e, dict):
+        return False
+    public = public_event(e)
+    if public is not None and _int(e.get("units")):
+        public["units"] = e["units"]
+    return public == e
+
+
+def _public_replay(rows, name=None):
+    """Any replay file (built, raw capture, or hand-made) rebuilt from typed, allow-listed slots before it renders:
+    the header is generated here (names from this repository's scenarios, gap labels from KNOWN_GAPS, the match from
+    the file name), and every frame field is checked. Raises ValueError on a malformed slot, so nothing unvalidated
+    reaches a page."""
     def need(ok):
         if not ok:
-            raise ValueError("malformed replay capture")
+            raise ValueError("malformed replay")
     need(rows and isinstance(rows[0], dict) and rows[0].get("kind") == "header" and rows[0].get("format") == FORMAT)
     head = rows[0]
-    need(start_mac is None or head.get("episode_mac") == start_mac)  # bound to its own episode, never a stale one
-    static = head.get("static")
+    static = head.get("static") or {}
     need(isinstance(static, dict))
-    out_static = {}
     for layer, chars in (("terrain", GROUND), ("elevation", HEIGHTS)):
-        rows_ = static.get(layer)
-        need(rows_ is None or (isinstance(rows_, list) and len(rows_) == MAP_SIZE
-                               and all(isinstance(r, str) and len(r) == MAP_SIZE and chars.fullmatch(r) for r in rows_)))
-        out_static[layer] = rows_
-    frames, complete = {}, True
+        layer_rows = static.get(layer)
+        need(layer_rows is None or (isinstance(layer_rows, list) and len(layer_rows) == MAP_SIZE and all(
+            isinstance(r, str) and len(r) == MAP_SIZE and chars.fullmatch(r) for r in layer_rows)))
+    static = {"terrain": static.get("terrain"), "elevation": static.get("elevation")}
+    frames, complete, raw = {}, True, False
     for row in rows[1:]:
         need(isinstance(row, dict))
         if row.get("kind") in ("dropped", "capture_end"):
             complete = False
             continue
-        need(row.get("kind") == "frame" and _int(row.get("slice")) and _int(row.get("tick")) and row["slice"] not in frames)
-        units, buildings, crew, players = row.get("units"), row.get("buildings"), row.get("crew"), row.get("players")
-        need(isinstance(units, list) and all(isinstance(u, list) and len(u) == 6 and _int(u[0]) and _int(u[1]) and u[2] in UNIT_TYPES
-                                             and _int(u[3]) and _int(u[4]) and _hp(u[5]) for u in units))
-        need(isinstance(buildings, list) and all(isinstance(b, list) and len(b) == 7 and _int(b[0]) and _int(b[1])
-                                                 and b[2] in BUILDING_TYPES and _int(b[3]) and _int(b[4]) and _hp(b[5]) and _hp(b[6])
-                                                 for b in buildings))
-        need(isinstance(crew, dict) and all(isinstance(i, str) and i.isdigit() and isinstance(c, list) and len(c) == 2
-                                            and _int(c[0]) and (c[1] is None or _int(c[1])) for i, c in crew.items()))
+        need(row.get("kind") == "frame" and _int(row.get("slice")) and (row.get("tick") is None or _int(row["tick"]))
+             and row["slice"] not in frames)
+        units, buildings, players = row.get("units"), row.get("buildings"), row.get("players")
+        need(units is None or isinstance(units, list) and all(
+            isinstance(u, list) and len(u) == 6 and _int(u[0]) and _int(u[1]) and (u[2] in UNIT_TYPES or isinstance(u[2], str)
+            and CIVILIAN.fullmatch(u[2])) and _int(u[3]) and _int(u[4]) and _hp(u[5]) for u in units))
+        need(buildings is None or isinstance(buildings, list) and all(
+            isinstance(b, list) and len(b) == 7 and _int(b[0]) and _int(b[1]) and b[2] in BUILDING_TYPES and _int(b[3])
+            and _int(b[4]) and _hp(b[5]) and _hp(b[6]) for b in buildings))
         need(isinstance(players, dict) and set(players) <= {"1", "2"} and all(
-            isinstance(v, dict) and set(v) <= set(PLAYER_FIELDS) and all(_player_value(k, x) for k, x in v.items())
+            isinstance(v, dict) and set(v) <= {*PLAYER_FIELDS, "army"} and all(_player_value(k, x) for k, x in v.items())
             for v in players.values()))
-        world = {"units": units, "buildings": buildings, "crew": crew, "players": players,
-                 "match_over": public_outcome(row.get("match_over"))}
+        frame = {"kind": "frame", "slice": row["slice"], "tick": row.get("tick"), "players": players, "units": units,
+                 "buildings": buildings, "match_over": public_outcome(row.get("match_over"))}
+        if "crew" in row:
+            crew = row["crew"]
+            need(isinstance(crew, dict) and all(isinstance(i, str) and i.isdigit() and isinstance(c, list) and len(c) == 2
+                                                and _int(c[0]) and (c[1] is None or _int(c[1])) for i, c in crew.items()))
+            frame["crew"] = crew
         if "walls" in row:
             walls = row["walls"]
             need(isinstance(walls, dict) and set(walls) <= {"1", "2"} and all(
                 isinstance(ts, list) and all(isinstance(t, list) and len(t) == 2 and _int(t[0]) and _int(t[1]) for t in ts)
                 for ts in walls.values()))
-            world["walls"] = walls
-        frames[row["slice"]] = (row["tick"], world)
-    return out_static, frames, complete
+            frame["walls"] = walls
+        commands, events = row.get("commands"), row.get("events")
+        raw = raw or commands is None
+        commands, events = commands or [], events or []
+        need(isinstance(commands, list) and all(
+            isinstance(c, list) and len(c) == 5 and c[0] in (1, 2) and type(c[0]) is int and (c[1] in SPECS or c[1] == "unknown")
+            and _args_ok(c[1], c[2]) and type(c[3]) is bool and (c[4] is None or c[4] in REFUSAL_LABELS) for c in commands))
+        need(isinstance(events, list) and all(map(_event_ok, events)))
+        frame.update(commands=commands, events=events)
+        if isinstance(row.get("fingerprint"), str) and FINGERPRINT.fullmatch(row["fingerprint"]):
+            frame["fingerprint"] = row["fingerprint"]
+        frames[row["slice"]] = frame
+    seats = head.get("seats") if isinstance(head.get("seats"), dict) else {}
+    seats = {p: seats[p] if seats.get(p) in SEAT_LABELS else f"seat {p}" for p in ("1", "2")}
+    if head.get("ai_seat") in (1, 2) and type(head["ai_seat"]) is int:
+        seats[str(head["ai_seat"])] = "cpu"
+    sources = head.get("sources") if isinstance(head.get("sources"), list) else []
+    gaps = head.get("gaps") if isinstance(head.get("gaps"), list) else []
+    gaps = [g for g in gaps if isinstance(g, str) and g in KNOWN_GAPS]
+    for missing, label in ((raw, RAW_GAP), (not static["terrain"], "no terrain layer"), (not complete, CAPTURE_GAP)):
+        if missing and label not in gaps:
+            gaps.append(label)
+    num = lambda v: v if _int(v) else None
+    header = {"kind": "header", "format": FORMAT, "match": name,
+              "scenario": head.get("scenario") if head.get("scenario") in _SCENARIOS else None,
+              "map": head.get("map") if isinstance(head.get("map"), str) and head["map"] in _SCENARIOS.values() else None,
+              "seed": num(head.get("seed")), "seats": seats, "outcome": public_outcome(head.get("outcome")),
+              "slice_ticks": num(head.get("slice_ticks")), "tick_budget": num(head.get("tick_budget")), "map_size": MAP_SIZE,
+              "view": "god", "visibility": None, "static": static, "types": {}, "building_sides": _SIDES,
+              "sources": [{"kind": x["kind"], **({"verified": x["verified"]} if type(x.get("verified")) is bool else {})}
+                          for x in sources if isinstance(x, dict) and x.get("kind") in ("episode", "telemetry", "capture")],
+              "gaps": gaps}
+    return _finish([header, *(frames[k] for k in sorted(frames))])
 
 
 def _capture_gaps(static, complete):
     """Gap labels are generated here, never copied from the unsigned capture."""
-    return ([OWNER_GAP] + ([] if static.get("terrain") else ["no terrain layer"])
-            + ([] if complete else ["some slices have no capture (dropped or past the size bound)"]))
+    return [OWNER_GAP] + ([] if static.get("terrain") else ["no terrain layer"]) + ([] if complete else [CAPTURE_GAP])
 
 
 def from_capture(capture_path, episode_path, *, key=None, seats=None):
     """Episode replay plus its live capture (<match>.replay.jsonl from bridge.replay_capture): the signed episode keeps
     orders, events and the outcome; the validated capture adds the ground layer and each slice's units, buildings, walls,
-    crew and economy. Raises ValueError for a malformed capture or one bound to another episode."""
+    crew and economy. A captured frame is used only if its fingerprint and tick equal the ones signed for that slice, so a
+    stale capture from another attempt never merges. Raises ValueError for a malformed capture or one that matches no slice."""
     rows = from_episode(episode_path, key=key, seats=seats)
     header, frames = rows[0], {f["slice"]: f for f in rows[1:]}
-    static, captured, complete = _project_capture(read_log(capture_path), read_log(episode_path)[0].get("mac"))
+    signed = {r.get("slice"): (r.get("tick"), r.get("fingerprint")) for r in read_log(episode_path) if r.get("kind") == "slice"}
+    capture = _public_replay(read_log(capture_path))
+    captured = {f["slice"]: f for f in capture[1:] if "fingerprint" in f and signed.get(f["slice"]) == (f["tick"], f["fingerprint"])}
+    if not captured:
+        raise ValueError("replay capture matches no signed slice")
+    static, complete = capture[0]["static"], captured.keys() >= frames.keys()
     header["static"] = static
     for number, frame in frames.items():
-        if number not in captured:
-            complete = False
+        world = captured.get(number)
+        if world is None:
             continue
-        world = captured[number][1]
         frame.update({k: world[k] for k in ("units", "buildings", "crew", "walls") if k in world})
         for seat, values in world["players"].items():
-            frame["players"].setdefault(seat, {}).update(values)
+            frame["players"].setdefault(seat, {}).update({k: v for k, v in values.items() if k != "army"})
     header["sources"].append({"kind": "capture", "file": Path(capture_path).name})
     header["gaps"] = _capture_gaps(static, complete)
     return _finish([header, *frames.values()])
-
-
-def _raw_capture(rows, name):
-    """A capture rendered alone: validated world rows under a locally generated header; no orders or events."""
-    static, captured, complete = _project_capture(rows)
-    head = rows[0]
-    code = lambda v: v if isinstance(v, str) and CODE_NAME.fullmatch(v) else None
-    num = lambda v: v if _int(v) else None
-    header = {"kind": "header", "format": FORMAT, "match": name, "scenario": code(head.get("scenario")), "map": code(head.get("map")),
-              "seed": num(head.get("seed")), "seats": {"1": "seat 1", "2": "cpu" if head.get("ai_seat") == 2 else "seat 2"},
-              "outcome": None, "slice_ticks": num(head.get("slice_ticks")), "tick_budget": num(head.get("tick_budget")),
-              "map_size": MAP_SIZE, "view": "god", "visibility": None, "static": static, "types": {}, "building_sides": _SIDES,
-              "sources": [{"kind": "capture"}],
-              "gaps": ["no orders or events: build merges them from the signed episode"] + _capture_gaps(static, complete)}
-    frames = [{"kind": "frame", "slice": s, "tick": tick, "commands": [], "events": [], **world}
-              for s, (tick, world) in sorted(captured.items())]
-    return _finish([header, *frames])
 
 
 def capture_frames(episode_path, out_path, *, key=None, container_factory=None):
@@ -546,22 +606,26 @@ def _fill(template, **values):
     return re.sub(r"__([A-Z]+)__", lambda m: values[m.group(1)] if m.group(1) in values else m.group(0), template)
 
 
-def _load(source):
-    rows = read_log(source) if isinstance(source, (str, Path)) else source
+def _load(source, trusted=False):
+    """Replay rows to render. Every file, and any rows not marked trusted, go through _public_replay; trusted is only for
+    rows this module just built from verified logs (build), and the CLI never sets it."""
+    path = isinstance(source, (str, Path))
+    rows = read_log(source) if path else source
     if not rows:
         raise ValueError("empty replay")
     if rows[0].get("kind") == "start":
         rows = from_episode(source)
     if rows[0].get("kind") != "header" or rows[0].get("format") != FORMAT:
         raise ValueError("not a replay file")
-    if rows[0].get("sources") == [{"kind": "capture"}]:  # a raw, unsigned capture: validate before anything renders
-        return _raw_capture(rows, Path(source).name.removesuffix(".jsonl") if isinstance(source, (str, Path)) else None)
-    return rows
+    if trusted:
+        return rows
+    return _public_replay(rows, Path(source).name.removesuffix(".jsonl").removesuffix(".replay") if path else None)
 
 
-def render_match(source, out_path, *, title=None, transcripts=()):
-    """Write one spectator page. transcripts: private model transcripts to excerpt; leave empty to carry orders only."""
-    rows = _load(source)
+def render_match(source, out_path, *, title=None, transcripts=(), trusted=False):
+    """Write one spectator page. transcripts: private model transcripts to excerpt; leave empty to carry orders only.
+    trusted: rows build just made from verified logs (internal; validated like any file otherwise)."""
+    rows = _load(source, trusted)
     header = rows[0]
     data = {"header": header, "frames": rows[1:], "highlights": highlights(rows), "agents": agent_turns(rows, transcripts)}
     page = _fill(Path(__file__).with_name("replay_viewer.html").read_text(encoding="utf-8"),
@@ -588,16 +652,17 @@ def _rejected(rejected, path, exc):
     rejected.append((Path(path).name, type(exc).__name__))
 
 
-def render_index(directory, transcripts=None, rejected=None):
+def render_index(directory, transcripts=None, rejected=None, *, trusted=None):
     """Render a page per *.replay.jsonl in `directory` and an index.html listing them; a bad file is skipped and listed
-    in `rejected`. transcripts: {replay stem: [transcript paths]} to excerpt (private, opt-in)."""
+    in `rejected`. transcripts: {replay stem: [transcript paths]} to excerpt (private, opt-in). trusted: {stem: rows}
+    that build just made (internal); every other file is validated."""
     directory = Path(directory)
     entries, rejected = [], [] if rejected is None else rejected
     for path in sorted(directory.glob("*.replay.jsonl")):
         stem = path.name.removesuffix(".replay.jsonl")
         try:
-            rows = _load(path)
-            render_match(rows, directory / f"{stem}.html", transcripts=(transcripts or {}).get(stem, ()))
+            rows = (trusted or {}).get(stem) or _load(path)
+            render_match(rows, directory / f"{stem}.html", transcripts=(transcripts or {}).get(stem, ()), trusted=True)
             entries.append(summarize(rows, f"{stem}.html"))
         except Exception as exc:
             _rejected(rejected, path, exc)
@@ -620,7 +685,7 @@ def build(source_dirs, out_dir, *, key=None, seats=None, include_transcripts=Fal
     include_transcripts: excerpt <log>.p1/.p2.messages.jsonl reasoning into the pages (private; off by default)."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    transcripts, rejected = {}, []
+    transcripts, rejected, made = {}, [], {}
     for path in sorted(p for d in map(Path, source_dirs) for p in d.glob("*.jsonl")):
         source_dir = path.parent
         if path.name in ("results.jsonl", "spend.jsonl", "usage.jsonl") or path.name.endswith((".messages.jsonl", ".replay.jsonl")):
@@ -641,13 +706,14 @@ def build(source_dirs, out_dir, *, key=None, seats=None, include_transcripts=Fal
             rows = rows or (from_telemetry(telemetry, path, key=key, seats=seats) if telemetry != path and telemetry.exists() and _is_episode(telemetry) is False
                             else from_episode(path, key=key, seats=seats))
             write_replay(rows, out_dir / f"{stem}.replay.jsonl")
+            made[stem] = json.loads(json.dumps(rows))
         except Exception as exc:  # one bad file never stops the batch; a bad MAC is rejected, never downgraded
             # ponytail: deletes nothing, so pages left in OUT_DIR by an earlier build stay listed; build into a fresh dir.
             _rejected(rejected, path, exc)
             continue
         if include_transcripts:
             transcripts[stem] = [t for p in (1, 2) if (t := source_dir / f"{stem}.p{p}.messages.jsonl").exists()]
-    return render_index(out_dir, transcripts, rejected)
+    return render_index(out_dir, transcripts, rejected, trusted=made)
 
 
 _INDEX = r'''<!doctype html>
