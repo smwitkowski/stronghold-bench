@@ -1,3 +1,5 @@
+import math
+
 from env.opponents import make_opponent
 
 
@@ -712,10 +714,27 @@ def _staging_game():
     return game, bot
 
 
-def _staged(game, bot, turns, each=None):
-    """Offense steps with a fresh 12-order budget; each(turn) edits the game first. Returns {turn: calls}."""
+def _hit(game, bot, turn):
+    """The ram is at work on gate 90: the bot is taken to have targeted it at full health before the first turn,
+    and it shows 99 - turn, one less every turn, so the wave stages at once and nothing stalls before the cap."""
+    enemy = game.data.get("enemy")
+    buildings = enemy.get("buildings") if isinstance(enemy, dict) else None
+    gate = buildings[0] if buildings and isinstance(buildings[0], dict) and buildings[0].get("id") == 90 else None
+    if gate is None:
+        return
+    if bot.gate_watch is None:
+        bot.gate_watch = {"id": 90, "x": gate.get("x"), "y": gate.get("y"), "health": 100,
+                          "drop": None, "readings": 0, "seen": None}
+    gate["health"] = 99 - turn
+
+
+def _staged(game, bot, turns, each=None, engaged=True):
+    """Offense steps with a fresh 12-order budget; each(turn) edits the game first, after _hit if engaged.
+    Returns {turn: calls}."""
     log = {}
     for turn in turns:
+        if engaged:
+            _hit(game, bot, turn)
         if each:
             each(turn)
         bot.turn, bot._orders_left = turn, 12
@@ -786,14 +805,17 @@ def test_strays_get_the_order_again_at_most_every_few_turns_and_a_new_target_mov
         unit[20]["x"] += 1  # 20 walks now: left alone
         unit[21].update(x=75, y=75)  # 21 was pushed off the point and stands there
     assert _moves_by_turn(_staged(game, bot, range(10, 14), each=drift)) == {12: [("move", [21], 60, 61)]}
-    # The ram switches to a nearer gate: the whole wave goes to that gate's point at once.
-    game.data["enemy"]["buildings"].append({"id": 91, "type": "gatehouse", "x": 30, "y": 30, "health": 100})
-    assert _moves_by_turn(_staged(game, bot, [14, 15])) == {14: [("move", WAVE, 12, 12)]}
+    # The ram switches to a nearer gate: the wave waits until that gate drops too, then all of it goes to its point.
+    near = {"id": 91, "type": "gatehouse", "x": 30, "y": 30, "health": 100}
+    game.data["enemy"]["buildings"].append(near)
+    assert _moves_by_turn(_staged(game, bot, [14, 15], each=lambda t: near.update(health=100 if t == 14 else 90))) == \
+        {15: [("move", WAVE, 12, 12)]}
     assert bot.gate_watch["id"] == 91 and bot.staging["gate"] == 91
 
 
 def test_the_staged_wave_attacks_the_lord_from_the_point_on_release():
     # Saladin s1 live: engaged 15, the gate shows 100 until 46, then drops every turn and falls at 52.
+    # The wave stays home while the ram walks and is sent to the point on the first drop (46), not at 15.
     game, bot = _staging_game()
     game.data["units"].append({"id": 100, "type": "lord", "owner": 2, "x": 80, "y": 80})
     bot.siege_engaged_turn = 15
@@ -801,11 +823,11 @@ def test_the_staged_wave_attacks_the_lord_from_the_point_on_release():
 
     def hold(turn):
         game.data["enemy"]["buildings"][0]["health"] = shown.get(turn, 100)
-        if turn > 15:
+        if turn > 46:
             for u in game.data["units"]:
                 if u["id"] in WAVE:
                     u.update(x=60, y=61)
-    assert _moves_by_turn(_staged(game, bot, range(15, 52), each=hold)) == {15: [("move", WAVE, 60, 61)]}
+    assert _moves_by_turn(_staged(game, bot, range(15, 52), each=hold, engaged=False)) == {46: [("move", WAVE, 60, 61)]}
     assert not bot.breached
     game.data["enemy"]["buildings"] = []
     game.data["view"] = {"rows": [[79, 70, 85]]}
@@ -844,25 +866,27 @@ def test_malformed_positions_and_threats_never_count():
         assert release == bot.GATE_HOLD_CAP, name
 
 
-def test_staging_changes_only_the_held_waves_moves_against_pr37():
-    """Whole sieges by full steps against #37 (b136e09): the same orders apart from the held wave's moves,
-    and the same release turn, for a gate that falls, one that stalls, one never read dropping and a lost reading."""
-    Old = _siege_bot_at("b136e09")
+def test_staging_waits_for_a_gate_drop_and_changes_nothing_else_against_pr39():
+    """Whole sieges by full steps against #39 (5c40207), which staged from the first ram order: the same orders
+    apart from the held wave's moves, the same release turn, and staging moves only from the first turn the
+    targeted gate is seen dropping, to the same point. Profiles: a gate that falls, one that stalls, one never
+    seen dropping and a reading lost after a drop."""
+    Old = _siege_bot_at("5c40207")
     from env.bots.siege_bot import SiegeBot
-    falls = {46: 90, 47: 80, 48: 60, 49: 40, 50: 30, 51: 20}
-    profiles = {"falls at 52": (lambda t: falls.get(t, 100), 52),
-                "stalls": (lambda t: 100 if t < 30 else 80, None),
-                "never drops": (lambda t: 100, None),
-                "reading lost": (lambda t: 100 if t < 20 else (90 if t < 22 else None), None)}
-    for name, (health, gone) in profiles.items():
-        runs, moves = [], []
+    falls = {36: 90, 37: 80, 38: 60, 39: 40, 40: 30, 41: 20}  # engaged at 0, so the fall comes before the cap
+    profiles = {"falls at 42": (lambda t: falls.get(t, 100), 42, 36, 42),
+                "stalls": (lambda t: 100 if t < 30 else 80, None, 30, 34),
+                "never drops": (lambda t: 100, None, None, SiegeBot.GATE_HOLD_CAP),
+                "reading lost": (lambda t: 100 if t < 20 else (90 if t < 22 else None), None, 20,
+                                 SiegeBot.GATE_HOLD_CAP)}
+    for name, (health, gone, drop, release) in profiles.items():
+        runs, staged = [], []
         for cls in (Old, SiegeBot):
-            staged = 0
             game = _engines_game()
             game.data["units"].append({"id": 100, "type": "lord", "owner": 2, "x": 80, "y": 80})
             bot = cls(player=1)
             bot.starting_units_assigned = True
-            log = []
+            log, moves = [], {}
             for turn in range(70):
                 if gone is not None and turn >= gone:
                     game.data["enemy"]["buildings"] = []
@@ -874,12 +898,52 @@ def test_staging_changes_only_the_held_waves_moves_against_pr37():
                 bot.step(game)
                 bot.resolved({"results": [{"ok": True} for _ in bot.pending]})
                 staging = [] if bot.breached else _wave_moves(game.calls)
-                staged += len(staging)
+                if staging:
+                    moves[turn] = staging
                 log.append(([c for c in game.calls if c not in staging], bot.breached))
             runs.append((log, bot.gate_watch, bot.crew_bought, bot.pools))
-            moves.append(staged)
+            staged.append(moves)
         assert runs[0] == runs[1], name
-        assert moves[0] == 0 and moves[1] > 0, name
+        assert [b for _, b in runs[1][0]].index(True) == release, name
+        old, new = staged
+        assert min(old) == 0 < release, name  # #39 sent the wave off with the ram's first order (engaged at 0)
+        if drop is None:
+            assert not new, name
+        else:
+            assert min(new) == drop and new[drop] == [("move", WAVE, 60, 61)], name
+            assert {m[0][2:] for m in [*old.values(), *new.values()]} == {(60, 61)}, name
+
+
+def test_no_staging_without_a_usable_gate_drop():
+    """The ram targets gate 90 and the bot never reads a lower health for it: the wave is never staged and the
+    48-turn cap still releases it. Missing or malformed data, a gate first seen already damaged and a gate whose
+    record has no id (never targeted) all count as no drop."""
+    def gate(d):
+        return d["enemy"]["buildings"][0]
+    cases = {
+        "full health": lambda d, t: None,
+        "first seen damaged, no further drop": lambda d, t: gate(d).update(health=60),
+        "health None": lambda d, t: gate(d).update(health=None if t else 100),
+        "health False": lambda d, t: gate(d).update(health=False if t else 100),
+        "health text": lambda d, t: gate(d).update(health="0" if t else 100),
+        "health NaN": lambda d, t: gate(d).update(health=float("nan") if t else 100),
+        "health -inf": lambda d, t: gate(d).update(health=-math.inf if t else 100),
+        "health negative": lambda d, t: gate(d).update(health=-5 if t else 100),
+        "health missing": lambda d, t: gate(d).pop("health", None) if t else None,
+        "buildings missing": lambda d, t: d["enemy"].pop("buildings", None) if t else None,
+        "buildings None": lambda d, t: d["enemy"].update(buildings=None) if t else None,
+        "enemy not a dict": lambda d, t: d.update(enemy=["garbled"]) if t else None,
+        "gate without an id": lambda d, t: gate(d).pop("id", None),
+    }
+    for name, spoil in cases.items():
+        game, bot = _lord_game()
+        log = _steps(game, bot, range(0, 60), each=lambda t: spoil(game.data, t), engaged=False)
+        release = min(t for t, calls in log.items() if ("attack", WAVE, 100) in calls)
+        assert not {t: m for t, m in _moves_by_turn(log).items() if t < release}, name
+        if name == "gate without an id":  # never targeted, so no gate to wait for: the #33 timer (wave not full)
+            assert release == bot.SIEGE_ENGAGEMENT_TURNS + bot.ARMED_WAVE_WAIT and not bot.siege_targets.get("gates")
+        else:
+            assert release == bot.GATE_HOLD_CAP and bot.siege_targets["gates"], name  # the ram did target the gate
 
 
 # Astra's review of #39 (69c72a9): full steps on _engines_game with the enemy lord at (80, 80).
@@ -891,10 +955,12 @@ def _lord_game():
     return game, bot
 
 
-def _steps(game, bot, turns, each=None):
-    """Full steps; each(turn) edits the game first. Returns {turn: calls}."""
+def _steps(game, bot, turns, each=None, engaged=True):
+    """Full steps; each(turn) edits the game first, after _hit if engaged. Returns {turn: calls}."""
     log = {}
     for turn in turns:
+        if engaged:
+            _hit(game, bot, turn)
         if each:
             each(turn)
         bot.turn = turn

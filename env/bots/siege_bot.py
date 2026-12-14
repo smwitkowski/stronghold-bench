@@ -74,6 +74,8 @@ class SiegeBot(StrongholdBot):
     # While held for a gate, the wave waits on the line from the gate to the keep, out of reach of the
     # gatehouse and of every enemy tower or ranged unit in view. On Saladin the walk from home took ~17
     # turns (~10 tiles a turn) and the gate fell ~20 turns before the match ended.
+    # Staging starts only once the ram is at work: the gate it attacks is seen losing health. Staged from the
+    # first attack order (q17e), the wave walked beside the still-walking ram and shifted its path in 3/3 seeds.
     # ponytail: SHOT_RANGE is a guess at archer/tower reach in tiles, not measured; calibrate from a live trace.
     SHOT_RANGE = 25
     STAGE_STEP = 5       # candidate points every 5 tiles back from the gate
@@ -402,7 +404,8 @@ class SiegeBot(StrongholdBot):
                     wait += self.ARMED_WAVE_WAIT  # the armed wave is still being bought: give it a bounded few turns to fill
                 self.breached = held >= wait
         wave = sorted(self.pools["assault_wave"])
-        if self.gate_watch and not self.breached and wave:  # no gatehouse (Wolf): never reached
+        # No gatehouse (Wolf): never reached. A gate read at full health (the ram still walking) or never read: no staging.
+        if self.gate_watch and self.gate_watch["drop"] is not None and not self.breached and wave:
             self._stage_wave(game, state, keep, wave, own, buildings)
         if self.breached and wave:
             if lord:
