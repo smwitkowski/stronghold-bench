@@ -44,7 +44,7 @@ are grouped by date, newest first. Results live in [docs/mvm-ratings.md](docs/mv
 ### Changed
 - Siege bot (`siege`), described under "Siege bot" in the README:
   - On a map with an enemy gatehouse, the ram attacks the gatehouse nearest to it.
-  - The assault wave waits for that gate to fall. It leaves early only on the current target's fall, or after 4 turns of readings with no drop. A 48-turn cap applies, and missing data never counts. It used to leave 6-16 turns after the first engine attack.
+  - The assault wave waits for that gate to fall. It leaves early only on the current target's fall, a targeted wall tile seen gone, or 4 usable gate readings after the last drop with none lower. A 48-turn cap applies, and missing or malformed data never counts. It used to leave 6-16 turns after the first engine attack.
   - A ram short of crew there gets its missing engineers recruited once, from gold above the reserve.
   - Maps without a gatehouse play exactly as before, checked turn by turn against the previous bot in `tests/test_siege_bot.py`.
   - Gatehouse-map results from before this change aren't comparable.

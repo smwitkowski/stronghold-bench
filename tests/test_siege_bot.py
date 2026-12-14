@@ -396,6 +396,35 @@ def test_a_lost_reading_after_a_drop_is_no_stall():
         assert _hold(bot, game, range(2, 100)) == bot.GATE_HOLD_CAP
 
 
+def test_turns_without_a_reading_do_not_count_toward_a_stall():
+    # Delta review 2, finding 1: 100, 90, three turns with no reading, then 90 again.
+    game = _engines_game()
+    bot = make_opponent("siege", player=1)
+    bot.siege_engaged_turn = 0
+    shown = {0: 100, 1: 90, 2: None, 3: None, 4: None}
+    assert _hold(bot, game, range(0, 100), lambda t: shown.get(t, 90)) == 8  # readings on 5, 6, 7, 8
+
+
+def test_malformed_wall_and_gate_records_neither_crash_nor_breach():
+    # Delta review 2, finding 2: after a wall and the gate were targeted.
+    for walls in ([[None, 78, 2, "wall"]], 42, [[75, 78, None, "wall"]], [[78, 78, None, "wall"]], [[78.0, 78, 2, "wall"]], "x"):
+        game = _engines_game()
+        bot = make_opponent("siege", player=1)
+        bot.siege_engaged_turn = 0
+        bot.siege_targets["walls"] = {(78, 78)}
+        assert _hold(bot, game, [0]) is None and bot.gate_watch["id"] == 90
+        game.data["view"] = {"rows": [[78, 70, 85], [79, 70, 85]]}  # the wall and gate tiles are in view
+        game.data["enemy"]["walls"] = walls
+        assert _hold(bot, game, [1]) is None, walls
+    # A float id is not the watched gate, so it can't show it fallen.
+    game = _engines_game()
+    bot = make_opponent("siege", player=1)
+    bot.siege_engaged_turn = 0
+    assert _hold(bot, game, [0]) is None
+    game.data["enemy"]["buildings"] = [{"id": 90.0, "type": "gatehouse", "x": 78, "y": 79, "health": 0}]
+    assert _hold(bot, game, [1]) is None
+
+
 def test_only_the_current_target_falling_releases_the_wave():
     # Delta review 1, finding 3: gate 90 is hit, the ram switches to nearer gate 91, then 90 vanishes in view.
     game = _engines_game()

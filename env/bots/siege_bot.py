@@ -24,6 +24,11 @@ def _id(value):
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
+def _wall(record):
+    """A whole wall record: [x, y, owner, ...] with int coordinates and owner."""
+    return isinstance(record, (list, tuple)) and len(record) >= 3 and all(_id(v) is not None for v in record[:3])
+
+
 def _enemy_view(state):
     """(trusted, buildings, gates) from the enemy part of state(). Only a list of whole records
     (dicts with an int id) is trusted to show a building gone; gates need an id and coordinates."""
@@ -62,7 +67,7 @@ class SiegeBot(StrongholdBot):
         self.siege_targets = {}
         self.siege_engaged_turn = None
         self.breached = False
-        # The gate the ram attacks now: {"id", "x", "y", "health", "drop", "seen"}; reset when it changes.
+        # The gate the ram attacks now: {"id", "x", "y", "health", "drop", "readings", "seen"}; reset when it changes.
         self.gate_watch = None
         self.crew_bought = set()  # rams whose shortfall was already ordered: one purchase per ram, ever
 
@@ -202,10 +207,10 @@ class SiegeBot(StrongholdBot):
                 pass
         enemy = self._enemy(state)
         raw_walls = enemy.get("walls")
-        walls = [w for w in raw_walls or [] if isinstance(w, (list, tuple)) and len(w) >= 3
-                 and w[2] not in (0, self.player)]
+        records = [w for w in raw_walls if _wall(w)] if isinstance(raw_walls, list) else []
+        walls = [w for w in records if w[2] not in (0, self.player)]
         # A missing or garbled list is no information: it never shows a gate or a wall gone.
-        walls_trusted = isinstance(raw_walls, list) and all(isinstance(w, (list, tuple)) and len(w) >= 3 for w in raw_walls)
+        walls_trusted = isinstance(raw_walls, list) and len(records) == len(raw_walls)
         trusted, buildings, gates = _enemy_view(state)
         # Walls have no health value and are camera-scoped. Only infer damage
         # when the previously targeted tile is currently in view.
@@ -224,13 +229,15 @@ class SiegeBot(StrongholdBot):
         if watch:
             # Only the gate the ram attacks now can release the wave, and only once it has fallen:
             # gone from a trusted list with its tile in view, or at health 0. A damaged one still blocks.
-            observed = next((b for b in buildings if b.get("id") == watch["id"]), None)
+            observed = next((b for b in buildings if _id(b.get("id")) == watch["id"]), None)
             health = _number(observed.get("health")) if observed else None
             if (trusted and observed is None and visible(watch["x"], watch["y"])) or health == 0:
                 self.breached = True
-            elif health is not None:  # a usable reading; anything else is no information
+            elif health is not None and watch["seen"] != self.turn:  # a usable reading; anything else is no information
                 if watch["health"] is not None and health < watch["health"]:
-                    watch["drop"] = self.turn
+                    watch["drop"], watch["readings"] = self.turn, 0
+                elif watch["drop"] is not None:
+                    watch["readings"] += 1
                 watch["health"] = health
                 watch["seen"] = self.turn
         # Keep walking crews distinct even when crewed engineers leave the unit list.
@@ -266,7 +273,8 @@ class SiegeBot(StrongholdBot):
                             # A new target: its progress starts from this reading; the cap keeps counting.
                             health = _number(gate.get("health"))
                             self.gate_watch = {"id": gate["id"], "x": gate["x"], "y": gate["y"], "health": health,
-                                               "drop": None, "seen": self.turn if health is not None else None}
+                                               "drop": None, "readings": 0,
+                                               "seen": self.turn if health is not None else None}
                         if self.siege_engaged_turn is None:
                             self.siege_engaged_turn = self.turn
                 elif kind == "catapult" and _dist2(engines[0]["x"], engines[0]["y"], wall[0], wall[1]) > 25 ** 2:
@@ -284,9 +292,9 @@ class SiegeBot(StrongholdBot):
             held = self.turn - self.siege_engaged_turn
             if self.gate_watch:
                 # Wait out the ram's walk, then hold while the gate's health keeps dropping.
-                # A stall needs readings: GATE_STALL_TURNS seen after the last drop, none of them lower.
-                drop, seen = self.gate_watch["drop"], self.gate_watch["seen"]
-                stalled = drop is not None and seen is not None and seen - drop >= self.GATE_STALL_TURNS
+                # A stall needs GATE_STALL_TURNS usable readings after the last drop, none of them lower;
+                # turns without a reading don't count, so only the cap releases a gate that is never read.
+                stalled = self.gate_watch["drop"] is not None and self.gate_watch["readings"] >= self.GATE_STALL_TURNS
                 self.breached = stalled or held >= self.GATE_HOLD_CAP
             else:  # no gatehouse to watch (Wolf): the #33 timer
                 wait = self.SIEGE_ENGAGEMENT_TURNS
