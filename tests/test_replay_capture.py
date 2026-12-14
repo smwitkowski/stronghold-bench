@@ -766,11 +766,12 @@ class FakeClock:
         self.now += seconds
 
 
-@pytest.mark.parametrize("check, cleanup", [(0.4, 0.0), (0.0, 0.4)])
-def test_no_copy_starts_at_or_after_the_deadline(tmp_path, monkeypatch, check, cleanup):
-    """A slow coverage check or a slow cleanup of a staged, incomplete capture never lets a copy start late."""
+@pytest.mark.parametrize("check, cleanup, room", [(0.4, 0.0, 0.0), (0.0, 0.4, 0.0), (0.0, 0.0, 0.2)])
+def test_no_copy_starts_at_or_after_the_deadline(tmp_path, monkeypatch, check, cleanup, room):
+    """A slow coverage check, cleanup or disk-space check around a staged, incomplete capture never starts a copy late."""
     clock, starts, checks, real_rmtree = FakeClock(), [], [], shutil.rmtree
     monkeypatch.setattr(league, "time", clock)
+    monkeypatch.setattr(replay_capture, "has_room", lambda *a: clock.sleep(room) or True)
     monkeypatch.setattr(league, "REPLAY_WAIT", 0.6)
     monkeypatch.setattr(league, "_is_replay", lambda p: True)
     monkeypatch.setattr(league, "_covers", lambda p, s: checks.append(clock.sleep(check)) and False)

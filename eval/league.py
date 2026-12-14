@@ -523,10 +523,12 @@ def _export_replay(container, episode_name, log_path, last_slice=None):
         with tempfile.TemporaryDirectory() as tmp:
             source = kept = None  # the newest complete copy so far, and its stage; kept until a newer one succeeds
             for attempt in itertools.count():
-                remaining = deadline - time.perf_counter()  # checked right before every copy: none starts late
-                if remaining <= 0 or not has_room(tmp, MAX_MATCH_BYTES):
+                if not has_room(tmp, MAX_MATCH_BYTES):
                     break
                 stage, found = Path(tmp) / str(attempt), None
+                remaining = deadline - time.perf_counter()  # the last step before the copy: none starts late
+                if remaining <= 0:
+                    break
                 try:
                     container.replays(stage, timeout=remaining)
                     found = next((p for p in stage.rglob(name) if _is_replay(p)), None)
