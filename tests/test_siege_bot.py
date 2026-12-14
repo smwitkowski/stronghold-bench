@@ -735,6 +735,12 @@ def _ram_at(game, distance):
     next(u for u in game.data["units"] if u["id"] == 40).update(x=78, y=79 + distance)
 
 
+def _spaced(moves, retry=4):
+    """Consecutive staging moves ({turn: [move]}) to the same point are at least `retry` turns apart."""
+    turns = sorted(moves)
+    return all(b - a >= retry for a, b in zip(turns, turns[1:]) if moves[a][0][2:] == moves[b][0][2:])
+
+
 def _staged(game, bot, turns, each=None, engaged=True):
     """Offense steps with a fresh 12-order budget; each(turn) edits the game first, after _hit if engaged.
     Returns {turn: calls}."""
@@ -924,7 +930,7 @@ def test_staging_waits_for_the_ram_and_changes_nothing_else_against_pr39():
             assert not new, case
         else:
             assert min(new) == first and new[first] == [("move", WAVE, 60, 61)], case
-            assert len(new) <= len(old) and all(t in old for t in new if t != first), case  # never more often
+            assert len(new) <= len(old) and _spaced(new), case  # never more often, never closer than 4 at a point
             assert {m[0][2:] for m in [*old.values(), *new.values()]} == {(60, 61)}, case
 
 
@@ -1183,8 +1189,8 @@ def test_a_later_start_never_sends_more_staging_moves_than_pr39():
         moves.append({t: m for t, m in _moves_by_turn(log).items() if t < bot.GATE_HOLD_CAP})
     old, new = moves
     assert len(old) == 12 and len(new) <= len(old)
-    # Turn 1 (116 tiles): within the remembered 50-tile staging distance + 80. After the first move, only #39's turns.
-    assert min(new) == 1 and all(t in old for t in new if t != min(new))
+    # Turn 1 (116 tiles): within the remembered 50-tile staging distance + 80. Then 4 turns apart, as #39.
+    assert min(new) == 1 and _spaced(new)
     assert {m[0][2:] for m in new.values()} == {(43, 43)}
 
 
@@ -1198,3 +1204,95 @@ def test_a_start_seen_with_no_orders_left_is_kept_for_the_next_turn():
     log = _steps(game, bot, range(0, 10), each=each, engaged=False)
     assert len(log[0]) == 3 and not _wave_moves(log[0])
     assert min(_moves_by_turn(log)) == 1 and _moves_by_turn(log)[1] == [("move", WAVE, 60, 61)]
+
+
+# Astra's delta re-review 1 of #40 (44b3808).
+def _pair(each, turns=range(0, 50), wave_move=None):
+    """Full steps of #39 (5c40207) and this bot on _lord_game, each(game, turn) editing the game first.
+    Returns ({turn: wave moves} before release, ...) for both, and the release turns."""
+    Old = _siege_bot_at("5c40207")
+    from env.bots.siege_bot import SiegeBot
+    out = []
+    for cls in (Old, SiegeBot):
+        game, _ = _lord_game()
+        if wave_move:
+            wave_move(game)
+        bot = cls(player=1)
+        bot.starting_units_assigned = True
+        log = _steps(game, bot, turns, each=lambda t: each(game, t), engaged=False)
+        release = min(t for t, calls in log.items() if ("attack", WAVE, 100) in calls)
+        out.append(({t: m for t, m in _moves_by_turn(log).items() if t < release}, release))
+    return out
+
+
+def test_a_retarget_on_the_last_order_slot_adds_no_staging_move():
+    # Finding 1: gate 91 at (278, 79); the ram at x 177 is nearer 90, at 179 nearer 91. Turn 1 has 2 slots,
+    # spent on the trade and the accepted attack on 91; on turn 2 the ram is back on 90. #39 sends 12 moves.
+    def once(game, t):
+        if t == 0:
+            game.data["enemy"]["buildings"].append({"id": 91, "type": "gatehouse", "x": 278, "y": 79, "health": 100})
+        game.data["orders_remaining"] = 2 if t == 1 else 12
+        _ram(game).update(x=179 if t == 1 else 177, y=79)
+
+    def alternating(game, t):
+        once(game, 0) if t == 0 else None
+        game.data["orders_remaining"] = 2 if t % 2 else 12
+        _ram(game).update(x=179 if t % 2 else 177, y=79)
+    for name, each in (("once", once), ("alternating", alternating)):
+        (old, old_release), (new, new_release) = _pair(each)
+        assert len(old) == 12 and old_release == new_release, name
+        assert len(new) <= len(old) and _spaced(new), (name, sorted(new))
+
+
+def test_a_refused_or_ignored_staging_move_waits_four_turns():
+    # Finding 2: the ram walks in from 200 tiles at 5 a turn (in reach from turn 19); the wave never moves, and
+    # every move of it is refused, or accepted without effect. #39's clock had its last attempt at 16.
+    from crusader import CrusaderError
+
+    def refuse(game):
+        def move(ids, x, y):
+            game.calls.append(("move", ids, x, y))
+            if set(ids) & set(WAVE):
+                raise CrusaderError("refused")
+            return {"queued": True}
+        game.move = move
+    for wave_move in (refuse, None):
+        (old, _), (new, release) = _pair(lambda game, t: _ram_at(game, max(6, 200 - 5 * t)), wave_move=wave_move)
+        assert min(new) == 19 and sorted(new) == list(range(19, release, 4)), sorted(new)
+        assert len(new) <= len(old)
+    # A changed point is still ordered at once: a threat appearing pushes the wave back the next turn.
+    game, bot = _lord_game()
+
+    def threat(t):
+        _ram_at(game, 100)
+        if t == 1:
+            game.data["units"].append({"id": 300, "type": "archer", "owner": 2, "x": 62, "y": 63})
+    moves = _moves_by_turn(_steps(game, bot, range(0, 3), each=threat, engaged=False))
+    assert moves == {0: [("move", WAVE, 60, 61)], 1: [("move", WAVE, 43, 43)]}
+
+
+def test_a_wave_that_appears_on_the_first_drop_stages_on_it():
+    # Finding 4: the ram parked 200 tiles out; no assassins on turn 0 (gate targeted at 100); they are back on
+    # turn 1 with the gate at 90 from then on.
+    game, bot = _lord_game()
+    wave = [u for u in game.data["units"] if u["id"] in WAVE]
+
+    def each(t):
+        _ram_at(game, 200)
+        game.data["units"] = [u for u in game.data["units"] if u["id"] not in WAVE] + (wave if t else [])
+        game.data["enemy"]["buildings"][0]["health"] = 100 if t == 0 else 90
+    moves = _moves_by_turn(_steps(game, bot, range(0, 6), each=each, engaged=False))
+    assert min(moves) == 1 and moves[1] == [("move", WAVE, 60, 61)]
+
+
+def test_a_boolean_gate_coordinate_is_no_current_record():
+    # Finding 5: gate 90 at (1, 79), targeted at 100 from 200 tiles; on turn 1 its x is True (== 1) at health 90.
+    game, bot = _lord_game()
+    gate = game.data["enemy"]["buildings"][0]
+    gate.update(x=1)
+
+    def each(t):
+        next(u for u in game.data["units"] if u["id"] == 40).update(x=1, y=279)
+        if t == 1:
+            gate.update(x=True, health=90)
+    assert not _moves_by_turn(_steps(game, bot, range(0, 6), each=each, engaged=False))

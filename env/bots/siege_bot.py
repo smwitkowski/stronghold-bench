@@ -75,7 +75,7 @@ class SiegeBot(StrongholdBot):
     # gatehouse and of every enemy tower or ranged unit in view. On Saladin the walk from home took ~17
     # turns (~10 tiles a turn) and the gate fell ~20 turns before the match ended.
     # Staged from the first attack order (q17e), the wave walked beside the still-walking ram (slices 15-25) and
-    # shifted its path in 3/3 seeds. Staging now starts once a crewed ram is within the staging distance plus
+    # shifted its path in 3/3 seeds: its first damage came at 38/41/36 against 39/41/38 unstaged (q17d). Staging now starts once a crewed ram is within the staging distance plus
     # STAGE_LEAD of the gate, or the gate is seen losing health, whichever comes first. On the q17d ram paths
     # (Saladin, staging distance 30) the bot would decide that at slices 32/34/31, 20 slices before each fall.
     # ponytail: STAGE_LEAD is calibrated on one map's three seeds; re-check it on any other gatehouse map.
@@ -103,8 +103,10 @@ class SiegeBot(StrongholdBot):
         # Where the held wave waits: {"gate", "dist", "point", "turn" (last order), "seen" (id -> position)}.
         self.staging = None
         # When the held wave may start moving there: {"watch" (the gate_watch it belongs to), "health" (last usable
-        # reading of the genuine gate), "due", "sent" (the first move went out)}.
+        # reading of the genuine gate), "due", "current" (the last turn with a genuine record)}.
         self.stage_go = None
+        self.stage_sent = None  # the last staging move actually sent: {"point", "turn", "seen"}
+        self.stage_owed = False  # a #39 staging move was held back and not yet made up
 
     def _sync_pools(self, own_units):
         soldiers = [u for u in own_units if u.get("type") not in
@@ -261,70 +263,85 @@ class SiegeBot(StrongholdBot):
             dist = max(candidates, key=room)
         return dist, at(dist)
 
-    def _stage_due(self, watch, own, buildings, dist):
-        """Whether staging for the watched gate may start, from this turn's readings only.
+    def _track_gate(self, watch, buildings):
+        """Every turn the wave is held for a gate, wave or not: read this turn's record of the watched gate.
 
-        Latched per watch (a new target, even a former one, starts over), and only from this turn's record of the
-        watched gate: a gatehouse with its id, at the position it was targeted at. Then either a ram with a positive
-        int crew (a grouped or crewless one never counts) stands within dist + STAGE_LEAD of it, or its usable health
-        is lower than this watch's last usable reading of that same genuine gate record.
+        The staging start is latched per watch (a new target, even a former one, starts over). Only a genuine
+        record counts: a gatehouse with the watched id at the position it was targeted at, both coordinates usable
+        tiles. A usable health lower than this watch's last usable reading of such a record makes staging due.
         """
-        due = self.stage_go if self.stage_go and self.stage_go["watch"] is watch else None
-        if due is None:
-            due = self.stage_go = {"watch": watch, "health": None, "due": False, "sent": False}
+        go = self.stage_go if self.stage_go and self.stage_go["watch"] is watch else None
+        if go is None:
+            go = self.stage_go = {"watch": watch, "health": None, "due": False, "current": None}
         record = next((b for b in buildings if _id(b.get("id")) == watch["id"]), None)
-        if (due["due"] or record is None or record.get("type") not in GATES
-                or record.get("x") != watch["x"] or record.get("y") != watch["y"]):
-            return due
+        if (record is None or record.get("type") not in GATES
+                or _tile(record.get("x")) is None or _tile(record.get("y")) is None
+                or record["x"] != watch["x"] or record["y"] != watch["y"]):
+            return
+        go["current"] = self.turn
         health = _health(record.get("health"))
         if health is not None:
-            due["due"] = due["health"] is not None and health < due["health"]
-            due["health"] = health
-        reach = (dist + self.STAGE_LEAD) ** 2
-        due["due"] = due["due"] or any(
-            _dist2(u["x"], u["y"], watch["x"], watch["y"]) <= reach for u in own
-            if u.get("type") == "battering_ram" and _id(u.get("crew")) is not None and u["crew"] > 0
-            and _tile(u.get("x")) is not None and _tile(u.get("y")) is not None)
-        return due
+            go["due"] = go["due"] or (go["health"] is not None and health < go["health"])
+            go["health"] = health
 
     def _stage_wave(self, game, state, keep, wave, own, buildings):
         """Order the held wave toward the staging point for the gate the ram attacks now.
 
-        The bookkeeping (point, distance history, retry clock) runs every turn exactly as when the wave was staged
-        from the first ram order (#39), but moves are only sent once _stage_due says so. The first move then goes to
-        the whole wave; after it, only the moves #39 would send, so staging starts later and is never ordered more
-        often. A turn whose order cap is spent sends nothing and tries again the next turn.
-        The whole wave is ordered when the point changes (a new target, or a threat pushing it back).
-        Otherwise only strays are re-ordered: units standing still (same position as last turn) away
-        from the point, at most every STAGE_RETRY turns. Walking units and units with no usable
-        position are never strays. A submission the game refuses counts as an attempt, so it too waits
-        STAGE_RETRY turns. Without a usable keep or gate position there is no staging.
+        #39 staged from the first ram order. Its bookkeeping (point, distance history, retry clock) still runs
+        every turn, but moves go out only once staging is due: the gate dropped (_track_gate), or this turn's genuine
+        gate record has a ram with a positive int crew within the staging distance + STAGE_LEAD of it. Every move
+        sent is either one #39 would send this turn or one making up a #39 move held back earlier (before the start,
+        or by the retry spacing), so staging is never ordered more often than in #39.
+        A new point (first move, a new target, a threat pushing it back) gets the whole wave at once. At the same
+        point only strays are re-ordered: units standing still (same position as last turn) away from the point,
+        at least STAGE_RETRY turns after the last move actually sent there, refused or not. Walking units and units
+        with no usable position are never strays. A turn whose order cap is spent sends nothing.
+        Without a usable keep or gate position there is no staging.
         """
         watch = self.gate_watch
         if any(_tile(v) is None for v in (keep.get("x"), keep.get("y"), watch["x"], watch["y"])):
             return
         dist, point = self._stage_point(state, keep, buildings)
-        due = self._stage_due(watch, own, buildings, dist)
+        go = self.stage_go
+        reach = (dist + self.STAGE_LEAD) ** 2
+        go["due"] = go["due"] or go["current"] == self.turn and any(
+            _dist2(u["x"], u["y"], watch["x"], watch["y"]) <= reach for u in own
+            if u.get("type") == "battering_ram" and _id(u.get("crew")) is not None and u["crew"] > 0
+            and _tile(u.get("x")) is not None and _tile(u.get("y")) is not None)
         members = set(wave)
         seen = {u["id"]: (u["x"], u["y"]) for u in own if u.get("id") in members
                 and _tile(u.get("x")) is not None and _tile(u.get("y")) is not None}
+
+        def strays(before):
+            return [i for i in wave if i in seen and seen[i] == before.get(i)
+                    and _dist2(*seen[i], *point) > self.STAGE_RADIUS ** 2]
+        # #39's attempt this turn, sent or not: it moves the shadow retry clock and keeps the distance history.
         stage = self.staging if self.staging and self.staging["gate"] == watch["id"] else None
         if stage is None or stage["point"] != point:
             ids = wave
         elif self.turn - stage["turn"] >= self.STAGE_RETRY:
-            ids = [i for i in wave if i in seen and seen[i] == stage["seen"].get(i)
-                   and _dist2(*seen[i], *point) > self.STAGE_RADIUS ** 2]
+            ids = strays(stage["seen"])
         else:
             ids = []
-        first = due["due"] and not due["sent"]
-        if (ids or first) and self._orders_left > 0:
-            if due["due"]:
-                self.order(game, "move", wave if first else ids, *point)  # accepted or refused, an attempt
-                due["sent"] = True
-            if ids:  # the #39 attempt, sent or not: it moves the retry clock and keeps the distance history
-                stage = self.staging = {"gate": watch["id"], "dist": dist, "point": point, "turn": self.turn}
+        attempt = bool(ids) and self._orders_left > 0
+        sent, send = self.stage_sent, []
+        if go["due"] and self._orders_left > 0 and (attempt or self.stage_owed):
+            if sent is None or sent["point"] != point:
+                send = wave
+            elif self.turn - sent["turn"] >= self.STAGE_RETRY:
+                send = strays(sent["seen"])
+        if send:
+            self.order(game, "move", send, *point)  # accepted or refused, this is the attempt the spacing counts
+            self.stage_owed = self.stage_owed and attempt  # an off-schedule move makes up the held-back one
+            sent = self.stage_sent = {"point": point, "turn": self.turn}
+        elif attempt:
+            self.stage_owed = True
+        if attempt:
+            stage = self.staging = {"gate": watch["id"], "dist": dist, "point": point, "turn": self.turn}
         if stage is not None:
             stage["seen"] = seen
+        if sent is not None:
+            sent["seen"] = seen
 
     @staticmethod
     def _enemy(state):
@@ -445,7 +462,9 @@ class SiegeBot(StrongholdBot):
                     wait += self.ARMED_WAVE_WAIT  # the armed wave is still being bought: give it a bounded few turns to fill
                 self.breached = held >= wait
         wave = sorted(self.pools["assault_wave"])
-        if self.gate_watch and not self.breached and wave:  # no gatehouse (Wolf): never reached
+        if self.gate_watch and not self.breached:  # no gatehouse (Wolf): never reached
+            self._track_gate(self.gate_watch, buildings)
+        if self.gate_watch and not self.breached and wave:
             self._stage_wave(game, state, keep, wave, own, buildings)
         if self.breached and wave:
             if lord:
