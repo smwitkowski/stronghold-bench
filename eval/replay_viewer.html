@@ -277,7 +277,7 @@ document.addEventListener('keydown',e=>{if(e.target.closest&&e.target.closest('i
   else if(e.key==='ArrowLeft')$('back').click();else if(e.key==='ArrowRight')$('fwd').click();else if(e.key==='+'||e.key==='=')$('zin').click();else if(e.key==='-')$('zout').click();else if(e.key==='f')fit()});
 // ---- header, legend, start
 (function header(){const seats=$('seats'),o=H.outcome||(F.length&&F[N-1].match_over)||null;for(const p of [1,2]){const s=el('span','seat');s.append(el('i','chip c'+p),'P'+p+' ',el('span','dim',(H.seats||{})[p]||''));seats.append(s)}
-  seats.append(el('span','outcome',o?(o.winner?'P'+o.winner+' wins':'Draw')+(o.reason?' · '+o.reason:''):'Unfinished'));
+  seats.append(el('span','outcome',!o?'Unfinished':o.status==='error'?'Stopped: referee error':(o.winner?'P'+o.winner+' wins':'Draw')+(o.reason?' · '+o.reason:'')));
   const meta=$('meta');meta.append([H.scenario,H.map,H.seed!=null?'seed '+H.seed:null,N+' slices',(H.sources||[]).map(s=>s.kind+(s.kind==='episode'?(s.verified?' (verified)':' (unverified)'):'')).join(' + ')].filter(Boolean).join('  ·  '));
   if((H.gaps||[]).length){const b=el('button','','data gaps');b.title=H.gaps.join('\n');b.onclick=()=>alert('Data gaps in this replay:\n\n'+H.gaps.join('\n'));meta.append(b)}
   const lg=$('legend'),sh={lord:'lord',siege:'siege',ranged:'ranged',melee:'melee',assassin:'assassin',engineer:'engineer',worker:'worker'};
@@ -285,6 +285,10 @@ document.addEventListener('keydown',e=>{if(e.target.closest&&e.target.closest('i
   for(const c in sh){const k=document.createElement('canvas');k.width=k.height=14*dpr;k.style.width=k.style.height='14px';const g=k.getContext('2d');g.setTransform(dpr,0,0,dpr,0,0);const p=new Path2D();glyph(p,c,7,7,c==='lord'?6:c==='worker'?3:5);
     if(c==='assassin'){g.strokeStyle=INK;g.lineWidth=1.5;g.stroke(p)}else{g.fillStyle=c==='worker'?'rgba(27,26,23,.45)':INK;g.fill(p)}const s=el('span');s.append(k,sh[c]);lg.append(s)}
   const wl=el('span');const sq=el('i','chip');sq.style.background=WALLC[2];wl.append(sq,'wall');lg.append(wl)})();
-new ResizeObserver(()=>{resize()}).observe($('wrap'));resize();cam.s=fitScale();onSlice(0);requestAnimationFrame(tick);
+new ResizeObserver(()=>{resize();if(!N)emptyState()}).observe($('wrap'));resize();
+function emptyState(){ctx.setTransform(dpr,0,0,dpr,0,0);ctx.fillStyle=PAPER;ctx.fillRect(0,0,W,Hh);ctx.fillStyle=INK;ctx.font='600 15px Georgia,serif';ctx.textAlign='center';
+  ctx.fillText('This match recorded no slices: nothing to play.',W/2,Hh/2);ctx.textAlign='left'}
+if(N){cam.s=fitScale();onSlice(0);requestAnimationFrame(tick)}
+else{for(const id of ['play','back','fwd','reel','skip','speed','zin','zout','fit'])$(id).disabled=true;$('clock').textContent='No slices recorded';emptyState()}
 window.__replay={N,marks:MARKS.length,ready:true};
 </script></body></html>

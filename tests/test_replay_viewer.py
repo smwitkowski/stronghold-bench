@@ -1,10 +1,15 @@
 import copy
 import json
 import random
+import shutil
+import subprocess
+
+import pytest
 
 from env.container import BridgeContainer
 from eval import replay_viewer as rv
 from eval.replay import replay_watch
+from bridge.referee import Log
 
 
 def write(path, rows):
@@ -16,8 +21,9 @@ def episode(path, scenario=None):
     return write(path, [
         {"kind": "start", "scenario": scenario or {}, "scenario_name": "pvp", "seed": 5},
         {"kind": "input", "seq": 1, "slice": 0, "player": 1, "cmd": "state", "args": {}},
-        {"kind": "input", "seq": 2, "slice": 0, "player": 1, "cmd": "build", "args": {"x": 10, "y": 20, "building": "farm"}},
-        {"kind": "submission", "slice": 0, "player": 1, "cmd": "build", "ok": False, "input_seq": 2, "error": "no wood"},
+        {"kind": "input", "seq": 2, "slice": 0, "player": 1, "cmd": "build", "args": {"x": 10, "y": 20, "building": "granary"}},
+        {"kind": "submission", "slice": 0, "player": 1, "cmd": "build", "ok": False, "input_seq": 2, "stage": "submit",
+         "error": "granary needs 5 wood; have 0"},
         {"kind": "input", "slice": 0, "player": 1, "cmd": "end_turn", "args": {}},
         {"kind": "input", "slice": 0, "player": 2, "cmd": "end_turn", "args": {}},
         {"kind": "event", "type": "month_end", "player": 1, "gold": 900.0, "population": 12, "popularity": 80, "army": 7, "enemy_army": 9},
@@ -35,10 +41,10 @@ def episode(path, scenario=None):
 def test_episode_and_telemetry_converters(tmp_path):
     rows = rv.from_episode(episode(tmp_path / "x.episode.jsonl", {"ai_seat": 2, "save": "map-a", "slice_ticks": 200}))
     header, frames = rows[0], rows[1:]
-    assert header["format"] == rv.FORMAT and header["map"] == "map-a" and header["outcome"] == {"winner": 1}
+    assert header["format"] == rv.FORMAT and header["map"] == "map-a" and header["outcome"] == {"status": "finished", "winner": 1, "reason": "other"}
     assert header["seats"] == {"1": "seat 1", "2": "cpu"} and header["match"] == "x"
     assert [f["tick"] for f in frames] == [10, 20] and frames[0]["units"] is None
-    assert frames[0]["commands"] == [[1, "build", {"x": 10, "y": 20, "building": "farm"}, False, "no wood"]]  # no state, no end_turn
+    assert frames[0]["commands"] == [[1, "build", {"x": 10, "y": 20, "building": "granary"}, False, "cannot afford"]]  # no state/end_turn
     assert frames[1]["commands"] == [[1, "move", {"unit_ids": 3, "x": 40, "y": 50}, True, None]]
     assert frames[0]["players"] == {"1": {"gold": 900.0, "population": 12, "popularity": 80, "army": 7}, "2": {"army": 9}}
     assert frames[1]["events"] == [{"type": "match_alert", "player": 2, "text": "Own lord damaged"}]
@@ -63,9 +69,79 @@ def test_episode_and_telemetry_converters(tmp_path):
     assert rv.from_episode(league)[0]["seats"] == {"1": "bot:b", "2": "llm:a"}
 
 
+CANARIES = ("CANARY-ARG", "CANARY-NESTED", "CANARY-ERR", "CANARY-EVENT", "/proc/43210", "build-host.example.internal")
+
+
+def signed(path, key, *, outcome=None, slices=1, tamper=False, tail=""):
+    """A real HMAC-chained log written with the referee's own Log class."""
+    log = Log(path, key)
+    log.write("start", scenario={"save": "map-a", "slice_ticks": 200}, scenario_name="pvp", seed=1, tick=0, scenario_sha256="x")
+    for s in range(slices):
+        seq = log.write("input", player=1, slice=s, cmd="build",
+                        args={"building": "granary", "x": 5, "y": 6, "reasoning": "CANARY-ARG keep this secret",
+                              "extra": {"note": "CANARY-NESTED plan"}, "unit_ids": ["CANARY-ARG"]})["seq"]
+        log.write("submission", player=1, slice=s, cmd="build", input_seq=seq, stage="parse", ok=False,
+                  error="unknown arguments: ['extra', 'reasoning'] CANARY-ERR")
+        log.write("event", type="match_alert", player=1, tick=100, text="CANARY-EVENT at /proc/43210/mem")
+        log.write("event", type="order_stalled", player=1, tick=100, reason="/proc/43210/mem", units=[3, 4], x=7, y=8, note="CANARY-EVENT")
+        log.write("event", type="private_debug", player=1, detail="CANARY-EVENT")
+        last = s == slices - 1 and outcome is not None and "error" not in outcome
+        log.write("slice", slice=s, tick=200 * (s + 1), ticks_run=200, fingerprint="f", match_over=outcome if last else None)
+    if outcome is not None:
+        log.write("match_end", tick=200 * slices, outcome=outcome)
+    log.close()
+    if tamper:
+        rows = path.read_text().splitlines()
+        rows[1] = rows[1].replace('"x": 5', '"x": 6')
+        path.write_text("\n".join(rows) + "\n")
+    if tail:
+        with path.open("a") as stream:
+            stream.write(tail)
+    return path
+
+
+def outputs(directory):
+    return {p.name: p.read_text() for p in directory.iterdir() if p.suffix in (".html", ".jsonl")}
+
+
+def test_exports_drop_referee_diagnostics_and_unvalidated_arguments(tmp_path):
+    src = tmp_path / "src"
+    signed(src / "bad.error.jsonl", b"k", outcome={"error": "FileNotFoundError: [Errno 2] /proc/43210/mem on build-host.example.internal"})
+    for argv in (["build", str(src), "-o", str(tmp_path / "out")], ["build", str(src), "-o", str(tmp_path / "keyed"), "--key", "k"]):
+        assert rv.main(argv) == 0
+        files = outputs(tmp_path / argv[3])
+        assert set(files) == {"bad.error.replay.jsonl", "bad.error.html", "index.html"}
+        for name, text in files.items():
+            for canary in CANARIES:
+                assert canary not in text, (name, canary)
+    rows = rv._load(tmp_path / "out" / "bad.error.replay.jsonl")
+    assert rows[0]["outcome"] == {"status": "error"}
+    assert rows[1]["commands"] == [[1, "build", {"building": "granary", "x": 5, "y": 6}, False, "invalid arguments"]]
+    assert rows[1]["events"] == [{"type": "match_alert", "player": 1, "tick": 100},
+                                 {"type": "order_stalled", "player": 1, "tick": 100, "x": 7, "y": 8, "units": 2}]
+    assert [h["label"] for h in rv.highlights(rows)] == ["Match stopped: referee error"]
+    index = json.loads((tmp_path / "out" / "index.html").read_text().split('type="application/json">', 1)[1].split("</script>", 1)[0])
+    assert index[0]["outcome"] == "error" and index[0]["reason"] is None
+
+
+def test_build_reports_bad_files_and_keeps_going(tmp_path, capsys):
+    src = tmp_path / "src"
+    signed(src / "good.jsonl", b"k", outcome={"winner": 1, "reason": "lord dead"})
+    signed(src / "torn.jsonl", b"k", tail='{"kind": "sli')
+    signed(src / "tampered.jsonl", b"k", outcome={"winner": 2, "reason": "lord dead"}, tamper=True)
+    (src / "junk.jsonl").write_text("not json\n")
+    assert rv.main(["build", str(src), "-o", str(tmp_path / "out"), "--key", "k"]) == 1
+    err = capsys.readouterr().err
+    assert {line.split(":")[0] for line in err.splitlines()} == {"rejected torn.jsonl", "rejected tampered.jsonl", "rejected junk.jsonl"}
+    assert str(tmp_path) not in err
+    files = outputs(tmp_path / "out")
+    assert set(files) == {"good.replay.jsonl", "good.html", "index.html"}
+    assert '"href":"good.html"' in files["index.html"] and "tampered" not in files["index.html"]
+
+
 def crafted():
     p1 = [[i, 1, "spearman", 20, 20, 10000] for i in range(10, 20)]
-    p2 = [[i, 2, "archer", 40, 40, 10000] for i in range(30, 40)]
+    p2 = [[i, 2, "archer", 40 + i - 30, 40, 10000] for i in range(30, 40)]
     lords = [[1, 1, "lord", 10, 10, 150000], [2, 2, "lord", 50, 50, 150000]]
     walls = [[45, y] for y in range(40, 50)]
     frames, units = [], lords + p1 + p2
@@ -73,8 +149,8 @@ def crafted():
         gold = 1600 if s == 7 else 1000
         f = {"kind": "frame", "slice": s, "tick": 200 * (s + 1), "players": {"1": {"gold": gold}, "2": {"gold": 1000}},
              "buildings": [], "commands": [], "events": [], "match_over": None}
-        if s == 2:
-            units = [u for u in units if u[0] != 30]
+        if s == 2:  # two simultaneous first deaths at different tiles: the lower id must win, whatever the input order
+            units = [u for u in units if u[0] not in (30, 39)]
         if s == 3:
             units = [u for u in units if not 31 <= u[0] <= 36]
         if s == 4:
@@ -101,12 +177,15 @@ def test_highlights_fire_once_each_and_are_deterministic():
         (2, "first_blood"), (3, "casualties"), (4, "siege"), (5, "breach"), (6, "lord_damage"),
         (7, "lord_kill"), (7, "army_spike"), (7, "economy"), (7, "match_end")]
     assert set(marks[0]) == {"slice", "tick", "kind", "label", "x", "y", "players"}
-    assert marks[0]["players"] == [2] and (marks[3]["x"], marks[3]["y"]) == (45, 45)
+    assert marks[0]["players"] == [2] and (marks[0]["x"], marks[0]["y"]) == (40, 40) and (marks[3]["x"], marks[3]["y"]) == (45, 45)
     assert marks[5]["label"] == "P2 lord killed" and (marks[5]["x"], marks[5]["y"]) == (50, 50)
     shuffled = copy.deepcopy(rows)
     for f in shuffled[1:]:
         random.Random(f["slice"]).shuffle(f["units"])
-    assert rv.highlights(shuffled) == marks == rv.highlights(copy.deepcopy(rows))
+    reversed_rows = copy.deepcopy(rows)
+    for f in reversed_rows[1:]:
+        f["units"].reverse()
+    assert rv.highlights(shuffled) == marks == rv.highlights(reversed_rows) == rv.highlights(copy.deepcopy(rows))
     # episode-only rows fall back to the referee's alert and the outcome
     episode_only = [{**rows[0]}, *[{**f, "units": None, "events": [{"type": "match_alert", "player": 2, "text": "Own lord damaged"}] * (f["slice"] == 3)} for f in rows[1:]]]
     kinds = [h["kind"] for h in rv.highlights(episode_only)]
@@ -137,31 +216,67 @@ def test_index_lists_every_replay(tmp_path):
     other[-1]["match_over"] = {"winner": None, "reason": "lord health"}
     other[-1]["units"] = other[-2]["units"]
     rv.write_replay(other, tmp_path / "draw.replay.jsonl")
-    entries = rv.render_index(tmp_path)
+    entries, rejected = rv.render_index(tmp_path)
+    assert rejected == []
     assert [(e["href"], e["outcome"], e["lord_kill"]) for e in entries] == [("a%253Ab.html", "P1 wins", True), ("draw.html", "draw", False)]
     assert (tmp_path / "a%3Ab.html").exists() and (tmp_path / "draw.html").exists()
     index = (tmp_path / "index.html").read_text()
     assert '"href":"a%253Ab.html"' in index and '"href":"draw.html"' in index and 'id="kill"' in index
 
 
-def test_transcript_text_needs_the_opt_in(tmp_path):
+def test_cli_includes_transcript_text_only_with_the_flag(tmp_path):
     src = tmp_path / "src"
     src.mkdir()
     episode(src / "m.jsonl")
-    write(src / "m.p1.messages.jsonl", [
-        {"player": 1, "slice": 0, "turn": 1, "model": "mdl", "reasoning": "PRIVATE-REASONING-7731", "content": "PRIVATE-SAID-7731",
-         "note": "PRIVATE-NOTE-7731", "tool_calls": [{"function": {"name": "find_sites", "arguments": "{}"}}],
-         "tool_results": [{"result": "PRIVATE-RESULT-7731"}]}])
-    rv.build([src], tmp_path / "plain")
-    for path in (tmp_path / "plain").iterdir():
-        assert "7731" not in path.read_text(), path.name
+    for p in (1, 2):
+        write(src / f"m.p{p}.messages.jsonl", [
+            {"player": p, "slice": 0, "turn": 1, "model": f"mdl{p}", "reasoning": f"SHOWN-REASONING-P{p}", "content": f"SHOWN-SAID-P{p}",
+             "note": f"SHOWN-NOTE-P{p}", "prompt": f"NEVER-PROMPT-P{p}", "messages": [{"role": "system", "content": f"NEVER-SYSTEM-P{p}"}],
+             "api_key": f"NEVER-KEY-P{p}", "tool_calls": [{"function": {"name": "find_sites", "arguments": f"NEVER-ARGS-P{p}"}}],
+             "tool_results": [{"result": f"NEVER-RESULT-P{p}"}]}])
+    assert rv.main(["build", str(src), "-o", str(tmp_path / "plain")]) == 0
+    for name, text in outputs(tmp_path / "plain").items():
+        assert "SHOWN-" not in text and "NEVER-" not in text, name
     plain = json.loads((tmp_path / "plain" / "m.html").read_text().split('type="application/json">', 1)[1].split("</script>", 1)[0])
-    assert plain["agents"] == [{"slice": 0, "player": 1, "orders": [["build", {"x": 10, "y": 20, "building": "farm"}, False, "no wood"]]},
+    assert plain["agents"] == [{"slice": 0, "player": 1, "orders": [["build", {"x": 10, "y": 20, "building": "granary"}, False, "cannot afford"]]},
                                {"slice": 1, "player": 1, "orders": [["move", {"unit_ids": 3, "x": 40, "y": 50}, True, None]]}]
-    rv.build([src], tmp_path / "private", include_transcripts=True)
-    text = (tmp_path / "private" / "m.html").read_text()
-    assert "PRIVATE-REASONING-7731" in text and "PRIVATE-NOTE-7731" in text and "PRIVATE-RESULT-7731" not in text
-    assert "7731" not in (tmp_path / "private" / "m.replay.jsonl").read_text()
+    assert rv.main(["build", str(src), "-o", str(tmp_path / "private"), "--include-transcripts"]) == 0
+    files = outputs(tmp_path / "private")
+    for p in (1, 2):
+        assert all(f"SHOWN-{k}-P{p}" in files["m.html"] for k in ("REASONING", "SAID", "NOTE"))
+    for name, text in files.items():
+        assert "NEVER-" not in text, name
+    assert "SHOWN-" not in files["m.replay.jsonl"] and "SHOWN-" not in files["index.html"]
+
+
+NODE_HARNESS = r"""
+const fs = require('fs'), [page] = process.argv.slice(-1), html = fs.readFileSync(page, 'utf8');
+const data = html.split('<script id="replay-data" type="application/json">')[1].split('</script>')[0];
+const code = html.split('<script>').pop().split('</script>')[0];
+const any = new Proxy(function () {}, {get: (t, k) => k === Symbol.toPrimitive ? () => 0 : k === Symbol.iterator ? undefined : any,
+  apply: () => any, construct: () => any, set: () => true});
+const frames = [];
+globalThis.window = globalThis;
+globalThis.devicePixelRatio = 1;
+globalThis.document = {getElementById: id => id === 'replay-data' ? {textContent: data} : any, createElement: () => any,
+  querySelectorAll: () => [], addEventListener: () => {}};
+globalThis.ResizeObserver = any; globalThis.Path2D = any; globalThis.alert = () => {};
+globalThis.requestAnimationFrame = f => frames.push(f);
+new Function(code)();
+for (let i = 0; i < 3 && frames.length; i++) frames.shift()(1000 + 16 * i);
+console.log(JSON.stringify(window.__replay));
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+@pytest.mark.parametrize("slices", [0, 2])
+def test_page_script_runs_with_and_without_slices(tmp_path, slices):
+    src = tmp_path / "src"
+    signed(src / "m.jsonl", b"k", slices=slices)
+    assert rv.main(["build", str(src), "-o", str(tmp_path / "out")]) == 0
+    run = subprocess.run(["node", "-e", NODE_HARNESS, str(tmp_path / "out" / "m.html")], capture_output=True, text=True, timeout=60)
+    assert run.returncode == 0, run.stderr[-2000:]
+    assert json.loads(run.stdout)["N"] == slices
 
 
 def test_vnc_options():

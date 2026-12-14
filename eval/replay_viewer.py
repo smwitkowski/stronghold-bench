@@ -16,10 +16,13 @@ walls: {owner: [[x, y]]} (only when changed), commands: [[player, cmd, args, ok,
 import argparse
 import html
 import json
+import math
 import re
+import sys
 from pathlib import Path
 from urllib.parse import quote, unquote
 
+from bridge.commands import SPECS
 from bridge.memory import BUILDINGS, ENGINE_NAMES, RANGED, UNIT_NAMES
 from .replay import _READ_ONLY_CMDS, _episode, _play_slices
 from .verify import read_log, verify
@@ -40,6 +43,22 @@ KIND_ORDER = ("first_blood", "casualties", "siege", "breach", "lord_damage", "lo
 
 REASONING_CHARS = 700     # per model round: the gist of a turn; whole chains of thought stay in the private transcript
 GATES = {"gatehouse", "large_gatehouse"}
+# Public projections: replays and pages carry only these fields. Signed inputs are logged before validation and referee
+# errors carry raw exception text (paths, hosts), so nothing from a log is copied whole.
+OUTCOME_REASONS = {"lord dead", "both lords dead", "lord health", "tick cap"}
+EVENT_TYPES = {"month_end", "match_alert", "order_stalled", "build_refused", "demolish_refused", "trade_refused", "lord_died",
+               "enemy_lord_died", "siege_arrived", "siege_defeated", "game_over", "granary_empty"}
+EVENT_NUMBERS = {"player", "tick", "month", "gold", "population", "popularity", "food_stock", "army", "enemy_army", "tax",
+                 "x", "y", "tiles", "built", "qty", "completed", "lots", "target_id", "building_id", "attackers"}
+EVENT_CODES = {"reason", "building", "good", "rations"}  # snake_case codes only
+ALERT = re.compile(r"(Enemy soldier entered territory|Own soldier damaged): id \d+ type [a-z_0-9]+|Own lord damaged|"
+                   r"Own building destroyed|Own building damaged|Granary empty|Siege engine appeared")
+CODE = re.compile(r"[a-z][a-z_]{0,39}")
+# Refused orders show one of these fixed categories, never the referee's error text (it can echo argument names).
+REFUSALS = (("crew", "no crew or ammunition"), ("ammunition", "no crew or ammunition"), ("needs", "cannot afford"),
+            ("afford", "cannot afford"), ("not free", "site blocked"), ("cannot place", "site blocked"),
+            ("unreachable", "unreachable"), ("market", "needs a market"), ("argument", "invalid arguments"))
+STAGE_REFUSAL = {"parse": "invalid order", "submit": "refused", "exec": "failed in game"}
 _SIDES = {name: side for name, (_, side) in BUILDINGS.items()}
 
 
@@ -79,6 +98,61 @@ def _seat_defaults(start, path, fallback=None):
     return seats
 
 
+def _number(v):
+    return (type(v) is int or (type(v) is float and math.isfinite(v)))
+
+
+def public_outcome(outcome):
+    """A match result reduced to gameplay fields; a referee failure becomes {"status": "error"} with no message."""
+    if not isinstance(outcome, dict):
+        return None
+    if "error" in outcome or "winner" not in outcome:
+        return {"status": "error"}
+    out = {"status": "finished", "winner": outcome["winner"] if outcome["winner"] in (1, 2) else None,
+           "reason": outcome.get("reason") if outcome.get("reason") in OUTCOME_REASONS else "other"}
+    if outcome.get("tiebreak") == "lord_health":
+        out["tiebreak"] = "lord_health"
+    for k in ("health", "full_health"):
+        if isinstance(outcome.get(k), dict):
+            out[k] = {p: outcome[k][p] for p in ("1", "2") if _number(outcome[k].get(p))}
+    return out
+
+
+def public_event(row):
+    if row.get("type") not in EVENT_TYPES:
+        return None
+    e = {"type": row["type"]}
+    e.update({k: v for k, v in row.items() if k in EVENT_NUMBERS and _number(v)})
+    e.update({k: v for k, v in row.items() if k in EVENT_CODES and isinstance(v, str) and CODE.fullmatch(v)})
+    if isinstance(row.get("units"), list):
+        e["units"] = len(row["units"])
+    if row["type"] == "match_alert" and isinstance(row.get("text"), str) and ALERT.fullmatch(row["text"]):
+        e["text"] = row["text"]
+    return e
+
+
+def public_args(cmd, args):
+    """Only fields the command's schema declares, typed: numbers, enum strings, and id lists as counts."""
+    props = SPECS.get(cmd, {}).get("properties", {})
+    out = {}
+    for k, v in (args if isinstance(args, dict) else {}).items():
+        spec = props.get(k)
+        if spec is None:
+            continue
+        if _number(v):
+            out[k] = v
+        elif isinstance(v, list) and all(type(i) is int for i in v):
+            out[k] = len(v)
+        elif isinstance(v, str) and v in (spec.get("enum") or ()):
+            out[k] = v
+    return out
+
+
+def refusal(row):
+    error = str(row.get("error") or "").lower()
+    return next((label for pattern, label in REFUSALS if pattern in error), STAGE_REFUSAL.get(row.get("stage"), "refused"))
+
+
 def from_episode(path, *, key=None, seats=None):
     """Replay rows from a signed episode log alone: orders, events, monthly economy and the outcome; no world snapshots."""
     rows = read_log(path)
@@ -92,14 +166,14 @@ def from_episode(path, *, key=None, seats=None):
     commands = {}
     for row in rows:
         kind = row.get("kind")
-        if kind == "input" and row.get("cmd") not in _READ_ONLY_CMDS and row.get("cmd") != "end_turn":
-            args = {k: len(v) if isinstance(v, list) else v[:40] if isinstance(v, str) else v for k, v in (row.get("args") or {}).items()}
-            by_seq[row.get("seq")] = command = [row.get("player"), row.get("cmd"), args, True, None]
+        if kind == "input" and row.get("cmd") not in _READ_ONLY_CMDS and row.get("cmd") != "end_turn" and row.get("player") in (1, 2):
+            cmd = row.get("cmd") if row.get("cmd") in SPECS else "unknown"
+            by_seq[row.get("seq")] = command = [row["player"], cmd, public_args(cmd, row.get("args")), True, None]
             commands.setdefault(row.get("slice"), []).append(command)
         elif kind in ("submission", "command") and row.get("ok") is False and row.get("input_seq") in by_seq:
-            by_seq[row["input_seq"]][3:] = [False, row.get("error")]
-        elif kind == "event":
-            events.append({k: v for k, v in row.items() if k not in ("seq", "prev", "mac", "kind")})
+            by_seq[row["input_seq"]][3:] = [False, refusal(row)]
+        elif kind == "event" and (event := public_event(row)) is not None:
+            events.append(event)
         elif kind == "slice":
             number = row.get("slice", len(frames))
             players = {}
@@ -112,10 +186,10 @@ def from_episode(path, *, key=None, seats=None):
                         players.setdefault(str(3 - e["player"]), {}).setdefault("army", e.get("enemy_army"))
             frames.append({"kind": "frame", "slice": number, "tick": row.get("tick"), "players": players,
                            "units": None, "buildings": None, "commands": commands.pop(number, []),
-                           "events": events, "match_over": row.get("match_over")})
+                           "events": events, "match_over": public_outcome(row.get("match_over"))})
             events = []
         elif kind == "match_end":
-            outcome = row.get("outcome")
+            outcome = public_outcome(row.get("outcome"))
     if frames and events:
         frames[-1]["events"] += events
     header = {"kind": "header", "format": FORMAT, "match": Path(path).name.removesuffix(".jsonl").removesuffix(".episode"),
@@ -369,6 +443,9 @@ def highlights(rows):
         if buildings is not None:
             prev_buildings = buildings
     final = next((f for f in reversed(frames) if f.get("match_over")), None)
+    error = (header.get("outcome") or {}).get("status") == "error"
+    if error and frames:
+        final = {**frames[-1], "match_over": header["outcome"]}
     if final is not None:
         over = final["match_over"]
         winner = over.get("winner")
@@ -376,8 +453,11 @@ def highlights(rows):
         x, y = (loser_lord[3], loser_lord[4]) if loser_lord else (None, None)
         if over.get("reason") == "lord dead" and winner in (1, 2) and not lord_seen:
             add(final, "lord_kill", f"P{3 - winner} lord killed", x, y, {3 - winner})
-        who = f"P{winner} wins" if winner in (1, 2) else "Draw"
-        add(final, "match_end", f"Match over: {who} ({over.get('reason', 'ended')})", x, y, {winner} if winner in (1, 2) else {1, 2})
+        if over.get("status") == "error":
+            add(final, "match_end", "Match stopped: referee error", None, None, {1, 2})
+        else:
+            who = f"P{winner} wins" if winner in (1, 2) else "Draw"
+            add(final, "match_end", f"Match over: {who} ({over.get('reason', 'ended')})", x, y, {winner} if winner in (1, 2) else {1, 2})
     out.sort(key=lambda h: (h["slice"], KIND_ORDER.index(h["kind"]), h["players"], h["label"]))
     return out
 
@@ -423,33 +503,42 @@ def summarize(rows, href):
     winner = outcome.get("winner")
     return {"href": quote(href), "match": unquote(header.get("match") or ""), "scenario": header.get("scenario"), "map": header.get("map"),
             "seats": header.get("seats", {}), "winner": winner,
-            "outcome": (f"P{winner} wins" if winner in (1, 2) else "draw" if outcome else "unfinished"),
+            "outcome": ("error" if outcome.get("status") == "error" else f"P{winner} wins" if winner in (1, 2)
+                        else "draw" if outcome else "unfinished"),
             "reason": outcome.get("reason"), "lord_kill": any(h["kind"] == "lord_kill" for h in marks),
             "slices": len(frames), "tick": frames[-1].get("tick") if frames else None, "highlights": len(marks)}
 
 
-def render_index(directory, transcripts=None):
-    """Render a page per *.replay.jsonl in `directory` and an index.html listing them.
-    transcripts: {replay stem: [transcript paths]} to excerpt (private, opt-in)."""
+def _rejected(rejected, path, exc):
+    """Record a file that could not be used: basename and error class only (messages can carry paths)."""
+    rejected.append((Path(path).name, type(exc).__name__))
+
+
+def render_index(directory, transcripts=None, rejected=None):
+    """Render a page per *.replay.jsonl in `directory` and an index.html listing them; a bad file is skipped and listed
+    in `rejected`. transcripts: {replay stem: [transcript paths]} to excerpt (private, opt-in)."""
     directory = Path(directory)
-    entries = []
+    entries, rejected = [], [] if rejected is None else rejected
     for path in sorted(directory.glob("*.replay.jsonl")):
-        rows = _load(path)
         stem = path.name.removesuffix(".replay.jsonl")
-        page = stem + ".html"
-        render_match(rows, directory / page, transcripts=(transcripts or {}).get(stem, ()))
-        entries.append(summarize(rows, page))
+        try:
+            rows = _load(path)
+            render_match(rows, directory / f"{stem}.html", transcripts=(transcripts or {}).get(stem, ()))
+            entries.append(summarize(rows, f"{stem}.html"))
+        except Exception as exc:
+            _rejected(rejected, path, exc)
     (directory / "index.html").write_text(_fill(_INDEX, DATA=_json_for_html(entries)), encoding="utf-8")
-    return entries
+    return entries, rejected
 
 
 def _is_episode(path):
+    """True for an episode log, False for other JSONL, None when the first line is not a JSON object."""
     with Path(path).open(encoding="utf-8") as stream:
         first = stream.readline()
     try:
         return json.loads(first).get("kind") == "start"
-    except ValueError:
-        return False
+    except (ValueError, AttributeError):
+        return None
 
 
 def build(source_dirs, out_dir, *, key=None, seats=None, include_transcripts=False):
@@ -457,20 +546,30 @@ def build(source_dirs, out_dir, *, key=None, seats=None, include_transcripts=Fal
     include_transcripts: excerpt <log>.p1/.p2.messages.jsonl reasoning into the pages (private; off by default)."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    transcripts = {}
+    transcripts, rejected = {}, []
     for path in sorted(p for d in map(Path, source_dirs) for p in d.glob("*.jsonl")):
         source_dir = path.parent
-        if path.name in ("results.jsonl", "spend.jsonl", "usage.jsonl") or path.name.endswith((".messages.jsonl", ".replay.jsonl")) \
-                or not _is_episode(path):
+        if path.name in ("results.jsonl", "spend.jsonl", "usage.jsonl") or path.name.endswith((".messages.jsonl", ".replay.jsonl")):
             continue
         stem = path.name.removesuffix(".jsonl").removesuffix(".episode")
-        telemetry = source_dir / f"{stem}.jsonl"
-        rows = (from_telemetry(telemetry, path, key=key, seats=seats) if telemetry != path and telemetry.exists() and not _is_episode(telemetry)
-                else from_episode(path, key=key, seats=seats))
+        try:
+            kind = _is_episode(path)
+            if kind is None:
+                raise ValueError("not JSONL")
+            if not kind:
+                continue  # telemetry, paired below with its episode
+            telemetry = source_dir / f"{stem}.jsonl"
+            rows = (from_telemetry(telemetry, path, key=key, seats=seats) if telemetry != path and telemetry.exists() and _is_episode(telemetry) is False
+                    else from_episode(path, key=key, seats=seats))
+            write_replay(rows, out_dir / f"{stem}.replay.jsonl")
+        except Exception as exc:  # one bad file never stops the batch; a bad MAC is rejected, never downgraded
+            _rejected(rejected, path, exc)
+            for stale in (f"{stem}.replay.jsonl", f"{stem}.html"):
+                (out_dir / stale).unlink(missing_ok=True)
+            continue
         if include_transcripts:
             transcripts[stem] = [t for p in (1, 2) if (t := source_dir / f"{stem}.p{p}.messages.jsonl").exists()]
-        write_replay(rows, out_dir / f"{stem}.replay.jsonl")
-    return render_index(out_dir, transcripts)
+    return render_index(out_dir, transcripts, rejected)
 
 
 _INDEX = r'''<!doctype html>
@@ -491,7 +590,7 @@ td.m{white-space:nowrap;font:12px ui-monospace,Menlo,monospace;color:var(--ink2)
 </style></head><body><main><h1>Replays</h1><div class="sub" id="count"></div>
 <div class="filters"><input id="q" type="search" placeholder="Player, bot or model" aria-label="Filter by player, bot or model">
 <select id="map" aria-label="Map"><option value="">All maps</option></select>
-<select id="outcome" aria-label="Outcome"><option value="">Any outcome</option><option>P1 wins</option><option>P2 wins</option><option>draw</option><option>unfinished</option></select>
+<select id="outcome" aria-label="Outcome"><option value="">Any outcome</option><option>P1 wins</option><option>P2 wins</option><option>draw</option><option>unfinished</option><option>error</option></select>
 <label><input id="kill" type="checkbox"> Lord killed</label></div>
 <table><thead><tr><th>Match</th><th>Seat 1</th><th>Seat 2</th><th>Map</th><th>Outcome</th><th>Slices</th><th>Highlights</th></tr></thead><tbody id="rows"></tbody></table>
 </main><script id="index-data" type="application/json">__DATA__</script><script>
@@ -531,20 +630,23 @@ def main(argv=None):
             p.add_argument("--telemetry")
     args = parser.parse_args(argv)
     seats = {p: v for p in ("1", "2") if (v := getattr(args, "p" + p, None))}
-    if args.action == "build":
-        entries = build(args.input, args.output, key=args.key, seats=seats, include_transcripts=args.include_transcripts)
-        print(f"{len(entries)} replays -> {Path(args.output) / 'index.html'}")
+    if args.action in ("build", "index"):
+        entries, rejected = (build(args.input, args.output, key=args.key, seats=seats, include_transcripts=args.include_transcripts)
+                             if args.action == "build" else render_index(args.input))
+        for name, error in rejected:
+            print(f"rejected {name}: {error}", file=sys.stderr)
+        print(f"{len(entries)} replays -> {Path(args.output if args.action == 'build' else args.input) / 'index.html'}")
+        return 1 if rejected else 0
     elif args.action == "convert":
         rows = (from_telemetry(args.telemetry, args.input, key=args.key, seats=seats) if args.telemetry
                 else from_episode(args.input, key=args.key, seats=seats))
         write_replay(rows, args.output)
     elif args.action == "render":
         render_match(args.input, args.output)
-    elif args.action == "index":
-        render_index(args.input)
     else:
         capture_frames(args.input, args.output, key=args.key)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
