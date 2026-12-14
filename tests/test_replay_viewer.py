@@ -540,7 +540,7 @@ new Function(code)();
 for (let i = 0; i < 3 && frames.length; i++) frames.shift()(1000);
 const r = window.__replay, out = {};
 const [lx, ly] = (process.env.LOOK || '30,30').split(',').map(Number);
-for (const spec of (process.env.VIEWS || '1,god').split(',')) { const [view, at] = spec.split('@'); r.seek(+(at ?? process.env.SLICE), view); r.look(lx, ly, 24); trace.length = 0; frames.shift()(2000); out[spec] = trace.slice() }
+for (const spec of (process.env.VIEWS || '1,god').split(',')) { const [view, at] = spec.split('@'); r.seek(+(at ?? process.env.SLICE), view); r.look(lx, ly, +(process.env.ZOOM || 24)); trace.length = 0; frames.shift()(2000); out[spec] = trace.slice() }
 console.log(JSON.stringify(out));
 """
 
@@ -569,14 +569,14 @@ def test_iso_player_view_ignores_hidden_enemy_structures(tmp_path):
     assert hurt["god"] != kept["god"]  # God view still shows the impact
 
 
-def _trace(tmp_path, frames, name, slice_, look, views, mode="iso"):
+def _trace(tmp_path, frames, name, slice_, look, views, mode="iso", zoom=24):
     header = {"kind": "header", "format": rv.FORMAT, "match": "c", "types": {}, "building_sides": {}, "seats": {},
               "outcome": None, "map_size": 256}
     rows = rv._finish([header, *frames])
     rv.write_replay(rows, tmp_path / f"{name}.replay.jsonl")
     assert rv.main(["render", str(tmp_path / f"{name}.replay.jsonl"), "-o", str(tmp_path / f"{name}.html")]) == 0
     run = subprocess.run(["node", "-e", TRACE_HARNESS, str(tmp_path / f"{name}.html")], capture_output=True, text=True, timeout=60,
-                         env={**os.environ, "SLICE": str(slice_), "LOOK": look, "VIEWS": views, "MODE": mode})
+                         env={**os.environ, "SLICE": str(slice_), "LOOK": look, "VIEWS": views, "MODE": mode, "ZOOM": str(zoom)})
     assert run.returncode == 0, run.stderr[-2000:]
     return json.loads(run.stdout)
 
@@ -626,7 +626,8 @@ def test_iso_player_view_rubble_and_walls_ignore_the_hidden_seat(tmp_path, own, 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 @pytest.mark.parametrize("own", [1, 2])
 @pytest.mark.parametrize("mode", ["iso", "2d"])
-@pytest.mark.parametrize("case", ["hidden_unit_takes_over_an_id", "hidden_unit_hands_over_an_id", "god_view_direction_of_a_hidden_id"])
+@pytest.mark.parametrize("case", ["hidden_unit_takes_over_an_id", "hidden_unit_hands_over_an_id", "god_view_direction_of_a_hidden_id",
+                                  "hidden_hp_sets_the_hit_threshold"])
 def test_player_view_units_never_borrow_a_hidden_units_identity(tmp_path, own, mode, case):
     # a unit is its owner and id: a hidden unit with a friendly unit's id never moves it, hits it or turns it, during
     # fractional playback or after a God-view draw, in either mode
@@ -649,6 +650,9 @@ def test_player_view_units_never_borrow_a_hidden_units_identity(tmp_path, own, m
                     u.append([7, enemy, "archer", 210, 200, 50 if variant else 100])
                 if s == 3:
                     u.append([7, own, "archer", 200, 200, 50])
+            elif case == "hidden_hp_sets_the_hit_threshold":  # friendly archer loses 5 HP; a hidden archer has 50 or 60
+                u.append([7, own, "archer", 200, 200, 45 if s == 3 else 50])
+                u.append([8, enemy, "archer", 210, 210, 60 if variant else 50])
             else:  # hidden ram 7 moves in God view; a friendly ram 7 stands at slice 3
                 if s == 0:
                     u.append([7, enemy, "battering_ram", 200, 200, 100])
@@ -661,8 +665,9 @@ def test_player_view_units_never_borrow_a_hidden_units_identity(tmp_path, own, m
         return out
 
     views = {"hidden_unit_takes_over_an_id": f"{own}@2.5", "hidden_unit_hands_over_an_id": f"{own}@2.25",
-             "god_view_direction_of_a_hidden_id": f"god@0.5,{own}@3"}[case]
+             "god_view_direction_of_a_hidden_id": f"god@0.5,{own}@3", "hidden_hp_sets_the_hit_threshold": f"{own}@2.25"}[case]
     last = views.split(",")[-1]
-    a = _trace(tmp_path, frames(False), "a", 0, "201,201", views, mode)
-    b = _trace(tmp_path, frames(True), "b", 0, "201,201", views, mode)
+    zoom = 2 if case == "hidden_hp_sets_the_hit_threshold" else 24  # far enough out that no archer health bar draws
+    a = _trace(tmp_path, frames(False), "a", 0, "201,201", views, mode, zoom)
+    b = _trace(tmp_path, frames(True), "b", 0, "201,201", views, mode, zoom)
     assert a[last] and a[last] == b[last]

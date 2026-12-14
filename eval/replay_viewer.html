@@ -112,9 +112,11 @@ const WSHOW=WALLS.map((w,i)=>{const cov={},piles={},C=o=>cov[o]=cov[o]||new Set(
   for(const o in piles)stockCover(C(o),piles[o]);
   const out={};for(const o in w)out[o]=w[o].list.filter(t=>!C(o).has(t[0]+','+t[1]));return out});
 const HASWORLD=F.some(f=>f.units&&f.units.length||f.buildings&&f.buildings.length),markAt=new Set(MARKS.map(h=>h.slice));
+// a hit counts against the largest HP that seat's own units of that type reached, so the other seat never decides it
+const OMAX=new Map();for(const f of F)for(const u of f.units||[]){const k=u[1]+'|'+u[2];if(u[5]>(OMAX.get(k)||0))OMAX.set(k,u[5])}
 for(let i=0;i<N;i++){const d={deaths:[],hits:[],breach:[]};DIFF.push(d);if(!i)continue;const a=F[i-1],b=F[i];
   if(a.units&&b.units)for(const u of a.units){const c=cls(u[2]);if(c==='worker'||!(u[5]>0))continue;const n=UM[i].get(uk(u));
-    if(!n||n[2]!==u[2]||!(n[5]>0))d.deaths.push([u[3],u[4],u[1],u[2]]);else if(n[5]<u[5]&&(c==='lord'||c==='siege'||u[5]-n[5]>=0.1*maxhp(u[2])))d.hits.push([n[3],n[4],n[1],c])}
+    if(!n||n[2]!==u[2]||!(n[5]>0))d.deaths.push([u[3],u[4],u[1],u[2]]);else if(n[5]<u[5]&&(c==='lord'||c==='siege'||u[5]-n[5]>=0.1*(OMAX.get(u[1]+'|'+u[2])||maxhp(u[2]))))d.hits.push([n[3],n[4],n[1],c])}
   if(b.walls)for(const o in b.walls){const before=WALLS[i-1][o];if(!before)continue;for(const t of before.list)if(!WALLS[i][o].set.has(t[0]+','+t[1]))d.breach.push([t[0],t[1],+o])}
   QUIET[i]=!markAt.has(F[i].slice)&&!d.deaths.length&&!d.breach.length&&!d.hits.some(h=>h[3]==='lord')}
 QUIET[0]=false;
@@ -639,7 +641,7 @@ function tick(now){const dt=Math.min(.1,(now-(last||now))/1000);last=now;
 // ---- input
 $('play').onclick=()=>setPlaying(!playing);$('back').onclick=()=>{setPlaying(false);stopReel();pos=Math.max(0,Math.ceil(pos)-1);dirty=true};$('fwd').onclick=()=>{setPlaying(false);stopReel();pos=Math.min(N-1,Math.floor(pos)+1);dirty=true};
 $('reel').onclick=()=>reel?stopReel():startReel();$('zin').onclick=()=>zoomAt(W/2,Hh/2,1.4);$('zout').onclick=()=>zoomAt(W/2,Hh/2,1/1.4);$('fit').onclick=()=>fit();
-document.querySelectorAll('.viewbar button').forEach(b=>b.onclick=()=>{view=b.dataset.view;document.querySelectorAll('.viewbar button').forEach(x=>x.classList.toggle('on',x===b));
+document.querySelectorAll('.viewbar button').forEach(b=>b.onclick=()=>{view=b.dataset.view;$('tip').hidden=true;document.querySelectorAll('.viewbar button').forEach(x=>x.classList.toggle('on',x===b));
   $('viewnote').hidden=view==='god';$('viewnote').title='This replay has no per-seat camera data: P'+view+' shows only that seat’s own units, buildings, walls and orders.';feed(Math.min(N-1,Math.floor(pos)));dirty=true});
 document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>{document.querySelectorAll('.tabs button').forEach(x=>x.classList.toggle('on',x===b));for(const t of ['marks','agents','feed'])$('tab-'+t).hidden=t!==b.dataset.tab;if(b.dataset.tab==='feed')feed(Math.min(N-1,Math.floor(pos)))});
 const capture=(c,e)=>{try{c.setPointerCapture(e.pointerId)}catch(_){}};const ptrs=new Map();let drag=null,pinch=null;
