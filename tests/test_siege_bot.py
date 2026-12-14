@@ -1360,10 +1360,11 @@ def _spearmen_game(gold=426, idle=18):
 
 
 def test_with_a_gate_targeted_only_assassins_fill_the_armed_wave():
-    # 19 assassins + 7 spearmen = 26 in the pool. With the gate targeted the bot buys the 7 missing assassins
-    # (426 gold: exactly 7 at 60); without a targeted gate the pool count stays the #33 rule and buys none.
-    for targeted in (True, False):
-        game, bot = _spearmen_game()
+    # 19 assassins + 7 spearmen = 26 in the pool. With the gate targeted the bot buys the 7 missing assassins from
+    # gold above 370 (the reserve plus one ram crew): 790 buys all 7, 426 (q17f) none. Without a targeted gate the
+    # pool count stays the #33 rule and buys none.
+    for targeted, gold, bought in ((True, 790, 7), (True, 426, 0), (True, 789, 6), (False, 790, 0)):
+        game, bot = _spearmen_game(gold=gold)
         bot.pools["assault_wave"] = set(range(20, 39)) | set(range(60, 67))
         bot.pools["home_guard"] = set(range(10, 16))
         bot.pools["engineers"] = set(range(1, 7))
@@ -1372,9 +1373,11 @@ def test_with_a_gate_targeted_only_assassins_fill_the_armed_wave():
         bot.turn = 33
         bot._orders_left = 12
         bot._recruit_step(game, game.data)
+        assert not game.calls  # nothing before the other orders
+        bot._buy_extra_assassins(game)
         recruits = [c for c in game.calls if c[0] == "recruit"]
-        assert recruits == ([("recruit", "assassin", 7)] if targeted else []), targeted
-        assert game.data["gold"] == (426 - 7 * 60 if targeted else 426)
+        assert recruits == ([("recruit", "assassin", bought)] if bought else []), (targeted, gold)
+        assert game.data["gold"] == gold - 60 * bought
 
 
 def test_only_recruits_and_staging_differ_from_v4_over_a_whole_siege():
@@ -1410,3 +1413,100 @@ def test_only_recruits_and_staging_differ_from_v4_over_a_whole_siege():
     assert runs[0] == runs[1]
     assert [b for _, b in runs[1][0]].index(True) == 42
     assert all(new >= old for old, new in zip(*bought)) and sum(bought[1]) > sum(bought[0])
+
+
+# Astra's delta re-review 3 of #40 (23e6e7d).
+def _against_v4(each, gold=900, idle=20, turns=range(0, 50), carry=False):
+    """Full steps of v4 (10a85ed) and this bot on _spearmen_game; each(game, turn) edits the game first, and gold
+    and idle peasants are reset every turn unless carry. Returns, per bot, ([(calls other than assassin recruits
+    and staging moves, breached)] per turn, [assassins bought per turn])."""
+    Old = _siege_bot_at("10a85ed")
+    from env.bots.siege_bot import SiegeBot
+    out = []
+    for cls in (Old, SiegeBot):
+        game, _ = _spearmen_game(gold=gold, idle=idle)
+        bot = cls(player=1)
+        bot.starting_units_assigned = True
+        log, buys = [], []
+        for turn in turns:
+            if not carry:
+                game.data.update(gold=gold, idle_peasants=idle)
+            each(game, turn)
+            bot.turn = turn
+            game.calls.clear()
+            bot.step(game)
+            bot.resolved({"results": [{"ok": True} for _ in bot.pending]})
+            staging = [] if bot.breached else [c for c in game.calls if c[0] == "move" and c[1] != [41]]
+            buys.append(sum(c[2] for c in game.calls if c[:2] == ("recruit", "assassin")))
+            log.append(([c for c in game.calls if c not in staging and c[:2] != ("recruit", "assassin")], bot.breached))
+        out.append((log, buys))
+    return out
+
+
+def test_extra_assassins_never_take_a_siege_orders_slot():
+    # Finding 1: turn 1 has 2 slots (the trade and the ram's attack) or 3 (and the catapult's move). With two gates
+    # the ram retargets gate 91 on that turn, so a lost attack would let gate 90's fall release the wave on 2.
+    def two_gates(game, t):
+        if t == 0:
+            game.data["enemy"]["buildings"].append({"id": 91, "type": "gatehouse", "x": 278, "y": 79, "health": 100})
+        game.data["orders_remaining"] = 2 if t == 1 else 12
+        game.data["enemy"]["buildings"][0]["health"] = 0 if t >= 2 else 100
+        _ram(game).update(x=177 if t == 0 else 179, y=79)
+
+    def one_gate(slots):
+        def each(game, t):
+            game.data["orders_remaining"] = slots if t == 1 else 12
+            _ram(game).update(x=78, y=179)
+        return each
+    for name, each in (("two gates", two_gates), ("2 slots", one_gate(2)), ("3 slots", one_gate(3))):
+        (old, _), (new, buys) = _against_v4(each)
+        assert old == new, name
+        assert [b for _, b in new].index(True) == 48, name
+        assert buys[1] == 0 and sum(buys) > 0, (name, buys)  # bought on later turns, with slots to spare
+
+
+def test_extra_assassins_leave_gold_for_a_ram_re_crew():
+    # Finding 2: no free engineers, the ram (crew 4) 100 tiles out loses its crew on turn 2; gold is carried over.
+    # v4 buys the 4 engineers from 426 and keeps 306; the extra assassins must not have spent that gold.
+    def each(game, t):
+        if t == 0:
+            game.data["units"] = [u for u in game.data["units"] if u["type"] != "engineer"]
+        _ram(game).update(x=78, y=179, crew=0 if t >= 2 else 4)
+    for gold in (426, 900):
+        (old, _), (new, buys) = _against_v4(each, gold=gold, turns=range(0, 6), carry=True)
+        assert old == new, gold
+        assert ("recruit", "engineer", 4) in new[2][0], gold
+        assert sum(buys) == (0 if gold == 426 else 7), (gold, buys)
+
+
+def test_production_geometry_never_stages_more_than_pr39():
+    # Finding 3, at the shipped 30-tile reach and 110-tile trigger (no fixture). The ram is 100 tiles out from
+    # turn 0. (a) An archer at (30, 73) from turn 1, the wave never moving: #39 re-orders it 12 times.
+    # (b) No archer, the wave standing on #39's point (60, 61) from turn 1: #39 orders it once.
+    def archer(game, t):
+        _ram(game).update(x=78, y=179)
+        if t == 1:
+            game.data["units"].append({"id": 300, "type": "archer", "owner": 2, "x": 30, "y": 73})
+
+    def parked(game, t):
+        _ram(game).update(x=78, y=179)
+        if t >= 1:
+            for u in game.data["units"]:
+                if u["id"] in WAVE:
+                    u.update(x=60, y=61)
+    for name, each, count in (("archer", archer, 12), ("parked", parked, 1)):
+        (old, old_release), (new, new_release) = _pair(each)
+        assert len(old) == count and old_release == new_release, name
+        assert len(new) <= len(old) and _spaced(new), (name, sorted(new))
+
+
+def test_a_malformed_engine_id_is_ignored_by_the_wave_count():
+    # Finding 4: an own portable shield with a list id on turn 1, when the gate shows health 0: released, no crash.
+    game, bot = _lord_game()
+
+    def each(turn):
+        if turn == 1:
+            game.data["enemy"]["buildings"][0]["health"] = 0
+            game.data["units"].append({"type": "portable_shield", "owner": 1, "id": [], "x": 10, "y": 12})
+    log = _steps(game, bot, range(0, 2), each=each, engaged=False)
+    assert ("attack", WAVE, 100) in log[1]

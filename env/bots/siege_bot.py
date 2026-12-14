@@ -79,14 +79,21 @@ class SiegeBot(StrongholdBot):
     # Staging now starts once a crewed ram is within STAGE_TRIGGER tiles of the gate, or the gate is seen losing
     # health, whichever comes first: slices 32/34/31 live on Saladin (q17f), 20 slices before each fall.
     # ponytail: STAGE_TRIGGER is calibrated on one map's three seeds; re-check it on any other gatehouse map.
-    # SHOT_RANGE: Arabian archers hit stationary wave units up to 29.8 tiles away on Saladin (q17e/q17f traces).
+    # SHOT_RANGE: an estimate, not a measured firing range: stationary wave units on Saladin lost hp up to 29.8 tiles
+    # from the nearest enemy shooter (q17e/q17f traces). PACE_RANGE is #39's 25: the point #39 would have used sets
+    # when a staging move may go out, so moves never outnumber #39's even though they go to the further point.
     SHOT_RANGE = 30
+    PACE_RANGE = 25
     STAGE_STEP = 5       # candidate points every 5 tiles back from the gate
     STAGE_MAX = 60       # never further back than this (or the keep, if nearer)
     STAGE_RADIUS = 8     # a unit within this of the point is staged
     STAGE_RETRY = 4      # turns between re-issues to units standing away from the point
     STAGE_TRIGGER = 110  # start staging once a crewed ram is this close to the gate (v4: 30-tile point + 80)
     GROUP_SPREAD = 10    # a member of an 8x8-cell enemy group is within 7*sqrt(2) < 10 tiles of its centroid
+    # Assassins beyond the old quota (spearmen no longer count while a gate is held) leave gold and idle peasants for
+    # one whole ram crew (4 engineers at 30) on top of the reserve, so a later re-crew is bought as before.
+    EXTRA_GOLD = RESERVE + 4 * 30
+    EXTRA_IDLE = 2 + 4
 
     def __init__(self, player=1):
         super().__init__(SIEGE, player)
@@ -100,13 +107,15 @@ class SiegeBot(StrongholdBot):
         # The gate the ram attacks now: {"id", "x", "y", "health", "drop", "readings", "seen"}; reset when it changes.
         self.gate_watch = None
         self.crew_bought = set()  # rams whose shortfall was already ordered: one purchase per ram, ever
-        # Where the held wave waits: {"gate", "dist", "point", "turn" (last order), "seen" (id -> position)}.
+        # Where #39 would hold the wave (PACE_RANGE): {"gate", "dist", "point", "turn" (last attempt), "seen"}.
         self.staging = None
         # When the held wave may start moving there: {"watch" (the gate_watch it belongs to), "health" (last usable
-        # reading of the genuine gate), "due", "current" (the last turn with a genuine record)}.
+        # reading of the genuine gate), "due", "current" (the last turn with a genuine record), "dist" (the furthest
+        # SHOT_RANGE staging distance so far)}.
         self.stage_go = None
         self.stage_sent = None  # the last staging move actually sent: {"point", "turn", "seen"}
         self.stage_owed = False  # a #39 staging move was held back and not yet made up
+        self.extra_assassins = None  # (want, gold, idle) left by this turn's recruit step for after the other orders
 
     def _sync_pools(self, own_units):
         soldiers = [u for u in own_units if u.get("type") not in
@@ -160,20 +169,22 @@ class SiegeBot(StrongholdBot):
         if not self.breached and {"battering_ram", "catapult"} <= engines:
             # Both engines stand, so the reserve has nothing left to pay for. Before the wave
             # leaves, spend it on assassins: an 18-unit wave reaches the lord and loses to his guard.
+            # (Extra assassins for a gate keep EXTRA_GOLD back for a later re-crew.)
             gold = state.get("gold", 0)
             # A ram short of crew gets its missing engineers once, whole (crew is all-or-nothing),
             # and only from gold above RESERVE, which stays for the assassins. Shortfalls come from
             # this turn's state, never from an older one.
             short = self._crew_shortfalls(state) if self._gate_map(state) else {}
             ram = next((r for r in sorted(short) if r not in self.crew_bought), None)
-            armed = len(self.pools["assault_wave"])
+            armed, extra = len(self.pools["assault_wave"]), None
             if self.gate_watch:  # held for a gate: only assassins fill the quota, not the starting spearmen (q17f)
-                kinds = {u.get("id"): u.get("type") for u in own}
-                armed = sum(kinds.get(i) == "assassin" for i in self.pools["assault_wave"])
+                assassins = {u["id"] for u in own if u.get("type") == "assassin" and _id(u.get("id")) is not None}
+                # The old count (spearmen included) is bought as before; the rest waits for _buy_extra_assassins.
+                extra = min(armed, self.ARMED_WAVE) - len(self.pools["assault_wave"] & assassins)
             plans = [("engineer", short.get(ram, 0), 30, "engineers_guild", self.RESERVE),
                      ("assassin", self.ARMED_WAVE - armed, 60, "mercenary_post", 0)]
         else:
-            ram = None
+            ram = extra = None
             # Leave room for a tent queued in the same slice, as state is a snapshot.
             gold = max(0, state.get("gold", 0) - self.RESERVE - 150)
             plans = [("slinger", 6 - len(self.pools["home_guard"]), 12, "mercenary_post", 0),
@@ -189,6 +200,15 @@ class SiegeBot(StrongholdBot):
                     idle -= n
                     if keep_gold:
                         self.crew_bought.add(ram)  # set when ordered, not when the crew appears
+        # The spearmen's places: bought after every other order this turn (_offense_step), never before them.
+        self.extra_assassins = (extra, gold, idle) if extra and "mercenary_post" in buildings else None
+
+    def _buy_extra_assassins(self, game):
+        want, gold, idle = self.extra_assassins or (0, 0, 0)
+        self.extra_assassins = None
+        n = min(want, idle - self.EXTRA_IDLE, (gold - self.EXTRA_GOLD) // 60, 10)
+        if n > 0:
+            self.order(game, "recruit", "assassin", n)
 
     def _gate_map(self, state):
         """Re-crew only where there is a gate to break: one in view now, or one targeted before."""
@@ -225,7 +245,7 @@ class SiegeBot(StrongholdBot):
                 engineers = engineers[len(chosen):]
         return [u["id"] for u in rams if u.get("crew") != 0]
 
-    def _threats(self, state, buildings):
+    def _threats(self, state, buildings, reach):
         """[(x, y, reach)] for every enemy tower and ranged unit in view with a usable map position. A ranged
         group (the bridge groups enemies past the first 40 by 8x8 cell) is placed at its centroid, so its reach
         grows by GROUP_SPREAD unless it has exactly one member; a member is never further than that from it."""
@@ -237,10 +257,10 @@ class SiegeBot(StrongholdBot):
                   and u.get("owner") not in (None, 0, self.player)]
         found += [(g, 0 if _id(g.get("count")) == 1 else self.GROUP_SPREAD) for g in groups if isinstance(g, dict)
                   and g.get("type") in SHOOTERS and g.get("owner") not in (None, 0, self.player)]
-        return [(t["x"], t["y"], self.SHOT_RANGE + spread) for t, spread in found
+        return [(t["x"], t["y"], reach + spread) for t, spread in found
                 if _tile(t.get("x")) is not None and _tile(t.get("y")) is not None]
 
-    def _stage_point(self, state, keep, buildings):
+    def _stage_point(self, state, keep, buildings, reach, last):
         """(distance back from the watched gate toward the keep, point). Candidates run in STAGE_STEP steps from
         the last distance for this gate (never nearer, so a threat leaving the camera doesn't pull the wave in)
         to STAGE_MAX or the keep. The first one out of reach of the gate and every threat wins; if none is, the
@@ -253,9 +273,8 @@ class SiegeBot(StrongholdBot):
         def at(d):
             return (max(0, min(399, round(gx + d * dx / length))), max(0, min(399, round(gy + d * dy / length))))
 
-        threats = [(gx, gy, self.SHOT_RANGE)] + self._threats(state, buildings)
+        threats = [(gx, gy, reach)] + self._threats(state, buildings, reach)
         furthest = min(self.STAGE_MAX, length)
-        last = self.staging["dist"] if self.staging and self.staging["gate"] == watch["id"] else 0
         candidates = [d for d in range(self.STAGE_STEP, int(furthest) + 1, self.STAGE_STEP) if d >= last]
         if not candidates or candidates[-1] < furthest:
             candidates.append(furthest)
@@ -277,7 +296,7 @@ class SiegeBot(StrongholdBot):
         """
         go = self.stage_go if self.stage_go and self.stage_go["watch"] is watch else None
         if go is None:
-            go = self.stage_go = {"watch": watch, "health": None, "due": False, "current": None}
+            go = self.stage_go = {"watch": watch, "health": None, "due": False, "current": None, "dist": 0}
         record = next((b for b in buildings if _id(b.get("id")) == watch["id"]), None)
         if (record is None or record.get("type") not in GATES
                 or _tile(record.get("x")) is None or _tile(record.get("y")) is None
@@ -296,7 +315,9 @@ class SiegeBot(StrongholdBot):
         every turn, but moves go out only once staging is due: the gate dropped (_track_gate), or this turn's genuine
         gate record has a ram with a positive int crew within STAGE_TRIGGER tiles of it. Every move
         sent is either one #39 would send this turn or one making up a #39 move held back earlier (before the start,
-        or by the retry spacing), so staging is never ordered more often than in #39.
+        or by the retry spacing), so staging is never ordered more often than in #39. #39's schedule is worked out at
+        its own 25-tile reach (PACE_RANGE); the moves go to the SHOT_RANGE point, which never moves nearer for this
+        watch. A threat that pushes the SHOT_RANGE point back is acted on at #39's next attempt.
         A new point (first move, a new target, a threat pushing it back) gets the whole wave at once. At the same
         point only strays are re-ordered: units standing still (same position as last turn) away from the point,
         at least STAGE_RETRY turns after the last move actually sent there, refused or not. Walking units and units
@@ -306,8 +327,12 @@ class SiegeBot(StrongholdBot):
         watch = self.gate_watch
         if any(_tile(v) is None for v in (keep.get("x"), keep.get("y"), watch["x"], watch["y"])):
             return
-        dist, point = self._stage_point(state, keep, buildings)
-        go = self.stage_go
+        stage = self.staging if self.staging and self.staging["gate"] == watch["id"] else None
+        go, sent = self.stage_go, self.stage_sent
+        # #39's point (its 25-tile reach and history) paces the moves; they go to the SHOT_RANGE point, whose
+        # distance history is kept every turn for this watch.
+        dist39, point39 = self._stage_point(state, keep, buildings, self.PACE_RANGE, stage["dist"] if stage else 0)
+        go["dist"], point = self._stage_point(state, keep, buildings, self.SHOT_RANGE, go["dist"])
         reach = self.STAGE_TRIGGER ** 2
         go["due"] = go["due"] or go["current"] == self.turn and any(
             _dist2(u["x"], u["y"], watch["x"], watch["y"]) <= reach for u in own
@@ -317,24 +342,23 @@ class SiegeBot(StrongholdBot):
         seen = {u["id"]: (u["x"], u["y"]) for u in own if u.get("id") in members
                 and _tile(u.get("x")) is not None and _tile(u.get("y")) is not None}
 
-        def strays(before):
+        def strays(before, target):
             return [i for i in wave if i in seen and seen[i] == before.get(i)
-                    and _dist2(*seen[i], *point) > self.STAGE_RADIUS ** 2]
+                    and _dist2(*seen[i], *target) > self.STAGE_RADIUS ** 2]
         # #39's attempt this turn, sent or not: it moves the shadow retry clock and keeps the distance history.
-        stage = self.staging if self.staging and self.staging["gate"] == watch["id"] else None
-        if stage is None or stage["point"] != point:
+        if stage is None or stage["point"] != point39:
             ids = wave
         elif self.turn - stage["turn"] >= self.STAGE_RETRY:
-            ids = strays(stage["seen"])
+            ids = strays(stage["seen"], point39)
         else:
             ids = []
         attempt = bool(ids) and self._orders_left > 0
-        sent, send = self.stage_sent, []
+        send = []
         if go["due"] and self._orders_left > 0 and (attempt or self.stage_owed):
             if sent is None or sent["point"] != point:
                 send = wave
             elif self.turn - sent["turn"] >= self.STAGE_RETRY:
-                send = strays(sent["seen"])
+                send = strays(sent["seen"], point)
         if send:
             self.order(game, "move", send, *point)  # accepted or refused, this is the attempt the spacing counts
             self.stage_owed = self.stage_owed and attempt  # an off-schedule move makes up the held-back one
@@ -342,7 +366,7 @@ class SiegeBot(StrongholdBot):
         elif attempt:
             self.stage_owed = True
         if attempt:
-            stage = self.staging = {"gate": watch["id"], "dist": dist, "point": point, "turn": self.turn}
+            stage = self.staging = {"gate": watch["id"], "dist": dist39, "point": point39, "turn": self.turn}
         if stage is not None:
             stage["seen"] = seen
         if sent is not None:
@@ -354,6 +378,10 @@ class SiegeBot(StrongholdBot):
         return enemy if isinstance(enemy, dict) else {}
 
     def _offense_step(self, game, state, keep):
+        self._offense(game, state, keep)
+        self._buy_extra_assassins(game)  # last, from the order slots the siege orders left
+
+    def _offense(self, game, state, keep):
         if state.get("peace_ticks_left", 0) > 0 or not keep:
             return
         own = self._own_units(state)
