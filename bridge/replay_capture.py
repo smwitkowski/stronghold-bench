@@ -93,9 +93,33 @@ def public_outcome(outcome):
     return out
 
 
+def void_border(terrain, elevation=None):
+    """The off-map band as ' ' (the off-map glyph), so it never draws as water. A map smaller than the 400 array sits in
+    it as a concentric diamond, which is a constant inset on every row: each row starts and ends with the same number of
+    non-land tiles (52 on Love Thy Neighbour, 2 on a full-size map). That number is the shortest such run on any row
+    holding land; a river reaching the edge only lengthens a run, so it never widens the band (no flood fill). Shared by
+    capture (static_layer) and the viewer's projection, so captures made before this rule render the same. Idempotent.
+    ponytail: a map ringed entirely by sea would lose its outer sea to the band; read the map size if one ever is."""
+    if not terrain:
+        return terrain, elevation
+    runs = [n for r in terrain if (s := r.strip(" ")).strip("~") for n in (len(s) - len(s.lstrip("~")), len(s) - len(s.rstrip("~")))]
+    band = min(runs, default=0)
+    if not band:
+        return terrain, elevation
+
+    def cut(row, lo, hi):
+        a = min(lo + band, hi)
+        z = max(hi - band, a)
+        return row[:lo] + " " * (a - lo) + row[a:z] + " " * (hi - z) + row[hi:]
+    bounds = [(len(r) - len(r.lstrip(" ")), len(r.rstrip(" "))) for r in terrain]
+    return ([cut(r, *b) for r, b in zip(terrain, bounds)],
+            None if elevation is None else [cut(r, *b) for r, b in zip(elevation, bounds)])
+
+
 def static_layer(pid):
     """Ground once per match: one char a tile (~ water/moat, f farmland, T trees, ^ rock, , farmable, . land, ' ' off
-    map; walls and buildings are per-frame) and elevation as one hex digit a tile (16 levels). None without a game."""
+    map, including the band outside a smaller map's diamond: void_border; walls and buildings are per-frame) and
+    elevation as one hex digit a tile (16 levels). None without a game."""
     if pid is None:
         return {"terrain": None, "elevation": None}
     try:
@@ -116,6 +140,7 @@ def static_layer(pid):
             hrow[x] = "0123456789abcdef"[t.height[i] >> 4]
         terrain.append("".join(row))
         elevation.append("".join(hrow))
+    terrain, elevation = void_border(terrain, elevation)
     return {"terrain": terrain, "elevation": elevation}
 
 

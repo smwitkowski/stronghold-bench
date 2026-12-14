@@ -1,4 +1,5 @@
 import copy
+import os
 import json
 import random
 import shutil
@@ -290,6 +291,7 @@ const frames = [];
 globalThis.window = globalThis;
 globalThis.devicePixelRatio = 1;
 globalThis.document = {getElementById: id => id === 'replay-data' ? {textContent: data} : any, createElement: () => any,
+  documentElement: {dataset: {theme: process.env.THEME}},
   querySelectorAll: () => [], addEventListener: () => {}};
 globalThis.ResizeObserver = any; globalThis.Path2D = any; globalThis.alert = () => {};
 globalThis.requestAnimationFrame = f => frames.push(f);
@@ -346,3 +348,69 @@ def test_watch_and_capture(tmp_path, monkeypatch):
     rows = [json.loads(line) for line in output.read_text().splitlines()]
     assert rows[1]["players"]["1"]["gold"] == 100
     assert len(rows[1]["units"]) == 2 and rows[0]["types"]["lord"]["max_hp"] == 99
+
+
+# ---- public rendering: off-map band, stockpile cells, theme
+
+def inset_ground(band=52):
+    """A 400 diamond whose map sits `band` tiles inside every row (non-land there, like Love Thy Neighbour), with a river
+    reaching the west edge on row 200."""
+    terrain, elevation = [], []
+    for y in range(rv.MAP_SIZE):
+        n = 2 * (y + 1) if y < 200 else 2 * (rv.MAP_SIZE - y)
+        lo = (rv.MAP_SIZE - n) // 2
+        row = [" "] * rv.MAP_SIZE
+        for x in range(lo, lo + n):
+            row[x] = "~" if x < lo + band or x >= lo + n - band or (y == 200 and x < lo + band + 18) else "."
+        terrain.append("".join(row))
+        elevation.append("".join("0" if c != " " else " " for c in row))
+    return terrain, elevation
+
+
+def test_the_off_map_band_never_renders_as_water(tmp_path):
+    terrain, elevation = inset_ground()
+    rows = crafted()
+    rows[0]["static"] = {"terrain": terrain, "elevation": elevation}  # a capture made before the band had its own glyph
+    rv.write_replay(rows, tmp_path / "old.replay.jsonl")
+    assert rv.main(["render", str(tmp_path / "old.replay.jsonl"), "-o", str(tmp_path / "old.html")]) == 0
+    page = (tmp_path / "old.html").read_text()
+    static = json.loads(page.split('type="application/json">', 1)[1].split("</script>", 1)[0])["header"]["static"]
+    ground = "".join(static["terrain"])
+    assert ground.count("~") == 18  # only the river is water; it keeps every tile inside the playable map
+    assert static["terrain"][200][:70] == " " * 52 + "~" * 18 and static["terrain"][100][99:99 + 202].strip() == "." * 98
+    assert all(t == " " for r, e in zip(static["terrain"], static["elevation"]) for t, h in zip(r, e) if h == " ")
+    assert rv._public_replay(rv.read_log(tmp_path / "old.replay.jsonl"))[0]["static"] == static  # idempotent
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+@pytest.mark.parametrize("theme", ["dark", "light"])
+def test_stockpile_cells_draw_as_the_stockpile_not_as_wall(tmp_path, theme):
+    rows = crafted()
+    block = [[x, y] for x in range(60, 65) for y in range(60, 65)]  # the fort scan lists each seat's stockpile block
+    gate = [[x, y] for x in range(80, 85) for y in range(80, 85)]  # a gatehouse stays fortification
+    for f in rows[1:]:
+        f["buildings"] = [[5, 2, "stockpile", 60, 60, 500, 500], [6, 2, "gatehouse", 80, 80, 1000, 1000]]
+        if "walls" in f:
+            f["walls"] = {"2": f["walls"]["2"] + block + gate}
+    rv.write_replay(rows, tmp_path / "m.replay.jsonl")
+    assert rv.main(["render", str(tmp_path / "m.replay.jsonl"), "-o", str(tmp_path / "m.html")]) == 0
+    run = subprocess.run(["node", "-e", NODE_HARNESS, str(tmp_path / "m.html")], capture_output=True, text=True, timeout=60,
+                         env={**os.environ, "THEME": theme})
+    assert run.returncode == 0, run.stderr[-2000:]
+    shown = json.loads(run.stdout)["walls"]
+    assert shown[0] == 10 + 25 and shown[5] == 9 + 25  # ring and gatehouse tiles only, never the stockpile's 25
+
+
+def test_pages_default_to_a_dark_self_contained_theme_with_a_remembered_toggle(tmp_path):
+    rv.write_replay(crafted(), tmp_path / "m.replay.jsonl")
+    assert rv.main(["index", str(tmp_path), "--home", "../", "--home-label", "Stronghold Bench"]) == 0
+    page, index = (tmp_path / "m.html").read_text(), (tmp_path / "index.html").read_text()
+    for text in (page, index):
+        assert ':root,:root[data-theme=dark]{--paper:#08090A' in text and ":root[data-theme=light]" in text
+        assert '<button id="theme" type="button">' in text and 'localStorage.getItem("replay-theme")' in text
+        assert "localStorage.setItem('replay-theme'" in text
+        assert "'Inter',system-ui" in text and "'JetBrains Mono',ui-monospace" in text
+        for external in ("http://", "https://", "@import", "@font-face", "url(", "<link"):
+            assert external not in text
+    assert '<a class="back" href="index.html">← All replays</a>' in page
+    assert '<a class="back" href="../">← Stronghold Bench</a>' in index

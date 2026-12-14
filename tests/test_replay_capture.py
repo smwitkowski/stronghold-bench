@@ -1008,3 +1008,19 @@ def test_build_survives_a_torn_capture(tmp_path, monkeypatch):
     _, rejected = rv.build([src], tmp_path / "out", key=KEY)
     out = [json.loads(line) for line in (tmp_path / "out" / "m.replay.jsonl").read_text().splitlines()]
     assert rejected == [] and [s["kind"] for s in out[0]["sources"]] == ["episode"] and out[1]["commands"]
+
+
+def test_static_layer_gives_the_off_map_band_its_own_glyph(monkeypatch):
+    side = memory.MAP_SIDE
+    logic = array.array("i", [memory.L_LAND] * memory.N_TILES)
+    for y in range(side):  # rows of 201 tiles: x 0-2 and 198-200 lie outside a smaller map; row 10 has a river at the edge
+        for x in (*range(3), *range(198, 201), *(range(3, 12) if y == 10 else ())):
+            logic[y * 201 + x] = 0
+    terrain = NS(logic=logic, logic2=array.array("B", [0] * memory.N_TILES), height=array.array("B", [0] * memory.N_TILES),
+                 row_start=[y * 201 for y in range(side)], row_lo=[y * 201 for y in range(side)],
+                 row_hi=[y * 201 + 201 for y in range(side)])
+    monkeypatch.setattr(memory, "Terrain", lambda pid: terrain)
+    static = replay_capture.static_layer(1)
+    assert static["terrain"][5] == "   " + "." * 195 + " " * (side - 198)
+    assert static["terrain"][10] == "   " + "~" * 9 + "." * 186 + " " * (side - 198)  # the river stays water
+    assert static["elevation"][5] == "   " + "0" * 195 + " " * (side - 198)

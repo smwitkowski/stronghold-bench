@@ -30,6 +30,21 @@ are grouped by date, newest first. Results live in [docs/mvm-ratings.md](docs/mv
   match the verified episode. `render`, `index` and a keyless `build` validate every replay file and take public names
   and event codes only from this repository. Export never deletes a file. Match IDs ending in `.replay` are refused.
 
+### Fixed
+- Replay pages no longer draw a smaller map's off-playable border as water. Capture writes that band as `' '`, the
+  off-map glyph, and `render`/`index` apply the same rule to older captures. The band is the constant per-row inset
+  of the map's diamond (52 tiles on Love Thy Neighbour, 2 on full-size maps), so a river that reaches the map edge
+  stays water.
+- Replay pages draw each seat's stockpile block as the stockpile rather than as wall. The referee's fort scan lists those
+  cells as wall tiles. The viewer now hides any wall tile inside a non-defence building's footprint; gatehouses and
+  towers still draw as fortification. This works on existing captures, and capture stays faithful to the fort scan.
+
+### Changed
+- Replay pages and the replay index default to a dark theme that suits a `#08090A` page. A light theme is one button
+  away; the choice is remembered in `localStorage` under `replay-theme`. Fonts are `'Inter', system-ui` and
+  `'JetBrains Mono', ui-monospace`, with no font or network fetch. Match pages built by `index`/`build` link back to
+  `index.html`, and `--home HREF --home-label TEXT` adds a link from the index to the page that hosts the library.
+
 ### Security
 - The Codex relay requires a bearer token (`CODEX_RELAY_TOKEN`, sent by the seat as `OPENROUTER_API_KEY`) and caps
   request bodies at 2 MB; before, any local process could use it to make Codex read and return the Mac's files.

@@ -1,11 +1,11 @@
 """Spectator replays: convert logs to *.replay.jsonl, find highlights, render self-contained pages.
 
-  python -m eval.replay_viewer build SRC_DIR [SRC_DIR ...] -o OUT_DIR [--p1 bot:siege] [--include-transcripts]
+  python -m eval.replay_viewer build SRC_DIR [SRC_DIR ...] -o OUT_DIR [--p1 bot:siege] [--include-transcripts] [--home HREF]
       episodes (+ a live <match>.replay.jsonl capture, or sh-q17 telemetry) -> replays, pages, index. Model transcripts (<log>.p1/.p2.messages.jsonl) are
       private: their reasoning goes into a page only with --include-transcripts; without it pages carry signed-log orders.
   python -m eval.replay_viewer convert EPISODE -o X.replay.jsonl [--telemetry T]
   python -m eval.replay_viewer render X.replay.jsonl -o X.html          any replay file, validated first
-  python -m eval.replay_viewer index DIR                                 a page per replay in DIR + DIR/index.html, validated
+  python -m eval.replay_viewer index DIR [--home HREF]                   a page per replay in DIR + DIR/index.html, validated
   python -m eval.replay_viewer capture EPISODE -o X.replay.jsonl         re-simulate in Docker for world snapshots
 
 A replay (format 1) is a header row {kind: header, format, match, scenario, map, seed, seats, outcome, static, types,
@@ -28,7 +28,7 @@ from urllib.parse import quote, unquote
 from bridge.commands import SPECS
 from bridge.memory import (BT_NAMES, BUILDINGS, ENGINE_NAMES, G2_BT, G4_BT, G5_BT, GOODS, MOUNTED_ENGINES, RANGED,
                            RATION_NAMES, UNIT_NAMES)
-from bridge.replay_capture import PLAYER_FIELDS, _number, frame_from_states, public_outcome  # shared with live capture
+from bridge.replay_capture import PLAYER_FIELDS, _number, frame_from_states, public_outcome, void_border  # shared with live capture
 from .replay import _READ_ONLY_CMDS, _episode, _play_slices
 from .verify import read_log, verify
 
@@ -286,7 +286,8 @@ def _public_replay(rows, name=None):
         layer_rows = static.get(layer)
         need(layer_rows is None or (isinstance(layer_rows, list) and len(layer_rows) == MAP_SIZE and all(
             isinstance(r, str) and len(r) == MAP_SIZE and chars.fullmatch(r) for r in layer_rows)))
-    static = {"terrain": static.get("terrain"), "elevation": static.get("elevation")}
+    terrain, elevation = void_border(static.get("terrain"), static.get("elevation"))  # older captures drew it as water
+    static = {"terrain": terrain, "elevation": elevation}
     frames, complete, raw = {}, True, False
     for row in rows[1:]:
         need(isinstance(row, dict))
@@ -623,14 +624,20 @@ def _load(source, trusted=False):
     return _public_replay(rows, Path(source).name.removesuffix(".jsonl").removesuffix(".replay") if path else None)
 
 
-def render_match(source, out_path, *, title=None, transcripts=(), trusted=False):
+def _link(href, label):
+    return f'<a class="back" href="{html.escape(href)}">← {html.escape(label)}</a>'
+
+
+def render_match(source, out_path, *, title=None, transcripts=(), trusted=False, back=None):
     """Write one spectator page. transcripts: private model transcripts to excerpt; leave empty to carry orders only.
-    trusted: rows build just made from verified logs (internal; validated like any file otherwise)."""
+    trusted: rows build just made from verified logs (internal; validated like any file otherwise). back: a relative
+    href to the replay index (index sets it), shown above the title."""
     rows = _load(source, trusted)
     header = rows[0]
     data = {"header": header, "frames": rows[1:], "highlights": highlights(rows), "agents": agent_turns(rows, transcripts)}
     page = _fill(Path(__file__).with_name("replay_viewer.html").read_text(encoding="utf-8"),
-                 TITLE=html.escape(title or unquote(header.get("match") or "") or "Stronghold replay"), DATA=_json_for_html(data))
+                 TITLE=html.escape(title or unquote(header.get("match") or "") or "Stronghold replay"), DATA=_json_for_html(data),
+                 BACK=_link(back, "All replays") if back else "")
     Path(out_path).write_text(page, encoding="utf-8")
     return data
 
@@ -653,21 +660,24 @@ def _rejected(rejected, path, exc):
     rejected.append((Path(path).name, type(exc).__name__))
 
 
-def render_index(directory, transcripts=None, rejected=None, *, trusted=None):
+def render_index(directory, transcripts=None, rejected=None, *, trusted=None, home=None, home_label="Home"):
     """Render a page per *.replay.jsonl in `directory` and an index.html listing them; a bad file is skipped and listed
     in `rejected`. transcripts: {replay stem: [transcript paths]} to excerpt (private, opt-in). trusted: {stem: rows}
-    that build just made from MAC-verified logs (internal); every other file is validated."""
+    that build just made from MAC-verified logs (internal); every other file is validated. home: an href the index
+    links back to (the page that hosts the library), labelled home_label."""
     directory = Path(directory)
     entries, rejected = [], [] if rejected is None else rejected
     for path in sorted(directory.glob("*.replay.jsonl")):
         stem = path.name.removesuffix(".replay.jsonl")
         try:
             rows = (trusted or {}).get(stem) or _load(path)
-            render_match(rows, directory / f"{stem}.html", transcripts=(transcripts or {}).get(stem, ()), trusted=True)
+            render_match(rows, directory / f"{stem}.html", transcripts=(transcripts or {}).get(stem, ()), trusted=True,
+                         back="index.html")
             entries.append(summarize(rows, f"{stem}.html"))
         except Exception as exc:
             _rejected(rejected, path, exc)
-    (directory / "index.html").write_text(_fill(_INDEX, DATA=_json_for_html(entries)), encoding="utf-8")
+    (directory / "index.html").write_text(_fill(_INDEX, DATA=_json_for_html(entries), HOME=_link(home, home_label) if home else ""),
+                                          encoding="utf-8")
     return entries, rejected
 
 
@@ -681,7 +691,7 @@ def _is_episode(path):
         return None
 
 
-def build(source_dirs, out_dir, *, key=None, seats=None, include_transcripts=False):
+def build(source_dirs, out_dir, *, key=None, seats=None, include_transcripts=False, home=None, home_label="Home"):
     """Convert every episode in source_dirs (pairing <name>.jsonl telemetry with <name>.episode.jsonl) and render OUT_DIR.
     include_transcripts: excerpt <log>.p1/.p2.messages.jsonl reasoning into the pages (private; off by default)."""
     out_dir = Path(out_dir)
@@ -717,30 +727,36 @@ def build(source_dirs, out_dir, *, key=None, seats=None, include_transcripts=Fal
             continue
         if include_transcripts:
             transcripts[stem] = [t for p in (1, 2) if (t := source_dir / f"{stem}.p{p}.messages.jsonl").exists()]
-    return render_index(out_dir, transcripts, rejected, trusted=made)
+    return render_index(out_dir, transcripts, rejected, trusted=made, home=home, home_label=home_label)
 
 
 _INDEX = r'''<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Replays</title>
+<script>try{document.documentElement.dataset.theme=localStorage.getItem("replay-theme")==="light"?"light":"dark"}catch(e){document.documentElement.dataset.theme="dark"}</script>
 <style>
-:root{--paper:#f3f1ec;--card:#faf9f6;--ink:#1b1a17;--muted:#6d6a63;--rule:#d9d5cc;--p1:#2a4fd1;--p2:#d2412b;--hl:#e8a317;color-scheme:light}
-*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:14px/1.45 system-ui,-apple-system,sans-serif;
-background-image:radial-gradient(var(--rule) 1px,transparent 1.2px);background-size:14px 14px}
-main{max-width:1320px;margin:0 auto;padding:32px 20px}h1{font:600 30px/1.1 Georgia,"Iowan Old Style",serif;margin:0 0 4px}
-.sub{color:var(--muted);font:12px ui-monospace,Menlo,monospace;letter-spacing:.04em;text-transform:uppercase;margin-bottom:20px}
+:root,:root[data-theme=dark]{--paper:#08090A;--card:#0E0F11;--hover:rgba(255,255,255,.04);--ink:#F7F8F8;--ink2:#C9CCD1;--muted:#8E939A;--rule:rgba(255,255,255,.09);--dot:rgba(255,255,255,.05);--p1:#7AB8FF;--p2:#FF6B81;--hl:#F2B33D;color-scheme:dark}
+:root[data-theme=light]{--paper:#F3F1EC;--card:#FAF9F6;--hover:#FFFFFF;--ink:#1B1A17;--ink2:#3A3833;--muted:#66635C;--rule:#D9D5CC;--dot:#D9D5CC;--p1:#2A4FD1;--p2:#C13A24;--hl:#A86B00;color-scheme:light}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:14px/1.45 'Inter',system-ui,-apple-system,sans-serif;-webkit-font-smoothing:antialiased;
+background-image:radial-gradient(var(--dot) 1px,transparent 1.2px);background-size:14px 14px}
+.mono,.sub,th,td.m,td.n,.back,#theme{font-family:'JetBrains Mono',ui-monospace,Menlo,monospace}
+main{max-width:1320px;margin:0 auto;padding:32px 20px}h1{font:600 30px/1.1 'Inter',system-ui,sans-serif;letter-spacing:-.03em;margin:0 0 4px}
+.top{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}.back{display:inline-block;color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.06em;text-decoration:none;margin-bottom:10px}.back:hover{color:var(--ink)}
+#theme{font-size:11px;text-transform:uppercase;letter-spacing:.06em;background:var(--card);color:var(--ink);border:1px solid var(--rule);border-radius:2px;padding:4px 9px;cursor:pointer}#theme:hover{border-color:var(--muted)}
+a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--hl);outline-offset:2px}
+.sub{color:var(--muted);font-size:12px;letter-spacing:.04em;text-transform:uppercase;margin-bottom:20px}
 .filters{display:flex;flex-wrap:wrap;gap:10px;align-items:center;background:var(--card);border:1px solid var(--rule);padding:10px 12px;margin-bottom:14px}
-input,select{font:inherit;background:#fff;border:1px solid var(--rule);color:var(--ink);padding:5px 8px;border-radius:2px}label{display:flex;gap:6px;align-items:center}
-table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--rule)}th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--rule)}
-th{font:11px ui-monospace,Menlo,monospace;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);font-weight:500}
-td.m{white-space:nowrap;font:12px ui-monospace,Menlo,monospace;color:var(--ink2)}td.n{font-family:ui-monospace,Menlo,monospace;font-variant-numeric:tabular-nums}tr:hover td{background:#fff}a{color:var(--ink);font-weight:600}
+input,select{font:inherit;background:var(--paper);border:1px solid var(--rule);color:var(--ink);padding:5px 8px;border-radius:2px}label{display:flex;gap:6px;align-items:center}
+.scroll{overflow-x:auto;border:1px solid var(--rule)}table{width:100%;border-collapse:collapse;background:var(--card)}th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--rule)}
+th{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);font-weight:500}
+td.m{white-space:nowrap;font-size:12px;color:var(--ink2)}td.n{font-variant-numeric:tabular-nums}tr:hover td{background:var(--hover)}a{color:var(--ink);font-weight:600}
 .chip{display:inline-block;width:9px;height:9px;margin-right:6px;vertical-align:baseline}.c1{background:var(--p1)}.c2{background:var(--p2)}
 .kill{display:inline-block;width:8px;height:8px;background:var(--hl);transform:rotate(45deg);margin-right:6px}.empty{padding:20px;color:var(--muted)}
-</style></head><body><main><h1>Replays</h1><div class="sub" id="count"></div>
+</style></head><body><main>__HOME__<div class="top"><h1>Replays</h1><button id="theme" type="button">Light theme</button></div><div class="sub" id="count"></div>
 <div class="filters"><input id="q" type="search" placeholder="Player, bot or model" aria-label="Filter by player, bot or model">
 <select id="map" aria-label="Map"><option value="">All maps</option></select>
 <select id="outcome" aria-label="Outcome"><option value="">Any outcome</option><option>P1 wins</option><option>P2 wins</option><option>draw</option><option>unfinished</option><option>error</option></select>
 <label><input id="kill" type="checkbox"> Lord killed</label></div>
-<table><thead><tr><th>Match</th><th>Seat 1</th><th>Seat 2</th><th>Map</th><th>Outcome</th><th>Slices</th><th>Highlights</th></tr></thead><tbody id="rows"></tbody></table>
+<div class="scroll"><table><thead><tr><th>Match</th><th>Seat 1</th><th>Seat 2</th><th>Map</th><th>Outcome</th><th>Slices</th><th>Highlights</th></tr></thead><tbody id="rows"></tbody></table></div>
 </main><script id="index-data" type="application/json">__DATA__</script><script>
 const all=JSON.parse(document.getElementById('index-data').textContent),$=id=>document.getElementById(id);
 for(const m of [...new Set(all.map(e=>e.map||'unknown'))].sort()){const o=document.createElement('option');o.value=o.textContent=m;$('map').append(o)}
@@ -755,6 +771,8 @@ o.append(e.outcome+(e.reason?' · '+e.reason:''));cell(tr,o);cell(tr,e.slices,'n
 if(!n){const tr=document.createElement('tr'),td=cell(tr,'No replays match these filters.','empty');td.colSpan=7;body.append(tr)}
 $('count').textContent=`${n} of ${all.length} matches`}
 for(const id of ['q','map','outcome','kill'])$(id).addEventListener('input',draw);draw();
+const root=document.documentElement,tb=$('theme'),show=()=>{tb.textContent=root.dataset.theme==='light'?'Dark theme':'Light theme'};show();
+tb.onclick=()=>{root.dataset.theme=root.dataset.theme==='light'?'dark':'light';try{localStorage.setItem('replay-theme',root.dataset.theme)}catch(_){}show()};
 </script></body></html>'''
 
 
@@ -771,6 +789,9 @@ def main(argv=None):
         if name in ("build", "convert"):
             p.add_argument("--p1", help="label for seat 1 where the logs do not name it")
             p.add_argument("--p2", help="label for seat 2 where the logs do not name it")
+        if name in ("build", "index"):
+            p.add_argument("--home", help="relative href the index links back to, e.g. ../ (the page hosting the library)")
+            p.add_argument("--home-label", default="Home", help="text of that link")
         if name == "build":
             p.add_argument("--include-transcripts", action="store_true",
                            help="excerpt model reasoning from <log>.p1/.p2.messages.jsonl into the pages (private)")
@@ -779,8 +800,9 @@ def main(argv=None):
     args = parser.parse_args(argv)
     seats = {p: v for p in ("1", "2") if (v := getattr(args, "p" + p, None))}
     if args.action in ("build", "index"):
-        entries, rejected = (build(args.input, args.output, key=args.key, seats=seats, include_transcripts=args.include_transcripts)
-                             if args.action == "build" else render_index(args.input))
+        home = {"home": args.home, "home_label": args.home_label}
+        entries, rejected = (build(args.input, args.output, key=args.key, seats=seats, include_transcripts=args.include_transcripts, **home)
+                             if args.action == "build" else render_index(args.input, **home))
         for name, error in rejected:
             print(f"rejected {name}: {error}", file=sys.stderr)
         print(f"{len(entries)} replays -> {Path(args.output if args.action == 'build' else args.input) / 'index.html'}")
