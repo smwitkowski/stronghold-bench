@@ -13,6 +13,8 @@ import time
 import uuid
 from crusader import Game
 
+from bridge.replay_capture import CAPTURE_ENV
+
 _active = set()
 _previous_handlers = {}
 _signal_scopes = 0
@@ -98,6 +100,8 @@ class BridgeContainer:
                 command += ["-e", "VNC=1", "-e", "BENCH_DRAW_EVERY=1", "-p", f"127.0.0.1:{self.vnc_port}:5900"]
             if self.speed is not None:
                 command += ["-e", f"BENCH_SPEED={int(self.speed)}"]
+            if CAPTURE_ENV in os.environ:  # the referee reads the replay-capture opt-out inside the container
+                command += ["-e", f"{CAPTURE_ENV}={os.environ[CAPTURE_ENV]}"]
             subprocess.run(command + [self.image], check=True, capture_output=True)
             self.owned = True
             _register_signals(self)

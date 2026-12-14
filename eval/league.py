@@ -20,6 +20,8 @@ import unicodedata
 # Per-match outputs, and files every match in the directory shares.
 MATCH_SUFFIXES = (".jsonl", ".p1.messages.jsonl", ".p2.messages.jsonl", ".error.jsonl", ".inflight", ".started")
 SHARED_FILES = ("results.jsonl", "spend.jsonl", "usage.jsonl", ".league.lock")
+# The live replay capture is a by-product, not evidence of an attempt: it never blocks resume, and a retry replaces it.
+REPLAY_SUFFIX = ".replay.jsonl"
 
 
 def _append_line(stream, line):
@@ -174,7 +176,7 @@ def _check_output_paths(rows):
         # A str subclass (such as a str Enum) can format differently from how it concatenates.
         if type(match_id) is not str:
             raise ValueError(f"match_id must be a plain str, got {type(match_id).__name__}")
-        for suffix in MATCH_SUFFIXES:
+        for suffix in MATCH_SUFFIXES + (REPLAY_SUFFIX,):
             name = unicodedata.normalize("NFC", match_id + suffix).casefold()
             if owners.setdefault(name, match_id) != match_id:
                 raise ValueError(f"match output path collides with another file: {match_id}")
@@ -429,6 +431,23 @@ def main(argv=None):
                max_input_tokens=args.max_input_tokens, timeout=args.timeout)
 
 
+def _export_replay(episode, log_path):
+    """Copy the container's live capture to <match>.replay.jsonl. Best effort: a retry starts the replay over, and
+    any failure leaves no replay rather than changing the match's result."""
+    import shutil
+    target = Path(log_path).with_suffix(REPLAY_SUFFIX)
+    try:
+        target.unlink(missing_ok=True)  # drop an earlier attempt's replay; never write through a link
+        source = episode and episode.with_name(episode.name.replace("episode-", "replay-", 1))
+        if source and source.is_file():
+            shutil.copyfile(source, target)
+    except Exception:
+        try:
+            target.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+
 def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=12288, max_input_tokens=114688, timeout=180.0):
     """Play one match in an owned container and export its log."""
     from env.container import BridgeContainer
@@ -540,7 +559,9 @@ def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=
             try:
                 with tempfile.TemporaryDirectory() as tmp:
                     container.logs(tmp)
-                    candidates = [p for p in Path(tmp).rglob("*.jsonl") if verify(p, container.log_key)["valid"]]
+                    candidates = [p for p in Path(tmp).rglob("*.jsonl")
+                                  if not p.name.startswith("replay-") and verify(p, container.log_key)["valid"]]
+                    _export_replay(candidates[0] if len(candidates) == 1 else None, log_path)
                     if len(candidates) != 1:
                         if not failed:
                             raise ValueError("expected one canonical episode log")

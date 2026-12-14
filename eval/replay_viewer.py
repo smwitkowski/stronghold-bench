@@ -1,7 +1,7 @@
 """Spectator replays: convert logs to *.replay.jsonl, find highlights, render self-contained pages.
 
   python -m eval.replay_viewer build SRC_DIR [SRC_DIR ...] -o OUT_DIR [--p1 bot:siege] [--include-transcripts]
-      episodes (+ sh-q17 telemetry) -> replays, pages, index. Model transcripts (<log>.p1/.p2.messages.jsonl) are
+      episodes (+ a live <match>.replay.jsonl capture, or sh-q17 telemetry) -> replays, pages, index. Model transcripts (<log>.p1/.p2.messages.jsonl) are
       private: their reasoning goes into a page only with --include-transcripts; without it pages carry signed-log orders.
   python -m eval.replay_viewer convert EPISODE -o X.replay.jsonl [--telemetry T]
   python -m eval.replay_viewer render X.replay.jsonl -o X.html
@@ -10,13 +10,14 @@
 
 A replay (format 1) is a header row {kind: header, format, match, scenario, map, seed, seats, outcome, static, types,
 building_sides, sources, gaps}, then one row per slice {kind: frame, slice, tick, players: {"1": {gold, population,
-popularity, army, lord_hp}}, units: [[id, owner, type, x, y, hp]] or null, buildings: [[id, owner, type, x, y, hp, max_hp]],
-walls: {owner: [[x, y]]} (only when changed), commands: [[player, cmd, args, ok, error]], events, match_over}.
+popularity, army, lord_hp, ...}}, units: [[id, owner, type, x, y, hp]] or null, buildings: [[id, owner, type, x, y, hp, max_hp]],
+walls: {owner: [[x, y]]} (only when changed), crew: {id: [crew, max_crew]}, commands: [[player, cmd, args, ok, error]], events,
+match_over}. static is {terrain: 400 row strings, elevation: 400 hex-digit rows} or nulls. A live capture
+(bridge/replay_capture.py) writes the same rows without commands or events, plus {kind: dropped|capture_end} markers.
 """
 import argparse
 import html
 import json
-import math
 import re
 import sys
 from pathlib import Path
@@ -24,6 +25,7 @@ from urllib.parse import quote, unquote
 
 from bridge.commands import SPECS
 from bridge.memory import BUILDINGS, ENGINE_NAMES, RANGED, UNIT_NAMES
+from bridge.replay_capture import PLAYER_FIELDS, _number, frame_from_states, public_outcome  # shared with live capture
 from .replay import _READ_ONLY_CMDS, _episode, _play_slices
 from .verify import read_log, verify
 
@@ -45,7 +47,6 @@ REASONING_CHARS = 700     # per model round: the gist of a turn; whole chains of
 GATES = {"gatehouse", "large_gatehouse"}
 # Public projections: replays and pages carry only these fields. Signed inputs are logged before validation and referee
 # errors carry raw exception text (paths, hosts), so nothing from a log is copied whole.
-OUTCOME_REASONS = {"lord dead", "both lords dead", "lord health", "tick cap"}
 EVENT_TYPES = {"month_end", "match_alert", "order_stalled", "build_refused", "demolish_refused", "trade_refused", "lord_died",
                "enemy_lord_died", "siege_arrived", "siege_defeated", "game_over", "granary_empty"}
 EVENT_NUMBERS = {"player", "tick", "month", "gold", "population", "popularity", "food_stock", "army", "enemy_army", "tax",
@@ -54,6 +55,7 @@ EVENT_CODES = {"reason", "building", "good", "rations"}  # snake_case codes only
 ALERT = re.compile(r"(Enemy soldier entered territory|Own soldier damaged): id \d+ type [a-z_0-9]+|Own lord damaged|"
                    r"Own building destroyed|Own building damaged|Granary empty|Siege engine appeared")
 CODE = re.compile(r"[a-z][a-z_]{0,39}")
+TYPE_NAME = re.compile(r"[a-z][a-z0-9_]{0,39}")  # unit and building type names, rations
 # Refused orders show one of these fixed categories, never the referee's error text (it can echo argument names).
 REFUSALS = (("crew", "no crew or ammunition"), ("ammunition", "no crew or ammunition"), ("needs", "cannot afford"),
             ("afford", "cannot afford"), ("not free", "site blocked"), ("cannot place", "site blocked"),
@@ -96,26 +98,6 @@ def _seat_defaults(start, path, fallback=None):
         if rows:
             seats.update({p: rows[-1][f"p{p}"] for p in ("1", "2") if rows[-1].get(f"p{p}")})
     return seats
-
-
-def _number(v):
-    return (type(v) is int or (type(v) is float and math.isfinite(v)))
-
-
-def public_outcome(outcome):
-    """A match result reduced to gameplay fields; a referee failure becomes {"status": "error"} with no message."""
-    if not isinstance(outcome, dict):
-        return None
-    if "error" in outcome or "winner" not in outcome:
-        return {"status": "error"}
-    out = {"status": "finished", "winner": outcome["winner"] if outcome["winner"] in (1, 2) else None,
-           "reason": outcome.get("reason") if outcome.get("reason") in OUTCOME_REASONS else "other"}
-    if outcome.get("tiebreak") == "lord_health":
-        out["tiebreak"] = "lord_health"
-    for k in ("health", "full_health"):
-        if isinstance(outcome.get(k), dict):
-            out[k] = {p: outcome[k][p] for p in ("1", "2") if _number(outcome[k].get(p))}
-    return out
 
 
 def public_event(row):
@@ -229,26 +211,47 @@ def from_telemetry(telemetry_path, episode_path, *, key=None, seats=None):
     return _finish([header, *frames.values()])
 
 
-def frame_from_states(states):
-    """A frame's players, units and buildings from per-seat state() replies (Docker re-sim today, live capture in Stage 2)."""
-    units, buildings, players = {}, {}, {}
-    for seat, state in states.items():
-        players[str(seat)] = {k: state.get(k) for k in ("gold", "population", "popularity", "lord_hp", "lord_max_hp")
-                              if state.get(k) is not None}
-        enemy = state.get("enemy") or {}
-        for view, owner in ((state, int(seat)), (enemy, 3 - int(seat))):
-            observed = list(view.get("units") or [])
-            if view is enemy or not observed:
-                observed += [{"id": uid, "owner": g.get("owner", owner), "type": g.get("type"), "x": g.get("x"), "y": g.get("y")}
-                             for g in view.get("unit_groups", []) for uid in g.get("unit_ids", [])]
-            for u in observed:
-                hp = u.get("hp")
-                if hp is None and view is state and str(u.get("type", "")).lower() == "lord":
-                    hp = state.get("lord_hp")
-                units[u["id"]] = [u["id"], u.get("owner", owner), u.get("type"), u.get("x"), u.get("y"), hp]
-        for b in state.get("buildings", []) + enemy.get("buildings", []):
-            buildings[b["id"]] = [b["id"], b.get("owner", int(seat)), b.get("type"), b.get("x"), b.get("y"), b.get("hp"), b.get("max_hp")]
-    return {"players": players, "units": list(units.values()), "buildings": list(buildings.values())}
+GROUND, HEIGHTS = re.compile(r"[~fT^,. ]*"), re.compile(r"[0-9a-f ]*")  # bridge.replay_capture.static_layer's alphabet
+
+
+def _world_value(v):
+    return v is None or _number(v) or (isinstance(v, str) and TYPE_NAME.fullmatch(v) is not None)
+
+
+def from_capture(capture_path, episode_path, *, key=None, seats=None):
+    """Episode replay plus a live capture (<match>.replay.jsonl from bridge.replay_capture): the episode keeps orders,
+    events and the outcome; the capture adds the ground layer and each slice's units, buildings, walls, crew and economy."""
+    rows = from_episode(episode_path, key=key, seats=seats)
+    header, frames = rows[0], {f["slice"]: f for f in rows[1:]}
+    captured = read_log(capture_path)
+    if not captured or captured[0].get("kind") != "header" or captured[0].get("format") != FORMAT:
+        raise ValueError("not a replay capture")
+    static = captured[0].get("static") or {}
+    for layer, chars in (("terrain", GROUND), ("elevation", HEIGHTS)):  # the capture is unsigned: re-project every field
+        rows_ = static.get(layer)
+        if isinstance(rows_, list) and len(rows_) == MAP_SIZE and all(isinstance(r, str) and chars.fullmatch(r) for r in rows_):
+            header["static"][layer] = rows_
+    for row in captured[1:]:
+        frame = frames.get(row.get("slice")) if isinstance(row, dict) and row.get("kind") == "frame" else None
+        if frame is None:
+            continue
+        for k in ("units", "buildings"):
+            if isinstance(row.get(k), list):
+                frame[k] = [u for u in row[k] if isinstance(u, list) and all(map(_world_value, u))]
+        if isinstance(row.get("walls"), dict):
+            frame["walls"] = {o: [t for t in ts if isinstance(t, list) and len(t) == 2 and all(type(v) is int for v in t)]
+                              for o, ts in row["walls"].items() if o in ("1", "2") and isinstance(ts, list)}
+        if isinstance(row.get("crew"), dict):
+            frame["crew"] = {i: c for i, c in row["crew"].items() if i.isdigit() and isinstance(c, list) and all(map(_world_value, c))}
+        for seat, values in (row.get("players") or {}).items():
+            if seat in ("1", "2") and isinstance(values, dict):
+                frame["players"].setdefault(seat, {}).update(
+                    {k: v for k, v in values.items() if k in PLAYER_FIELDS and _world_value(v)})
+    header["sources"].append({"kind": "capture", "file": Path(capture_path).name})
+    header["gaps"] = [g for g in captured[0].get("gaps", []) if not g.startswith("no orders")]
+    if any(row.get("kind") in ("dropped", "capture_end") for row in captured):
+        header["gaps"].append("some slices have no capture (dropped or past the size bound)")
+    return _finish([header, *frames.values()])
 
 
 def capture_frames(episode_path, out_path, *, key=None, container_factory=None):
@@ -263,7 +266,7 @@ def capture_frames(episode_path, out_path, *, key=None, container_factory=None):
     def capture(entry, states):
         frame = frames[entry["slice"]]
         world = frame_from_states(states)
-        frame.update(units=world["units"], buildings=world["buildings"])
+        frame.update(units=world["units"], buildings=world["buildings"], crew=world["crew"])
         for seat, values in world["players"].items():
             frame["players"].setdefault(seat, {}).update(values)
     with container_factory(start["scenario_name"], start["seed"]) as container:
@@ -483,7 +486,7 @@ def _load(source):
         rows = from_episode(source)
     if rows[0].get("kind") != "header" or rows[0].get("format") != FORMAT:
         raise ValueError("not a replay file")
-    return rows
+    return _finish([r for r in rows if r.get("kind") in ("header", "frame")])  # a raw capture has no type table yet
 
 
 def render_match(source, out_path, *, title=None, transcripts=()):
@@ -559,9 +562,14 @@ def build(source_dirs, out_dir, *, key=None, seats=None, include_transcripts=Fal
                 raise ValueError("not JSONL")
             if not kind:
                 continue  # telemetry, paired below with its episode
-            telemetry = source_dir / f"{stem}.jsonl"
-            rows = (from_telemetry(telemetry, path, key=key, seats=seats) if telemetry != path and telemetry.exists() and _is_episode(telemetry) is False
-                    else from_episode(path, key=key, seats=seats))
+            telemetry, capture, rows = source_dir / f"{stem}.jsonl", source_dir / f"{stem}.replay.jsonl", None
+            if capture.exists():
+                try:
+                    rows = from_capture(capture, path, key=key, seats=seats)
+                except Exception:  # a torn or bad capture costs the world view, not the match; a bad MAC still raises below
+                    rows = None
+            rows = rows or (from_telemetry(telemetry, path, key=key, seats=seats) if telemetry != path and telemetry.exists() and _is_episode(telemetry) is False
+                            else from_episode(path, key=key, seats=seats))
             write_replay(rows, out_dir / f"{stem}.replay.jsonl")
         except Exception as exc:  # one bad file never stops the batch; a bad MAC is rejected, never downgraded
             # ponytail: deletes nothing, so pages left in OUT_DIR by an earlier build stay listed; build into a fresh dir.

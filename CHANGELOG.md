@@ -21,6 +21,10 @@ are grouped by date, newest first. Results live in [docs/mvm-ratings.md](docs/mv
   with `build --include-transcripts`. Exports carry only allow-listed public fields: a referee error becomes
   `{"status": "error"}` with no message, orders keep only schema-declared typed arguments, and a refusal shows a
   fixed category. `build` skips and reports a bad or unverifiable file by basename, then exits 1.
+- Live replay capture (`bridge/replay_capture.py`): the referee writes an unsigned `replay-<episode>.jsonl` each
+  slice from the `state()` snapshot it already fingerprints and the fort scan it already runs, and the league copies
+  it to `<match_id>.replay.jsonl`. On by default, `STRONGHOLD_REPLAY_CAPTURE=0` turns it off. Prompts, replies, signed
+  logs and ledgers are byte-identical either way, and capture fails open. `build` merges a capture with its episode.
 
 ### Security
 - The Codex relay requires a bearer token (`CODEX_RELAY_TOKEN`, sent by the seat as `OPENROUTER_API_KEY`) and caps

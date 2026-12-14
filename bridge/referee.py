@@ -9,10 +9,10 @@ import uuid
 from pathlib import Path
 
 try:
-    from . import rpc_timing
+    from . import replay_capture, rpc_timing
     from .errors import GameError
 except ImportError:
-    import rpc_timing
+    import replay_capture, rpc_timing
     from errors import GameError
 
 
@@ -158,6 +158,10 @@ class MatchReferee:
                 self._was_enclosed = {1: False, 2: False}
                 self._update_forts()
         self.log = Log(self.data_dir / f"episode-{uuid.uuid4().hex}.jsonl", self.key)
+        # Unsigned spectator replay beside the episode; it never touches the log, replies or results.
+        self.capture = (replay_capture.ReplayCapture(self.data_dir / self.log.path.name.replace("episode-", "replay-", 1),
+                                                     self.game, self.scenario, self.seed)
+                        if replay_capture.enabled() else None)
         scenario_name = self.scenario.get("scenario_name")
         scenario_sha256 = self.scenario.get("scenario_sha256") or hashlib.sha256(
             json.dumps(self.scenario, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
@@ -451,6 +455,12 @@ class MatchReferee:
                 import view
             snapshot = {"tick": self.game.tick, "state": [self.game.state(player=p) for p in (1, 2)]}
             fingerprint = hashlib.sha256(json.dumps(snapshot, sort_keys=True, default=str).encode()).hexdigest()
+            if getattr(self, "capture", None) is not None:
+                try:
+                    self.capture.frame(current, snapshot, self.over, getattr(self, "_forts", None))
+                except Exception:  # I/O or any capture fault: stop capture; play and the signed log are untouched
+                    self.capture.close()
+                    self.capture = None
             for p in (1, 2):
                 if p != self.ai_seat:
                     self.results[current, p] = {"slice": current, "ticks_run": self.game.tick - before, "early_stop": self.game.tick - before < requested and not self.over, "alert": alerts[p], "results": [q[2] for q in self.queues[p]], "events": [redacted for e in events if (redacted := view.redact_event(e, p)) is not None], "match_over": self.over}
@@ -673,5 +683,7 @@ class MatchReferee:
             game = self.game_factory(self.game, next_scenario, next_seed)
             self.game, self.scenario, self.seed = game, next_scenario, next_seed
             self.log.close()
+            if getattr(self, "capture", None) is not None:
+                self.capture.close()
             self._initialize()
             return {"ok": True, "seed": self.seed}
