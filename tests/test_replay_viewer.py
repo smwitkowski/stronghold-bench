@@ -2,6 +2,7 @@ import copy
 import os
 import json
 import random
+import re
 import shutil
 import subprocess
 
@@ -290,24 +291,43 @@ const any = new Proxy(function () {}, {get: (t, k) => k === Symbol.toPrimitive ?
 const frames = [];
 globalThis.window = globalThis;
 globalThis.devicePixelRatio = 1;
-globalThis.document = {getElementById: id => id === 'replay-data' ? {textContent: data} : any, createElement: () => any,
+// page elements measure 600x600, so the map draws what lies in view (a 0x0 canvas culls every building)
+const sized = new Proxy(function () {}, {get: (t, k) => k === 'width' || k === 'height' ? 600 : k === Symbol.toPrimitive ? () => 0 : k === Symbol.iterator ? undefined : sized,
+  apply: () => sized, construct: () => any, set: () => true});
+// the map, minimap, legend and a top-bar button get page-like boxes (px in the 600x600 map); the map's 2D context records
+// every fillRect with its fill (a string colour, or 'pattern')
+const RECTS = {map: [0, 0, 600, 600], mini: [420, 420, 590, 590], legend: [10, 560, 300, 590], zin: [520, 10, 550, 36], viewnote: [0, 0, 0, 0]}, fills = [];  // the owner note is hidden in God view
+let fill = null;
+const pen = new Proxy(function () {}, {get: (t, k) => k === 'fillRect' ? (x, y, w, h) => fills.push([x, y, w, h, typeof fill === "string" ? fill : "pattern"]) :
+  k === "fillStyle" ? fill : k === Symbol.toPrimitive ? () => 0 : k === Symbol.iterator ? undefined : any,
+  set: (t, k, v) => { if (k === "fillStyle") fill = v; return true }, apply: () => any});
+const boxed = id => { const R = RECTS[id]; return new Proxy(function () {}, {get: (t, k) => k === 'getBoundingClientRect' ?
+  () => ({left: R[0], top: R[1], right: R[2], bottom: R[3], width: R[2] - R[0], height: R[3] - R[1]}) :
+  k === 'getContext' && id === 'map' ? () => pen : k === 'width' || k === 'height' ? 600 : k === Symbol.toPrimitive ? () => 0 :
+  k === Symbol.iterator ? undefined : sized, apply: () => sized, construct: () => any, set: () => true}) };
+globalThis.document = {getElementById: id => id === 'replay-data' ? {textContent: data} : RECTS[id] ? boxed(id) : sized, createElement: () => any,
   documentElement: {dataset: {theme: process.env.THEME}},
   querySelectorAll: () => [], addEventListener: () => {}};
-globalThis.ResizeObserver = any; globalThis.Path2D = any; globalThis.alert = () => {};
+globalThis.ResizeObserver = any; globalThis.Path2D = any; globalThis.DOMMatrix = any; globalThis.alert = () => {};
+globalThis.localStorage = {getItem: k => k === 'replay-mode' ? process.env.MODE || null : null, setItem: () => {}};
 globalThis.requestAnimationFrame = f => frames.push(f);
 new Function(code)();
 for (let i = 0; i < 3 && frames.length; i++) frames.shift()(1000 + 16 * i);
-console.log(JSON.stringify(window.__replay));
+const r = window.__replay;
+console.log(JSON.stringify({...r, keeps: r.keeps && r.keeps(), insets: r.insets && r.insets(), view: r.view && r.view(),
+  backdrops: fills.filter(f => f[0] <= 0 && f[1] <= 0 && f[2] >= 600 && f[3] >= 600).map(f => f[4])}));
 """
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+@pytest.mark.parametrize("mode", ["iso", "2d"])  # 2.5D is the default; 2D is the remembered alternative
 @pytest.mark.parametrize("slices", [0, 2])
-def test_page_script_runs_with_and_without_slices(tmp_path, slices):
+def test_page_script_runs_with_and_without_slices(tmp_path, slices, mode):
     src = tmp_path / "src"
     signed(src / "m.jsonl", b"k", slices=slices)
     assert rv.main(["build", str(src), "-o", str(tmp_path / "out")]) == 0
-    run = subprocess.run(["node", "-e", NODE_HARNESS, str(tmp_path / "out" / "m.html")], capture_output=True, text=True, timeout=60)
+    run = subprocess.run(["node", "-e", NODE_HARNESS, str(tmp_path / "out" / "m.html")], capture_output=True, text=True, timeout=60,
+                         env={**os.environ, "MODE": mode})
     assert run.returncode == 0, run.stderr[-2000:]
     assert json.loads(run.stdout)["N"] == slices
 
@@ -417,8 +437,9 @@ def test_alert_unit_tokens_are_unit_names_or_numbers():
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+@pytest.mark.parametrize("mode", ["iso", "2d"])
 @pytest.mark.parametrize("theme", ["dark", "light"])
-def test_stockpile_cells_draw_as_the_stockpile_not_as_wall(tmp_path, theme):
+def test_stockpile_cells_draw_as_the_stockpile_not_as_wall(tmp_path, theme, mode):
     rows = crafted()
     block = [[x, y] for x in range(60, 65) for y in range(60, 65)]  # the fort scan lists each seat's stockpile block
     gate = [[x, y] for x in range(80, 85) for y in range(80, 85)]  # a gatehouse stays fortification
@@ -432,7 +453,7 @@ def test_stockpile_cells_draw_as_the_stockpile_not_as_wall(tmp_path, theme):
     rv.write_replay(rows, tmp_path / "m.replay.jsonl")
     assert rv.main(["render", str(tmp_path / "m.replay.jsonl"), "-o", str(tmp_path / "m.html")]) == 0
     run = subprocess.run(["node", "-e", NODE_HARNESS, str(tmp_path / "m.html")], capture_output=True, text=True, timeout=60,
-                         env={**os.environ, "THEME": theme})
+                         env={**os.environ, "THEME": theme, "MODE": mode})
     assert run.returncode == 0, run.stderr[-2000:]
     shown = json.loads(run.stdout)["walls"]
     assert shown[0] == 10 + 25 + 8 and shown[5] == 9 + 25 + 8  # ring, gatehouse and the wall below, never the stockpile's 25
@@ -459,3 +480,194 @@ def test_projected_seats_keep_bot_names_and_drop_free_text(tmp_path):
     rows[0]["seats"] = {"1": "rush", "2": "llm:some/model </script>"}
     rv.write_replay(rows, tmp_path / "m.replay.jsonl")
     assert rv._load(tmp_path / "m.replay.jsonl")[0]["seats"] == {"1": "rush", "2": "seat 2"}
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_iso_fit_frames_both_castles_clear_of_the_overlays(tmp_path):
+    # keeps far apart along the bottom of the map (Saladin's layout), each inside a wall ring: Fit must show both keeps
+    # in full, clear of the minimap, legend and button bar, and paint off-map ground, never the bare page background
+    rows = crafted()
+    rows[0]["map_size"], rows[0]["building_sides"] = 400, {"keep": 7}
+    ring = lambda cx, cy: [[x, y] for x in range(cx - 15, cx + 16) for y in range(cy - 15, cy + 16) if max(abs(x - cx), abs(y - cy)) == 15]
+    for f in rows[1:]:
+        f["buildings"] = [[1, 1, "keep", 180, 340, 1000, 1000], [2, 2, "keep", 300, 170, 1000, 1000]]
+        for u in f["units"]:
+            u[3], u[4] = (190, 330) if u[1] == 1 else (290, 180)
+        if "walls" in f:
+            f["walls"] = {"1": ring(183, 343), "2": ring(303, 173)}
+    rv.write_replay(rows, tmp_path / "m.replay.jsonl")
+    assert rv.main(["render", str(tmp_path / "m.replay.jsonl"), "-o", str(tmp_path / "m.html")]) == 0
+    html = (tmp_path / "m.html").read_text()
+    for theme in ("dark", "light"):
+        run = subprocess.run(["node", "-e", NODE_HARNESS, str(tmp_path / "m.html")], capture_output=True, text=True, timeout=60,
+                             env={**os.environ, "MODE": "iso", "THEME": theme})
+        assert run.returncode == 0, run.stderr[-2000:]
+        out = json.loads(run.stdout)
+        w, h = out["view"]
+        assert len(out["keeps"]) == 2 and {i[4] for i in out["insets"]} == {"mini", "legend", "zin"}
+        for x0, y0, x1, y1 in out["keeps"]:
+            assert 0 <= x0 < x1 <= w and 0 <= y0 < y1 <= h  # in full
+            for a0, b0, a1, b1, _ in out["insets"]:
+                assert x1 <= a0 or x0 >= a1 or y1 <= b0 or y0 >= b1  # clear of each overlay
+        papers = set(re.findall(r"paper:'(#[0-9A-Fa-f]{6})'", html))
+        assert len(papers) == 2 and out["backdrops"] and not papers & set(out["backdrops"])
+
+
+# records every call and style write on the map's 2D context, then draws one paused slice in a chosen view, camera held
+TRACE_HARNESS = r"""
+const fs = require('fs'), [page] = process.argv.slice(-1), html = fs.readFileSync(page, 'utf8');
+const data = html.split('<script id="replay-data" type="application/json">')[1].split('</script>')[0];
+const code = html.split('<script>').pop().split('</script>')[0];
+const any = new Proxy(function () {}, {get: (t, k) => k === Symbol.toPrimitive ? () => 0 : k === Symbol.iterator ? undefined : any,
+  apply: () => any, construct: () => any, set: () => true});
+const frames = [], trace = [], v = a => typeof a === 'number' ? Math.round(a * 100) / 100 : typeof a === 'string' ? a : typeof a;
+globalThis.window = globalThis; globalThis.devicePixelRatio = 1;
+const sized = new Proxy(function () {}, {get: (t, k) => k === 'width' || k === 'height' ? 600 : k === Symbol.toPrimitive ? () => 0 : k === Symbol.iterator ? undefined : sized,
+  apply: () => sized, construct: () => any, set: () => true});
+const pen = new Proxy({}, {get: (t, k) => typeof k === 'symbol' ? undefined : k === 'canvas' ? sized : (...a) => (trace.push([k, ...a.map(v)]), any),
+  set: (t, k, x) => (trace.push(['=' + String(k), v(x)]), true)});
+const map = new Proxy(function () {}, {get: (t, k) => k === 'getContext' ? () => pen : k === 'getBoundingClientRect' ?
+  () => ({left: 0, top: 0, right: 600, bottom: 600, width: 600, height: 600}) : k === 'width' || k === 'height' ? 600 :
+  k === Symbol.toPrimitive ? () => 0 : k === Symbol.iterator ? undefined : sized, apply: () => sized, construct: () => any, set: () => true});
+globalThis.document = {getElementById: id => id === 'replay-data' ? {textContent: data} : id === 'map' ? map : sized, createElement: () => any,
+  documentElement: {dataset: {theme: 'dark'}}, querySelectorAll: () => [], addEventListener: () => {}};
+// Path2D records its geometry too (the 2D map batches unit glyphs into paths)
+globalThis.ResizeObserver = any; globalThis.Path2D = function () { return new Proxy({}, {get: (t, k) => typeof k === 'symbol' ? undefined : (...a) => { trace.push(['path.' + k, ...a.map(v)]) }}) };
+globalThis.DOMMatrix = any; globalThis.alert = () => {};
+globalThis.localStorage = {getItem: k => k === 'replay-mode' ? process.env.MODE || 'iso' : null, setItem: () => {}};
+globalThis.requestAnimationFrame = f => frames.push(f);
+new Function(code)();
+for (let i = 0; i < 3 && frames.length; i++) frames.shift()(1000);
+const r = window.__replay, out = {};
+const [lx, ly] = (process.env.LOOK || '30,30').split(',').map(Number);
+for (const spec of (process.env.VIEWS || '1,god').split(',')) { const [view, at] = spec.split('@'); r.seek(+(at ?? process.env.SLICE), view); r.look(lx, ly, +(process.env.ZOOM || 24)); trace.length = 0; frames.shift()(2000); out[spec] = trace.slice() }
+console.log(JSON.stringify(out));
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_iso_player_view_ignores_hidden_enemy_structures(tmp_path):
+    # a P1 ram beside a P2 gatehouse that loses health, with P2 walls at its side: P1's view must draw exactly the same
+    # whether that gate loses health, keeps it, or there are no P2 structures at all (no aim, impact flash or occlusion ring)
+    def build(gate_hp, p2):
+        rows = crafted()
+        rows[0]["map_size"], rows[0]["building_sides"] = 100, {"large_gatehouse": 5}
+        for f in rows[1:]:
+            f["buildings"] = [[60, 2, "large_gatehouse", 28, 32, 1000 if f["slice"] < 5 else gate_hp, 1000]] if p2 else []
+            if "walls" in f:
+                f["walls"] = {"2": [[x, 32] for x in range(34, 40)]} if p2 else {}
+        name = f"m{gate_hp}{p2}"
+        rv.write_replay(rows, tmp_path / f"{name}.replay.jsonl")
+        assert rv.main(["render", str(tmp_path / f"{name}.replay.jsonl"), "-o", str(tmp_path / f"{name}.html")]) == 0
+        run = subprocess.run(["node", "-e", TRACE_HARNESS, str(tmp_path / f"{name}.html")], capture_output=True, text=True,
+                             timeout=60, env={**os.environ, "SLICE": "5"})
+        assert run.returncode == 0, run.stderr[-2000:]
+        return json.loads(run.stdout)
+
+    hurt, kept, bare = build(950, True), build(1000, True), build(1000, False)
+    assert hurt["1"] and hurt["1"] == kept["1"] == bare["1"]
+    assert hurt["god"] != kept["god"]  # God view still shows the impact
+
+
+def _trace(tmp_path, frames, name, slice_, look, views, mode="iso", zoom=24):
+    header = {"kind": "header", "format": rv.FORMAT, "match": "c", "types": {}, "building_sides": {}, "seats": {},
+              "outcome": None, "map_size": 256}
+    rows = rv._finish([header, *frames])
+    rv.write_replay(rows, tmp_path / f"{name}.replay.jsonl")
+    assert rv.main(["render", str(tmp_path / f"{name}.replay.jsonl"), "-o", str(tmp_path / f"{name}.html")]) == 0
+    run = subprocess.run(["node", "-e", TRACE_HARNESS, str(tmp_path / f"{name}.html")], capture_output=True, text=True, timeout=60,
+                         env={**os.environ, "SLICE": str(slice_), "LOOK": look, "VIEWS": views, "MODE": mode, "ZOOM": str(zoom)})
+    assert run.returncode == 0, run.stderr[-2000:]
+    return json.loads(run.stdout)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+@pytest.mark.parametrize("own", [1, 2])
+@pytest.mark.parametrize("case", ["breach_after_enemy_ruin", "own_building_reuses_enemy_id", "enemy_wall_on_own_rubble",
+                                  "enemy_building_over_own_wall"])
+def test_iso_player_view_rubble_and_walls_ignore_the_hidden_seat(tmp_path, own, case):
+    # each case draws the viewer's own wall, rubble or building at slice 3 beside something of the hidden seat's; the
+    # viewer's 2.5D map must not change when only the hidden seat's structure (or its health) changes
+    enemy, lord = 3 - own, [1, own, "lord", 190, 190, 100]
+
+    def frames(variant):
+        out = []
+        for s in range(4):
+            b, w = [], {str(own): [], str(enemy): []}
+            if case == "breach_after_enemy_ruin":  # hidden granary dies at slice 1; own wall stands at slice 2 only
+                if s == 0:
+                    b.append([60, enemy, "granary", 200, 200, 250 if variant else 300, 300])
+                if s == 2:
+                    w[str(own)] = [[201, 201]]
+            elif case == "own_building_reuses_enemy_id":  # hidden granary 60 dies; own granary 60 appears later
+                if s == 0:
+                    b.append([60, enemy, "granary", 200, 200, 250 if variant else 300, 300])
+                if s >= 2:
+                    b.append([60, own, "granary", 215, 215, 300, 300])
+            elif case == "enemy_wall_on_own_rubble":  # own wall falls at slice 2; a hidden wall there falls at slice 3
+                if s == 1:
+                    w[str(own)] = [[201, 201]]
+                if s == 2 and variant:
+                    w[str(enemy)] = [[201, 201]]
+            else:  # own wall throughout under a hidden granary, or no granary
+                w[str(own)] = [[201, 201]]
+                if variant:
+                    b.append([60, enemy, "granary", 200, 200, 300, 300])
+            out.append({"kind": "frame", "slice": s, "tick": 200 * (s + 1), "players": {}, "units": [lord], "buildings": b,
+                        "walls": w, "commands": [], "events": [], "match_over": None})
+        return out
+
+    look = "216,216" if case == "own_building_reuses_enemy_id" else "201,201"
+    a = _trace(tmp_path, frames(False), "a", 3, look, str(own))
+    b = _trace(tmp_path, frames(True), "b", 3, look, str(own))
+    assert a[str(own)] and a[str(own)] == b[str(own)]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+@pytest.mark.parametrize("own", [1, 2])
+@pytest.mark.parametrize("mode", ["iso", "2d"])
+@pytest.mark.parametrize("case", ["hidden_unit_takes_over_an_id", "hidden_unit_hands_over_an_id", "god_view_direction_of_a_hidden_id",
+                                  "hidden_hp_sets_the_hit_threshold"])
+def test_player_view_units_never_borrow_a_hidden_units_identity(tmp_path, own, mode, case):
+    # a unit is its owner and id: a hidden unit with a friendly unit's id never moves it, hits it or turns it, during
+    # fractional playback or after a God-view draw, in either mode
+    enemy, lord = 3 - own, [1, own, "lord", 190, 190, 100]
+    if case == "god_view_direction_of_a_hidden_id" and mode == "2d":
+        pytest.skip("2D draws no facing")
+
+    def frames(variant):
+        out = []
+        for s in range(4):
+            u = [lord]
+            if case == "hidden_unit_takes_over_an_id":  # friendly archer 7 at slice 2, hidden archer 7 at slice 3
+                if s == 2:
+                    u.append([7, own, "archer", 200, 200, 100])
+                if s == 3:
+                    u.append([7, enemy, "archer", 208 if variant else 200, 200, 100])
+            elif case == "hidden_unit_hands_over_an_id":  # hidden archer 7 at slice 2, friendly archer 7 at slice 3
+                u.append([8, own, "archer", 192, 190, 100])
+                if s == 2:
+                    u.append([7, enemy, "archer", 210, 200, 50 if variant else 100])
+                if s == 3:
+                    u.append([7, own, "archer", 200, 200, 50])
+            elif case == "hidden_hp_sets_the_hit_threshold":  # friendly archer loses 5 HP; a hidden archer has 50 or 60
+                u.append([7, own, "archer", 200, 200, 45 if s == 3 else 50])
+                u.append([8, enemy, "archer", 210, 210, 60 if variant else 50])
+            else:  # hidden ram 7 moves in God view; a friendly ram 7 stands at slice 3
+                if s == 0:
+                    u.append([7, enemy, "battering_ram", 200, 200, 100])
+                if s == 1:
+                    u.append([7, enemy, "battering_ram", 205 if variant else 200, 200 if variant else 205, 100])
+                if s == 3:
+                    u.append([7, own, "battering_ram", 200, 200, 100])
+            out.append({"kind": "frame", "slice": s, "tick": 200 * (s + 1), "players": {}, "units": u, "buildings": [],
+                        "walls": {"1": [], "2": []}, "commands": [], "events": [], "match_over": None})
+        return out
+
+    views = {"hidden_unit_takes_over_an_id": f"{own}@2.5", "hidden_unit_hands_over_an_id": f"{own}@2.25",
+             "god_view_direction_of_a_hidden_id": f"god@0.5,{own}@3", "hidden_hp_sets_the_hit_threshold": f"{own}@2.25"}[case]
+    last = views.split(",")[-1]
+    zoom = 2 if case == "hidden_hp_sets_the_hit_threshold" else 24  # far enough out that no archer health bar draws
+    a = _trace(tmp_path, frames(False), "a", 0, "201,201", views, mode, zoom)
+    b = _trace(tmp_path, frames(True), "b", 0, "201,201", views, mode, zoom)
+    assert a[last] and a[last] == b[last]
