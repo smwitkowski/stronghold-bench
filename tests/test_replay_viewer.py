@@ -671,3 +671,241 @@ def test_player_view_units_never_borrow_a_hidden_units_identity(tmp_path, own, m
     a = _trace(tmp_path, frames(False), "a", 0, "201,201", views, mode, zoom)
     b = _trace(tmp_path, frames(True), "b", 0, "201,201", views, mode, zoom)
     assert a[last] and a[last] == b[last]
+
+
+MARKS = [{"kind": "lord_damage", "slice": 1, "tick": 20, "label": "P2 lord hit", "x": 30, "y": 40, "players": [2]},
+         {"kind": "siege", "slice": 1, "tick": 20, "label": "P1 deploys a ram", "x": 50, "y": 60, "players": [1]},
+         {"kind": "siege", "slice": 1, "tick": 20, "label": "P2 deploys a ram", "x": 70, "y": 80, "players": [2]}]
+
+
+def clip_manifest(path, clips=None, **replay):
+    """A manifest eval.clips would write for match x (the episode fixture: scenario pvp, seed 5)."""
+    clips = clips if clips is not None else [{"kind": "lord_damage", "slice": 1, "x": 30, "y": 40, "players": [2],
+                                              "poster": "x-lord-damage-s1.clip.png",
+                                              "media": {"mp4": {"src": "x-lord-damage-s1.clip.mp4", "width": 640, "height": 388}}}]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"format": 1, "match": "x", "clips": clips,
+                                "replay": {"verdict": "REPLAY-SAME", "keyed": True, "scenario": "pvp", "seed": 5, **replay}}))
+    return path
+
+
+def clip_data(page):
+    text = page.read_text()
+    return json.loads(text.split('<script id="clip-data" type="application/json">', 1)[1].split("</script>", 1)[0]) if "clip-data" in text else None
+
+
+@pytest.fixture
+def marked(tmp_path, monkeypatch):
+    """Rows of match x whose highlights carry target tiles, and the page without a manifest."""
+    monkeypatch.setattr(rv, "highlights", lambda rows: MARKS)
+    rows = rv.from_episode(episode(tmp_path / "x.episode.jsonl"))
+    rv.render_match(rows, tmp_path / "plain.html", trusted=True)
+    return rows
+
+
+def test_clip_manifest_links_footage_only_when_attached(tmp_path, marked):
+    plain = tmp_path / "plain.html"
+    manifest = clip_manifest(tmp_path / "clips" / "x.clips.json", [{"slice": 9, "kind": "breach", "x": 1, "y": 1,
+                                                                     "media": {"mp4": {"src": "x-breach-s9.clip.mp4"}}}])
+    rv.render_match(marked, tmp_path / "unmatched.html", trusted=True, clips=manifest)
+    assert (tmp_path / "unmatched.html").read_bytes() == plain.read_bytes() and b"clip-data" not in plain.read_bytes()
+    clip_manifest(manifest)
+    page = tmp_path / "page.html"
+    rv.render_match(marked, page, trusted=True, clips=manifest)
+    assert clip_data(page) == {"authenticated": True, "clips": [
+        {"mark": 0, "type": "video/mp4", "src": "clips/x-lord-damage-s1.clip.mp4",
+         "poster": "clips/x-lord-damage-s1.clip.png", "width": 640, "height": 388}]}  # relative to the page, bound to MARKS[0]
+    assert "Watch Game Footage" in page.read_text()
+    with pytest.raises(ValueError, match="outside the page's directory"):  # never a local path in a page
+        rv.render_match(marked, tmp_path / "clips" / "deeper.html", trusted=True, clips=tmp_path / "x.clips.json")
+    (tmp_path / "sub").mkdir()
+    rv.render_match(marked, tmp_path / "sub" / "p.html", trusted=True, clips=manifest, clips_base="../media/game")
+    assert '"src":"../media/game/x-lord-damage-s1.clip.mp4"' in (tmp_path / "sub" / "p.html").read_text()
+
+
+def test_clip_base_is_checked_before_it_is_normalized(tmp_path, marked):
+    manifest = clip_manifest(tmp_path / "clips" / "x.clips.json")
+    for base in (str(tmp_path / "private"), "\\\\host.invalid\\media", "a\\b", "..", "../..", "../../private", "../a/../b",
+                 "a/../../b", "%2e%2e/secret", "a%2Fb", "//host.invalid/a", "a?x=1", "a#frag", "a\nb", "a\x00b", "https://x/a",
+                 "javascript:x", "alice@example.invalid", "192.0.2.3", "log.key", "a//b", " a"):  # Astra's repros and kin
+        with pytest.raises(ValueError, match="clip base"):
+            rv.render_match(marked, tmp_path / "p.html", trusted=True, clips=manifest, clips_base=base)
+    for folder in ("\\\\host.invalid", "alice@example.invalid", "192.0.2.3"):  # an inferred base: a child folder's own name
+        with pytest.raises(ValueError, match="clip base"):
+            rv.render_match(marked, tmp_path / "p.html", trusted=True, clips=clip_manifest(tmp_path / folder / "x.clips.json"))
+    rv.render_match(marked, tmp_path / "p.html", trusted=True, clips=manifest, clips_base="../game")
+    assert clip_data(tmp_path / "p.html")["clips"][0]["src"] == "../game/x-lord-damage-s1.clip.mp4"
+
+
+def test_clip_file_names_are_derived_never_copied(tmp_path, marked):
+    plain = (tmp_path / "plain.html").read_bytes()
+    page, manifest = tmp_path / "p.html", tmp_path / "clips" / "x.clips.json"
+    for src in ("log.key", "192.0.2.3.mp4", "alice.local", "alice@example.invalid.mp4", "x-lord-damage-s1.mp4",
+                "x-lord-damage-s1.clip.mp4?x", "../x-lord-damage-s1.clip.mp4", "y-lord-damage-s1.clip.mp4"):
+        clip_manifest(manifest, [{"kind": "lord_damage", "slice": 1, "x": 30, "y": 40, "players": [2], "media": {"mp4": {"src": src}}}])
+        rv.render_match(marked, page, trusted=True, clips=manifest)
+        assert page.read_bytes() == plain, src
+    clip_manifest(manifest, [{"kind": "lord_damage", "slice": 1, "x": 30, "y": 40, "players": [2], "poster": "log.key",
+                              "media": {"webm": {"src": "x-lord-damage-s1.clip.webm"}, "mp4": {"src": "log.key"}}}])
+    rv.render_match(marked, page, trusted=True, clips=manifest)
+    clip = clip_data(page)["clips"][0]
+    assert (clip["type"], clip["src"], clip["poster"]) == ("video/webm", "clips/x-lord-damage-s1.clip.webm", None)
+    assert "log.key" not in page.read_text()
+
+
+def test_clip_attaches_only_to_its_own_match_and_highlight(tmp_path, marked):
+    plain = (tmp_path / "plain.html").read_bytes()
+    page, manifest = tmp_path / "p.html", tmp_path / "clips" / "x.clips.json"
+    siege = lambda x, y, players=None: {"kind": "siege", "slice": 1, "x": x, "y": y, **({"players": players} if players else {}),  # noqa: E731
+                                        "media": {"mp4": {"src": "x-siege-s1.clip.mp4"}}}
+    for replay in ({"verdict": "REPLAY-DIFF"}, {"verdict": None}, {"scenario": "pvp-ltn-fast"}, {"seed": 6}, {"seed": "5"}):
+        clip_manifest(manifest, **replay)
+        rv.render_match(marked, page, trusted=True, clips=manifest)
+        assert page.read_bytes() == plain, replay
+    for other in ({"match": "rush-vs-turtle-s1-1"}, {"match": None}):
+        data = json.loads(clip_manifest(manifest).read_text())
+        manifest.write_text(json.dumps({**data, **other}))
+        rv.render_match(marked, page, trusted=True, clips=manifest)
+        assert page.read_bytes() == plain, other
+    for clips in ([siege(138, 207, [1])], [siege(50, 60, [2])], [{**siege(30, 40, [1]), "kind": "lord_damage"}],
+                  [siege(70, 80)]):  # another tile or player, or no player at all
+        clip_manifest(manifest, clips)
+        rv.render_match(marked, page, trusted=True, clips=manifest)
+        assert page.read_bytes() == plain, clips
+    clip_manifest(manifest, [siege(70, 80, [2])])  # two deploys in one slice: P2's footage goes to P2's card only
+    rv.render_match(marked, page, trusted=True, clips=manifest)
+    assert [c["mark"] for c in clip_data(page)["clips"]] == [2]
+    assert "markItems[c.mark]" in page.read_text()
+
+
+def test_clip_dialog_says_when_the_original_was_not_authenticated(tmp_path, marked):
+    page, manifest = tmp_path / "p.html", tmp_path / "clips" / "x.clips.json"
+    for replay, authenticated in (({}, True), ({"authenticated": True}, True), ({"keyed": False}, False), ({"keyed": "yes"}, False),
+                                  ({"keyed": "true"}, False), ({"keyed": 1}, False), ({"keyed": None}, False),
+                                  ({"authenticated": False}, False), ({"authenticated": "false"}, False), ({"authenticated": 0}, False),
+                                  ({"authenticated": None}, False), ({"authenticated": []}, False), ({"authenticated": {}}, False),
+                                  ({"authenticated": "true"}, False), ({"authenticated": 1}, False),
+                                  ({"keyed": False, "authenticated": True}, False), ({"verdict": "REPLAY-SAME", "keyed": "false"}, False),
+                                  ({"verdict": "REPLAY-SAME (unauthenticated original)", "keyed": False}, False),
+                                  ({"verdict": "REPLAY-SAME (unauthenticated original)"}, False)):
+        clip_manifest(manifest, **replay)
+        rv.render_match(marked, page, trusted=True, clips=manifest)
+        assert clip_data(page)["authenticated"] is authenticated, replay
+        text = page.read_text()
+        assert "signed match log" not in text and "could not be authenticated" in text
+
+
+def test_clip_dialog_keeps_page_shortcuts_out_and_names_each_control(tmp_path, marked):
+    page = tmp_path / "p.html"
+    rv.render_match(marked, page, trusted=True, clips=clip_manifest(tmp_path / "clips" / "x.clips.json"))
+    text = page.read_text()
+    assert "dlg.addEventListener('keydown',e=>e.stopPropagation())" in text  # Space in the dialog no longer plays the replay
+    assert "'Watch game footage: '+name" in text and "setAttribute('aria-label','Game footage: '+name)" in text
+
+
+def test_clip_with_a_shared_tile_goes_to_exactly_one_card(tmp_path, monkeypatch):
+    """Astra: P1 and P2 deploy a catapult on the same tile in one slice; P2's clip showed on both cards."""
+    same = [{"kind": "siege", "slice": 1, "tick": 20, "label": "P1 deploys a catapult", "x": 11, "y": 12, "players": [1]},
+            {"kind": "siege", "slice": 1, "tick": 20, "label": "P2 deploys a catapult", "x": 11, "y": 12, "players": [2]}]
+    monkeypatch.setattr(rv, "highlights", lambda rows: same)
+    rows = rv.from_episode(episode(tmp_path / "x.episode.jsonl"))
+    page, manifest = tmp_path / "p.html", tmp_path / "clips" / "x.clips.json"
+    clip = lambda **kw: {"kind": "siege", "slice": 1, "x": 11, "y": 12, "media": {"mp4": {"src": "x-siege-s1.clip.mp4"}}, **kw}  # noqa: E731
+    for players, marks in (([2], [1]), ([1], [0]), ([True], []), (["2"], []), ([], []), (None, []), ([1, 2], [])):
+        clip_manifest(manifest, [clip(players=players)] if players is not None else [clip()])
+        rv.render_match(rows, page, trusted=True, clips=manifest)
+        assert [c["mark"] for c in (clip_data(page) or {"clips": []})["clips"]] == marks, players
+    same.append(dict(same[1]))  # the same identity twice: ambiguous, so neither card
+    clip_manifest(manifest, [clip(players=[2])])
+    rv.render_match(rows, page, trusted=True, clips=manifest)
+    assert clip_data(page) is None
+    same.pop()
+    clip_manifest(manifest, [clip(players=[2]), clip(players=[2])])  # one card gets one button, however often it is listed
+    rv.render_match(rows, page, trusted=True, clips=manifest)
+    assert [c["mark"] for c in clip_data(page)["clips"]] == [1]
+
+
+def test_entries_naming_one_file_must_claim_one_highlight(tmp_path, monkeypatch):
+    """Astra delta 2: two entries for x-siege-s1 (P1's and P2's) put the same video on both players' cards, on one
+    tile and on two."""
+    rows = rv.from_episode(episode(tmp_path / "x.episode.jsonl"))
+    page, manifest = tmp_path / "p.html", tmp_path / "clips" / "x.clips.json"
+    clip = lambda **kw: {"kind": "siege", "slice": 1, "media": {"mp4": {"src": "x-siege-s1.clip.mp4"}}, **kw}  # noqa: E731
+    for p2 in ((11, 12), (70, 80)):
+        marks = [{"kind": "siege", "slice": 1, "tick": 20, "label": "P1 deploys a catapult", "x": 11, "y": 12, "players": [1]},
+                 {"kind": "siege", "slice": 1, "tick": 20, "label": "P2 deploys a catapult", "x": p2[0], "y": p2[1], "players": [2]}]
+        monkeypatch.setattr(rv, "highlights", lambda rows: marks)
+        for entries in ([clip(x=11, y=12, players=[1]), clip(x=p2[0], y=p2[1], players=[2])],
+                        [clip(x=p2[0], y=p2[1], players=[2]), clip(x=11, y=12, players=[1])]):  # order never picks a winner
+            clip_manifest(manifest, entries)
+            rv.render_match(rows, page, trusted=True, clips=manifest)
+            assert clip_data(page) is None, (p2, entries)
+        clip_manifest(manifest, [clip(x=p2[0], y=p2[1], players=[2])] * 2)  # identical repeats: one card, one button
+        rv.render_match(rows, page, trusted=True, clips=manifest)
+        assert [c["mark"] for c in clip_data(page)["clips"]] == [1]
+
+
+# runs every classic script of a page in order in one shared global context (as a browser does), so the clip hook sees
+# the renderer's `el` and `markItems`; records which mark button each footage button follows and what a click opens
+SHARED_HARNESS = r"""
+(() => {
+const fs = require('fs'), vm = require('vm'), [page] = process.argv.slice(-1), html = fs.readFileSync(page, 'utf8');
+const json = id => html.split('<script id="' + id + '" type="application/json">')[1].split('</script>')[0];
+const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]);
+const any = new Proxy(function () {}, {get: (t, k) => k === Symbol.toPrimitive ? () => 0 : k === Symbol.iterator ? undefined : any,
+  apply: () => any, construct: () => any, set: () => true});
+const sized = new Proxy(function () {}, {get: (t, k) => k === 'width' || k === 'height' ? 600 : k === Symbol.toPrimitive ? () => 0 :
+  k === Symbol.iterator ? undefined : sized, apply: () => sized, construct: () => any, set: () => true});
+const afters = [], made = [];
+class E {
+  constructor(tag) { this.tagName = tag; this.children = []; this.attrs = {}; this.classList = {toggle() {}, add() {}, remove() {}} }
+  append(...k) { this.children.push(...k) } after(w) { afters.push([this, w]) } setAttribute(k, v) { this.attrs[k] = v }
+  addEventListener() {} replaceChildren(...k) { this.children = k } showModal() { this.open = true } close() { this.open = false }
+}
+const element = tag => { const e = new Proxy(new E(tag), {get: (t, k) => k in t ? t[k] : k === Symbol.toPrimitive ? () => 0 :
+  k === Symbol.iterator ? undefined : any, set: (t, k, v) => { t[k] = v; return true }}); made.push(e); return e };
+const frames = [];
+globalThis.window = globalThis; globalThis.devicePixelRatio = 1;
+globalThis.document = {getElementById: id => id === 'replay-data' || id === 'clip-data' ? {textContent: json(id)} : sized,
+  createElement: element, body: {append() {}}, documentElement: {dataset: {}}, querySelectorAll: () => [], addEventListener: () => {}};
+globalThis.ResizeObserver = any; globalThis.Path2D = any; globalThis.DOMMatrix = any; globalThis.alert = () => {};
+globalThis.localStorage = {getItem: k => k === 'replay-mode' ? process.env.MODE : null, setItem: () => {}};
+globalThis.requestAnimationFrame = f => frames.push(f);
+for (const code of scripts) vm.runInThisContext(code);
+for (let i = 0; i < 3 && frames.length; i++) frames.shift()(1000 + 16 * i);
+const buttons = vm.runInThisContext('markItems.map(([m, b]) => b)'), dialog = made.find(e => e.tagName === 'dialog');
+const opened = afters.map(([b, w]) => { w.onclick(); return [buttons.indexOf(b), w.textContent, dialog.children[1].src, dialog.open] });
+console.log(JSON.stringify({ready: window.__replay.ready, scripts: scripts.length, opened}));
+})();
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+@pytest.mark.parametrize("mode", ["iso", "2d"])
+def test_clip_hook_runs_with_the_renderer_in_one_context(tmp_path, marked, mode):
+    manifest = clip_manifest(tmp_path / "clips" / "x.clips.json", [
+        {"kind": "lord_damage", "slice": 1, "x": 30, "y": 40, "players": [2], "media": {"mp4": {"src": "x-lord-damage-s1.clip.mp4"}}},
+        {"kind": "siege", "slice": 1, "x": 70, "y": 80, "players": [2], "media": {"mp4": {"src": "x-siege-s1.clip.mp4"}}}])
+    rv.render_match(marked, tmp_path / "p.html", trusted=True, clips=manifest)
+    run = subprocess.run(["node", "-e", SHARED_HARNESS, str(tmp_path / "p.html")], capture_output=True, text=True, timeout=60,
+                         env={**os.environ, "MODE": mode})
+    assert run.returncode == 0, run.stderr[-2000:]
+    out = json.loads(run.stdout)
+    assert out["ready"] is True and out["scripts"] == 3  # theme, renderer, then the clip hook
+    assert out["opened"] == [[0, "Watch Game Footage", "clips/x-lord-damage-s1.clip.mp4", True],
+                             [2, "Watch Game Footage", "clips/x-siege-s1.clip.mp4", True]]  # MARKS[0] and MARKS[2], in order
+
+
+def test_malformed_manifest_fields_never_break_the_page(tmp_path, marked):
+    plain = (tmp_path / "plain.html").read_bytes()
+    page, manifest = tmp_path / "p.html", tmp_path / "clips" / "x.clips.json"
+    for replay in ({"verdict": ["REPLAY-SAME"]}, {"verdict": {"a": 1}}, {"seed": True}, {"seed": 5.0}):
+        clip_manifest(manifest, **replay)
+        rv.render_match(marked, page, trusted=True, clips=manifest)
+        assert page.read_bytes() == plain, replay
+    for bad in ({"x": [30]}, {"x": {"a": 1}}, {"slice": True}, {"x": 30.0}, {"players": [[2]]}):
+        clip = {"kind": "lord_damage", "slice": 1, "x": 30, "y": 40, "players": [2],
+                "media": {"mp4": {"src": "x-lord-damage-s1.clip.mp4"}}, **bad}
+        clip_manifest(manifest, [clip])
+        rv.render_match(marked, page, trusted=True, clips=manifest)
+        assert page.read_bytes() == plain, bad

@@ -16,6 +16,9 @@ are grouped by date, newest first. Results live in [docs/mvm-ratings.md](docs/mv
   public match stem (`*.clip.<ext>`, `*.clips.json`, ignored by git) and never written inside the repository; the key
   comes from a private file. `eval.replay.compare(key=None)` compares a log whose key was lost on its records and MAC
   shapes, needs the replayed log's key, and returns `REPLAY-SAME (unauthenticated original)`.
+- Replay pages take an optional clip manifest (`--clips`) and link the footage from the highlight cards it matches
+  (same match, scenario, seed, kind, slice and target); the dialog says when the original log was not authenticated.
+  Without a manifest a page is unchanged.
 - `CHANGELOG.md`; Google-style docstrings and type hints on every public `crusader-sdk` call (no behaviour change).
 - `docs/security-review.md`: dependency, secret, static and manual review before publishing.
 - `docs/promotion.md`: launch plan pointing at the public `crusader-sdk` repo (this repo is private).
