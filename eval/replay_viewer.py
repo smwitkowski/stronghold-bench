@@ -29,6 +29,7 @@ from bridge.commands import SPECS
 from bridge.memory import (BT_NAMES, BUILDINGS, ENGINE_NAMES, G2_BT, G4_BT, G5_BT, GOODS, MOUNTED_ENGINES, RANGED,
                            RATION_NAMES, UNIT_NAMES)
 from bridge.replay_capture import PLAYER_FIELDS, _number, frame_from_states, public_outcome, void_border  # shared with live capture
+from env.opponents import POLICIES
 from .replay import _READ_ONLY_CMDS, _episode, _play_slices
 from .verify import read_log, verify
 
@@ -229,7 +230,8 @@ KNOWN_GAPS = frozenset({OWNER_GAP, CAPTURE_GAP, RAW_GAP, "no terrain layer", "ec
 # Public names for a replay file come from this repository's scenarios, never from the file.
 _SCENARIOS = {p.stem: json.loads(p.read_text(encoding="utf-8")).get("save")
               for p in (Path(__file__).resolve().parent.parent / "bridge" / "scenarios").glob("*.json")}
-SEAT_LABELS = frozenset({"seat 1", "seat 2", "cpu"} | {"cpu:" + n.split("-")[1] for n in _SCENARIOS if n.startswith("cpu-")})
+# Seat labels a file may keep: this repository's bot policies and CPU lords; model names and free text become "seat N".
+SEAT_LABELS = frozenset({"seat 1", "seat 2", "cpu", *POLICIES} | {"cpu:" + n.split("-")[1] for n in _SCENARIOS if n.startswith("cpu-")})
 REFUSAL_LABELS = frozenset({label for _, label in REFUSALS} | set(STAGE_REFUSAL.values()) | {"refused"})
 
 
@@ -738,7 +740,7 @@ _INDEX = r'''<!doctype html>
 :root[data-theme=light]{--paper:#F3F1EC;--card:#FAF9F6;--hover:#FFFFFF;--ink:#1B1A17;--ink2:#3A3833;--muted:#66635C;--rule:#D9D5CC;--dot:#D9D5CC;--p1:#2A4FD1;--p2:#C13A24;--hl:#A86B00;color-scheme:light}
 *{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:14px/1.45 'Inter',system-ui,-apple-system,sans-serif;-webkit-font-smoothing:antialiased;
 background-image:radial-gradient(var(--dot) 1px,transparent 1.2px);background-size:14px 14px}
-.mono,.sub,th,td.m,td.n,.back,#theme{font-family:'JetBrains Mono',ui-monospace,Menlo,monospace}
+.mono,.sub,th,td.m,td.n,.back,#theme{font-family:'JetBrains Mono',ui-monospace,"SF Mono",Menlo,Consolas,monospace}
 main{max-width:1320px;margin:0 auto;padding:32px 20px}h1{font:600 30px/1.1 'Inter',system-ui,sans-serif;letter-spacing:-.03em;margin:0 0 4px}
 .top{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}.back{display:inline-block;color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.06em;text-decoration:none;margin-bottom:10px}.back:hover{color:var(--ink)}
 #theme{font-size:11px;text-transform:uppercase;letter-spacing:.06em;background:var(--card);color:var(--ink);border:1px solid var(--rule);border-radius:2px;padding:4px 9px;cursor:pointer}#theme:hover{border-color:var(--muted)}
@@ -748,7 +750,7 @@ a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible{ou
 input,select{font:inherit;background:var(--paper);border:1px solid var(--rule);color:var(--ink);padding:5px 8px;border-radius:2px}label{display:flex;gap:6px;align-items:center}
 .scroll{overflow-x:auto;border:1px solid var(--rule)}table{width:100%;border-collapse:collapse;background:var(--card)}th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--rule)}
 th{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);font-weight:500}
-td.m{white-space:nowrap;font-size:12px;color:var(--ink2)}td.n{font-variant-numeric:tabular-nums}tr:hover td{background:var(--hover)}a{color:var(--ink);font-weight:600}
+td.m,td a{white-space:nowrap}td.m{font-size:12px;color:var(--ink2)}td.n{font-variant-numeric:tabular-nums}tr:hover td{background:var(--hover)}a{color:var(--ink);font-weight:600}
 .chip{display:inline-block;width:9px;height:9px;margin-right:6px;vertical-align:baseline}.c1{background:var(--p1)}.c2{background:var(--p2)}
 .kill{display:inline-block;width:8px;height:8px;background:var(--hl);transform:rotate(45deg);margin-right:6px}.empty{padding:20px;color:var(--muted)}
 </style></head><body><main>__HOME__<div class="top"><h1>Replays</h1><button id="theme" type="button">Light theme</button></div><div class="sub" id="count"></div>

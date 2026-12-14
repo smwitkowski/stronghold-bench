@@ -414,3 +414,10 @@ def test_pages_default_to_a_dark_self_contained_theme_with_a_remembered_toggle(t
             assert external not in text
     assert '<a class="back" href="index.html">← All replays</a>' in page
     assert '<a class="back" href="../">← Stronghold Bench</a>' in index
+
+
+def test_projected_seats_keep_bot_names_and_drop_free_text(tmp_path):
+    rows = crafted()
+    rows[0]["seats"] = {"1": "rush", "2": "llm:some/model </script>"}
+    rv.write_replay(rows, tmp_path / "m.replay.jsonl")
+    assert rv._load(tmp_path / "m.replay.jsonl")[0]["seats"] == {"1": "rush", "2": "seat 2"}

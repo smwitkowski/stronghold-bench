@@ -44,6 +44,8 @@ are grouped by date, newest first. Results live in [docs/mvm-ratings.md](docs/mv
   away; the choice is remembered in `localStorage` under `replay-theme`. Fonts are `'Inter', system-ui` and
   `'JetBrains Mono', ui-monospace`, with no font or network fetch. Match pages built by `index`/`build` link back to
   `index.html`, and `--home HREF --home-label TEXT` adds a link from the index to the page that hosts the library.
+- Public projections keep a seat label that names one of this repository's bot policies (`rush`, `turtle`, `siege`,
+  ...) as well as the CPU labels. Model names and other free text still become `seat N`.
 
 ### Security
 - The Codex relay requires a bearer token (`CODEX_RELAY_TOKEN`, sent by the seat as `OPENROUTER_API_KEY`) and caps
