@@ -13,6 +13,14 @@ are grouped by date, newest first. Results live in [docs/mvm-ratings.md](docs/mv
 - `CHANGELOG.md`; Google-style docstrings and type hints on every public `crusader-sdk` call (no behaviour change).
 - `docs/security-review.md`: dependency, secret, static and manual review before publishing.
 - `docs/promotion.md`: launch plan pointing at the public `crusader-sdk` repo (this repo is private).
+- Spectator replays (`eval/replay_viewer.py`, replacing the old dot timeline): signed episode logs, and optional
+  per-slice telemetry, convert to `*.replay.jsonl`. A deterministic analyzer bookmarks first blood, casualty spikes,
+  siege engines, breaches, lord damage and kills, army and gold swings, and the match end. Each match renders to one
+  self-contained page (canvas, pan/zoom, minimap, highlight reel, 0.5–50x, P1/P2 owner filter, HUD sparklines,
+  event feed, orders panel), and an `index.html` lists them. Model reasoning from transcripts goes into a page only
+  with `build --include-transcripts`. Exports carry only allow-listed public fields: a referee error becomes
+  `{"status": "error"}` with no message, orders keep only schema-declared typed arguments, and a refusal shows a
+  fixed category. `build` skips and reports a bad or unverifiable file by basename, then exits 1.
 
 ### Security
 - The Codex relay requires a bearer token (`CODEX_RELAY_TOKEN`, sent by the seat as `OPENROUTER_API_KEY`) and caps

@@ -1,131 +1,652 @@
-"""Capture bridge observations or render an offline episode timeline."""
+"""Spectator replays: convert logs to *.replay.jsonl, find highlights, render self-contained pages.
+
+  python -m eval.replay_viewer build SRC_DIR [SRC_DIR ...] -o OUT_DIR [--p1 bot:siege] [--include-transcripts]
+      episodes (+ sh-q17 telemetry) -> replays, pages, index. Model transcripts (<log>.p1/.p2.messages.jsonl) are
+      private: their reasoning goes into a page only with --include-transcripts; without it pages carry signed-log orders.
+  python -m eval.replay_viewer convert EPISODE -o X.replay.jsonl [--telemetry T]
+  python -m eval.replay_viewer render X.replay.jsonl -o X.html
+  python -m eval.replay_viewer index DIR                                 a page per replay in DIR + DIR/index.html
+  python -m eval.replay_viewer capture EPISODE -o X.replay.jsonl         re-simulate in Docker for world snapshots
+
+A replay (format 1) is a header row {kind: header, format, match, scenario, map, seed, seats, outcome, static, types,
+building_sides, sources, gaps}, then one row per slice {kind: frame, slice, tick, players: {"1": {gold, population,
+popularity, army, lord_hp}}, units: [[id, owner, type, x, y, hp]] or null, buildings: [[id, owner, type, x, y, hp, max_hp]],
+walls: {owner: [[x, y]]} (only when changed), commands: [[player, cmd, args, ok, error]], events, match_over}.
+"""
 import argparse
 import html
 import json
+import math
+import re
+import sys
 from pathlib import Path
+from urllib.parse import quote, unquote
 
-from env.container import BridgeContainer
-from .replay import _episode, _play_slices
-from .verify import read_log
+from bridge.commands import SPECS
+from bridge.memory import BUILDINGS, ENGINE_NAMES, RANGED, UNIT_NAMES
+from .replay import _READ_ONLY_CMDS, _episode, _play_slices
+from .verify import read_log, verify
+
+FORMAT = 1
+MAP_SIZE = 400
+
+# Highlight thresholds (one rationale each).
+CASUALTY_SPIKE = 6        # six soldier deaths in one 200-tick slice is a real fight, not attrition from one archer
+COOLDOWN_SLICES = 3       # a fight spans several slices; one bookmark per three keeps the reel from stuttering
+BREACH_TILES = 1          # any lost wall tile opens a path; walls are never thin by accident
+LORD_DAMAGE_FRAC = 0.02   # 2% of a 150000-HP lord is a real hit; stray arrows (<1%) are noise
+ARMY_SPIKE = 10           # ten new soldiers in a few slices is a recruitment wave
+ARMY_SPIKE_FRAC = 0.25    # ...and must also be a quarter of the army, so big armies need a big wave
+ARMY_WINDOW = 3           # slices to look back for an army spike: recruits arrive over 2-3 slices
+GOLD_SWING = 500          # 500 gold buys an engine or a wave; smaller moves are routine trade and tax
+KIND_ORDER = ("first_blood", "casualties", "siege", "breach", "lord_damage", "lord_kill", "army_spike", "economy", "match_end")
+
+REASONING_CHARS = 700     # per model round: the gist of a turn; whole chains of thought stay in the private transcript
+GATES = {"gatehouse", "large_gatehouse"}
+# Public projections: replays and pages carry only these fields. Signed inputs are logged before validation and referee
+# errors carry raw exception text (paths, hosts), so nothing from a log is copied whole.
+OUTCOME_REASONS = {"lord dead", "both lords dead", "lord health", "tick cap"}
+EVENT_TYPES = {"month_end", "match_alert", "order_stalled", "build_refused", "demolish_refused", "trade_refused", "lord_died",
+               "enemy_lord_died", "siege_arrived", "siege_defeated", "game_over", "granary_empty"}
+EVENT_NUMBERS = {"player", "tick", "month", "gold", "population", "popularity", "food_stock", "army", "enemy_army", "tax",
+                 "x", "y", "tiles", "built", "qty", "completed", "lots", "target_id", "building_id", "attackers"}
+EVENT_CODES = {"reason", "building", "good", "rations"}  # snake_case codes only
+ALERT = re.compile(r"(Enemy soldier entered territory|Own soldier damaged): id \d+ type [a-z_0-9]+|Own lord damaged|"
+                   r"Own building destroyed|Own building damaged|Granary empty|Siege engine appeared")
+CODE = re.compile(r"[a-z][a-z_]{0,39}")
+# Refused orders show one of these fixed categories, never the referee's error text (it can echo argument names).
+REFUSALS = (("crew", "no crew or ammunition"), ("ammunition", "no crew or ammunition"), ("needs", "cannot afford"),
+            ("afford", "cannot afford"), ("not free", "site blocked"), ("cannot place", "site blocked"),
+            ("unreachable", "unreachable"), ("market", "needs a market"), ("argument", "invalid arguments"))
+STAGE_REFUSAL = {"parse": "invalid order", "submit": "refused", "exec": "failed in game"}
+_SIDES = {name: side for name, (_, side) in BUILDINGS.items()}
 
 
-def extract_log_frames(episode_path):
-    rows = read_log(episode_path)
-    starts = [r for r in rows if r.get("kind") == "start"]
-    if len(starts) != 1:
-        raise ValueError("expected one start record")
-    start = starts[0]
-    outcome = next((r.get("outcome") for r in reversed(rows) if r.get("kind") == "match_end"), None)
-    header = {"kind": "header", "scenario": start.get("scenario"), "seed": start.get("seed"), "outcome": outcome, "map_size": 400, "source": "log"}
-    frames, pending = [], []
+def _type_name(t):
+    return UNIT_NAMES.get(t) or ENGINE_NAMES.get(t) or f"unit_{t}"
+
+
+def unit_class(name):
+    if name == "lord":
+        return "lord"
+    if name in ENGINE_NAMES.values() or name in ("laddermen", "tunneler"):
+        return "siege"
+    if name in {UNIT_NAMES[t] for t in RANGED if t in UNIT_NAMES}:
+        return "ranged"
+    if name in ("assassin", "engineer"):
+        return name
+    return "melee" if name in UNIT_NAMES.values() else "worker"
+
+
+def _seat_defaults(start, path, fallback=None):
+    """Seat labels: a league results.jsonl beside the log, a league match id, cpu:<lord> for the AI seat, then fallback."""
+    scenario = start.get("scenario") or {}
+    name = start.get("scenario_name") or ""
+    ai = scenario.get("mvm", scenario).get("ai_seat")
+    seats = {"1": "seat 1", "2": "seat 2", **(fallback or {})}
+    # league ids: quote(a)-vs-quote(b)-s<seed>-<seat>, where seat 2 swaps a and b
+    if (m := re.fullmatch(r"(.+?)-vs-(.+?)-s\d+(?:-([12]))?", Path(path).name.removesuffix(".jsonl").removesuffix(".episode"))):
+        a, b = unquote(m.group(1)), unquote(m.group(2))
+        seats = {"1": b, "2": a} if m.group(3) == "2" else {"1": a, "2": b}
+    if ai in (1, 2):
+        seats[str(ai)] = "cpu:" + name.split("-")[1] if name.startswith("cpu-") else "cpu"
+    results = Path(path).with_name("results.jsonl")
+    if results.exists():
+        rows = [r for r in read_log(results) if r.get("match_id") == Path(path).stem]
+        if rows:
+            seats.update({p: rows[-1][f"p{p}"] for p in ("1", "2") if rows[-1].get(f"p{p}")})
+    return seats
+
+
+def _number(v):
+    return (type(v) is int or (type(v) is float and math.isfinite(v)))
+
+
+def public_outcome(outcome):
+    """A match result reduced to gameplay fields; a referee failure becomes {"status": "error"} with no message."""
+    if not isinstance(outcome, dict):
+        return None
+    if "error" in outcome or "winner" not in outcome:
+        return {"status": "error"}
+    out = {"status": "finished", "winner": outcome["winner"] if outcome["winner"] in (1, 2) else None,
+           "reason": outcome.get("reason") if outcome.get("reason") in OUTCOME_REASONS else "other"}
+    if outcome.get("tiebreak") == "lord_health":
+        out["tiebreak"] = "lord_health"
+    for k in ("health", "full_health"):
+        if isinstance(outcome.get(k), dict):
+            out[k] = {p: outcome[k][p] for p in ("1", "2") if _number(outcome[k].get(p))}
+    return out
+
+
+def public_event(row):
+    if row.get("type") not in EVENT_TYPES:
+        return None
+    e = {"type": row["type"]}
+    e.update({k: v for k, v in row.items() if k in EVENT_NUMBERS and _number(v)})
+    e.update({k: v for k, v in row.items() if k in EVENT_CODES and isinstance(v, str) and CODE.fullmatch(v)})
+    if isinstance(row.get("units"), list):
+        e["units"] = len(row["units"])
+    if row["type"] == "match_alert" and isinstance(row.get("text"), str) and ALERT.fullmatch(row["text"]):
+        e["text"] = row["text"]
+    return e
+
+
+def public_args(cmd, args):
+    """Only fields the command's schema declares, typed: numbers, enum strings, and id lists as counts."""
+    props = SPECS.get(cmd, {}).get("properties", {})
+    out = {}
+    for k, v in (args if isinstance(args, dict) else {}).items():
+        spec = props.get(k)
+        if spec is None:
+            continue
+        types = spec.get("type") if isinstance(spec.get("type"), list) else [spec.get("type")]
+        if type(v) is int and "integer" in types or _number(v) and "number" in types:
+            out[k] = v
+        elif "array" in types and isinstance(v, list) and all(type(i) is int for i in v):
+            out[k] = len(v)
+        elif isinstance(v, str) and v in (spec.get("enum") or ()):
+            out[k] = v
+    return out
+
+
+def refusal(row):
+    error = str(row.get("error") or "").lower()
+    return next((label for pattern, label in REFUSALS if pattern in error), STAGE_REFUSAL.get(row.get("stage"), "refused"))
+
+
+def from_episode(path, *, key=None, seats=None):
+    """Replay rows from a signed episode log alone: orders, events, monthly economy and the outcome; no world snapshots."""
+    rows = read_log(path)
+    if key is not None and not (audit := verify(rows, key))["valid"]:
+        raise ValueError("invalid episode log: " + "; ".join(audit["errors"]))
+    if not rows or rows[0].get("kind") != "start":
+        raise ValueError("expected an episode log starting with a start record")
+    start = rows[0]
+    scenario = start.get("scenario") or {}
+    frames, events, by_seq, outcome = [], [], {}, None
+    commands = {}
     for row in rows:
         kind = row.get("kind")
-        if kind in ("input", "submission", "command", "event", "timeout", "end_turn"):
-            pending.append(row)
+        if kind == "input" and row.get("cmd") not in _READ_ONLY_CMDS and row.get("cmd") != "end_turn" and row.get("player") in (1, 2):
+            cmd = row.get("cmd") if row.get("cmd") in SPECS else "unknown"
+            by_seq[row.get("seq")] = command = [row["player"], cmd, public_args(cmd, row.get("args")), True, None]
+            commands.setdefault(row.get("slice"), []).append(command)
+        elif kind in ("submission", "command") and row.get("ok") is False and row.get("input_seq") in by_seq:
+            by_seq[row["input_seq"]][3:] = [False, refusal(row)]
+        elif kind == "event" and (event := public_event(row)) is not None:
+            events.append(event)
         elif kind == "slice":
-            number = row["slice"]
-            relevant = [r for r in pending if r.get("slice", number) == number]
-            pending = [r for r in pending if r not in relevant]
-            commands = [r for r in relevant if r.get("kind") in ("input", "submission", "command")]
-            markers = []
-            for command in commands:
-                args = command.get("args") or {}
-                for x, y in (("x", "y"), ("x1", "y1"), ("x2", "y2"), ("target_x", "target_y")):
-                    if isinstance(args.get(x), (int, float)) and isinstance(args.get(y), (int, float)):
-                        markers.append({"x": args[x], "y": args[y], "player": command.get("player"), "type": command.get("cmd")})
-            frames.append({"kind": "frame", "slice": number, "tick": row.get("tick"), "players": {}, "units": [], "buildings": [], "commands": commands, "events": [r for r in relevant if r.get("kind") not in ("input", "submission", "command")], "markers": markers, "match_over": row.get("match_over")})
-    if frames and outcome is not None:
-        frames[-1]["events"].append({"kind": "match_end", "outcome": outcome})
-    return [header, *frames]
+            number = row.get("slice", len(frames))
+            players = {}
+            for e in events:
+                if e.get("type") == "month_end" and e.get("player") in (1, 2):
+                    seat = players.setdefault(str(e["player"]), {})
+                    seat.update({k: e[k] for k in ("gold", "population", "popularity") if k in e})
+                    if "army" in e:
+                        seat["army"] = e["army"]
+                        players.setdefault(str(3 - e["player"]), {}).setdefault("army", e.get("enemy_army"))
+            frames.append({"kind": "frame", "slice": number, "tick": row.get("tick"), "players": players,
+                           "units": None, "buildings": None, "commands": commands.pop(number, []),
+                           "events": events, "match_over": public_outcome(row.get("match_over"))})
+            events = []
+        elif kind == "match_end":
+            outcome = public_outcome(row.get("outcome"))
+    if frames and events:
+        frames[-1]["events"] += events
+    header = {"kind": "header", "format": FORMAT, "match": Path(path).name.removesuffix(".jsonl").removesuffix(".episode"),
+              "scenario": start.get("scenario_name"), "map": scenario.get("save"), "seed": start.get("seed"),
+              "seats": _seat_defaults(start, path, seats), "outcome": outcome,
+              "slice_ticks": scenario.get("slice_ticks"), "tick_budget": start.get("tick_budget"), "map_size": MAP_SIZE,
+              "view": "god", "visibility": None, "static": {"terrain": None}, "types": {}, "building_sides": _SIDES,
+              "sources": [{"kind": "episode", "file": Path(path).name, "verified": key is not None}],
+              "gaps": ["no unit, building or wall snapshots (episode log only)", "economy is monthly",
+                       "no terrain layer", "P1/P2 is an owner filter, not the seat's camera"]}
+    return _finish([header, *frames])
 
 
-def capture_frames(episode_path, out_frames_path, *, key=None, container_factory=None):
+def from_telemetry(telemetry_path, episode_path, *, key=None, seats=None):
+    """Episode replay plus sh-q17 per-slice ground truth: units of both seats, seat-2 buildings and walls."""
+    rows = from_episode(episode_path, key=key, seats=seats)
+    header, frames = rows[0], {f["slice"]: f for f in rows[1:]}
+    last_walls = None
+    for row in read_log(telemetry_path):
+        frame = frames.get(row.get("slice"))
+        if frame is None:
+            continue
+        frame["units"] = [[u[0], u[2], _type_name(u[1]), u[3], u[4], u[5]] for u in row.get("units", [])]
+        frame["buildings"] = [[b[0], 2, b[1], b[2], b[3], b[4], b[5]] for b in row.get("b2", [])]
+        walls = sorted(map(list, row.get("walls2", [])))
+        if walls != last_walls:
+            frame["walls"] = {"2": walls}
+            last_walls = walls
+        gold = (row.get("bot") or {}).get("gold_idle", [None])[0]
+        previous = frames.get(row["slice"] - 1)
+        if gold is not None and previous is not None:  # read before this slice's orders: the previous slice's end
+            previous["players"].setdefault("1", {})["gold"] = gold
+    header["sources"].append({"kind": "telemetry", "file": Path(telemetry_path).name})
+    header["gaps"] = ["no terrain layer", "no seat-1 buildings or walls", "civilian unit types unnamed (unit_<n>)",
+                      "economy is monthly except seat-1 gold", "P1/P2 is an owner filter, not the seat's camera"]
+    return _finish([header, *frames.values()])
+
+
+def frame_from_states(states):
+    """A frame's players, units and buildings from per-seat state() replies (Docker re-sim today, live capture in Stage 2)."""
+    units, buildings, players = {}, {}, {}
+    for seat, state in states.items():
+        players[str(seat)] = {k: state.get(k) for k in ("gold", "population", "popularity", "lord_hp", "lord_max_hp")
+                              if state.get(k) is not None}
+        enemy = state.get("enemy") or {}
+        for view, owner in ((state, int(seat)), (enemy, 3 - int(seat))):
+            observed = list(view.get("units") or [])
+            if view is enemy or not observed:
+                observed += [{"id": uid, "owner": g.get("owner", owner), "type": g.get("type"), "x": g.get("x"), "y": g.get("y")}
+                             for g in view.get("unit_groups", []) for uid in g.get("unit_ids", [])]
+            for u in observed:
+                hp = u.get("hp")
+                if hp is None and view is state and str(u.get("type", "")).lower() == "lord":
+                    hp = state.get("lord_hp")
+                units[u["id"]] = [u["id"], u.get("owner", owner), u.get("type"), u.get("x"), u.get("y"), hp]
+        for b in state.get("buildings", []) + enemy.get("buildings", []):
+            buildings[b["id"]] = [b["id"], b.get("owner", int(seat)), b.get("type"), b.get("x"), b.get("y"), b.get("hp"), b.get("max_hp")]
+    return {"players": players, "units": list(units.values()), "buildings": list(buildings.values())}
+
+
+def capture_frames(episode_path, out_path, *, key=None, container_factory=None):
+    """Re-simulate an episode in a fresh container and record each slice's world (old logs without live capture)."""
     entries, start, slices = _episode(episode_path, key)
-    timeline = extract_log_frames(episode_path)
-    timeline[0]["source"] = "capture"
-    frames = {f["slice"]: f for f in timeline[1:]}
-    factory = container_factory or BridgeContainer
-    with factory(start["scenario_name"], start["seed"]) as container:
-        def capture(entry, states):
-            frame = frames[entry["slice"]]
-            units, buildings = {}, {}
-            for seat, state in states.items():
-                frame["players"][seat] = {k: state.get(k) for k in ("gold", "population", "popularity", "idle_peasants", "stock", "lord_hp")}
-                enemy = state.get("enemy") or {}
-                for view, owner in ((state, seat), (enemy, 3 - int(seat))):
-                    observed = list(view.get("units") or [])
-                    if view is enemy or not observed:
-                        observed += [
-                            {"id": uid, "owner": group.get("owner", owner), "type": group.get("type"), "x": group.get("x"), "y": group.get("y")}
-                            for group in view.get("unit_groups", []) for uid in group.get("unit_ids", [])
-                        ]
-                    for unit in observed:
-                        unit_owner = unit.get("owner", owner)
-                        hp = unit.get("hp")
-                        if hp is None and view is state and str(unit.get("type", "")).lower() == "lord":
-                            hp = state.get("lord_hp")
-                        units[unit["id"]] = [unit["id"], unit_owner, unit.get("type"), unit.get("x"), unit.get("y"), hp]
-                for building in state.get("buildings", []) + enemy.get("buildings", []):
-                    buildings[building["id"]] = [building["id"], building.get("owner", seat), building.get("type"), building.get("x"), building.get("y")]
-            frame["units"], frame["buildings"] = list(units.values()), list(buildings.values())
+    rows = from_episode(episode_path)
+    rows[0]["sources"].append({"kind": "capture"})
+    frames = {f["slice"]: f for f in rows[1:]}
+    if container_factory is None:
+        from env.container import BridgeContainer as container_factory
+
+    def capture(entry, states):
+        frame = frames[entry["slice"]]
+        world = frame_from_states(states)
+        frame.update(units=world["units"], buildings=world["buildings"])
+        for seat, values in world["players"].items():
+            frame["players"].setdefault(seat, {}).update(values)
+    with container_factory(start["scenario_name"], start["seed"]) as container:
         _play_slices(entries, start, slices, container, capture)
-    Path(out_frames_path).write_text("".join(json.dumps(row, separators=(",", ":")) + "\n" for row in timeline), encoding="utf-8")
-    return timeline
+    rows = _finish(rows)
+    write_replay(rows, out_path)
+    return rows
 
 
-def render_viewer_html(frames_or_log_path, output_html_path, *, title=None):
-    rows = read_log(frames_or_log_path)
+def _finish(rows):
+    """Fill the header's type table (class, max HP seen) and army counts where units are known."""
+    header, frames = rows[0], rows[1:]
+    types = header["types"]
+    for f in frames:
+        army = {}
+        for u in f.get("units") or []:
+            info = types.setdefault(u[2], {"class": unit_class(u[2]), "max_hp": 0})
+            info["max_hp"] = max(info["max_hp"], u[5] or 0)
+            if info["class"] not in ("worker", "lord"):
+                army[u[1]] = army.get(u[1], 0) + 1
+        if f.get("units") is not None:
+            for p in ("1", "2"):
+                f["players"].setdefault(p, {})["army"] = army.get(int(p), 0)
+    return rows
+
+
+def write_replay(rows, path):
+    Path(path).write_text("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rows), encoding="utf-8")
+
+
+def agent_turns(rows, transcripts=()):
+    """One entry per seat per turn: orders from the signed log; with transcripts (private, opt-in), the model's name,
+    read counts and short excerpts of its reasoning, note and reply. Tool results and prompts are never copied."""
+    turns = {}
+    for f in rows[1:]:
+        for c in f.get("commands") or []:
+            turn = turns.setdefault((f["slice"], c[0]), {"slice": f["slice"], "player": c[0], "orders": []})
+            turn["orders"].append([c[1], c[2], c[3], c[4]])
+    notes = {}
+    for path in transcripts:
+        for row in read_log(path):
+            p, s = row.get("player"), row.get("slice")
+            if p not in (1, 2) or type(s) is not int:
+                continue
+            turn = turns.setdefault((s, p), {"slice": s, "player": p, "orders": []})
+            turn.update(turn=row.get("turn"), who=row.get("model"))
+            for call in row.get("tool_calls") or []:
+                name = (call.get("function") or {}).get("name")
+                if name in _READ_ONLY_CMDS or name == "note":
+                    turn.setdefault("reads", {})[name] = turn.get("reads", {}).get(name, 0) + 1
+            text = (row.get("reasoning") or "").strip()
+            if text:
+                turn.setdefault("reasoning", []).append(text[:REASONING_CHARS] + ("…" if len(text) > REASONING_CHARS else ""))
+            if (row.get("content") or "").strip():
+                turn["said"] = row["content"].strip()[:REASONING_CHARS]
+            if row.get("note") and row["note"] != notes.get(p):
+                notes[p] = turn["note"] = row["note"][:REASONING_CHARS]
+    return [turns[k] for k in sorted(turns)]
+
+
+# ---- highlights
+
+def _centroid(points):
+    points = list(points)
+    if not points:
+        return None, None
+    return round(sum(p[0] for p in points) / len(points)), round(sum(p[1] for p in points) / len(points))
+
+
+def highlights(rows):
+    """Deterministic bookmarks {slice, tick, kind, label, x, y, players} from replay rows (header first)."""
+    header, frames = rows[0], rows[1:]
+    types = header.get("types", {})
+    sides = header.get("building_sides", {})
+    cls = lambda name: types.get(name, {}).get("class") or unit_class(name)
+    out, last = [], {}
+    blood = False
+    engines, walls, lord_runs, lord_seen = set(), {}, {}, False
+    army_hist, gold_last, alerted = {}, {}, set()
+    prev_units = prev_buildings = None
+
+    def add(f, kind, label, x, y, players, cooldown_key=None):
+        if cooldown_key is not None:
+            if f["slice"] - last.get(cooldown_key, -10 ** 9) < COOLDOWN_SLICES:
+                return None
+            last[cooldown_key] = f["slice"]
+        item = {"slice": f["slice"], "tick": f.get("tick"), "kind": kind, "label": label, "x": x, "y": y, "players": sorted(players)}
+        out.append(item)
+        return item
+
+    for f in frames:
+        units = None if f.get("units") is None else {u[0]: u for u in f["units"]}
+        if units is not None and prev_units is not None:
+            deaths = []
+            for uid, u in sorted(prev_units.items()):
+                now = units.get(uid)
+                if cls(u[2]) != "worker" and (u[5] or 0) > 0 and (now is None or now[2] != u[2] or (now[5] or 0) <= 0):
+                    deaths.append(u)
+            if deaths and not blood:
+                blood = True
+                d = deaths[0]
+                add(f, "first_blood", f"First blood: P{d[1]} {d[2]} falls", d[3], d[4], {d[1]})
+            if len(deaths) >= CASUALTY_SPIKE:
+                counts = {p: sum(d[1] == p for d in deaths) for p in (1, 2)}
+                add(f, "casualties", f"{len(deaths)} units fall (P1 {counts[1]} · P2 {counts[2]})",
+                    *_centroid((d[3], d[4]) for d in deaths), {d[1] for d in deaths}, "casualties")
+            for uid, u in sorted(prev_units.items()):
+                now = units.get(uid)
+                if u[2] != "lord" or (u[5] or 0) <= 0:
+                    continue
+                full = types.get("lord", {}).get("max_hp") or u[5]
+                if now is None or now[2] != "lord" or (now[5] or 0) <= 0:
+                    add(f, "lord_kill", f"P{u[1]} lord killed", u[3], u[4], {u[1]})
+                    lord_seen = True
+                    continue
+                hit = u[5] - now[5]
+                run = lord_runs.get(u[1])
+                if hit >= LORD_DAMAGE_FRAC * full:
+                    if run is None:
+                        run = lord_runs[u[1]] = {"item": add(f, "lord_damage", "", now[3], now[4], {u[1]}), "from": u[5]}
+                    lost, first = (run["from"] - now[5]) / full, run["item"]["slice"]
+                    span = f"slice {first}" if first == f["slice"] else f"slices {first}-{f['slice']}"
+                    run["item"]["label"] = f"P{u[1]} lord loses {lost:.0%} HP in {span} (left {now[5] / full:.0%})"
+                else:
+                    lord_runs.pop(u[1], None)
+        if units is not None:
+            new = sorted((u for uid, u in units.items() if cls(u[2]) == "siege" and u[2] in ENGINE_NAMES.values() and uid not in engines),
+                         key=lambda u: u[0])
+            for p in (1, 2):
+                mine = [u for u in new if u[1] == p]
+                if mine:
+                    names = sorted({u[2].replace("_", " ") for u in mine})
+                    add(f, "siege", f"P{p} deploys {len(mine)} siege engine{'s' * (len(mine) > 1)}: {', '.join(names)}",
+                        mine[0][3], mine[0][4], {p})
+            engines |= {u[0] for u in new}
+        # walls: a frame lists them only when they change; tiles now under a building of the owner are not a breach
+        for owner, tiles in (f.get("walls") or {}).items():
+            now = {tuple(t) for t in tiles}
+            before = walls.get(owner)
+            if before is not None:
+                covered = set()
+                for b in f.get("buildings") or []:
+                    if str(b[1]) == owner:
+                        side = sides.get(b[2], 3)
+                        covered |= {(b[3] + dx, b[4] + dy) for dx in range(side) for dy in range(side)}
+                lost = sorted(before - now - covered)
+                if len(lost) >= BREACH_TILES:
+                    add(f, "breach", f"P{owner} wall breached ({len(lost)} tile{'s' * (len(lost) > 1)})",
+                        *_centroid(lost), {int(owner)}, ("breach", owner))
+            walls[owner] = now
+        buildings = None if f.get("buildings") is None else {b[0]: b for b in f["buildings"]}
+        if buildings is not None and prev_buildings is not None:
+            for bid, b in sorted(prev_buildings.items()):
+                now = buildings.get(bid)
+                if b[2] in GATES and (b[5] or 0) > 0 and (now is None or (now[5] or 0) <= 0):
+                    add(f, "breach", f"P{b[1]} {b[2].replace('_', ' ')} destroyed", b[3], b[4], {b[1]}, ("breach", str(b[1])))
+        if units is None:  # episode-only fallback: the referee's own damage alert
+            for e in f.get("events", []):
+                if e.get("type") == "match_alert" and e.get("text") == "Own lord damaged" and e.get("player") not in alerted:
+                    alerted.add(e["player"])
+                    add(f, "lord_damage", f"P{e['player']} lord under attack", None, None, {e["player"]})
+        for p in (1, 2):
+            seat = f.get("players", {}).get(str(p), {})
+            hist = army_hist.setdefault(p, [])
+            hist.append(seat.get("army"))
+            then, now = (hist[-1 - ARMY_WINDOW] if len(hist) > ARMY_WINDOW else None), hist[-1]
+            if then is not None and now is not None and now - then >= max(ARMY_SPIKE, ARMY_SPIKE_FRAC * then):
+                mine = [(u[3], u[4]) for u in (units or {}).values() if u[1] == p and cls(u[2]) not in ("worker", "lord")]
+                add(f, "army_spike", f"P{p} army +{now - then} to {now}", *_centroid(mine), {p}, ("army", p))
+            gold = seat.get("gold")
+            if gold is not None:
+                if p in gold_last and abs(gold - gold_last[p]) >= GOLD_SWING:
+                    delta = gold - gold_last[p]
+                    add(f, "economy", f"P{p} gold {'+' if delta > 0 else '-'}{abs(delta):.0f} to {gold:.0f}", None, None, {p}, ("gold", p))
+                gold_last[p] = gold
+        if units is not None:
+            prev_units = units
+        if buildings is not None:
+            prev_buildings = buildings
+    final = next((f for f in reversed(frames) if f.get("match_over")), None)
+    error = (header.get("outcome") or {}).get("status") == "error"
+    if error and frames:
+        final = {**frames[-1], "match_over": header["outcome"]}
+    if final is not None:
+        over = final["match_over"]
+        winner = over.get("winner")
+        loser_lord = next((u for u in final.get("units") or [] if u[2] == "lord" and winner in (1, 2) and u[1] == 3 - winner), None)
+        x, y = (loser_lord[3], loser_lord[4]) if loser_lord else (None, None)
+        if over.get("reason") == "lord dead" and winner in (1, 2) and not lord_seen:
+            add(final, "lord_kill", f"P{3 - winner} lord killed", x, y, {3 - winner})
+        if over.get("status") == "error":
+            add(final, "match_end", "Match stopped: referee error", None, None, {1, 2})
+        else:
+            who = f"P{winner} wins" if winner in (1, 2) else "Draw"
+            add(final, "match_end", f"Match over: {who} ({over.get('reason', 'ended')})", x, y, {winner} if winner in (1, 2) else {1, 2})
+    out.sort(key=lambda h: (h["slice"], KIND_ORDER.index(h["kind"]), h["players"], h["label"]))
+    return out
+
+
+# ---- pages
+
+def _json_for_html(value):
+    """JSON that is safe inside <script type="application/json">: no '<', '>' or '&' can close or open a tag."""
+    return (json.dumps(value, ensure_ascii=True, separators=(",", ":"))
+            .replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026"))
+
+
+def _fill(template, **values):
+    return re.sub(r"__([A-Z]+)__", lambda m: values[m.group(1)] if m.group(1) in values else m.group(0), template)
+
+
+def _load(source):
+    rows = read_log(source) if isinstance(source, (str, Path)) else source
     if not rows:
         raise ValueError("empty replay")
-    if rows[0].get("kind") != "header":
-        rows = extract_log_frames(frames_or_log_path)
-    data = json.dumps(rows, ensure_ascii=True, separators=(",", ":")).replace("<", "\\u003c")
-    page = _HTML.replace("__TITLE__", html.escape(title or "Stronghold replay")) .replace("__DATA__", data)
-    Path(output_html_path).write_text(page, encoding="utf-8")
+    if rows[0].get("kind") == "start":
+        rows = from_episode(source)
+    if rows[0].get("kind") != "header" or rows[0].get("format") != FORMAT:
+        raise ValueError("not a replay file")
+    return rows
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    sub = parser.add_subparsers(dest="action", required=True)
-    render = sub.add_parser("render")
-    render.add_argument("input")
-    render.add_argument("-o", "--output", required=True)
-    capture = sub.add_parser("capture")
-    capture.add_argument("input")
-    capture.add_argument("-o", "--output", required=True)
-    capture.add_argument("--html")
-    capture.add_argument("--key")
-    args = parser.parse_args()
-    if args.action == "render":
-        render_viewer_html(args.input, args.output)
-    else:
-        capture_frames(args.input, args.output, key=args.key)
-        if args.html:
-            render_viewer_html(args.output, args.html)
+def render_match(source, out_path, *, title=None, transcripts=()):
+    """Write one spectator page. transcripts: private model transcripts to excerpt; leave empty to carry orders only."""
+    rows = _load(source)
+    header = rows[0]
+    data = {"header": header, "frames": rows[1:], "highlights": highlights(rows), "agents": agent_turns(rows, transcripts)}
+    page = _fill(Path(__file__).with_name("replay_viewer.html").read_text(encoding="utf-8"),
+                 TITLE=html.escape(title or unquote(header.get("match") or "") or "Stronghold replay"), DATA=_json_for_html(data))
+    Path(out_path).write_text(page, encoding="utf-8")
+    return data
 
 
-_HTML = r'''<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>__TITLE__</title>
+def summarize(rows, href):
+    header, frames = rows[0], rows[1:]
+    marks = highlights(rows)
+    outcome = header.get("outcome") or (frames[-1].get("match_over") if frames else None) or {}
+    winner = outcome.get("winner")
+    return {"href": quote(href), "match": unquote(header.get("match") or ""), "scenario": header.get("scenario"), "map": header.get("map"),
+            "seats": header.get("seats", {}), "winner": winner,
+            "outcome": ("error" if outcome.get("status") == "error" else f"P{winner} wins" if winner in (1, 2)
+                        else "draw" if outcome else "unfinished"),
+            "reason": outcome.get("reason"), "lord_kill": any(h["kind"] == "lord_kill" for h in marks),
+            "slices": len(frames), "tick": frames[-1].get("tick") if frames else None, "highlights": len(marks)}
+
+
+def _rejected(rejected, path, exc):
+    """Record a file that could not be used: basename and error class only (messages can carry paths)."""
+    rejected.append((Path(path).name, type(exc).__name__))
+
+
+def render_index(directory, transcripts=None, rejected=None):
+    """Render a page per *.replay.jsonl in `directory` and an index.html listing them; a bad file is skipped and listed
+    in `rejected`. transcripts: {replay stem: [transcript paths]} to excerpt (private, opt-in)."""
+    directory = Path(directory)
+    entries, rejected = [], [] if rejected is None else rejected
+    for path in sorted(directory.glob("*.replay.jsonl")):
+        stem = path.name.removesuffix(".replay.jsonl")
+        try:
+            rows = _load(path)
+            render_match(rows, directory / f"{stem}.html", transcripts=(transcripts or {}).get(stem, ()))
+            entries.append(summarize(rows, f"{stem}.html"))
+        except Exception as exc:
+            _rejected(rejected, path, exc)
+    (directory / "index.html").write_text(_fill(_INDEX, DATA=_json_for_html(entries)), encoding="utf-8")
+    return entries, rejected
+
+
+def _is_episode(path):
+    """True for an episode log, False for other JSONL, None when the first line is not a JSON object."""
+    with Path(path).open(encoding="utf-8") as stream:
+        first = stream.readline()
+    try:
+        return json.loads(first).get("kind") == "start"
+    except (ValueError, AttributeError):
+        return None
+
+
+def build(source_dirs, out_dir, *, key=None, seats=None, include_transcripts=False):
+    """Convert every episode in source_dirs (pairing <name>.jsonl telemetry with <name>.episode.jsonl) and render OUT_DIR.
+    include_transcripts: excerpt <log>.p1/.p2.messages.jsonl reasoning into the pages (private; off by default)."""
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    transcripts, rejected = {}, []
+    for path in sorted(p for d in map(Path, source_dirs) for p in d.glob("*.jsonl")):
+        source_dir = path.parent
+        if path.name in ("results.jsonl", "spend.jsonl", "usage.jsonl") or path.name.endswith((".messages.jsonl", ".replay.jsonl")):
+            continue
+        stem = path.name.removesuffix(".jsonl").removesuffix(".episode")
+        try:
+            kind = _is_episode(path)
+            if kind is None:
+                raise ValueError("not JSONL")
+            if not kind:
+                continue  # telemetry, paired below with its episode
+            telemetry = source_dir / f"{stem}.jsonl"
+            rows = (from_telemetry(telemetry, path, key=key, seats=seats) if telemetry != path and telemetry.exists() and _is_episode(telemetry) is False
+                    else from_episode(path, key=key, seats=seats))
+            write_replay(rows, out_dir / f"{stem}.replay.jsonl")
+        except Exception as exc:  # one bad file never stops the batch; a bad MAC is rejected, never downgraded
+            # ponytail: deletes nothing, so pages left in OUT_DIR by an earlier build stay listed; build into a fresh dir.
+            _rejected(rejected, path, exc)
+            continue
+        if include_transcripts:
+            transcripts[stem] = [t for p in (1, 2) if (t := source_dir / f"{stem}.p{p}.messages.jsonl").exists()]
+    return render_index(out_dir, transcripts, rejected)
+
+
+_INDEX = r'''<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Replays</title>
 <style>
-:root{color-scheme:dark;font:14px system-ui;background:#0c1119;color:#dce5ee}*{box-sizing:border-box}body{margin:0}header{padding:16px 22px;border-bottom:1px solid #273443;display:flex;justify-content:space-between;gap:12px}h1{font-size:19px;margin:0}small,.muted{color:#98a9ba}main{display:grid;grid-template-columns:minmax(0,1fr) 290px;gap:16px;padding:16px}.map{position:relative;background:#131e25;border:1px solid #31414c;height:min(67vh,700px);min-height:350px;overflow:hidden}canvas{display:block}#map{width:100%;height:100%;touch-action:none;cursor:grab}#mini{position:absolute;bottom:12px;right:12px;width:140px;height:140px;border:1px solid #76909b;background:#131e25;cursor:crosshair}#tip{position:absolute;display:none;pointer-events:none;background:#080d13;border:1px solid #8295a0;padding:7px;border-radius:4px}.panel{background:#131c27;border:1px solid #273443;border-radius:6px;padding:14px;margin-bottom:12px}h2{font-size:13px;text-transform:uppercase;letter-spacing:.08em;margin:0 0 10px}.blue{color:#62b1ff}.red{color:#ff777b}.stats{line-height:1.8}.feed{height:250px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.5 ui-monospace,monospace}.controls{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:14px}button,select{background:#243342;border:1px solid #405669;border-radius:4px;color:inherit;padding:7px;cursor:pointer}input[type=range]{flex:1;min-width:130px;accent-color:#7db7ed}@media(max-width:800px){main{grid-template-columns:1fr}.map{height:55vh;min-height:300px}aside{display:grid;grid-template-columns:1fr 1fr;gap:8px}.feed-panel{grid-column:1/-1}}
-</style></head><body><header><h1>__TITLE__</h1><small id="summary"></small></header><main><section><div class="map"><canvas id="map" aria-label="Replay map"></canvas><canvas id="mini" width="140" height="140" aria-label="Minimap"></canvas><div id="tip"></div></div><div class="controls"><button id="play">Play</button><button id="back" aria-label="Step back">◀</button><button id="forward" aria-label="Step forward">▶</button><input id="scrubber" type="range" min="0" value="0" aria-label="Timeline scrubber"><span id="position"></span><select id="speed" aria-label="Playback speed"><option value="0.5">0.5x</option><option value="1" selected>1x</option><option value="2">2x</option><option value="5">5x</option><option value="10">10x</option></select><button id="reset">Zoom to fit</button></div><p class="muted">Drag to pan · Scroll to zoom · Space to play · Arrow keys to step</p></section><aside><div class="panel"><h2 class="blue">Player 1</h2><div id="p1" class="stats"></div></div><div class="panel"><h2 class="red">Player 2</h2><div id="p2" class="stats"></div></div><div class="panel feed-panel"><h2>Commands &amp; events</h2><div id="feed" class="feed"></div></div></aside></main>
-<script id="replay-data" type="application/json">__DATA__</script><script>
-const rows=JSON.parse(document.getElementById('replay-data').textContent), header=rows[0], frames=rows.slice(1), $=id=>document.getElementById(id), canvas=$('map'), ctx=canvas.getContext('2d'), mini=$('mini'), mc=mini.getContext('2d');
-let index=0, zoom=1, cx=200, cy=200, playing=false, timer=null, drag=null, points=[];
-$('summary').textContent=`Seed ${header.seed ?? '—'} · ${header.source==='log'?'Log markers only · no world snapshots':'Captured observations'} · Outcome ${JSON.stringify(header.outcome ?? 'unknown')}`;
-$('scrubber').max=Math.max(0,frames.length-1);
-function resize(){const r=canvas.getBoundingClientRect(),d=window.devicePixelRatio||1;canvas.width=Math.round(r.width*d);canvas.height=Math.round(r.height*d);ctx.setTransform(d,0,0,d,0,0);draw()}
-function transform(x,y){let w=canvas.clientWidth,h=canvas.clientHeight,s=Math.min(w,h)/400*zoom;return [w/2+(x-cx)*s,h/2+(y-cy)*s]}
-function world(x,y){let s=Math.min(canvas.clientWidth,canvas.clientHeight)/400*zoom;return [cx+(x-canvas.clientWidth/2)/s,cy+(y-canvas.clientHeight/2)/s]}
-function draw(){let w=canvas.clientWidth,h=canvas.clientHeight;ctx.clearRect(0,0,w,h);let [x,y]=transform(0,0),[x2,y2]=transform(400,400);ctx.fillStyle='#253934';ctx.fillRect(x,y,x2-x,y2-y);ctx.strokeStyle='#4c6258';ctx.strokeRect(x,y,x2-x,y2-y);mc.clearRect(0,0,140,140);mc.fillStyle='#253934';mc.fillRect(0,0,140,140);points=[];let f=frames[index];if(!f)return;
-for(const [kind,items] of [['building',f.buildings||[]],['unit',f.units||[]],['marker',f.markers||[]]])for(const a of items){let o=kind==='marker'?{x:a.x,y:a.y,owner:a.player,type:a.type}: {id:a[0],owner:a[1],type:a[2],x:a[3],y:a[4],hp:a[5]};if(!Number.isFinite(o.x)||!Number.isFinite(o.y))continue;let [px,py]=transform(o.x,o.y), color=o.owner==1?'#62b1ff':o.owner==2?'#ff777b':'#e8c779';ctx.fillStyle=color;ctx.beginPath();if(kind==='building')ctx.rect(px-4,py-4,8,8);else ctx.arc(px,py,kind==='marker'?5:3,0,Math.PI*2);ctx.fill();mc.fillStyle=color;mc.fillRect(o.x/400*140,o.y/400*140,2,2);points.push({px,py,o,kind})}
-let [lx,ly]=world(0,0),[rx,ry]=world(w,h);mc.strokeStyle='#fff';mc.strokeRect(lx/400*140,ly/400*140,(rx-lx)/400*140,(ry-ly)/400*140)}
-function show(){let f=frames[index];$('scrubber').value=index;$('position').textContent=f?`Slice ${f.slice} · tick ${f.tick ?? '—'}`:'No frames';for(let p of [1,2]){let st=f?.players?.[p]||{}, units=(f?.units||[]).filter(u=>u[1]==p), lord=units.find(u=>String(u[2]).toLowerCase().includes('lord'));$( 'p'+p).textContent=`Gold: ${st.gold ?? '—'}   |   Population: ${st.population ?? '—'}\nPopularity: ${st.popularity ?? '—'}   |   Units: ${f && header.source==='capture' ? units.length : '—'}\nLord HP: ${lord?.[5] ?? st.lord_hp ?? '—'}`;$( 'p'+p).style.whiteSpace='pre-line'}$('feed').textContent=f?[...(f.commands||[]),...(f.events||[])].map(e=>JSON.stringify(e)).join('\n'): 'No slices';draw()}
-function step(n){index=Math.max(0,Math.min(frames.length-1,index+n));show()}
-function schedule(){clearInterval(timer);if(playing)timer=setInterval(()=>{if(index>=frames.length-1){playing=false;$('play').textContent='Play';schedule()}else step(1)},1500/Number($('speed').value))}
-$('play').onclick=()=>{if(!frames.length)return;playing=!playing;$('play').textContent=playing?'Pause':'Play';schedule()};$('speed').onchange=schedule;$('back').onclick=()=>step(-1);$('forward').onclick=()=>step(1);$('scrubber').oninput=e=>{index=Number(e.target.value);show()};$('reset').onclick=()=>{zoom=1;cx=cy=200;draw()};
-canvas.onpointerdown=e=>{drag={x:e.clientX,y:e.clientY,cx,cy};canvas.setPointerCapture(e.pointerId);canvas.style.cursor='grabbing'};canvas.onpointerup=()=>{drag=null;canvas.style.cursor='grab'};canvas.onpointermove=e=>{let r=canvas.getBoundingClientRect(),x=e.clientX-r.left,y=e.clientY-r.top;if(drag){let s=Math.min(canvas.clientWidth,canvas.clientHeight)/400*zoom;cx=drag.cx-(e.clientX-drag.x)/s;cy=drag.cy-(e.clientY-drag.y)/s;draw();return}let hit=points.findLast(p=>Math.hypot(p.px-x,p.py-y)<8),tip=$('tip');tip.style.display=hit?'block':'none';if(hit){tip.style.left=(x+12)+'px';tip.style.top=(y+12)+'px';tip.textContent=`${hit.kind}: ${hit.o.type ?? 'unknown'} · Player ${hit.o.owner ?? '—'} · (${hit.o.x}, ${hit.o.y})${hit.o.hp!=null?' · HP '+hit.o.hp:''}`}};canvas.onpointerleave=()=>$('tip').style.display='none';canvas.onwheel=e=>{e.preventDefault();let r=canvas.getBoundingClientRect(),x=e.clientX-r.left,y=e.clientY-r.top,before=world(x,y);zoom=Math.max(.5,Math.min(20,zoom*Math.exp(-e.deltaY*.001)));let after=world(x,y);cx+=before[0]-after[0];cy+=before[1]-after[1];draw()};mini.onclick=e=>{let r=mini.getBoundingClientRect();cx=(e.clientX-r.left)/r.width*400;cy=(e.clientY-r.top)/r.height*400;draw()};document.onkeydown=e=>{if(['INPUT','SELECT','BUTTON'].includes(document.activeElement.tagName))return;if(e.code==='Space'){e.preventDefault();$('play').click()}else if(e.key==='ArrowLeft')step(-1);else if(e.key==='ArrowRight')step(1)};window.addEventListener('resize',resize);resize();show();
+:root{--paper:#f3f1ec;--card:#faf9f6;--ink:#1b1a17;--muted:#6d6a63;--rule:#d9d5cc;--p1:#2a4fd1;--p2:#d2412b;--hl:#e8a317;color-scheme:light}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:14px/1.45 system-ui,-apple-system,sans-serif;
+background-image:radial-gradient(var(--rule) 1px,transparent 1.2px);background-size:14px 14px}
+main{max-width:1320px;margin:0 auto;padding:32px 20px}h1{font:600 30px/1.1 Georgia,"Iowan Old Style",serif;margin:0 0 4px}
+.sub{color:var(--muted);font:12px ui-monospace,Menlo,monospace;letter-spacing:.04em;text-transform:uppercase;margin-bottom:20px}
+.filters{display:flex;flex-wrap:wrap;gap:10px;align-items:center;background:var(--card);border:1px solid var(--rule);padding:10px 12px;margin-bottom:14px}
+input,select{font:inherit;background:#fff;border:1px solid var(--rule);color:var(--ink);padding:5px 8px;border-radius:2px}label{display:flex;gap:6px;align-items:center}
+table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--rule)}th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--rule)}
+th{font:11px ui-monospace,Menlo,monospace;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);font-weight:500}
+td.m{white-space:nowrap;font:12px ui-monospace,Menlo,monospace;color:var(--ink2)}td.n{font-family:ui-monospace,Menlo,monospace;font-variant-numeric:tabular-nums}tr:hover td{background:#fff}a{color:var(--ink);font-weight:600}
+.chip{display:inline-block;width:9px;height:9px;margin-right:6px;vertical-align:baseline}.c1{background:var(--p1)}.c2{background:var(--p2)}
+.kill{display:inline-block;width:8px;height:8px;background:var(--hl);transform:rotate(45deg);margin-right:6px}.empty{padding:20px;color:var(--muted)}
+</style></head><body><main><h1>Replays</h1><div class="sub" id="count"></div>
+<div class="filters"><input id="q" type="search" placeholder="Player, bot or model" aria-label="Filter by player, bot or model">
+<select id="map" aria-label="Map"><option value="">All maps</option></select>
+<select id="outcome" aria-label="Outcome"><option value="">Any outcome</option><option>P1 wins</option><option>P2 wins</option><option>draw</option><option>unfinished</option><option>error</option></select>
+<label><input id="kill" type="checkbox"> Lord killed</label></div>
+<table><thead><tr><th>Match</th><th>Seat 1</th><th>Seat 2</th><th>Map</th><th>Outcome</th><th>Slices</th><th>Highlights</th></tr></thead><tbody id="rows"></tbody></table>
+</main><script id="index-data" type="application/json">__DATA__</script><script>
+const all=JSON.parse(document.getElementById('index-data').textContent),$=id=>document.getElementById(id);
+for(const m of [...new Set(all.map(e=>e.map||'unknown'))].sort()){const o=document.createElement('option');o.value=o.textContent=m;$('map').append(o)}
+function cell(tr,text,cls){const td=document.createElement('td');if(cls)td.className=cls;if(text instanceof Node)td.append(text);else td.textContent=text??'—';tr.append(td);return td}
+function seat(p,name){const s=document.createElement('span'),c=document.createElement('i');c.className='chip c'+p;s.append(c,name||'—');return s}
+function draw(){const q=$('q').value.trim().toLowerCase(),map=$('map').value,out=$('outcome').value,kill=$('kill').checked,body=$('rows');body.replaceChildren();
+let n=0;for(const e of all){const seats=Object.values(e.seats||{}).join(' ').toLowerCase();if(q&&!seats.includes(q)&&!(e.match||'').toLowerCase().includes(q))continue;
+if(map&&(e.map||'unknown')!==map)continue;if(out&&e.outcome!==out)continue;if(kill&&!e.lord_kill)continue;n++;
+const tr=document.createElement('tr'),a=document.createElement('a');a.setAttribute('href',e.href);a.textContent=e.match;cell(tr,a);
+cell(tr,seat(1,e.seats?.['1']));cell(tr,seat(2,e.seats?.['2']));cell(tr,e.map,'m');const o=document.createElement('span');if(e.lord_kill){const k=document.createElement('i');k.className='kill';k.title='Lord killed';o.append(k)}
+o.append(e.outcome+(e.reason?' · '+e.reason:''));cell(tr,o);cell(tr,e.slices,'n');cell(tr,e.highlights,'n');body.append(tr)}
+if(!n){const tr=document.createElement('tr'),td=cell(tr,'No replays match these filters.','empty');td.colSpan=7;body.append(tr)}
+$('count').textContent=`${n} of ${all.length} matches`}
+for(const id of ['q','map','outcome','kill'])$(id).addEventListener('input',draw);draw();
 </script></body></html>'''
 
-if __name__ == '__main__':
-    main()
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="action", required=True)
+    for name in ("build", "convert", "render", "index", "capture"):
+        p = sub.add_parser(name)
+        p.add_argument("input", nargs="+" if name == "build" else None)
+        if name != "index":
+            p.add_argument("-o", "--output", required=True)
+        if name in ("build", "convert", "capture"):
+            p.add_argument("--key", help="HMAC key: verify the episode log first")
+        if name in ("build", "convert"):
+            p.add_argument("--p1", help="label for seat 1 where the logs do not name it")
+            p.add_argument("--p2", help="label for seat 2 where the logs do not name it")
+        if name == "build":
+            p.add_argument("--include-transcripts", action="store_true",
+                           help="excerpt model reasoning from <log>.p1/.p2.messages.jsonl into the pages (private)")
+        if name == "convert":
+            p.add_argument("--telemetry")
+    args = parser.parse_args(argv)
+    seats = {p: v for p in ("1", "2") if (v := getattr(args, "p" + p, None))}
+    if args.action in ("build", "index"):
+        entries, rejected = (build(args.input, args.output, key=args.key, seats=seats, include_transcripts=args.include_transcripts)
+                             if args.action == "build" else render_index(args.input))
+        for name, error in rejected:
+            print(f"rejected {name}: {error}", file=sys.stderr)
+        print(f"{len(entries)} replays -> {Path(args.output if args.action == 'build' else args.input) / 'index.html'}")
+        return 1 if rejected else 0
+    elif args.action == "convert":
+        rows = (from_telemetry(args.telemetry, args.input, key=args.key, seats=seats) if args.telemetry
+                else from_episode(args.input, key=args.key, seats=seats))
+        write_replay(rows, args.output)
+    elif args.action == "render":
+        render_match(args.input, args.output)
+    else:
+        capture_frames(args.input, args.output, key=args.key)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
