@@ -51,7 +51,8 @@ are grouped by date, newest first. Results live in [docs/mvm-ratings.md](docs/mv
   system prompt) and the SDK placement and `end_turn` docstrings describe the provisional reply. SiegeBot frees a
   contested tent's crew and retries a contested building next turn, and the ring builder retries a contested ring.
   League play already ended both turns together, so its cap is unchanged; a rerun can still resolve a shared-tile slice
-  differently. No recorded league log was checked for such slices. Trade/demolish refusal events,
+  differently. A report-only scan of 85 recorded arrival-rule episode logs found no candidate slice (it can't see
+  search replies or partial-line segments, so it proves nothing about reruns). Trade/demolish refusal events,
   `build_refused`/`order_stalled` event rows for game refusals and submit-time probes still follow arrival; see README
   "Determinism and replay".
 - The flush order of accepted orders in matches with two concurrent seats no longer depends on which seat's submit
