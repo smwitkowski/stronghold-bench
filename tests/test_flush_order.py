@@ -167,3 +167,99 @@ def test_container_forwards_the_rule_to_the_bridge(monkeypatch):
     with pytest.raises(RuntimeError):
         module.BridgeContainer("pvp-ltn-fast", 1, flush_order="arrival").start()
     assert "BENCH_FLUSH_ORDER=arrival" in commands[0]
+
+
+def test_failed_flush_indexes_only_attempted_orders(tmp_path):
+    """Seat 1's first effect fails: its order was attempted (index 0); seat 2's never ran, so it has no position."""
+    game = Game()
+    def broken(*args):
+        raise RuntimeError("mailbox timeout")
+    game.attack = lambda unit_ids, target_id, *, player: game.effect_buffer.append(broken) or {"accepted": True}
+    ref = MatchReferee(game, {}, 1, b"secret", tmp_path)
+    try:
+        ref.call(*BUILD)
+        ref.call(*ATTACK)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            for future in [pool.submit(ref.call, p, "end_turn", {}) for p in (1, 2)]:
+                with pytest.raises(Exception):
+                    future.result(timeout=5)
+    finally:
+        ref.log.close()
+    log = [json.loads(line) for line in ref.log.path.read_text().splitlines()]
+    rows = {row["player"]: row for row in exec_rows(log)}
+    assert rows[1]["ok"] is False and rows[1]["flush_index"] == 0
+    assert rows[2]["ok"] is False and rows[2]["flush_index"] is None
+    assert game.flushed == []
+
+
+def stamped_episode(path, key, rule):
+    with closing(Log(path, key)) as log:
+        log.write("start", scenario={}, seed=1, tick=0, scenario_name="pvp-ltn-fast", scenario_sha256="s", flush_order=rule)
+        for seat in (1, 2):
+            log.write("input", player=seat, slice=0, cmd="end_turn", args={})
+        log.write("slice", slice=0, tick=10, ticks_run=10, fingerprint="f", match_over=None)
+    return path
+
+
+class IgnoringBridge:
+    """A bridge that takes the requested rule but runs another one, as an older image ignores BENCH_FLUSH_ORDER."""
+    def __init__(self, health, calls):
+        self.reply, self.calls = health, calls
+
+    def __call__(self, scenario, seed, **kwargs):
+        self.calls.append(("container", kwargs.get("flush_order")))
+        return self
+
+    def __enter__(self): return self
+    def __exit__(self, *args): pass
+
+    def client(self, seat):
+        bridge = self
+        class Player:
+            def health(self): return bridge.reply
+            def _call(self, cmd, **args): bridge.calls.append((seat, cmd)); return {}
+            def state(self): return {"units": [], "buildings": []}
+            def close(self): pass
+        return Player()
+
+
+@pytest.mark.parametrize("rule, health", [
+    ("alternate-by-slice", {"ok": True}),                              # older image: no field, so arrival
+    ("alternate-by-slice", {"ok": True, "flush_order": "arrival"}),
+    ("arrival", {"ok": True, "flush_order": "alternate-by-slice"}),
+])
+def test_watch_and_frame_export_refuse_a_bridge_on_another_rule(tmp_path, rule, health):
+    from eval import replay_viewer
+    from eval.replay import replay_watch
+    path = stamped_episode(tmp_path / "episode-x.jsonl", b"k", rule)
+    calls, shown = [], []
+    with pytest.raises(ValueError, match="REPLAY-DIFF: bridge flush_order"):
+        replay_watch(path, key=b"k", container_factory=IgnoringBridge(health, calls), on_slice=lambda *a: shown.append(a))
+    out = tmp_path / "frames.replay.jsonl"
+    with pytest.raises(ValueError, match="REPLAY-DIFF: bridge flush_order"):
+        replay_viewer.capture_frames(path, out, key=b"k", container_factory=IgnoringBridge(health, calls))
+    assert shown == [] and not out.exists()
+    assert calls == [("container", rule)] * 2  # refused before any input reached the bridge
+
+
+def test_watch_plays_when_the_bridge_runs_the_logged_rule(tmp_path):
+    from eval.replay import replay_watch
+    path = stamped_episode(tmp_path / "episode-x.jsonl", b"k", "alternate-by-slice")
+    calls, shown = [], []
+    replay_watch(path, key=b"k", container_factory=IgnoringBridge({"ok": True, "flush_order": "alternate-by-slice"}, calls),
+                 on_slice=lambda entry, states: shown.append(entry["slice"]))
+    assert shown == [0]
+    with pytest.raises(ValueError, match="unknown flush_order"):
+        replay_watch(stamped_episode(tmp_path / "episode-y.jsonl", b"k", "seat-1-first"), key=b"k",
+                     container_factory=IgnoringBridge({"ok": True}, calls))
+
+
+def test_health_reports_the_effective_rule(tmp_path):
+    from starlette.testclient import TestClient
+    from bridge.server import create_app
+    ref = MatchReferee(Game(), {}, 1, b"secret", tmp_path, flush_order="arrival")
+    try:
+        with TestClient(create_app(ref, b"secret")) as client:
+            assert client.get("/health").json()["flush_order"] == "arrival"
+    finally:
+        ref.log.close()

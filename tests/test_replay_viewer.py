@@ -330,6 +330,7 @@ def test_watch_and_capture(tmp_path, monkeypatch):
             if cmd == "build":
                 raise ValueError("refused")
         def state(self): return {"gold": 100, "units": [{"id": self.seat, "owner": self.seat, "type": "lord", "x": 3, "y": 4, "hp": 99}], "buildings": []}
+        def health(self): return {"ok": True}  # an image from before flush_order: arrival, like this unstamped log
         def close(self): pass
 
     class Container:

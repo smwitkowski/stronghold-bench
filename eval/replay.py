@@ -4,12 +4,25 @@ from .verify import read_log, verify
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from bridge.referee import FLUSH_ORDERS
 from env.container import BridgeContainer
 
 
-def flush_order(start):
-    """The cross-seat flush rule a log was played under: its stamp, or "arrival" for logs from before the stamp."""
-    return start.get("flush_order", "arrival")
+def flush_order(record):
+    """The cross-seat flush rule in a start record or bridge health reply: its value, or "arrival" when it predates the field."""
+    rule = record.get("flush_order", "arrival")
+    if rule not in FLUSH_ORDERS:
+        raise ValueError(f"REPLAY-DIFF: unknown flush_order {rule!r}")
+    return rule
+
+
+def check_bridge_flush_order(player, start):
+    """Refuse playback before any input when the bridge would flush under another rule than the log was played under
+    (an older image ignores BENCH_FLUSH_ORDER and has no flush_order in its health reply, so it counts as arrival)."""
+    health = player.health()
+    bridge = flush_order(health if isinstance(health, dict) else {})
+    if bridge != flush_order(start):
+        raise ValueError(f"REPLAY-DIFF: bridge flush_order {bridge!r}, log {flush_order(start)!r}")
 
 
 def compare(original, replayed, key, replay_key=None):
@@ -137,6 +150,7 @@ def _play_slices(entries, start, slices, container, callback):
     try:
         for seat in active:
             players[seat] = container.client(seat)
+        check_bridge_flush_order(players[active[0]], start)
         for slice_entry in slices:
             number = slice_entry["slice"]
             ends = {}

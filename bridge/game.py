@@ -42,6 +42,7 @@ class EffectBuffer:
     def __init__(self):
         self.effects = []
         self.tag = None
+        self.attempted = []  # tags of the effects the last flush() dispatched or tried to, in order
 
     def append(self, fn, *args, **kwargs):
         self.effects.append((fn, args, kwargs, self.tag))
@@ -55,8 +56,10 @@ class EffectBuffer:
         self.effects.sort(key=lambda effect: 0 if effect[3] is None else rank[effect[3][0]])
 
     def flush(self):
+        self.attempted = []
         while self.effects:
-            fn, args, kwargs, _ = self.effects.pop(0)
+            fn, args, kwargs, tag = self.effects.pop(0)
+            self.attempted.append(tag)
             args = tuple(arg.resolve() if isinstance(arg, _DeferredSelection) else arg for arg in args)
             fn(*args, **kwargs)
 

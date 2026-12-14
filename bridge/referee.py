@@ -419,11 +419,17 @@ class MatchReferee:
                     seats = flush_seats(self.flush_order, current)
                     if seats:
                         buffer.order_by_seat(seats)
-                    # Each order's position in the real flush: the order of its first effect (None: it made no effect).
-                    flush_index = {tag: i for i, tag in enumerate(dict.fromkeys(e[3] for e in buffer.effects if e[3] is not None))}
+                    buffer.attempted = []
+                def dispatched():
+                    # Each order's position in the real flush, by its first dispatched (or attempted) effect. None: no
+                    # effect of the order was dispatched (it made none, or an earlier effect failed and it never ran).
+                    tags = getattr(buffer, "attempted", ())
+                    return {tag: i for i, tag in enumerate(dict.fromkeys(t for t in tags if t is not None))}
                 try:
                     self.game.flush_deferred_effects()
+                    flush_index = dispatched()
                 except Exception as exc:
+                    flush_index = dispatched()
                     for player in (1, 2):
                         for cmd, _, result in self.queues[player]:
                             self.log.write("command", player=player, slice=current, tick=self.game.tick,

@@ -46,6 +46,8 @@ def create_app(referee=None, key=None, *, timings=None):
         result = {"ok": ref is not None}
         if ref is not None:
             result["scenario"] = ref.scenario.get("scenario_name")
+            if hasattr(ref, "flush_order"):  # playback checks it; an image without the field flushes in arrival order
+                result["flush_order"] = ref.flush_order
         return JSONResponse(result)
 
     async def stream_call(fn, *args):
