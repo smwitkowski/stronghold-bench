@@ -102,6 +102,22 @@ Still decided by arrival order: whether an order is accepted at all. Validation 
 
 Submit-time game probes (`game_refuses`, `find_sites`) also run in arrival order. After the flush, `build_refused` and `order_stalled` events are emitted in the arrival order of their orders, which changes the order of event rows in the signed log but not the slice fingerprint.
 
+### Siege bot
+
+`siege` (`env/bots/siege_bot.py`) is the scripted reference opponent for walled CPU lords. It builds a ram and a catapult, then sends a 26-assassin wave at the lord. When the wave leaves depends on the map:
+
+- **No enemy gatehouse** (for example `cpu-wolf-height`): 6 turns after the first engine attack, or 16 while the wave is still being bought. A ram with no crew still gets its orders, which the bridge refuses. This is the same as the bot before 2026-12-14.
+- **A gatehouse**: the ram attacks the gatehouse nearest to it, and the wave waits for it to fall. The wave leaves on the first of these:
+  - the gate the ram is attacking now is seen fallen (missing from a complete building list while its tile is in view, or at health 0). A gate the ram attacked earlier doesn't count;
+  - a targeted wall tile is seen gone;
+  - after a drop, 4 more turns of usable health readings show no further drop;
+  - 48 turns have passed since the first engine attack.
+
+  When the ram switches gates, the 4-turn clock restarts and the 48-turn clock doesn't. A missing or garbled health value, building list or wall list counts as no information. So does a record without an id: it's never targeted, and it never shows a gate gone. If the data stays missing, only the 48-turn cap ends the wait.
+- **Ram crew, gatehouse maps only.** A ram short of crew gets free engineers sent to it. If none are free, its whole shortfall is recruited once per ram, paid only from gold above the 250-gold reserve the assassins use. The shortfall is worked out from the current turn's crew and free engineers. A ram with no crew gets no orders.
+
+Runs from before 2026-12-14 are directly comparable on gatehouse-free maps only. On gatehouse maps the wave now leaves later, after the gate falls.
+
 ### League failures
 
 When a match raises an exception, the league records an `error` row without a winner or outcome. It stops admitting new games once a worker's failure is flagged, saves the results of already submitted games, then raises the first exception. Use `--continue-on-error` to keep admitting matches after a match failure. Both modes preserve available usage counters and omit provider response bodies from error rows; exception classes outside Python's builtins are recorded as `ProviderError`, and a row that cannot be encoded falls back to a minimal `ProviderError` record. Keep exception output private.

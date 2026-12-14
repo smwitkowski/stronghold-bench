@@ -12,6 +12,35 @@ SIEGE = BotConfig(name="siege", taxes_max=3, highest_popularity=75,
                   attack_size=10, siege_engine="battering_ram", siege_engineers=6)
 
 
+GATES = ("gatehouse", "gatehouse_turned", "large_gatehouse", "large_gatehouse_turned")
+
+
+def _number(value):
+    """A usable int/float observation, else None (missing, None, bool or garbled)."""
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def _id(value):
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _wall(record):
+    """A whole wall record: [x, y, owner, ...] with int coordinates and owner."""
+    return isinstance(record, (list, tuple)) and len(record) >= 3 and all(_id(v) is not None for v in record[:3])
+
+
+def _enemy_view(state):
+    """(trusted, buildings, gates) from the enemy part of state(). Only a list of whole records
+    (dicts with an int id) is trusted to show a building gone; gates need an id and coordinates."""
+    enemy = state.get("enemy")
+    raw = enemy.get("buildings") if isinstance(enemy, dict) else None
+    buildings = [b for b in raw if isinstance(b, dict)] if isinstance(raw, list) else []
+    trusted = isinstance(raw, list) and len(buildings) == len(raw) and all(_id(b.get("id")) is not None for b in buildings)
+    gates = [b for b in buildings if b.get("type") in GATES and _id(b.get("id")) is not None
+             and _number(b.get("x")) is not None and _number(b.get("y")) is not None]
+    return trusted, buildings, gates
+
+
 class SiegeBot(StrongholdBot):
     """Develop income, retain a guard, then breach and attack the lord.
 
@@ -23,6 +52,11 @@ class SiegeBot(StrongholdBot):
     SIEGE_ENGAGEMENT_TURNS = 6
     ARMED_WAVE = 26
     ARMED_WAVE_WAIT = 10
+    # With a gate under attack, hold the wave until it falls. On Saladin the ram walks ~30 turns at full
+    # gate health, then takes 150 hp (of 1000) a turn and the gate falls 37-39 turns after engagement.
+    # Dispatch anyway once its health stops dropping (health is shown in 10% steps) or at the cap.
+    GATE_STALL_TURNS = 4
+    GATE_HOLD_CAP = 3 * (SIEGE_ENGAGEMENT_TURNS + ARMED_WAVE_WAIT)
 
     def __init__(self, player=1):
         super().__init__(SIEGE, player)
@@ -33,6 +67,9 @@ class SiegeBot(StrongholdBot):
         self.siege_targets = {}
         self.siege_engaged_turn = None
         self.breached = False
+        # The gate the ram attacks now: {"id", "x", "y", "health", "drop", "readings", "seen"}; reset when it changes.
+        self.gate_watch = None
+        self.crew_bought = set()  # rams whose shortfall was already ordered: one purchase per ram, ever
 
     def _sync_pools(self, own_units):
         soldiers = [u for u in own_units if u.get("type") not in
@@ -86,25 +123,76 @@ class SiegeBot(StrongholdBot):
             # Both engines stand, so the reserve has nothing left to pay for. Before the wave
             # leaves, spend it on assassins: an 18-unit wave reaches the lord and loses to his guard.
             gold = state.get("gold", 0)
-            plans = [("assassin", self.ARMED_WAVE - len(self.pools["assault_wave"]), 60, "mercenary_post")]
+            # A ram short of crew gets its missing engineers once, whole (crew is all-or-nothing),
+            # and only from gold above RESERVE, which stays for the assassins. Shortfalls come from
+            # this turn's state, never from an older one.
+            short = self._crew_shortfalls(state) if self._gate_map(state) else {}
+            ram = next((r for r in sorted(short) if r not in self.crew_bought), None)
+            plans = [("engineer", short.get(ram, 0), 30, "engineers_guild", self.RESERVE),
+                     ("assassin", self.ARMED_WAVE - len(self.pools["assault_wave"]), 60, "mercenary_post", 0)]
         else:
+            ram = None
             # Leave room for a tent queued in the same slice, as state is a snapshot.
             gold = max(0, state.get("gold", 0) - self.RESERVE - 150)
-            plans = [("slinger", 6 - len(self.pools["home_guard"]), 12, "mercenary_post"),
-                     ("engineer", 6 - len(self.pools["engineers"]), 30, "engineers_guild"),
-                     ("assassin", 18 - len(self.pools["assault_wave"]), 60, "mercenary_post")]
-        for kind, want, cost, building in plans:
-            n = min(max(0, want), max(0, idle - 2), gold // cost, 10)
+            plans = [("slinger", 6 - len(self.pools["home_guard"]), 12, "mercenary_post", 0),
+                     ("engineer", 6 - len(self.pools["engineers"]), 30, "engineers_guild", 0),
+                     ("assassin", 18 - len(self.pools["assault_wave"]), 60, "mercenary_post", 0)]
+        for kind, want, cost, building, keep_gold in plans:
+            n = min(max(0, want), max(0, idle - 2), max(0, gold - keep_gold) // cost, 10)
+            if keep_gold and n < want:
+                continue  # a partial crew never boards: wait until the whole shortfall is affordable
             if n and building in buildings:
                 if self.order(game, "recruit", kind, n) is not None:
                     gold -= n * cost
                     idle -= n
+                    if keep_gold:
+                        self.crew_bought.add(ram)  # set when ordered, not when the crew appears
+
+    def _gate_map(self, state):
+        """Re-crew only where there is a gate to break: one in view now, or one targeted before."""
+        return bool(_enemy_view(state)[2] or self.siege_targets.get("gates"))
+
+    def _crew_needs(self, rams):
+        """[(ram, engineers it still needs beyond those walking to it)]; rams of unknown crew are skipped."""
+        walking = len(self.pools["engineers"] & self.tent_crews.get("battering_ram", set()))
+        return [(ram, max(0, int((_number(ram.get("max_crew")) or 4) - ram["crew"] - walking)))
+                for ram in sorted(rams, key=lambda u: u.get("id", 0)) if _number(ram.get("crew")) is not None]
+
+    def _crew_shortfalls(self, state):
+        """Ram id -> engineers to recruit, given this turn's crews and free engineers."""
+        committed = set().union(*self.tent_crews.values()) if self.tent_crews else set()
+        free = len(self.pools["engineers"] - committed)
+        short = {}
+        for ram, need in self._crew_needs([u for u in self._own_units(state) if u.get("type") == "battering_ram"]):
+            take = min(need, free)
+            free -= take
+            if need > take:
+                short[ram["id"]] = need - take
+        return short
+
+    def _crew_rams(self, game, rams, engineers):
+        """Re-man rams short of crew with free engineers; return the rams that can take orders.
+
+        A ram with no crew refuses every order, so it gets none until engineers reach it. Crew is
+        all-or-nothing, so the recruit step buys what free engineers can't cover, once per ram.
+        """
+        for ram, need in self._crew_needs(rams):
+            chosen = engineers[:need]
+            if chosen and self.order(game, "man", chosen, ram["id"]) is not None:
+                self.tent_crews.setdefault("battering_ram", set()).update(chosen)
+                engineers = engineers[len(chosen):]
+        return [u["id"] for u in rams if u.get("crew") != 0]
+
+    @staticmethod
+    def _enemy(state):
+        enemy = state.get("enemy")
+        return enemy if isinstance(enemy, dict) else {}
 
     def _offense_step(self, game, state, keep):
         if state.get("peace_ticks_left", 0) > 0 or not keep:
             return
         own = self._own_units(state)
-        enemies = [u for u in state.get("units", []) + (state.get("enemy") or {}).get("units", [])
+        enemies = [u for u in state.get("units", []) + self._enemy(state).get("units", [])
                    if u.get("owner") not in (None, 0, self.player)]
         dots = [d for d in state.get("minimap", []) if d[2] not in (0, self.player)]
         lord = next ( (u for u in enemies if u.get("type") == "lord"), None)
@@ -112,33 +200,46 @@ class SiegeBot(StrongholdBot):
             try:
                 game.look(dots[0][0], dots[0][1])
                 state = game.state()  # look changes the camera; it does not return observations
-                enemies = state.get("units", []) + (state.get("enemy") or {}).get("units", [])
+                enemies = state.get("units", []) + self._enemy(state).get("units", [])
                 lord = next((u for u in enemies if u.get("owner") not in (None, 0, self.player)
                              and u.get("type") == "lord"), None)
             except CrusaderError:
                 pass
-        enemy = state.get("enemy") or {}
-        walls = [w for w in enemy.get("walls", []) if len(w) >= 3 and w[2] not in (0, self.player)]
-        gate = next((b for b in enemy.get("buildings", []) if b.get("type") in
-                     ("gatehouse", "gatehouse_turned", "large_gatehouse", "large_gatehouse_turned")), None)
+        enemy = self._enemy(state)
+        raw_walls = enemy.get("walls")
+        records = [w for w in raw_walls if _wall(w)] if isinstance(raw_walls, list) else []
+        walls = [w for w in records if w[2] not in (0, self.player)]
+        # A missing or garbled list is no information: it never shows a gate or a wall gone.
+        walls_trusted = isinstance(raw_walls, list) and len(records) == len(raw_walls)
+        trusted, buildings, gates = _enemy_view(state)
         # Walls have no health value and are camera-scoped. Only infer damage
         # when the previously targeted tile is currently in view.
-        rows = {y: (a, b) for y, a, b in (state.get("view") or {}).get("rows", [])}
+        rows = {r[0]: (r[1], r[2]) for r in ((state.get("view") or {}).get("rows") or [])
+                if isinstance(r, (list, tuple)) and len(r) == 3}
         def visible(x, y):
             a, b = rows.get(y, (1, 0))
             return a <= x <= b
 
-        if "walls" in enemy:
+        if walls_trusted:
             wall_positions = {(w[0], w[1]) for w in walls}
             if any(visible(*target) and target not in wall_positions
                    for target in self.siege_targets.get("walls", set())):
                 self.breached = True
-        for gate_id, (x, y, previous_health) in self.siege_targets.get("gates", {}).items():
-            observed = next((b for b in enemy.get("buildings", []) if b.get("id") == gate_id), None)
-            if visible(x, y) and observed is None:
+        watch = self.gate_watch
+        if watch:
+            # Only the gate the ram attacks now can release the wave, and only once it has fallen:
+            # gone from a trusted list with its tile in view, or at health 0. A damaged one still blocks.
+            observed = next((b for b in buildings if _id(b.get("id")) == watch["id"]), None)
+            health = _number(observed.get("health")) if observed else None
+            if (trusted and observed is None and visible(watch["x"], watch["y"])) or health == 0:
                 self.breached = True
-            elif observed and isinstance(previous_health, (int, float)) and isinstance(observed.get("health"), (int, float)) and observed["health"] < previous_health:
-                self.breached = True
+            elif health is not None and watch["seen"] != self.turn:  # a usable reading; anything else is no information
+                if watch["health"] is not None and health < watch["health"]:
+                    watch["drop"], watch["readings"] = self.turn, 0
+                elif watch["drop"] is not None:
+                    watch["readings"] += 1
+                watch["health"] = health
+                watch["seen"] = self.turn
         # Keep walking crews distinct even when crewed engineers leave the unit list.
         for kind, crew in (("battering_ram", 4), ("catapult", 2)):
             engines = [u for u in own if u.get("type") == kind]
@@ -160,11 +261,20 @@ class SiegeBot(StrongholdBot):
                         pass
             if engines and walls:
                 ids = [u["id"] for u in engines]
+                if kind == "battering_ram" and self._gate_map(state):
+                    ids = self._crew_rams(game, engines, engineers)  # no gatehouse (Wolf): #33 as is
                 wall = min(walls, key=lambda w: _dist2(w[0], w[1], keep["x"], keep["y"]))
-                if kind == "battering_ram" and gate:
-                    if self.order(game, "attack_building", ids, gate["id"]) is not None:
+                if kind == "battering_ram" and gates:
+                    gate = min(gates, key=lambda b: _dist2(b["x"], b["y"], engines[0]["x"], engines[0]["y"]))
+                    if ids and self.order(game, "attack_building", ids, gate["id"]) is not None:
                         self.siege_targets.setdefault("gates", {}).setdefault(
                             gate["id"], (gate["x"], gate["y"], gate.get("health")))
+                        if not self.gate_watch or self.gate_watch["id"] != gate["id"]:
+                            # A new target: its progress starts from this reading; the cap keeps counting.
+                            health = _number(gate.get("health"))
+                            self.gate_watch = {"id": gate["id"], "x": gate["x"], "y": gate["y"], "health": health,
+                                               "drop": None, "readings": 0,
+                                               "seen": self.turn if health is not None else None}
                         if self.siege_engaged_turn is None:
                             self.siege_engaged_turn = self.turn
                 elif kind == "catapult" and _dist2(engines[0]["x"], engines[0]["y"], wall[0], wall[1]) > 25 ** 2:
@@ -174,15 +284,23 @@ class SiegeBot(StrongholdBot):
                     y = max(0, min(399, round(wall[1] + 20 * dy / distance)))
                     self.order(game, "move", ids, x, y)
                 else:
-                    if self.order(game, "attack_wall", ids, wall[0], wall[1]) is not None:
+                    if ids and self.order(game, "attack_wall", ids, wall[0], wall[1]) is not None:
                         self.siege_targets.setdefault("walls", set()).add((wall[0], wall[1]))
                         if self.siege_engaged_turn is None:
                             self.siege_engaged_turn = self.turn
-        wait = self.SIEGE_ENGAGEMENT_TURNS
-        if len(self.pools["assault_wave"]) < self.ARMED_WAVE and {"battering_ram", "catapult"} <= {u.get("type") for u in own}:
-            wait += self.ARMED_WAVE_WAIT  # the armed wave is still being bought: give it a bounded few turns to fill
-        if self.siege_engaged_turn is not None and self.turn - self.siege_engaged_turn >= wait:
-            self.breached = True
+        if self.siege_engaged_turn is not None and not self.breached:
+            held = self.turn - self.siege_engaged_turn
+            if self.gate_watch:
+                # Wait out the ram's walk, then hold while the gate's health keeps dropping.
+                # A stall needs GATE_STALL_TURNS usable readings after the last drop, none of them lower;
+                # turns without a reading don't count, so only the cap releases a gate that is never read.
+                stalled = self.gate_watch["drop"] is not None and self.gate_watch["readings"] >= self.GATE_STALL_TURNS
+                self.breached = stalled or held >= self.GATE_HOLD_CAP
+            else:  # no gatehouse to watch (Wolf): the #33 timer
+                wait = self.SIEGE_ENGAGEMENT_TURNS
+                if len(self.pools["assault_wave"]) < self.ARMED_WAVE and {"battering_ram", "catapult"} <= {u.get("type") for u in own}:
+                    wait += self.ARMED_WAVE_WAIT  # the armed wave is still being bought: give it a bounded few turns to fill
+                self.breached = held >= wait
         wave = sorted(self.pools["assault_wave"])
         if self.breached and wave:
             if lord:
