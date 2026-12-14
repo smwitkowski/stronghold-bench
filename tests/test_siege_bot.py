@@ -195,12 +195,12 @@ def test_unbreached_siege_opens_assault_after_the_hold_and_reissues():
     game.data["units"].append({"id": 100, "type": "lord", "owner": 2, "x": 80, "y": 80})
     bot = make_opponent("siege", player=1)
     bot.starting_units_assigned = True
-    for turn in range(bot.BREACH_HOLD_TURNS + 2):
+    for turn in range(bot.GATE_HOLD_CAP + 2):  # the gate never loses health: the cap sends the wave
         bot.turn = turn
         game.calls.clear()
         bot.step(game)
         attacks = [c for c in game.calls if c[0] == "attack" and c[-1] == 100]
-        assert bool(attacks) == (turn >= bot.BREACH_HOLD_TURNS)
+        assert bool(attacks) == (turn >= bot.GATE_HOLD_CAP)
 
 
 def test_reserve_buys_assassins_once_both_engines_stand_and_not_after_dispatch():
@@ -222,29 +222,82 @@ def test_reserve_buys_assassins_once_both_engines_stand_and_not_after_dispatch()
     assert not any(c[0] == "recruit" for c in game.calls)
 
 
-def test_wave_holds_for_a_fallen_gate_but_not_forever():
+def _engines_game(gate=True):
     game = FakeGame()
     game.data["units"] += [{"id": 40, "type": "battering_ram", "owner": 1, "x": 16, "y": 16},
-                           {"id": 41, "type": "catapult", "owner": 1, "x": 16, "y": 16}]
-    for wave in (range(20, 30), range(20, 46)):  # filling or full, the old 6/16-turn timers no longer send it
-        bot = make_opponent("siege", player=1)
-        bot.pools["assault_wave"] = set(wave)
-        bot.siege_engaged_turn = 0
-        for turn in (6, 16, bot.BREACH_HOLD_TURNS - 1):
-            bot.turn = turn
-            bot._offense_step(game, game.data, {"x": 10, "y": 10})
-            assert not bot.breached
-        bot.turn = bot.BREACH_HOLD_TURNS
+                           {"id": 41, "type": "catapult", "owner": 1, "x": 60, "y": 60}]
+    if not gate:
+        game.data["enemy"]["buildings"] = []
+    return game
+
+
+def _hold(bot, game, turns, health=None):
+    """Step the offense through `turns`; health(turn) sets the gate's shown health first. Returns the dispatch turn."""
+    for turn in turns:
+        if health is not None and game.data["enemy"]["buildings"]:
+            game.data["enemy"]["buildings"][0]["health"] = health(turn)
+        bot.turn = turn
         bot._offense_step(game, game.data, {"x": 10, "y": 10})
-        assert bot.breached
+        if bot.breached:
+            return turn
+    return None
+
+
+def test_no_gatehouse_keeps_the_old_timer():
+    for wave, wait in ((10, 16), (26, 6)):  # wave still being bought: 6 + 10 turns; full wave: 6
+        game = _engines_game(gate=False)
+        bot = make_opponent("siege", player=1)
+        bot.pools["assault_wave"] = set(range(20, 20 + wave))
+        bot.siege_engaged_turn = 0
+        assert _hold(bot, game, range(1, 60)) == wait
+
+
+def test_a_dropping_gate_holds_the_wave_past_the_old_timer_until_it_falls():
+    # Saladin s1 live: engaged 15, the gate shows 100 until 46, then drops every turn and falls at 52.
+    game = _engines_game()
+    bot = make_opponent("siege", player=1)
+    bot.pools["assault_wave"] = set(range(20, 46))
+    bot.siege_engaged_turn = 15
+    shown = {46: 90, 47: 80, 48: 60, 49: 40, 50: 30, 51: 20}
+    assert _hold(bot, game, range(15, 52), lambda t: shown.get(t, 100)) is None
+    assert bot.siege_targets["gates"] and bot.gate_drop_turn == 51
+    game.data["enemy"]["buildings"] = []
+    game.data["view"] = {"rows": [[79, 70, 85]]}
+    assert _hold(bot, game, [52]) == 52
+
+
+def test_a_stalled_gate_sends_the_wave_after_the_stall_turns():
+    game = _engines_game()
+    bot = make_opponent("siege", player=1)
+    bot.siege_engaged_turn = 0
+    shown = {30: 90, 31: 80}  # the ram dies at the gate
+    stop = 31 + bot.GATE_STALL_TURNS
+    assert stop < bot.GATE_HOLD_CAP
+    assert _hold(bot, game, range(0, 60), lambda t: shown.get(t, 100 if t < 30 else 80)) == stop
+
+
+def test_the_cap_sends_the_wave_even_while_the_gate_keeps_dropping():
+    game = _engines_game()
+    bot = make_opponent("siege", player=1)
+    bot.siege_engaged_turn = 0
+    # Health never seen dropping (ram still walking), then a slow drop: each stays under the cap.
+    assert _hold(bot, game, range(0, 100), lambda t: 100) == bot.GATE_HOLD_CAP
+    bot = make_opponent("siege", player=1)
+    bot.siege_engaged_turn = 0
+    assert _hold(bot, game, range(0, 100), lambda t: max(10, 100 - t)) == bot.GATE_HOLD_CAP
+
+
+def test_a_damaged_gate_does_not_count_as_fallen():
+    game = _engines_game()
     bot = make_opponent("siege", player=1)
     bot.siege_engaged_turn, bot.turn = 0, 16
     bot._offense_step(game, game.data, {"x": 10, "y": 10})  # the ram targets gate 90 at (78, 79)
     game.data["enemy"]["buildings"][0]["health"] = 10
+    bot.turn = 17
     bot._offense_step(game, game.data, {"x": 10, "y": 10})
     assert not bot.breached
-    game.data["enemy"]["buildings"] = []
-    game.data["view"] = {"rows": [[79, 70, 85]]}
+    game.data["enemy"]["buildings"][0]["health"] = 0
+    bot.turn = 18
     bot._offense_step(game, game.data, {"x": 10, "y": 10})
     assert bot.breached
 
@@ -288,6 +341,38 @@ def test_uncrewed_ram_is_remanned_or_left_alone():
     assert not any(c[0] == "man" for c in game.calls)
 
 
+def test_a_ram_short_of_crew_gets_its_missing_engineers_recruited_once():
+    # Wolf s2 live: 3 of 4 builders died, the ram spawned with crew 0 and one free engineer was sent;
+    # with both engines standing nothing but assassins was bought, so the ram never moved.
+    game = FakeGame()
+    game.data["units"] = [u for u in game.data["units"] if u["type"] != "engineer"]
+    game.data["units"] += [{"id": 40, "type": "battering_ram", "owner": 1, "x": 16, "y": 16, "crew": 0, "max_crew": 4},
+                           {"id": 41, "type": "catapult", "owner": 1, "x": 16, "y": 16, "crew": 2, "max_crew": 2},
+                           {"id": 4, "owner": 1, "type": "engineer", "x": 16, "y": 16},
+                           {"id": 33, "owner": 1, "type": "engineer", "x": 15, "y": 15}]
+    game.data["idle_peasants"] = 20
+    bot = make_opponent("siege", player=1)
+    bot.starting_units_assigned = True
+    bot.tent_crews = {"battering_ram": {1, 2, 3, 4}, "catapult": {5, 6}}
+    bot.turn = 25
+    bot._sync_pools(bot._own_units(game.data))
+    bot._offense_step(game, game.data, {"x": 10, "y": 10})
+    assert ("man", [33], 40) in game.calls and bot.crew_short == 2
+    recruits = []
+    for turn in (26, 27, 28):
+        bot.turn = turn
+        game.calls.clear()
+        bot._recruit_step(game, game.data)
+        recruits += [c for c in game.calls if c[0] == "recruit" and c[1] == "engineer"]
+        bot._offense_step(game, game.data, {"x": 10, "y": 10})  # recruits not out yet: still short 2
+    assert recruits == [("recruit", "engineer", 2)]
+    game.data["units"] += [{"id": i, "owner": 1, "type": "engineer", "x": 15, "y": 15} for i in (60, 61)]
+    bot._sync_pools(bot._own_units(game.data))
+    game.calls.clear()
+    bot._offense_step(game, game.data, {"x": 10, "y": 10})
+    assert [c for c in game.calls if c[0] == "man"] == [("man", [60, 61], 40)] and bot.crew_short == 0
+
+
 def _siege_bot_at(rev):
     import subprocess
     from pathlib import Path
@@ -302,17 +387,17 @@ def _siege_bot_at(rev):
     return module["SiegeBot"]
 
 
-def test_unchanged_outside_hold_gate_choice_and_recrew():
-    """Same orders and state as #33 (46458bd) wherever none of the three changes applies: no gate damage short of
-    a fall, at most one gatehouse, no ram short of crew, and the old timer either not yet due or past the hold."""
+def test_unchanged_without_a_gatehouse_or_a_ram_short_of_crew():
+    """Same orders and state as #33 (46458bd) with no enemy gatehouse (Wolf) and no ram short of crew,
+    on both sides of the old 6- and 16-turn timers."""
     import copy
     import itertools
     from env.bots.siege_bot import SiegeBot
     Old = _siege_bot_at("46458bd")
     compared = 0
-    for gold, idle, ram, catapult, gate, lord, fallen, elapsed, breached, wave in itertools.product(
-            (300, 1000), (0, 8), (None, {}, {"crew": 4, "max_crew": 4}), (False, True), (False, True),
-            (False, True), (None, "wall", "gate"), (None, 0, 3, 5, 40), (False, True), (10, 26)):
+    for gold, idle, ram, catapult, lord, fallen, elapsed, breached, wave in itertools.product(
+            (300, 1000), (0, 8), (None, {}, {"crew": 4, "max_crew": 4}), (False, True),
+            (False, True), (None, "wall"), (None, 0, 5, 6, 15, 16, 40), (False, True), (10, 26)):
         game = FakeGame()
         game.data.update(gold=gold, idle_peasants=idle)
         units = game.data["units"]
@@ -322,14 +407,10 @@ def test_unchanged_outside_hold_gate_choice_and_recrew():
             units.append({"id": 41, "type": "catapult", "owner": 1, "x": 60, "y": 60})
         if lord:
             units.append({"id": 100, "type": "lord", "owner": 2, "x": 80, "y": 80})
-        if not gate:
-            game.data["enemy"]["buildings"] = []
+        game.data["enemy"]["buildings"] = []
         if fallen == "wall":
             game.data["enemy"]["walls"] = [[90, 90, 2, "wall"]]
             game.data["view"] = {"rows": [[78, 70, 85]]}
-        elif fallen == "gate":
-            game.data["enemy"]["buildings"] = []
-            game.data["view"] = {"rows": [[79, 70, 85]]}
         results = []
         for cls in (Old, SiegeBot):
             g = FakeGame()  # FakeGame's __getattr__ answers __deepcopy__, so copy only its data
@@ -340,12 +421,12 @@ def test_unchanged_outside_hold_gate_choice_and_recrew():
                              assault_wave=set(range(20, 20 + wave)))
             bot.tent_crews = {"battering_ram": {1, 2, 3, 4}}
             bot.breached = breached
-            bot.siege_targets = {"walls": {(78, 78)}, "gates": {90: (78, 79, 100)}}
+            bot.siege_targets = {"walls": {(78, 78)}}
             bot.turn = 50
             bot.siege_engaged_turn = None if elapsed is None else 50 - elapsed
             bot.step(g)
             results.append((g.calls, g.data, bot.breached, bot.siege_targets, bot.tent_crews, bot.pools,
                             bot.siege_engaged_turn, bot.accepted, bot.refused, bot.pending))
-        assert results[0] == results[1], (gold, idle, ram, catapult, gate, lord, fallen, elapsed, breached, wave)
+        assert results[0] == results[1], (gold, idle, ram, catapult, lord, fallen, elapsed, breached, wave)
         compared += 1
-    assert compared == 5760
+    assert compared == 2688
