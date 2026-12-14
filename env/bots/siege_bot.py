@@ -75,17 +75,17 @@ class SiegeBot(StrongholdBot):
     # gatehouse and of every enemy tower or ranged unit in view. On Saladin the walk from home took ~17
     # turns (~10 tiles a turn) and the gate fell ~20 turns before the match ended.
     # Staged from the first attack order (q17e), the wave walked beside the still-walking ram (slices 15-25) and
-    # shifted its path in 3/3 seeds: its first damage came at 38/41/36 against 39/41/38 unstaged (q17d). Staging now starts once a crewed ram is within the staging distance plus
-    # STAGE_LEAD of the gate, or the gate is seen losing health, whichever comes first. On the q17d ram paths
-    # (Saladin, staging distance 30) the bot would decide that at slices 32/34/31, 20 slices before each fall.
-    # ponytail: STAGE_LEAD is calibrated on one map's three seeds; re-check it on any other gatehouse map.
-    # ponytail: SHOT_RANGE is a guess at archer/tower reach in tiles, not measured; calibrate from a live trace.
-    SHOT_RANGE = 25
+    # shifted its path in 3/3 seeds: its first damage came at 38/41/36 against 39/41/38 unstaged (q17d).
+    # Staging now starts once a crewed ram is within STAGE_TRIGGER tiles of the gate, or the gate is seen losing
+    # health, whichever comes first: slices 32/34/31 live on Saladin (q17f), 20 slices before each fall.
+    # ponytail: STAGE_TRIGGER is calibrated on one map's three seeds; re-check it on any other gatehouse map.
+    # SHOT_RANGE: Arabian archers hit stationary wave units up to 29.8 tiles away on Saladin (q17e/q17f traces).
+    SHOT_RANGE = 30
     STAGE_STEP = 5       # candidate points every 5 tiles back from the gate
     STAGE_MAX = 60       # never further back than this (or the keep, if nearer)
     STAGE_RADIUS = 8     # a unit within this of the point is staged
     STAGE_RETRY = 4      # turns between re-issues to units standing away from the point
-    STAGE_LEAD = 80      # start staging once a ram is within the staging distance + this many tiles of the gate
+    STAGE_TRIGGER = 110  # start staging once a crewed ram is this close to the gate (v4: 30-tile point + 80)
     GROUP_SPREAD = 10    # a member of an 8x8-cell enemy group is within 7*sqrt(2) < 10 tiles of its centroid
 
     def __init__(self, player=1):
@@ -155,7 +155,8 @@ class SiegeBot(StrongholdBot):
     def _recruit_step(self, game, state):
         idle = state.get("idle_peasants", 0)
         buildings = {b.get("type") for b in state.get("buildings", [])}
-        engines = {u.get("type") for u in self._own_units(state)}
+        own = self._own_units(state)
+        engines = {u.get("type") for u in own}
         if not self.breached and {"battering_ram", "catapult"} <= engines:
             # Both engines stand, so the reserve has nothing left to pay for. Before the wave
             # leaves, spend it on assassins: an 18-unit wave reaches the lord and loses to his guard.
@@ -165,8 +166,12 @@ class SiegeBot(StrongholdBot):
             # this turn's state, never from an older one.
             short = self._crew_shortfalls(state) if self._gate_map(state) else {}
             ram = next((r for r in sorted(short) if r not in self.crew_bought), None)
+            armed = len(self.pools["assault_wave"])
+            if self.gate_watch:  # held for a gate: only assassins fill the quota, not the starting spearmen (q17f)
+                kinds = {u.get("id"): u.get("type") for u in own}
+                armed = sum(kinds.get(i) == "assassin" for i in self.pools["assault_wave"])
             plans = [("engineer", short.get(ram, 0), 30, "engineers_guild", self.RESERVE),
-                     ("assassin", self.ARMED_WAVE - len(self.pools["assault_wave"]), 60, "mercenary_post", 0)]
+                     ("assassin", self.ARMED_WAVE - armed, 60, "mercenary_post", 0)]
         else:
             ram = None
             # Leave room for a tent queued in the same slice, as state is a snapshot.
@@ -289,7 +294,7 @@ class SiegeBot(StrongholdBot):
 
         #39 staged from the first ram order. Its bookkeeping (point, distance history, retry clock) still runs
         every turn, but moves go out only once staging is due: the gate dropped (_track_gate), or this turn's genuine
-        gate record has a ram with a positive int crew within the staging distance + STAGE_LEAD of it. Every move
+        gate record has a ram with a positive int crew within STAGE_TRIGGER tiles of it. Every move
         sent is either one #39 would send this turn or one making up a #39 move held back earlier (before the start,
         or by the retry spacing), so staging is never ordered more often than in #39.
         A new point (first move, a new target, a threat pushing it back) gets the whole wave at once. At the same
@@ -303,7 +308,7 @@ class SiegeBot(StrongholdBot):
             return
         dist, point = self._stage_point(state, keep, buildings)
         go = self.stage_go
-        reach = (dist + self.STAGE_LEAD) ** 2
+        reach = self.STAGE_TRIGGER ** 2
         go["due"] = go["due"] or go["current"] == self.turn and any(
             _dist2(u["x"], u["y"], watch["x"], watch["y"]) <= reach for u in own
             if u.get("type") == "battering_ram" and _id(u.get("crew")) is not None and u["crew"] > 0

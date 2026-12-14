@@ -1,6 +1,7 @@
 import itertools
 import math
 
+import pytest
 from env.opponents import make_opponent
 
 
@@ -702,6 +703,17 @@ def test_unchanged_without_a_gatehouse_over_a_whole_siege():
         assert runs[0] == runs[1], ram
 
 
+@pytest.fixture
+def v4_geometry(monkeypatch):
+    """The staging-mechanics tests marked with this were written for #39/#40's 25-tile shot range: the fake's point
+    is (60, 61), 25 tiles back, and v4's start trigger there was 25 + 80 = 105 tiles. They test the mechanics, not
+    the shipped constants (test_the_shipped_staging_geometry covers those), so they pin that geometry, which also
+    keeps their points equal to #39's in the comparisons against 5c40207."""
+    from env.bots.siege_bot import SiegeBot
+    monkeypatch.setattr(SiegeBot, "SHOT_RANGE", 25)
+    monkeypatch.setattr(SiegeBot, "STAGE_TRIGGER", 105)
+
+
 # Staging: while the wave is held for a gate, it waits near that gate instead of at home.
 KEEP = {"x": 10, "y": 10}
 WAVE = list(range(20, 30))
@@ -765,6 +777,7 @@ def _moves_by_turn(log):
     return {t: _wave_moves(calls) for t, calls in log.items() if _wave_moves(calls)}
 
 
+@pytest.mark.usefixtures("v4_geometry")
 def test_the_held_wave_stages_on_the_home_side_of_the_gate_out_of_shot():
     from env.bots.stronghold_bot import _dist2
     cases = [(None, (60, 61)),
@@ -793,6 +806,7 @@ def test_the_held_wave_stages_on_the_home_side_of_the_gate_out_of_shot():
     assert _moves_by_turn(_staged(game, bot, range(1, 4))) == {1: [("move", WAVE, 43, 43)]}
 
 
+@pytest.mark.usefixtures("v4_geometry")
 def test_staging_is_ordered_once_while_the_wave_walks_there_and_waits():
     game, bot = _staging_game()
     bot.turn, bot._orders_left = 0, 0  # the slice's order cap is spent: nothing is recorded, the next turn retries
@@ -806,6 +820,7 @@ def test_staging_is_ordered_once_while_the_wave_walks_there_and_waits():
     assert _moves_by_turn(_staged(game, bot, range(1, 47), each=walk)) == {1: [("move", WAVE, 60, 61)]}
 
 
+@pytest.mark.usefixtures("v4_geometry")
 def test_strays_get_the_order_again_at_most_every_few_turns_and_a_new_target_moves_the_whole_wave():
     game, bot = _staging_game()
     unit = {u["id"]: u for u in game.data["units"]}
@@ -824,6 +839,7 @@ def test_strays_get_the_order_again_at_most_every_few_turns_and_a_new_target_mov
     assert bot.gate_watch["id"] == 91 and bot.staging["gate"] == 91
 
 
+@pytest.mark.usefixtures("v4_geometry")
 def test_the_staged_wave_attacks_the_lord_from_the_point_on_release():
     # Saladin s1 live: engaged 15, the gate shows 100 until 46, then drops every turn and falls at 52. The ram
     # walks 180 tiles in from 15 at 6 a turn. The wave stays home until the ram is within 105 tiles (turn 28),
@@ -848,6 +864,7 @@ def test_the_staged_wave_attacks_the_lord_from_the_point_on_release():
     assert bot.breached and ("attack", WAVE, 100) in calls and not _wave_moves(calls)
 
 
+@pytest.mark.usefixtures("v4_geometry")
 def test_malformed_positions_and_threats_never_count():
     def unit(data, uid):
         return next(u for u in data["units"] if u["id"] == uid)
@@ -879,6 +896,7 @@ def test_malformed_positions_and_threats_never_count():
         assert release == bot.GATE_HOLD_CAP, name
 
 
+@pytest.mark.usefixtures("v4_geometry")
 def test_staging_waits_for_the_ram_and_changes_nothing_else_against_pr39():
     """Whole sieges by full steps against #39 (5c40207), which staged from the first ram order: the same orders
     apart from the held wave's moves, the same release turn, and staging moves only from the first turn the ram is
@@ -934,6 +952,7 @@ def test_staging_waits_for_the_ram_and_changes_nothing_else_against_pr39():
             assert {m[0][2:] for m in [*old.values(), *new.values()]} == {(60, 61)}, case
 
 
+@pytest.mark.usefixtures("v4_geometry")
 def test_no_staging_before_a_usable_ram_is_near_or_the_gate_drops():
     """The ram targets gate 90 and stays 200 tiles out, or its position is unusable, and the bot never reads a lower
     health for the gate: the wave is never staged and the 48-turn cap still releases it. Missing or malformed health
@@ -1010,6 +1029,7 @@ def _steps(game, bot, turns, each=None, engaged=True):
     return log
 
 
+@pytest.mark.usefixtures("v4_geometry")
 def test_a_reused_staging_distance_is_checked_against_the_threats_in_view():
     # Finding 1: keep (100, 200), gate (200, 200); an archer at (180, 200) on turn 0, at (155, 224) from turn 1.
     from env.bots.stronghold_bot import _dist2
@@ -1031,6 +1051,7 @@ def test_a_reused_staging_distance_is_checked_against_the_threats_in_view():
     assert point != (36, 36) and _dist2(*point, 50, 50) > _dist2(36, 36, 50, 50)
 
 
+@pytest.mark.usefixtures("v4_geometry")
 def test_grouped_enemy_archers_are_threats():
     # Finding 2: past 100 units the bridge lists own units in unit_groups and enemies past the first 40 in
     # enemy.unit_groups (by 8x8 cell, at the centroid). A lone archer there must count like a listed one.
@@ -1067,6 +1088,7 @@ def test_a_refused_staging_move_waits_like_any_other_retry():
     assert min(t for t, calls in log.items() if ("attack", WAVE, 100) in calls) == bot.GATE_HOLD_CAP
 
 
+@pytest.mark.usefixtures("v4_geometry")
 def test_malformed_numbers_never_crash_staging():
     # Finding 4: 1e200 overflows the squared distance, NaN breaks round(); neither may reach the arithmetic.
     def unit(data, uid):
@@ -1097,6 +1119,7 @@ def _ram(game):
     return next(u for u in game.data["units"] if u["id"] == 40)
 
 
+@pytest.mark.usefixtures("v4_geometry")
 def test_only_a_ram_with_a_known_positive_crew_counts_as_near():
     # Finding 1: targeted from 106 tiles on turn 0, the ram is 105 tiles away from turn 1 on.
     def run(crew, grouped=False):
@@ -1127,6 +1150,7 @@ def test_only_a_ram_with_a_known_positive_crew_counts_as_near():
     assert run("keep", grouped=True) == {}
 
 
+@pytest.mark.usefixtures("v4_geometry")
 def test_staging_starts_only_from_this_turns_record_of_the_targeted_gate():
     # Finding 2: the ram targets gate 90 from 200 tiles on turn 0; on turn 1 it is beside the gate (or still far
     # while the gate seems to drop), but this turn's record is gone, moved or not that gatehouse.
@@ -1157,6 +1181,7 @@ def test_staging_starts_only_from_this_turns_record_of_the_targeted_gate():
     assert min(_moves_by_turn(log)) == 3
 
 
+@pytest.mark.usefixtures("v4_geometry")
 def test_returning_to_a_former_target_needs_the_ram_near_again():
     # Finding 3: gate 91 at (350, 79). The ram stages for 90 at 104 tiles (turn 0), switches to 91 at turn 4 and
     # back to 90 at turn 5, 131 tiles out: no move for either switch.
@@ -1169,6 +1194,7 @@ def test_returning_to_a_former_target_needs_the_ram_near_again():
     assert _moves_by_turn(log) == {0: [("move", WAVE, 60, 61)]}
 
 
+@pytest.mark.usefixtures("v4_geometry")
 def test_a_later_start_never_sends_more_staging_moves_than_pr39():
     # Finding 4: the ram walks in to 105 tiles by turn 2; an archer at (62, 63) shows on turn 0 and from 3 on.
     # #39 ordered (43, 43) on turn 0 and kept that distance while the archer was hidden: 12 moves to release.
@@ -1189,11 +1215,12 @@ def test_a_later_start_never_sends_more_staging_moves_than_pr39():
         moves.append({t: m for t, m in _moves_by_turn(log).items() if t < bot.GATE_HOLD_CAP})
     old, new = moves
     assert len(old) == 12 and len(new) <= len(old)
-    # Turn 1 (116 tiles): within the remembered 50-tile staging distance + 80. Then 4 turns apart, as #39.
-    assert min(new) == 1 and _spaced(new)
+    # Turn 2 (105 tiles) is the first in reach of the fixed trigger. Then 4 turns apart, as #39.
+    assert min(new) == 2 and _spaced(new)
     assert {m[0][2:] for m in new.values()} == {(43, 43)}
 
 
+@pytest.mark.usefixtures("v4_geometry")
 def test_a_start_seen_with_no_orders_left_is_kept_for_the_next_turn():
     # Finding 5: in reach (105 tiles) on turn 0 with 3 order slots, all spent before staging; 106 tiles from turn 1.
     game, bot = _lord_game()
@@ -1225,6 +1252,7 @@ def _pair(each, turns=range(0, 50), wave_move=None):
     return out
 
 
+@pytest.mark.usefixtures("v4_geometry")
 def test_a_retarget_on_the_last_order_slot_adds_no_staging_move():
     # Finding 1: gate 91 at (278, 79); the ram at x 177 is nearer 90, at 179 nearer 91. Turn 1 has 2 slots,
     # spent on the trade and the accepted attack on 91; on turn 2 the ram is back on 90. #39 sends 12 moves.
@@ -1244,6 +1272,7 @@ def test_a_retarget_on_the_last_order_slot_adds_no_staging_move():
         assert len(new) <= len(old) and _spaced(new), (name, sorted(new))
 
 
+@pytest.mark.usefixtures("v4_geometry")
 def test_a_refused_or_ignored_staging_move_waits_four_turns():
     # Finding 2: the ram walks in from 200 tiles at 5 a turn (in reach from turn 19); the wave never moves, and
     # every move of it is refused, or accepted without effect. #39's clock had its last attempt at 16.
@@ -1271,6 +1300,7 @@ def test_a_refused_or_ignored_staging_move_waits_four_turns():
     assert moves == {0: [("move", WAVE, 60, 61)], 1: [("move", WAVE, 43, 43)]}
 
 
+@pytest.mark.usefixtures("v4_geometry")
 def test_a_wave_that_appears_on_the_first_drop_stages_on_it():
     # Finding 4: the ram parked 200 tiles out; no assassins on turn 0 (gate targeted at 100); they are back on
     # turn 1 with the gate at 90 from then on.
@@ -1285,6 +1315,7 @@ def test_a_wave_that_appears_on_the_first_drop_stages_on_it():
     assert min(moves) == 1 and moves[1] == [("move", WAVE, 60, 61)]
 
 
+@pytest.mark.usefixtures("v4_geometry")
 def test_a_boolean_gate_coordinate_is_no_current_record():
     # Finding 5: gate 90 at (1, 79), targeted at 100 from 200 tiles; on turn 1 its x is True (== 1) at health 90.
     game, bot = _lord_game()
@@ -1296,3 +1327,86 @@ def test_a_boolean_gate_coordinate_is_no_current_record():
         if t == 1:
             gate.update(x=True, health=90)
     assert not _moves_by_turn(_steps(game, bot, range(0, 6), each=each, engaged=False))
+
+
+# v5 (after the q17f live run): the real 26 assassins, and a 30-tile shot range with v4's 110-tile start.
+def test_the_shipped_staging_geometry():
+    """Stationary wave units took Arabian archer hits from up to 29.8 tiles (q17e/q17f): the point now keeps more
+    than 30 tiles from the gate and every threat in view. The start stays where v4 had it on Saladin: a crewed ram
+    within 110 tiles of the gate (30-tile point + 80)."""
+    from env.bots.stronghold_bot import _dist2
+    for threat in (None, {"id": 300, "type": "archer", "owner": 2, "x": 62, "y": 63}):
+        game, bot = _lord_game()
+        if threat:
+            game.data["units"].append(threat)
+        log = _steps(game, bot, range(0, 4), each=lambda t: _ram_at(game, 111 if t < 2 else 110), engaged=False)
+        moves = _moves_by_turn(log)
+        assert min(moves) == 2, threat  # 111 tiles: not yet; 110: the whole wave goes
+        (point,) = {m[0][2:] for m in moves.values()}
+        assert _dist2(*point, 78, 79) > 30 ** 2 and _dist2(*point, 10, 10) < _dist2(78, 79, 10, 10), (threat, point)
+        if threat:
+            assert _dist2(*point, 62, 63) > 30 ** 2, point
+        else:  # the first 5-tile step past 30: 35 tiles back on the gate-keep line, not #39/#40's (60, 61)
+            assert point == (53, 54)
+
+
+def _spearmen_game(gold=426, idle=18):
+    """q17f slice 33: the wave pool holds the assassins plus 7 starting spearmen; ram and catapult stand."""
+    game, bot = _lord_game()
+    game.data["units"] += [{"id": i, "owner": 1, "type": "spearman", "x": 15, "y": 15} for i in range(60, 67)]
+    game.data["units"] += [{"id": i, "owner": 1, "type": "assassin", "x": 15, "y": 15} for i in range(30, 39)]
+    game.data.update(gold=gold, idle_peasants=idle)
+    return game, bot
+
+
+def test_with_a_gate_targeted_only_assassins_fill_the_armed_wave():
+    # 19 assassins + 7 spearmen = 26 in the pool. With the gate targeted the bot buys the 7 missing assassins
+    # (426 gold: exactly 7 at 60); without a targeted gate the pool count stays the #33 rule and buys none.
+    for targeted in (True, False):
+        game, bot = _spearmen_game()
+        bot.pools["assault_wave"] = set(range(20, 39)) | set(range(60, 67))
+        bot.pools["home_guard"] = set(range(10, 16))
+        bot.pools["engineers"] = set(range(1, 7))
+        if targeted:
+            bot.gate_watch = {"id": 90, "x": 78, "y": 79, "health": 100, "drop": None, "readings": 0, "seen": None}
+        bot.turn = 33
+        bot._orders_left = 12
+        bot._recruit_step(game, game.data)
+        recruits = [c for c in game.calls if c[0] == "recruit"]
+        assert recruits == ([("recruit", "assassin", 7)] if targeted else []), targeted
+        assert game.data["gold"] == (426 - 7 * 60 if targeted else 426)
+
+
+def test_only_recruits_and_staging_differ_from_v4_over_a_whole_siege():
+    """Full steps against v4 (10a85ed) with 7 spearmen in the wave and gold and idle peasants topped up every turn
+    (the fake never spawns recruits): every call except assassin recruits and the held wave's moves is the same,
+    the release turn too, and this bot buys at least as many assassins every turn."""
+    Old = _siege_bot_at("10a85ed")
+    from env.bots.siege_bot import SiegeBot
+    falls = {36: 90, 37: 80, 38: 60, 39: 40, 40: 30, 41: 20}
+    runs, bought = [], []
+    for cls in (Old, SiegeBot):
+        game, _ = _spearmen_game(gold=700, idle=20)
+        bot = cls(player=1)
+        bot.starting_units_assigned = True
+        log, buys = [], []
+        for turn in range(70):
+            game.data.update(gold=700, idle_peasants=20)
+            if turn >= 42:
+                game.data["enemy"]["buildings"] = []
+                game.data["view"] = {"rows": [[79, 70, 85]]}
+            else:
+                game.data["enemy"]["buildings"][0]["health"] = falls.get(turn, 100)
+            _ram_at(game, max(6, 200 - 5 * turn))
+            bot.turn = turn
+            game.calls.clear()
+            bot.step(game)
+            bot.resolved({"results": [{"ok": True} for _ in bot.pending]})
+            staging = [] if bot.breached else [c for c in game.calls if c[0] == "move" and c[1] != [41]]
+            buys.append(sum(c[2] for c in game.calls if c[:2] == ("recruit", "assassin")))
+            log.append(([c for c in game.calls if c not in staging and c[:2] != ("recruit", "assassin")], bot.breached))
+        runs.append((log, bot.gate_watch, bot.crew_bought, bot.pools))
+        bought.append(buys)
+    assert runs[0] == runs[1]
+    assert [b for _, b in runs[1][0]].index(True) == 42
+    assert all(new >= old for old, new in zip(*bought)) and sum(bought[1]) > sum(bought[0])
