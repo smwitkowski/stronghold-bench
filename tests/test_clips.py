@@ -331,6 +331,35 @@ def test_telemetry_snapshot_lists_must_be_present(tmp_path):
                 plan_episode(ep, match="m")
 
 
+def test_telemetry_slices_must_come_in_signed_order(tmp_path):
+    """Astra delta 4: the same snapshots in file order 0, 2, 1 projected S2 onto S1's wall set and planned a breach."""
+    from eval.clips import check_telemetry, plan_episode
+    from eval.verify import read_log
+    three = dict(ticks=(200, 400, 600), fingerprints=(F0, F1, OTHER))
+    ep = episode(tmp_path / "m.episode.jsonl", **three)
+    orders = tuple((["set_tax", [i], True],) for i in range(3))
+    check_telemetry(read_log(telemetry(tmp_path / "m.jsonl", orders=orders)), read_log(ep))
+    swapped = telemetry(tmp_path / "m.jsonl", orders=(orders[0], orders[2], orders[1]), slices=(0, 2, 1))
+    with pytest.raises(ValueError, match="in order"):
+        check_telemetry(read_log(swapped), read_log(ep))
+    with pytest.raises(ValueError, match="in order"):
+        plan_episode(ep, match="m")
+
+
+def test_an_unusable_capture_falls_back_to_telemetry(tmp_path):
+    """Astra delta 4: an empty, truncated or malformed sidecar capture stopped the plan instead of falling back."""
+    from eval.clips import plan_episode
+    ep = episode(tmp_path / "m.episode.jsonl")
+    telemetry(tmp_path / "m.jsonl", orders=((["set_tax", [0], True],), (["set_tax", [1], True],)))
+    baseline = plan_episode(ep, match="m")
+    cap = tmp_path / "m.replay.jsonl"
+    complete = replay_rows(cap).read_text().splitlines()
+    future = json.dumps({**json.loads(complete[0]), "format": 999})
+    for text in ("", '{"kind":', "\n".join([future, *complete[1:]]) + "\n"):
+        cap.write_text(text)
+        assert plan_episode(ep, match="m") == baseline
+
+
 LORD = [[[9, 2, "lord", 3, 4, hp]] for hp in (10000, 9850, 9700)]  # three hits of 1.5%, each under the 2% threshold
 
 

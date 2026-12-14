@@ -120,13 +120,15 @@ def match_rows(episode, entries, start, slices, *, key=None, replay=None):
     stem = episode.name.removesuffix(".jsonl").removesuffix(".episode")
     capture, telemetry = episode.with_name(f"{stem}.replay.jsonl"), episode.with_name(f"{stem}.jsonl")
     if capture.exists():
-        raw = read_log(capture)
-        try:  # clips take a capture only when complete and matched, as explicit rows; the viewer shows partial ones
+        # clips take a capture only when it reads, pairs and projects as complete and matched, as explicit rows do (the
+        # viewer shows partial ones); an empty, truncated, dropped, unmatched or malformed one falls back to a complete
+        # source rather than stopping the plan
+        try:
+            raw = read_log(capture)
             check_pairing(raw, start, slices)
-        except ValueError:  # a dropped or unmatched slice, or an older head's capture: fall back to a complete source
-            raw = None
-        if raw is not None:
             return from_capture(capture, episode, key=key, rows=entries, capture=raw)
+        except ValueError:
+            pass
     if telemetry != episode and telemetry.exists():
         raw = read_log(telemetry)
         check_telemetry(raw, entries, telemetry.name)
@@ -139,6 +141,8 @@ def check_pairing(rows, start, slices):
     with this episode: scenario, seed and slice length (required) must agree, and the rows must hold exactly one
     `frame` row per signed slice, each with the signed tick and the signed fingerprint (exactly: a 64-hex string).
     Dropped and capture_end rows count as missing. A consistency check: it does not authenticate camera targets."""
+    if not rows:
+        raise ValueError("replay rows are empty")
     header, frames = rows[0], rows[1:]
     if not isinstance(header, dict) or header.get("kind") != "header":
         raise ValueError("replay rows must start with a header")
@@ -172,7 +176,7 @@ def check_snapshots(frames):
 
 def check_telemetry(rows, entries, name="telemetry"):
     """sh-q17 telemetry (ROWS, read from file NAME) has no fingerprint, so it is taken as this episode's only when it
-    covers every signed slice exactly once with its units, b2 and walls2 lists (an absent list is not an empty one), any
+    lists every signed slice exactly once, in signed order (projection replays it in file order), with its units, b2 and walls2 lists (an absent list is not an empty one), any
     tick it gives is the signed tick, and each slice's issued orders are
     the episode's seat-1 orders, in order, argument by argument (telemetry lists them positionally in the command's
     parameter order, the log by name; sh-q17's driver wrote id lists of 6 or more as "<n>ids:<first 3>.."). A
@@ -190,8 +194,8 @@ def check_telemetry(rows, entries, name="telemetry"):
         if e.get("kind") == "input" and e.get("player") == 1 and e.get("cmd") not in _READ_ONLY_CMDS and e.get("cmd") != "end_turn":
             orders.setdefault(e.get("slice"), []).append([e.get("cmd"), positional(e.get("cmd"), e.get("args") or {})])
     rows = [r for r in rows if isinstance(r, dict) and "slice" in r]
-    if sorted(r["slice"] for r in rows if type(r["slice"]) is int) != sorted(signed) or len(rows) != len(signed):
-        raise ValueError(f"telemetry {name} does not cover this episode's slices once each")
+    if [r["slice"] for r in rows] != list(signed):
+        raise ValueError(f"telemetry {name} does not list this episode's slices once each, in order")
     for r in rows:
         if any(not isinstance(r.get(field), list) for field in ("units", "b2", "walls2")):  # absent is not empty
             raise ValueError(f"telemetry {name} slice {r['slice']}: units, b2 and walls2 must each be a list")
