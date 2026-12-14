@@ -188,7 +188,10 @@ class Game:
             y: Row of the footprint's top-left tile.
 
         Returns:
-            The bridge's result for the build.
+            The bridge's result for the build. In a two-seat match a placement is provisional: ``{"queued": true}`` now, then the turn's result says
+            whether it was built or refused. If both seats claim a tile in one slice, the seat with priority that slice
+            (seat 1 on even slices, seat 2 on odd) keeps it and the other order is refused as ``contested``; it still
+            used an order slot. Check each result's ``ok`` before trusting its costs or notes.
 
         Raises:
             CrusaderError: The game would not place it there, or it costs more than you have.
@@ -207,7 +210,11 @@ class Game:
             partial: If True, build maximal valid contiguous segments and skip blocked tiles.
 
         Returns:
-            The bridge's result, including the stone charged.
+            The bridge's result, including the stone charged. In a two-seat match a placement is provisional: ``{"queued": true}`` now, then the turn's result says
+            whether it was built or refused. If both seats claim a tile in one slice, the seat with priority that slice
+            (seat 1 on even slices, seat 2 on odd) keeps it and the other order is refused as ``contested``; it still
+            used an order slot. Check each result's ``ok`` before trusting its costs or notes. A partial line is one order: if
+            any of its segments is contested, the whole line is refused.
         """
         args: dict[str, Any] = {"x1": x1, "y1": y1, "x2": x2, "y2": y2, "kind": kind}
         if partial:
@@ -450,7 +457,10 @@ class Game:
             y: Row of the tent's top-left tile.
 
         Returns:
-            The bridge's result.
+            The bridge's result. In a two-seat match a placement is provisional: ``{"queued": true}`` now, then the turn's result says
+            whether it was built or refused. If both seats claim a tile in one slice, the seat with priority that slice
+            (seat 1 on even slices, seat 2 on odd) keeps it and the other order is refused as ``contested``; it still
+            used an order slot. Check each result's ``ok`` before trusting its costs or notes.
         """
         return self._call("build_siege", engineer_ids=None if engineer_ids is None else list(engineer_ids), engine=engine, x=x, y=y)
 
@@ -678,9 +688,12 @@ class Game:
         """Submits this player's turn in a referee match and waits for the next one.
 
         Args:
-            max_ticks: Most game ticks to wait before the next turn.
+            max_ticks: Most game ticks to wait before the next turn. In a match it only sets how far time moves;
+                the other seat's order cap for the slice is fixed when the slice opens.
 
         Returns:
-            The bridge's result for the turn (what was accepted, refused and happened).
+            The bridge's result for the turn (what was accepted, refused and happened). Each entry of
+            ``results`` has ``ok``, ``cmd``, ``queue_order`` (its place in your own queue) and ``result``, or
+            ``error`` when refused, including placements refused as ``contested``.
         """
         return self._call("end_turn", max_ticks=max_ticks)

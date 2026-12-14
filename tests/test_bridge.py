@@ -837,7 +837,8 @@ def test_timeout_starts_when_first_player_ends_and_rows_correlate(match):
     submission = next(row for row in rows if row["kind"] == "submission" and row["ok"])
     command = next(row for row in rows if row["kind"] == "command")
     assert result["cmd"] == submission["cmd"] == command["cmd"] == "attack"
-    assert result["input_seq"] == submission["input_seq"] == command["input_seq"]
+    # The global input_seq (log position, so arrival order) is the signed rows' join key; public results omit it.
+    assert "input_seq" not in result and submission["input_seq"] == command["input_seq"]
     assert result["queue_order"] == submission["queue_order"] == command["queue_order"] == 0
 
 

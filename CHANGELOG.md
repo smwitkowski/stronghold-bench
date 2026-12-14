@@ -35,15 +35,23 @@ are grouped by date, newest first. Results live in [docs/mvm-ratings.md](docs/mv
   two known cases. New start records stamp `admission: "by-slice"`. The order cap is fixed at slice open
   (`match_order_cap(slice_ticks)`), so an early `end_turn` with a small `max_ticks` hint shortens the slice but no
   longer lowers the other seat's cap. Placements (`build`, `build_siege`, `build_wall`) are checked at submit against
-  the same seat's queued claims only, and where the two seats' claims share a tile, the seat with flush priority that
-  slice keeps its claims before the flush. Each overlapping order of the other seat is refused as `contested` (`exec`
-  row `ok: false`, `build_refused` event) and its effects are never dispatched. This covers post-peace siege tents
-  beyond the bisector and midline claims. Logs without the stamp ran under `arrival` and replay under it
-  (`BENCH_ADMISSION`, set by `eval.replay` from the stamp, reported by `/health`); `replay`, `replay_watch`,
-  `capture_frames` and `compare` refuse a mismatched rule as they do for `flush_order`. League play already ended both
-  turns together, so its cap is unchanged, but a league slice in which both seats claimed a shared tile can now
-  resolve differently (not checked against recorded logs). Trade/demolish refusal events, `build_refused`/`order_stalled`
-  event rows and submit-time probes still follow arrival; see README "Determinism and replay".
+  the same seat's queued claims only. Before the flush, where the two seats' claims share a tile that would be new
+  construction (a crenel line's existing wall tiles are not claims), the seat with priority that slice keeps its
+  claims, and each overlapping order of the other seat is refused whole as `contested` (one signed `build_refused`
+  event, kept even if the flush then faults). The losing seat's other orders are re-run from its slice-opening stock,
+  wall carry and toggles, so their costs, dispatch arguments and receipts match a run without the lost orders; a re-run
+  that reaches a won tile is contested too. A placement's `queued` reply is provisional, and a contested one still used
+  a cap slot. This covers post-peace siege tents beyond the bisector and midline claims. Logs without the stamp ran
+  under `arrival` and replay under it (`BENCH_ADMISSION`, set by `eval.replay` from the stamp, reported by
+  `/health`); `replay`, `replay_watch`, `capture_frames` and `compare` refuse a mismatched rule as they do for
+  `flush_order`. End-of-turn results drop `input_seq` (a log position, so arrival order) and keep the seat-local
+  `queue_order`; signed rows keep `input_seq`. The model reference (`GAME_REFERENCE`, part of every LLM opponent's
+  system prompt) and the SDK placement and `end_turn` docstrings describe the provisional reply. SiegeBot frees a
+  contested tent's crew and retries a contested building next turn, and the ring builder retries a contested ring.
+  League play already ended both turns together, so its cap is unchanged; a rerun can still resolve a shared-tile slice
+  differently. No recorded league log was checked for such slices. Trade/demolish refusal events,
+  `build_refused`/`order_stalled` event rows for game refusals and submit-time probes still follow arrival; see README
+  "Determinism and replay".
 - The flush order of accepted orders in matches with two concurrent seats no longer depends on which seat's submit
   reached the referee first. The shared effect
   buffer used to flush in lock-arrival order, and on `pvp-ltn-fast` match 1 that sent 7 of 26 identical runs onto three
