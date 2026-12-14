@@ -30,7 +30,7 @@ from bridge.memory import (BT_NAMES, BUILDINGS, ENGINE_NAMES, G2_BT, G4_BT, G5_B
                            RATION_NAMES, UNIT_NAMES)
 from bridge.replay_capture import PLAYER_FIELDS, _number, frame_from_states, public_outcome, void_border  # shared with live capture
 from env.opponents import POLICIES
-from .replay import _READ_ONLY_CMDS, _episode, _play_slices, flush_order
+from .replay import _READ_ONLY_CMDS, _episode, _play_slices, protocol
 from .verify import read_log, verify
 
 FORMAT = 1
@@ -403,7 +403,7 @@ def capture_frames(episode_path, out_path, *, key=None, container_factory=None):
         frame.update(units=world["units"], buildings=world["buildings"], crew=world["crew"])
         for seat, values in world["players"].items():
             frame["players"].setdefault(seat, {}).update(values)
-    with container_factory(start["scenario_name"], start["seed"], flush_order=flush_order(start)) as container:
+    with container_factory(start["scenario_name"], start["seed"], **protocol(start)) as container:
         _play_slices(entries, start, slices, container, capture)
     rows = _finish(rows)
     write_replay(rows, out_path)

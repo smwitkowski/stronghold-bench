@@ -55,6 +55,10 @@ class EffectBuffer:
         rank = {seat: i + 1 for i, seat in enumerate(seats)}
         self.effects.sort(key=lambda effect: 0 if effect[3] is None else rank[effect[3][0]])
 
+    def discard(self, tags):
+        """Drop every effect of the given orders (tags) before the flush, e.g. a placement refused as contested."""
+        self.effects = [effect for effect in self.effects if effect[3] not in tags]
+
     def flush(self):
         self.attempted = []
         while self.effects:
@@ -292,7 +296,7 @@ class Game:
             return self._mount(building, x, y, player=player)
         self._check(building in self.building_names, f"unknown building {building!r}; one of {self.building_names}")
         self._check(type(x) is int and type(y) is int, "x and y must be integers")
-        err = self._check_terrain().site_error(building, x, y, (self._taken(building) if getattr(self, "_mvm_paused", False) else self._taken()))
+        err = self._check_terrain().site_error(building, x, y, (self._taken(building, player) if getattr(self, "_mvm_paused", False) else self._taken()))
         self._check(err is None, f"cannot place {building} at ({x},{y}): {err}")
         reason = game_refuses(building, x, y, self.pid, menu=self.menu, player=player)
         self._check(reason != HIDDEN, f"cannot build {building}: this mission's build menu does not offer it")
@@ -931,7 +935,7 @@ class Game:
             diagnostics["game_refusals"] = {}
         terrain = self._check_terrain()
         center = near or self._home(player)
-        taken = self._taken(building) if getattr(self, "_mvm_paused", False) else self._taken()
+        taken = self._taken(building, player) if getattr(self, "_mvm_paused", False) else self._taken()
         # ponytail: timing hook only; the source's paused footprint reuse (_fixed_snapshot) and site masks are not ported.
         options = {}  # Private detailed timings only; empty unless ServerTimings(include_probes=True).
         if type(terrain) is Terrain and (enumerated := rpc_timing.measure_enumeration()) is not None:
@@ -947,16 +951,22 @@ class Game:
                 return keep["x"], keep["y"]
         return 235, 230
 
-    def _taken(self, candidate=None):
-        """Tiles blocked for a candidate by builds and walls queued in this pause."""
-        out = {}
-        for b, x, y, _ in self._pending:
+    def _claims(self):
+        """(item, seat, tiles) for every build and wall line queued in this pause, builds first."""
+        for item in self._pending:
+            b, x, y, player = item
             rule = QUEUED_BUILDING_RULES.get(b, {}) if getattr(self, "_mvm_paused", False) else {}
             n = rule.get("occupied", footprint(b)[1])
-            out.update({(x + dx, y + dy): f"a queued {b}" for dy in range(n) for dx in range(n)})
-        for kind, line, _ in self._pending_walls:
-            out.update({(x, y): f"a queued {kind}" for x, y in line})
-        return out
+            yield item, player, [(x + dx, y + dy) for dy in range(n) for dx in range(n)]
+        for item in self._pending_walls:
+            yield item, item[2], list(item[1])
+
+    def _taken(self, candidate=None, player=None):
+        """Tiles blocked for a candidate by builds and walls queued in this pause. When the referee resolves cross-seat
+        claims at the flush (_mvm_own_claims, admission "by-slice"), a seat's placements are checked only against its
+        own queued claims, so what it may queue never depends on whether the other seat's submit came first."""
+        own = player if getattr(self, "_mvm_own_claims", False) else None
+        return {tile: f"a queued {item[0]}" for item, seat, tiles in self._claims() if own in (None, seat) for tile in tiles}
 
     def trade(self, good, qty, player=1):
         """GCT_BUY_OR_SELL (38): the game buys in lots of 5 and sells 5/10/20/50 at a time depending on stock, and checks
@@ -1118,7 +1128,7 @@ class Game:
         dx, dy = (x2 > x1) - (x2 < x1), (y2 > y1) - (y2 < y1)
         line = [(x1 + k * dx, y1 + k * dy) for k in range(n)]
         t = self._check_terrain()
-        busy = (set(self._taken()) if getattr(self, "_mvm_paused", False) else
+        busy = (set(self._taken(player=player)) if getattr(self, "_mvm_paused", False) else
                 {p for _, tiles, _ in self._pending_walls for p in tiles})
         if partial:
             self._check(kind in ("wall", "low_wall"), "partial=True is only supported for wall and low_wall")
@@ -1171,8 +1181,9 @@ class Game:
             v2 = getattr(self, "view_version", 1) == 2
             self._check(i is not None, f"({x},{y}) is off the map" + ("; nothing was placed" if v2 else ""))
             if v2 and (x, y) in busy and not (kind == "crenel" and t.logic[i] & L_WALL):
-                queued_wall = any((x, y) in tiles for _, tiles, _ in self._pending_walls)
-                reason = "a wall line queued this turn" if queued_wall else self._taken()[(x, y)]
+                own = getattr(self, "_mvm_own_claims", False)
+                queued_wall = any((x, y) in tiles for _, tiles, p in self._pending_walls if not own or p == player)
+                reason = "a wall line queued this turn" if queued_wall else self._taken(player=player)[(x, y)]
                 self._check(False, f"tile ({x},{y}) is taken by {reason}; nothing was placed")
             if v2 and not (kind == "crenel" and t.logic[i] & L_WALL) and (not t.free(i) or t.logic[i] & L_WALL):
                 reason = t.blocker(i) or "an obstacle"
@@ -1462,7 +1473,7 @@ class Game:
                     f"cannot build {engine}: this mission's siege menu does not offer it")  # no icon, whoever is selected
         self._engineers(engineer_ids, player=player)
         self._check(type(x) is int and type(y) is int, "x and y must be integers")
-        err = self._check_terrain().site_error(engine, x, y, (self._taken(engine) if getattr(self, "_mvm_paused", False) else self._taken()))
+        err = self._check_terrain().site_error(engine, x, y, (self._taken(engine, player) if getattr(self, "_mvm_paused", False) else self._taken()))
         self._check(err is None, f"cannot place a {engine} tent at ({x},{y}): {err}")
         reason = game_refuses(engine, x, y, self.pid, player=player)
         self._check(reason is None, f"cannot place a {engine} tent at ({x},{y}): the game refuses it ({place_reason(reason)})")
