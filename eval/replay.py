@@ -4,13 +4,35 @@ from .verify import read_log, verify
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from bridge.referee import FLUSH_ORDERS
 from env.container import BridgeContainer
+
+
+def flush_order(record):
+    """The cross-seat flush rule in a start record or bridge health reply: its value, or "arrival" when it predates the field."""
+    rule = record.get("flush_order", "arrival")
+    if rule not in FLUSH_ORDERS:
+        raise ValueError(f"REPLAY-DIFF: unknown flush_order {rule!r}")
+    return rule
+
+
+def check_bridge_flush_order(player, start):
+    """Refuse playback before any input when the bridge would flush under another rule than the log was played under
+    (an older image ignores BENCH_FLUSH_ORDER and has no flush_order in its health reply, so it counts as arrival)."""
+    health = player.health()
+    if not isinstance(health, dict) or health.get("ok") is not True:
+        raise ValueError(f"REPLAY-DIFF: bridge health {health!r}")
+    bridge = flush_order(health)
+    if bridge != flush_order(start):
+        raise ValueError(f"REPLAY-DIFF: bridge flush_order {bridge!r}, log {flush_order(start)!r}")
 
 
 def compare(original, replayed, key, replay_key=None):
     left, right = verify(original, key), verify(replayed, replay_key or key)
     if not left["valid"] or not right["valid"]:
         raise ValueError("REPLAY-DIFF: invalid log")
+    if flush_order(left["start"]) != flush_order(right["start"]):
+        raise ValueError("REPLAY-DIFF: start flush_order")
     for field in ("scenario", "seed", "scenario_sha256", "tick", "tick_budget",
                   "exe_sha256", "ucp3_version", "module_sha256", "save_sha256"):
         if left["start"].get(field) != right["start"].get(field):
@@ -39,6 +61,8 @@ def replay(original, players, key):
     scenario = audit["start"]["scenario"]
     ai = scenario.get("mvm", scenario).get("ai_seat")
     active = {1, 2} - ({ai} if ai in (1, 2) else set())
+    for seat in sorted(active):
+        check_bridge_flush_order(players[seat], audit["start"])
     for slice_entry in audit["slices"]:
         inputs = [e for e in original if e.get("kind") == "input" and e.get("slice") == slice_entry["slice"]]
         ends = {}
@@ -84,7 +108,7 @@ def replay_verified(original, key, *, container_factory=None):
     ai = scenario.get("mvm", scenario).get("ai_seat")
     active = {1, 2} - ({ai} if ai in (1, 2) else set())
     factory = container_factory or BridgeContainer
-    with factory(start["scenario_name"], start["seed"]) as container:
+    with factory(start["scenario_name"], start["seed"], flush_order=flush_order(start)) as container:
         players = {}
         try:
             for seat in sorted(active):
@@ -130,6 +154,7 @@ def _play_slices(entries, start, slices, container, callback):
     try:
         for seat in active:
             players[seat] = container.client(seat)
+        check_bridge_flush_order(players[active[0]], start)
         for slice_entry in slices:
             number = slice_entry["slice"]
             ends = {}
@@ -174,7 +199,7 @@ def replay_watch(original, *, key=None, vnc_port=5900, slice_delay=0.0, start_sl
         raise ValueError("start_slice and slice_delay must be non-negative")
     entries, start, slices = _episode(original, key)
     factory = container_factory or BridgeContainer
-    kwargs = {"vnc": True, "vnc_port": vnc_port}
+    kwargs = {"vnc": True, "vnc_port": vnc_port, "flush_order": flush_order(start)}
     if factory is BridgeContainer:
         kwargs["speed"] = speed
     with factory(start["scenario_name"], start["seed"], **kwargs) as container:

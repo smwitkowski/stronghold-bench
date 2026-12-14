@@ -57,6 +57,21 @@ class Log:
         self.f.close()
 
 
+# How both seats' accepted orders are interleaved when the shared effect buffer is flushed before time moves.
+# Stamped as `flush_order` in every start record. A log without the stamp was flushed in "arrival" order (lock
+# arrival of the two seats' submits, which is thread scheduling), and replay asks the bridge for that order back.
+FLUSH_ORDER = "alternate-by-slice"
+FLUSH_ORDERS = ("arrival", FLUSH_ORDER)
+FLUSH_ORDER_ENV = "BENCH_FLUSH_ORDER"  # read by bridge/server.py; set by env.container.BridgeContainer(flush_order=)
+
+
+def flush_seats(rule, slice_number):
+    """Seat priority for one slice's flush, or None to keep arrival order. Seat 1 first on even slices, 2 on odd."""
+    if rule == "arrival":
+        return None
+    return (1, 2) if slice_number % 2 == 0 else (2, 1)
+
+
 def match_order_cap(ticks):
     return max(2, (12 * ticks + 199) // 200)
 
@@ -106,8 +121,11 @@ class MatchReferee:
     READS = frozenset({"state", "events", "look", "ascii_map", "find_sites", "report", "building_info", "commands"})
     PEACE_REFUSED = frozenset({"attack", "attack_building", "attack_ground", "attack_wall", "dig_tunnel", "throw_cow", "set_ladder", "fill_moat"})
 
-    def __init__(self, game, scenario, seed, key, data_dir, *, timeout=180, game_factory=None, scenario_loader=None, replay_dir=None):
+    def __init__(self, game, scenario, seed, key, data_dir, *, timeout=180, game_factory=None, scenario_loader=None, replay_dir=None, flush_order=FLUSH_ORDER):
+        if flush_order not in FLUSH_ORDERS:
+            raise ValueError(f"flush_order must be one of {FLUSH_ORDERS}")
         self.game, self.scenario, self.seed, self.key = game, scenario, seed, key
+        self.flush_order = flush_order
         self.data_dir, self.timeout = Path(data_dir), timeout
         self.replay_dir = Path(replay_dir) if replay_dir is not None else self.data_dir  # the server keeps them apart
         self.game_factory, self.scenario_loader = game_factory, scenario_loader
@@ -164,7 +182,7 @@ class MatchReferee:
             json.dumps(self.scenario, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
         self.log.write("start", scenario=self.scenario, seed=self.seed, tick=self.game.tick,
                        tick_budget=self.game.budget, scenario_name=scenario_name, scenario_sha256=scenario_sha256,
-                       **(self.game.pins() if hasattr(self.game, "pins") else {}))
+                       flush_order=self.flush_order, **(self.game.pins() if hasattr(self.game, "pins") else {}))
         # Unsigned spectator replay, set up only after the signed start record exists. Each frame carries the fingerprint
         # signed for its slice. It never touches the log, replies or results; a setup failure just means no replay.
         self.capture = None
@@ -394,14 +412,29 @@ class MatchReferee:
         alerts = {1: None, 2: None}
         emitted_alerts = set()
         try:
+            flush_index = {}
             if requested:
+                buffer = getattr(self.game, "effect_buffer", None)
+                if buffer is not None:
+                    seats = flush_seats(self.flush_order, current)
+                    if seats:
+                        buffer.order_by_seat(seats)
+                    buffer.attempted = []
+                def dispatched():
+                    # Each order's position in the real flush, by its first dispatched (or attempted) effect. None: no
+                    # effect of the order was dispatched (it made none, or an earlier effect failed and it never ran).
+                    tags = getattr(buffer, "attempted", ())
+                    return {tag: i for i, tag in enumerate(dict.fromkeys(t for t in tags if t is not None))}
                 try:
                     self.game.flush_deferred_effects()
+                    flush_index = dispatched()
                 except Exception as exc:
+                    flush_index = dispatched()
                     for player in (1, 2):
                         for cmd, _, result in self.queues[player]:
                             self.log.write("command", player=player, slice=current, tick=self.game.tick,
-                                           cmd=cmd, input_seq=result["input_seq"], queue_order=result["queue_order"], stage="exec", ok=False, error=str(exc))
+                                           cmd=cmd, input_seq=result["input_seq"], queue_order=result["queue_order"],
+                                           flush_index=flush_index.get((player, result["input_seq"])), stage="exec", ok=False, error=str(exc))
                     raise
                 observations = {p: self._observation(p) for p in (1, 2)} if hasattr(self.game, "pid") else None
                 demolished = {(building_id, uid) for building_id, uid, _ in getattr(self.game, "_pending_demolish", ())}
@@ -441,7 +474,8 @@ class MatchReferee:
                             if "error" in receipt:
                                 result.update(ok=False, error=receipt["error"])
                         self.log.write("command", player=player, slice=current, tick=self.game.tick,
-                                       cmd=cmd, input_seq=result["input_seq"], queue_order=result["queue_order"], stage="exec", ok=result["ok"], error=result.get("error"), **details)
+                                       cmd=cmd, input_seq=result["input_seq"], queue_order=result["queue_order"],
+                                       flush_index=flush_index.get((player, result["input_seq"])), stage="exec", ok=result["ok"], error=result.get("error"), **details)
             self.over = self.over or self._result()
             if hasattr(self, "_forts"):
                 removed = {1: set(), 2: set()}
@@ -661,7 +695,14 @@ class MatchReferee:
                     raise GameError("order cap exceeded")
                 pending_before = {id(item) for name in ("_pending", "_pending_walls", "_pending_demolish")
                                   for item in getattr(self.game, name, ())}
-                value = method(**args, player=player)
+                buffer = getattr(self.game, "effect_buffer", None)
+                if buffer is not None:
+                    buffer.tag = (player, input_seq)  # every effect this order buffers is this seat's
+                try:
+                    value = method(**args, player=player)
+                finally:
+                    if buffer is not None:
+                        buffer.tag = None
                 pending_orders = getattr(self.game, "_mvm_pending_orders", None)
                 if pending_orders is None:
                     pending_orders = self.game._mvm_pending_orders = {}

@@ -330,6 +330,7 @@ def test_watch_and_capture(tmp_path, monkeypatch):
             if cmd == "build":
                 raise ValueError("refused")
         def state(self): return {"gold": 100, "units": [{"id": self.seat, "owner": self.seat, "type": "lord", "x": 3, "y": 4, "hp": 99}], "buildings": []}
+        def health(self): return {"ok": True}  # an image from before flush_order: arrival, like this unstamped log
         def close(self): pass
 
     class Container:
@@ -341,7 +342,7 @@ def test_watch_and_capture(tmp_path, monkeypatch):
     path = episode(tmp_path / "episode.jsonl")
     replay_watch(path, vnc_port=5901, slice_delay=2, start_slice=1, container_factory=Container, on_slice=lambda entry, states: seen.append(entry["slice"]))
     assert seen == [1] and delays == [2]
-    assert calls[0] == ("pvp", 5, {"vnc": True, "vnc_port": 5901})
+    assert calls[0] == ("pvp", 5, {"vnc": True, "vnc_port": 5901, "flush_order": "arrival"})
     assert len([c for c in calls if len(c) == 2 and c[1] == "end_turn"]) == 4
     output = tmp_path / "frames.replay.jsonl"
     rv.capture_frames(path, output, container_factory=Container)
