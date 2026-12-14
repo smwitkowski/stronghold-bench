@@ -314,7 +314,7 @@ def test_a_new_target_resets_the_drop_clock_but_not_the_cap():
     bot = make_opponent("siege", player=1)
     bot.siege_engaged_turn = 0
     assert _hold(bot, game, range(0, 3), lambda t: 100 if t < 2 else 80) is None  # gate 90 drops on turn 2
-    assert bot.gate_watch == {"id": 90, "health": 80, "drop": 2}
+    assert {k: bot.gate_watch[k] for k in ("id", "health", "drop")} == {"id": 90, "health": 80, "drop": 2}
     # Turn 3: a nearer gate 91 appears; the ram switches to it at full health and works on it for a while.
     game.data["enemy"]["buildings"].append({"id": 91, "type": "gatehouse", "x": 20, "y": 20, "health": 100})
     assert _hold(bot, game, range(3, 2 + bot.GATE_STALL_TURNS + 10)) is None
@@ -360,6 +360,61 @@ def test_malformed_gate_observations_are_no_information():
         snapshot = copy.deepcopy(game.data)
         assert _hold(bot, game, range(1, 100)) == bot.GATE_HOLD_CAP, name
         assert game.data == snapshot, name
+
+
+def test_a_building_without_an_id_is_never_targeted_and_shows_nothing_gone():
+    # Delta review 1, finding 1.
+    game = _engines_game()
+    bot = make_opponent("siege", player=1)
+    bot.siege_engaged_turn = 0
+    assert _hold(bot, game, [0]) is None  # the ram targets gate 90 at (78, 79)
+    game.data["view"] = {"rows": [[79, 70, 85]]}
+    game.data["enemy"]["buildings"][0].pop("id")  # the gate's record lost its id
+    assert _hold(bot, game, range(1, 3)) is None
+    assert not any(c[0] == "attack_building" and c[-1] is None for c in game.calls)
+    game.data["enemy"]["buildings"] = [{}]  # a record with nothing in it
+    assert _hold(bot, game, range(3, 100)) == bot.GATE_HOLD_CAP
+    # Same for walls: walls=None after a wall was targeted is no hole.
+    game = _engines_game(gate=False)
+    bot = make_opponent("siege", player=1)
+    bot.siege_targets["walls"] = {(78, 78)}
+    game.data["view"] = {"rows": [[78, 70, 85]]}
+    game.data["enemy"]["walls"] = None
+    bot._offense_step(game, game.data, {"x": 10, "y": 10})
+    assert not bot.breached
+
+
+def test_a_lost_reading_after_a_drop_is_no_stall():
+    # Delta review 1, finding 2: 100 at targeting, 90 on turn 1, then no usable reading at all.
+    for spoil in (lambda e: e.pop("buildings", None), lambda e: e["buildings"][0].update(health=None)):
+        game = _engines_game()
+        bot = make_opponent("siege", player=1)
+        bot.siege_engaged_turn = 0
+        assert _hold(bot, game, [0, 1], lambda t: 100 if t == 0 else 90) is None
+        assert bot.gate_watch["drop"] == 1
+        spoil(game.data["enemy"])
+        assert _hold(bot, game, range(2, 100)) == bot.GATE_HOLD_CAP
+
+
+def test_only_the_current_target_falling_releases_the_wave():
+    # Delta review 1, finding 3: gate 90 is hit, the ram switches to nearer gate 91, then 90 vanishes in view.
+    game = _engines_game()
+    bot = make_opponent("siege", player=1)
+    bot.siege_engaged_turn = 0
+    assert _hold(bot, game, range(0, 3), lambda t: 100 if t < 2 else 80) is None
+    game.data["enemy"]["buildings"].append({"id": 91, "type": "gatehouse", "x": 20, "y": 20, "health": 100})
+    assert _hold(bot, game, [3]) is None and bot.gate_watch["id"] == 91
+    game.data["enemy"]["buildings"] = [b for b in game.data["enemy"]["buildings"] if b["id"] != 90]
+    game.data["view"] = {"rows": [[79, 70, 85]]}  # gate 90's tile is in view and it is gone
+    assert _hold(bot, game, range(4, 100)) == bot.GATE_HOLD_CAP
+    # Gate 91 itself falling does release it.
+    bot = make_opponent("siege", player=1)
+    bot.siege_engaged_turn = 0
+    game = _engines_game()
+    game.data["enemy"]["buildings"] = [{"id": 91, "type": "gatehouse", "x": 20, "y": 20, "health": 100}]
+    assert _hold(bot, game, [0]) is None
+    game.data["enemy"]["buildings"][0]["health"] = 0
+    assert _hold(bot, game, [1]) == 1
 
 
 def test_an_empty_ram_without_max_crew_does_not_crash():
@@ -448,9 +503,31 @@ def test_a_crew_purchase_never_dips_into_the_assassin_reserve():
     _run(game, bot, 12)
     assert not any(c[0] == "recruit" for c in game.calls) and game.data["gold"] == 360
     assert not bot.crew_bought
-    game, bot = _empty_ram_game(gold=400)  # wave not full: recruit runs first, so the reserve buys assassins
+    game, bot = _empty_ram_game(gold=400)  # wave not full: crew from gold above the reserve, the 250 reserve buys assassins
     _run(game, bot, 12)
-    assert [c for c in game.calls if c[0] == "recruit"] == [("recruit", "assassin", 6)]  # what #33 buys
+    assert [c for c in game.calls if c[0] == "recruit"] == [("recruit", "engineer", 4), ("recruit", "assassin", 4)]
+
+
+def test_a_crew_purchase_uses_this_turns_crew_not_last_turns():
+    # Delta review 1, finding 4: empty on turn 0, crewed 4/4 on turn 1 -> no purchase.
+    game, bot = _empty_ram_game(gold=400)
+    _full_wave(game)
+    game.data["gold"] = 200  # turn 0: the shortfall is seen but not affordable
+    _run(game, bot, 1)
+    game.data["gold"] = 400
+    next(u for u in game.data["units"] if u["id"] == 40)["crew"] = 4
+    game.calls.clear()
+    _run(game, bot, 6)
+    assert not any(c[0] == "recruit" for c in game.calls) and game.data["gold"] == 400
+    # Four free engineers arrive instead: they are sent, and none are bought.
+    game, bot = _empty_ram_game(gold=200)
+    _full_wave(game)
+    _run(game, bot, 1)
+    game.data["gold"] = 400
+    game.data["units"] += [{"id": i, "owner": 1, "type": "engineer", "x": 15, "y": 15} for i in (60, 61, 62, 63)]
+    game.calls.clear()
+    _run(game, bot, 1)
+    assert [c for c in game.calls if c[0] in ("recruit", "man")] == [("man", [60, 61, 62, 63], 40)]
 
 
 def test_a_ram_with_some_crew_walking_gets_only_the_rest_once():
