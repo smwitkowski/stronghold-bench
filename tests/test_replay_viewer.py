@@ -296,7 +296,7 @@ const sized = new Proxy(function () {}, {get: (t, k) => k === 'width' || k === '
   apply: () => sized, construct: () => any, set: () => true});
 // the map, minimap, legend and a top-bar button get page-like boxes (px in the 600x600 map); the map's 2D context records
 // every fillRect with its fill (a string colour, or 'pattern')
-const RECTS = {map: [0, 0, 600, 600], mini: [420, 420, 590, 590], legend: [10, 560, 300, 590], zin: [520, 10, 550, 36]}, fills = [];
+const RECTS = {map: [0, 0, 600, 600], mini: [420, 420, 590, 590], legend: [10, 560, 300, 590], zin: [520, 10, 550, 36], viewnote: [0, 0, 0, 0]}, fills = [];  // the owner note is hidden in God view
 let fill = null;
 const pen = new Proxy(function () {}, {get: (t, k) => k === 'fillRect' ? (x, y, w, h) => fills.push([x, y, w, h, typeof fill === "string" ? fill : "pattern"]) :
   k === "fillStyle" ? fill : k === Symbol.toPrimitive ? () => 0 : k === Symbol.iterator ? undefined : any,
@@ -511,3 +511,56 @@ def test_iso_fit_frames_both_castles_clear_of_the_overlays(tmp_path):
                 assert x1 <= a0 or x0 >= a1 or y1 <= b0 or y0 >= b1  # clear of each overlay
         papers = set(re.findall(r"paper:'(#[0-9A-Fa-f]{6})'", html))
         assert len(papers) == 2 and out["backdrops"] and not papers & set(out["backdrops"])
+
+
+# records every call and style write on the map's 2D context, then draws one paused slice in a chosen view, camera held
+TRACE_HARNESS = r"""
+const fs = require('fs'), [page] = process.argv.slice(-1), html = fs.readFileSync(page, 'utf8');
+const data = html.split('<script id="replay-data" type="application/json">')[1].split('</script>')[0];
+const code = html.split('<script>').pop().split('</script>')[0];
+const any = new Proxy(function () {}, {get: (t, k) => k === Symbol.toPrimitive ? () => 0 : k === Symbol.iterator ? undefined : any,
+  apply: () => any, construct: () => any, set: () => true});
+const frames = [], trace = [], v = a => typeof a === 'number' ? Math.round(a * 100) / 100 : typeof a === 'string' ? a : typeof a;
+globalThis.window = globalThis; globalThis.devicePixelRatio = 1;
+const sized = new Proxy(function () {}, {get: (t, k) => k === 'width' || k === 'height' ? 600 : k === Symbol.toPrimitive ? () => 0 : k === Symbol.iterator ? undefined : sized,
+  apply: () => sized, construct: () => any, set: () => true});
+const pen = new Proxy({}, {get: (t, k) => typeof k === 'symbol' ? undefined : k === 'canvas' ? sized : (...a) => (trace.push([k, ...a.map(v)]), any),
+  set: (t, k, x) => (trace.push(['=' + String(k), v(x)]), true)});
+const map = new Proxy(function () {}, {get: (t, k) => k === 'getContext' ? () => pen : k === 'getBoundingClientRect' ?
+  () => ({left: 0, top: 0, right: 600, bottom: 600, width: 600, height: 600}) : k === 'width' || k === 'height' ? 600 :
+  k === Symbol.toPrimitive ? () => 0 : k === Symbol.iterator ? undefined : sized, apply: () => sized, construct: () => any, set: () => true});
+globalThis.document = {getElementById: id => id === 'replay-data' ? {textContent: data} : id === 'map' ? map : sized, createElement: () => any,
+  documentElement: {dataset: {theme: 'dark'}}, querySelectorAll: () => [], addEventListener: () => {}};
+globalThis.ResizeObserver = any; globalThis.Path2D = any; globalThis.DOMMatrix = any; globalThis.alert = () => {};
+globalThis.localStorage = {getItem: k => k === 'replay-mode' ? 'iso' : null, setItem: () => {}};
+globalThis.requestAnimationFrame = f => frames.push(f);
+new Function(code)();
+for (let i = 0; i < 3 && frames.length; i++) frames.shift()(1000);
+const r = window.__replay, out = {};
+for (const view of ['1', 'god']) { r.seek(+process.env.SLICE, view); r.look(30, 30, 24); trace.length = 0; frames.shift()(2000); out[view] = trace.slice() }
+console.log(JSON.stringify(out));
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_iso_player_view_ignores_hidden_enemy_structures(tmp_path):
+    # a P1 ram beside a P2 gatehouse that loses health, with P2 walls at its side: P1's view must draw exactly the same
+    # whether that gate loses health, keeps it, or there are no P2 structures at all (no aim, impact flash or occlusion ring)
+    def build(gate_hp, p2):
+        rows = crafted()
+        rows[0]["map_size"], rows[0]["building_sides"] = 100, {"large_gatehouse": 5}
+        for f in rows[1:]:
+            f["buildings"] = [[60, 2, "large_gatehouse", 28, 32, 1000 if f["slice"] < 5 else gate_hp, 1000]] if p2 else []
+            if "walls" in f:
+                f["walls"] = {"2": [[x, 32] for x in range(34, 40)]} if p2 else {}
+        name = f"m{gate_hp}{p2}"
+        rv.write_replay(rows, tmp_path / f"{name}.replay.jsonl")
+        assert rv.main(["render", str(tmp_path / f"{name}.replay.jsonl"), "-o", str(tmp_path / f"{name}.html")]) == 0
+        run = subprocess.run(["node", "-e", TRACE_HARNESS, str(tmp_path / f"{name}.html")], capture_output=True, text=True,
+                             timeout=60, env={**os.environ, "SLICE": "5"})
+        assert run.returncode == 0, run.stderr[-2000:]
+        return json.loads(run.stdout)
+
+    hurt, kept, bare = build(950, True), build(1000, True), build(1000, False)
+    assert hurt["1"] and hurt["1"] == kept["1"] == bare["1"]
+    assert hurt["god"] != kept["god"]  # God view still shows the impact

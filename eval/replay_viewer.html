@@ -47,7 +47,7 @@ aside{display:flex;flex-direction:column;min-height:0;background:var(--card)}
 .turn .hd .when{margin-left:auto}.ord{font-size:11.5px;line-height:1.5;padding-left:16px;overflow-wrap:anywhere}.ord.go{cursor:pointer}.ord.go:hover{text-decoration:underline;background:var(--paper)}
 .why{margin-top:4px;color:var(--ink2);font-size:12px}.why summary{cursor:pointer;list-style:none}.why summary::-webkit-details-marker{display:none}.why summary b{font-size:10px;color:var(--muted);margin-right:4px}
 .why pre{white-space:pre-wrap;font:12px/1.5 'Inter',system-ui,sans-serif;margin:4px 0 0;max-height:260px;overflow:auto;background:var(--paper);padding:6px}.empty{padding:14px 10px;color:var(--muted)}
-@media (max-width:900px){body{overflow:auto;height:auto}main{grid-template-columns:1fr}.mapwrap{height:62vh}aside{max-height:none}.tabbody{max-height:60vh}header.top{flex-wrap:wrap;align-items:flex-start}.seats{justify-content:flex-start}#legend{display:none}#mini{width:96px;height:96px}}
+@media (max-width:900px){body{overflow:auto;height:auto}main{grid-template-columns:1fr}.mapwrap{height:62vh}aside{max-height:none}.tabbody{max-height:60vh}header.top{flex-wrap:wrap;align-items:flex-start}.seats{justify-content:flex-start}#legend{display:none}#mini{width:96px;height:96px}#viewnote{position:absolute;left:0;top:calc(100% + 4px);margin-left:0;white-space:nowrap}}
 </style></head><body>
 <header class="top"><div>__BACK__<h1>__TITLE__</h1><div class="meta" id="meta"></div></div><div class="seats" id="seats"><button id="theme" type="button">Light theme</button></div></header>
 <main>
@@ -146,10 +146,10 @@ const KEEPS=[],CASTLES=(()=>{const seen={};for(const f of F)for(const b of f.bui
     for(const f of F)for(const b of f.buildings||[])if(b[1]===o&&(bclass(b[2])==='defense'?near(b[3],b[4]):!/farm|orchard/.test(b[2])&&Math.hypot(b[3]+(SIDES[b[2]]||3)/2-cx,b[4]+(SIDES[b[2]]||3)/2-cy)<=24))add(b[3],b[4],SIDES[b[2]]||3);
     return{u0:u0-3,u1:u1+3,v0:v0-16,v1:v1+4}})})();
 // overlays the framing keeps clear of, in canvas px: the minimap and legend (bottom) and the button bars (top)
-function insets(){const c=cv.getBoundingClientRect(),r=[];for(const id of ['mini','legend','zin']){const q=$(id).getBoundingClientRect();if(q.width>0&&q.height>0)r.push([q.left-c.left,q.top-c.top,q.right-c.left,q.bottom-c.top,id])}return r}
+function insets(){const c=cv.getBoundingClientRect(),r=[];for(const id of ['mini','legend','zin','viewnote']){const q=$(id).getBoundingClientRect();if(q.width>0&&q.height>0)r.push([q.left-c.left,q.top-c.top,q.right-c.left,q.bottom-c.top,id])}return r}
 function isoFit(){const box=(a,b)=>({u0:Math.min(a.u0,b.u0),u1:Math.max(a.u1,b.u1),v0:Math.min(a.v0,b.v0),v1:Math.max(a.v1,b.v1)});
   let C=null;for(const c of CASTLES)C=C?box(C,c):c;const A=C?box(IB||C,C):IB||{u0:U0,u1:U1,v0:V0,v1:V1};C=C||A;
-  const m=14,ins=insets(),top=Math.max(m,...ins.filter(r=>r[4]==='zin').map(r=>r[3]+8)),low=ins.filter(r=>r[4]!=='zin'),
+  const m=14,ins=insets(),top=Math.max(m,...ins.filter(r=>r[4]==='zin'||r[4]==='viewnote').map(r=>r[3]+8)),low=ins.filter(r=>r[4]!=='zin'&&r[4]!=='viewnote'),
     mm=low.find(r=>r[4]==='mini'),lg=low.find(r=>r[4]==='legend'),fitK=(B,R)=>Math.min((R[2]-R[0])/(B.u1-B.u0),2*(R[3]-R[1])/(B.v1-B.v0));
   let R=null,kc=0;for(const r of [[m,top,(mm?mm[0]:W)-m,(lg?lg[1]:Hh)-m],[m,top,W-m,Math.min(...low.map(q=>q[1]),Hh)-m]]){if(r[2]-r[0]<40||r[3]-r[1]<40)continue;
     const kC=fitK(C,r),k=CASTLES.length>1?Math.min(kC,Math.max(fitK(A,r),.9*kC)):fitK(A,r);if(k>kc){kc=k;R=r}}
@@ -448,10 +448,10 @@ function engine(t,x,y,z,tc,ax,sg){const H2=ax==='x';
   const ex=X+Math.cos(a)*r,ey=Y-kc*.9*big+Math.sin(a)*r;ctx.strokeStyle='#6B5034';ctx.lineWidth=lw*1.15;ctx.beginPath();ctx.moveTo(X-Math.cos(a)*r*.3,Y-kc*.9*big-Math.sin(a)*r*.3);ctx.lineTo(ex,ey);ctx.stroke();ctx.lineCap='butt';
   ctx.fillStyle='#3A2C1F';ctx.beginPath();ctx.arc(ex,ey,kc*.3*big,0,7);ctx.fill();ctx.fillStyle='#857965';ctx.beginPath();ctx.arc(ex,ey-kc*.12*big,kc*.16*big,0,7);ctx.fill();return 3*big}
 // the enemy structure an engine is working on: within reach, a building losing health first, then the nearest gate, tower,
-// keep or wall; else null
+// keep or wall the current view shows; else null (a player view never aims at, or flashes on, a structure it hides)
 function engineTarget(u,x,y,f,wl,hurt){let best=null,bd=4.5;const near=(px,py,b,bias=0)=>{const d=Math.hypot(px-x,py-y);if(d-bias<bd){bd=d-bias;best={x:px,y:py,b,d}}};
-  for(const b of f.buildings||[]){if(b[1]===u[1]||!hurt.has(b[0])&&!/defense|keep/.test(bclass(b[2])))continue;const s=SIDES[b[2]]||3;near(Math.max(b[3],Math.min(b[3]+s,x)),Math.max(b[4],Math.min(b[4]+s,y)),b,hurt.has(b[0])?3:0)}
-  for(const o in wl.list)if(o!=u[1])for(const [wx_,wy_] of wl.list[o])if(Math.abs(wx_+.5-x)<5&&Math.abs(wy_+.5-y)<5)near(Math.max(wx_,Math.min(wx_+1,x)),Math.max(wy_,Math.min(wy_+1,y)),null);return best}
+  for(const b of f.buildings||[]){if(b[1]===u[1]||!vis(b[1])||!hurt.has(b[0])&&!/defense|keep/.test(bclass(b[2])))continue;const s=SIDES[b[2]]||3;near(Math.max(b[3],Math.min(b[3]+s,x)),Math.max(b[4],Math.min(b[4]+s,y)),b,hurt.has(b[0])?3:0)}
+  for(const o in wl.list)if(o!=u[1]&&vis(o))for(const [wx_,wy_] of wl.list[o])if(Math.abs(wx_+.5-x)<5&&Math.abs(wy_+.5-y)<5)near(Math.max(wx_,Math.min(wx_+1,x)),Math.max(wy_,Math.min(wy_+1,y)),null);return best}
 let EC=null,ET=null;
 // draw one engine on top; when a wall or building in front of it would have hidden it, ring it with its seat's colour
 function lateEngine(t,x,y,z,tc,ax,sg,g,anchor,hidden){const [px,py]=anchor,pz=z,draw=()=>zoomed(px,py,pz,g,()=>engine(t,x,y,z,tc,ax,sg));
@@ -473,8 +473,9 @@ const alive=u=>!(u&&u[5]!=null&&!(u[5]>0)),FALLEN=[];for(let i=1;i<N;i++)if(F[i]
   if(i&&DIFF[i].breach.length){const big=[...cur.values()].filter(r=>r[2]>1);for(const [x,y,o] of DIFF[i].breach)if(!big.some(r=>x>=r[0]&&x<r[0]+r[2]&&y>=r[1]&&y<r[1]+r[2])){if(cur===RUINS[i-1])cur=new Map(cur);cur.set('w'+x+','+y,[x,y,1,o])}}
   if(cur.size&&f.walls){for(const [key,r] of cur)if(r[2]===1&&WALLS[i][r[3]]&&WALLS[i][r[3]].set.has(r[0]+','+r[1])){if(cur===RUINS[i-1])cur=new Map(cur);cur.delete(key)}} // rebuilt
   RUINS.push(cur);FALLS.push(fall)}})();
-function isoWalls(i){let r=WISO.get(i);if(r)return r;const cov=new Set();for(const b of F[i].buildings||[]){const c=bclass(b[2]);if(c==='defense'||c==='keep')cover(cov,b[3],b[4],SIDES[b[2]]||3)}
-  const list={},set=new Set(cov);for(const o in WSHOW[i]){list[o]=WSHOW[i][o].filter(t=>!cov.has(t[0]+','+t[1]));for(const t of list[o])set.add(t[0]+','+t[1])}r={list,set};WISO.set(i,r);return r}
+// per view: a player view joins and trims walls against its own structures only
+function isoWalls(i){const key=i+':'+view;let r=WISO.get(key);if(r)return r;const cov=new Set();for(const b of F[i].buildings||[]){const c=bclass(b[2]);if(vis(b[1])&&(c==='defense'||c==='keep'))cover(cov,b[3],b[4],SIDES[b[2]]||3)}
+  const list={},set=new Set(cov);for(const o in WSHOW[i]){if(!vis(o))continue;list[o]=WSHOW[i][o].filter(t=>!cov.has(t[0]+','+t[1]));for(const t of list[o])set.add(t[0]+','+t[1])}r={list,set};WISO.set(key,r);return r}
 function piles(i){let r=PILES.get(i);if(r)return r;const by={};for(const b of F[i].buildings||[])if(b[2]==='stockpile')(by[b[1]]=by[b[1]]||[]).push([b[3],b[4]]);r={};
   for(const o in by){const cov=new Set();stockCover(cov,by[o]);r[o]={cells:[...cov].map(s=>s.split(',').map(Number)),recs:by[o]}}PILES.set(i,r);return r}
 function puff(X,Y,r,a,seed){ctx.fillStyle='rgba(232,216,184,'+(a*.6)+')';ctx.beginPath();for(let j=0;j<4;j++){const dx=(hsh(seed,j,41)-.5)*r*1.4,dy=(hsh(seed,j,42)-.7)*r*.8;ctx.moveTo(X+dx+r*.6,Y+dy);ctx.arc(X+dx,Y+dy,r*(.45+hsh(seed,j,43)*.3),0,7)}ctx.fill();
@@ -530,7 +531,7 @@ function drawIso(now){const i=Math.min(N-1,Math.floor(pos)),t=pos-i,moving=(play
         anchor=ax==='y'?[x,tg.y]:[tg.x,y];hit=!!b&&hurt.has(b[0])}}
     const z=at(LV,x,y)*LIFT,X=PX(x,y),Y=PY(x,y,z),K=kc*g,d0=x+y;let hidden=false;
     for(const p of picks)if(p.kind==='b'&&!hidden){const b=p.b,s=SIDES[b[2]]||3;hidden=b[3]+b[4]+s>d0&&p.x<X+1.5*K&&p.x+p.w>X-1.5*K&&p.y<Y+.5*K&&p.y+p.h>Y-2.5*K}
-    if(!hidden)for(const o in wl.list){for(const [a,b] of wl.list[o]){const dv=a+b-d0;if(dv>-1&&dv<7&&Math.abs((a-b)-(x-y))<1.6*g){hidden=true;break}}if(hidden)break}
+    if(!hidden)for(const o in wl.list){if(!vis(o))continue;for(const [a,b] of wl.list[o]){const dv=a+b-d0;if(dv>-1&&dv<7&&Math.abs((a-b)-(x-y))<1.6*g){hidden=true;break}}if(hidden)break}
     ctx.globalAlpha=alpha;const top=lateEngine(u[2],x,y,z,TCOL[u[1]]||'#555',ax,sg,g,anchor,hidden)*K/2+kc;ctx.globalAlpha=1;
     if(hit){const e=moving?1-phase*.6:.7;flash(PX(anchor[0],anchor[1]),PY(anchor[0],anchor[1],z+1.1),K*.9,.9*e)}
     picks.push({kind:'u',x:X,y:Y-top/2,r:Math.max(top/2,6),u,hp});const m=maxhp(u[2]);if(m)bars.push([X,Y-top-3,Math.max(14,K*1.6),hp/m,u[1],false])}
@@ -677,5 +678,5 @@ function emptyState(){ctx.setTransform(dpr,0,0,dpr,0,0);ctx.fillStyle=PAPER;ctx.
   ctx.fillText('This match recorded no slices: nothing to play.',W/2,Hh/2);ctx.textAlign='left'}
 if(N){cam.s=fitScale();[cam.x,cam.y]=fitCentre();showMode();onSlice(0);requestAnimationFrame(tick)}
 else{for(const id of ['play','back','fwd','reel','skip','speed','zin','zout','fit'])$(id).disabled=true;$('clock').textContent='No slices recorded';emptyState()}
-window.__replay={N,keeps:()=>keepRects(),insets:()=>insets(),view:()=>[W,Hh],look:(x,y,s)=>flyTo(x,y,s,0),marks:MARKS.length,walls:WSHOW.map(w=>Object.values(w).reduce((n,l)=>n+l.length,0)),ready:true};
+window.__replay={N,keeps:()=>keepRects(),insets:()=>insets(),view:()=>[W,Hh],look:(x,y,s)=>flyTo(x,y,s,0),seek:(i,v)=>{pos=i;view=v||view;dirty=true},marks:MARKS.length,walls:WSHOW.map(w=>Object.values(w).reduce((n,l)=>n+l.length,0)),ready:true};
 </script></body></html>
