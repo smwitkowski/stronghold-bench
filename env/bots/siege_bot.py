@@ -1,4 +1,6 @@
 """Conservative economy and mobile siege policy for CPU ladder experiments."""
+import math
+
 from crusader import CrusaderError
 
 from .config import BotConfig
@@ -13,11 +15,23 @@ SIEGE = BotConfig(name="siege", taxes_max=3, highest_popularity=75,
 
 
 GATES = ("gatehouse", "gatehouse_turned", "large_gatehouse", "large_gatehouse_turned")
+TOWERS = ("lookout_tower", "perimeter_tower", "defense_turret", "square_tower", "round_tower")
+SHOOTERS = ("archer", "crossbowman", "arabian_archer", "slinger", "horse_archer", "fire_thrower")
 
 
 def _number(value):
     """A usable int/float observation, else None (missing, None, bool or garbled)."""
     return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def _health(value):
+    """A usable health reading: a finite number >= 0, else None (also NaN, infinities, negatives)."""
+    return value if _number(value) is not None and 0 <= value < math.inf else None  # exact for huge ints, unlike isfinite
+
+
+def _tile(value):
+    """A usable map coordinate: a finite number on the 400-tile map, else None (also NaN, infinities, 1e200)."""
+    return value if _number(value) is not None and 0 <= value <= 399 else None
 
 
 def _id(value):
@@ -57,6 +71,16 @@ class SiegeBot(StrongholdBot):
     # Dispatch anyway once its health stops dropping (health is shown in 10% steps) or at the cap.
     GATE_STALL_TURNS = 4
     GATE_HOLD_CAP = 3 * (SIEGE_ENGAGEMENT_TURNS + ARMED_WAVE_WAIT)
+    # While held for a gate, the wave waits on the line from the gate to the keep, out of reach of the
+    # gatehouse and of every enemy tower or ranged unit in view. On Saladin the walk from home took ~17
+    # turns (~10 tiles a turn) and the gate fell ~20 turns before the match ended.
+    # ponytail: SHOT_RANGE is a guess at archer/tower reach in tiles, not measured; calibrate from a live trace.
+    SHOT_RANGE = 25
+    STAGE_STEP = 5       # candidate points every 5 tiles back from the gate
+    STAGE_MAX = 60       # never further back than this (or the keep, if nearer)
+    STAGE_RADIUS = 8     # a unit within this of the point is staged
+    STAGE_RETRY = 4      # turns between re-issues to units standing away from the point
+    GROUP_SPREAD = 10    # a member of an 8x8-cell enemy group is within 7*sqrt(2) < 10 tiles of its centroid
 
     def __init__(self, player=1):
         super().__init__(SIEGE, player)
@@ -70,6 +94,8 @@ class SiegeBot(StrongholdBot):
         # The gate the ram attacks now: {"id", "x", "y", "health", "drop", "readings", "seen"}; reset when it changes.
         self.gate_watch = None
         self.crew_bought = set()  # rams whose shortfall was already ordered: one purchase per ram, ever
+        # Where the held wave waits: {"gate", "dist", "point", "turn" (last order), "seen" (id -> position)}.
+        self.staging = None
 
     def _sync_pools(self, own_units):
         soldiers = [u for u in own_units if u.get("type") not in
@@ -183,6 +209,80 @@ class SiegeBot(StrongholdBot):
                 engineers = engineers[len(chosen):]
         return [u["id"] for u in rams if u.get("crew") != 0]
 
+    def _threats(self, state, buildings):
+        """[(x, y, reach)] for every enemy tower and ranged unit in view with a usable map position. A ranged
+        group (the bridge groups enemies past the first 40 by 8x8 cell) is placed at its centroid, so its reach
+        grows by GROUP_SPREAD unless it has exactly one member; a member is never further than that from it."""
+        enemy = self._enemy(state)
+        units = [u for part in (state.get("units"), enemy.get("units")) if isinstance(part, list) for u in part]
+        groups = enemy.get("unit_groups") if isinstance(enemy.get("unit_groups"), list) else []
+        found = [(b, 0) for b in buildings if b.get("type") in TOWERS]
+        found += [(u, 0) for u in units if isinstance(u, dict) and u.get("type") in SHOOTERS
+                  and u.get("owner") not in (None, 0, self.player)]
+        found += [(g, 0 if _id(g.get("count")) == 1 else self.GROUP_SPREAD) for g in groups if isinstance(g, dict)
+                  and g.get("type") in SHOOTERS and g.get("owner") not in (None, 0, self.player)]
+        return [(t["x"], t["y"], self.SHOT_RANGE + spread) for t, spread in found
+                if _tile(t.get("x")) is not None and _tile(t.get("y")) is not None]
+
+    def _stage_point(self, state, keep, buildings):
+        """(distance back from the watched gate toward the keep, point). Candidates run in STAGE_STEP steps from
+        the last distance for this gate (never nearer, so a threat leaving the camera doesn't pull the wave in)
+        to STAGE_MAX or the keep. The first one out of reach of the gate and every threat wins; if none is, the
+        one with the most room to the nearest threat."""
+        watch = self.gate_watch
+        gx, gy = watch["x"], watch["y"]
+        dx, dy = keep["x"] - gx, keep["y"] - gy
+        length = max(1.0, (dx * dx + dy * dy) ** 0.5)
+
+        def at(d):
+            return (max(0, min(399, round(gx + d * dx / length))), max(0, min(399, round(gy + d * dy / length))))
+
+        threats = [(gx, gy, self.SHOT_RANGE)] + self._threats(state, buildings)
+        furthest = min(self.STAGE_MAX, length)
+        last = self.staging["dist"] if self.staging and self.staging["gate"] == watch["id"] else 0
+        candidates = [d for d in range(self.STAGE_STEP, int(furthest) + 1, self.STAGE_STEP) if d >= last]
+        if not candidates or candidates[-1] < furthest:
+            candidates.append(furthest)
+
+        def room(d):  # how far the point is outside the nearest threat's reach (negative: inside it)
+            x, y = at(d)
+            return min(_dist2(x, y, tx, ty) ** 0.5 - reach for tx, ty, reach in threats)
+        dist = next((d for d in candidates if room(d) > 0), None)
+        if dist is None:
+            dist = max(candidates, key=room)
+        return dist, at(dist)
+
+    def _stage_wave(self, game, state, keep, wave, own, buildings):
+        """Order the held wave toward the staging point for the gate the ram attacks now.
+
+        The whole wave is ordered when the point changes (a new target, or a threat pushing it back).
+        Otherwise only strays are re-ordered: units standing still (same position as last turn) away
+        from the point, at most every STAGE_RETRY turns. Walking units and units with no usable
+        position are never strays. A submission the game refuses counts as an attempt, so it too waits
+        STAGE_RETRY turns; a turn whose order cap is already spent sends nothing and retries next turn.
+        Without a usable keep or gate position there is no staging.
+        """
+        watch = self.gate_watch
+        if any(_tile(v) is None for v in (keep.get("x"), keep.get("y"), watch["x"], watch["y"])):
+            return
+        dist, point = self._stage_point(state, keep, buildings)
+        members = set(wave)
+        seen = {u["id"]: (u["x"], u["y"]) for u in own if u.get("id") in members
+                and _tile(u.get("x")) is not None and _tile(u.get("y")) is not None}
+        stage = self.staging if self.staging and self.staging["gate"] == watch["id"] else None
+        if stage is None or stage["point"] != point:
+            ids = wave
+        elif self.turn - stage["turn"] >= self.STAGE_RETRY:
+            ids = [i for i in wave if i in seen and seen[i] == stage["seen"].get(i)
+                   and _dist2(*seen[i], *point) > self.STAGE_RADIUS ** 2]
+        else:
+            ids = []
+        if ids and self._orders_left > 0:
+            self.order(game, "move", ids, *point)  # accepted or refused, this is the attempt the retry clock counts
+            stage = self.staging = {"gate": watch["id"], "dist": dist, "point": point, "turn": self.turn}
+        if stage is not None:
+            stage["seen"] = seen
+
     @staticmethod
     def _enemy(state):
         enemy = state.get("enemy")
@@ -230,7 +330,7 @@ class SiegeBot(StrongholdBot):
             # Only the gate the ram attacks now can release the wave, and only once it has fallen:
             # gone from a trusted list with its tile in view, or at health 0. A damaged one still blocks.
             observed = next((b for b in buildings if _id(b.get("id")) == watch["id"]), None)
-            health = _number(observed.get("health")) if observed else None
+            health = _health(observed.get("health")) if observed else None
             if (trusted and observed is None and visible(watch["x"], watch["y"])) or health == 0:
                 self.breached = True
             elif health is not None and watch["seen"] != self.turn:  # a usable reading; anything else is no information
@@ -271,7 +371,7 @@ class SiegeBot(StrongholdBot):
                             gate["id"], (gate["x"], gate["y"], gate.get("health")))
                         if not self.gate_watch or self.gate_watch["id"] != gate["id"]:
                             # A new target: its progress starts from this reading; the cap keeps counting.
-                            health = _number(gate.get("health"))
+                            health = _health(gate.get("health"))
                             self.gate_watch = {"id": gate["id"], "x": gate["x"], "y": gate["y"], "health": health,
                                                "drop": None, "readings": 0,
                                                "seen": self.turn if health is not None else None}
@@ -302,6 +402,8 @@ class SiegeBot(StrongholdBot):
                     wait += self.ARMED_WAVE_WAIT  # the armed wave is still being bought: give it a bounded few turns to fill
                 self.breached = held >= wait
         wave = sorted(self.pools["assault_wave"])
+        if self.gate_watch and not self.breached and wave:  # no gatehouse (Wolf): never reached
+            self._stage_wave(game, state, keep, wave, own, buildings)
         if self.breached and wave:
             if lord:
                 self.order(game, "attack", wave, lord["id"])
