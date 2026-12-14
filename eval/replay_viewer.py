@@ -20,6 +20,7 @@ allow-listed slots (_public_replay) before it reaches a page.
 import argparse
 import html
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -143,9 +144,10 @@ def refusal(row):
     return next((label for pattern, label in REFUSALS if pattern in error), STAGE_REFUSAL.get(row.get("stage"), "refused"))
 
 
-def from_episode(path, *, key=None, seats=None):
-    """Replay rows from a signed episode log alone: orders, events, monthly economy and the outcome; no world snapshots."""
-    rows = read_log(path)
+def from_episode(path, *, key=None, seats=None, rows=None):
+    """Replay rows from a signed episode log alone: orders, events, monthly economy and the outcome; no world snapshots.
+    rows: the log's rows already read (path still names the match)."""
+    rows = read_log(path) if rows is None else rows
     if key is not None and not (audit := verify(rows, key))["valid"]:
         raise ValueError("invalid episode log: " + "; ".join(audit["errors"]))
     if not rows or rows[0].get("kind") != "start":
@@ -193,12 +195,13 @@ def from_episode(path, *, key=None, seats=None):
     return _finish([header, *frames])
 
 
-def from_telemetry(telemetry_path, episode_path, *, key=None, seats=None):
-    """Episode replay plus sh-q17 per-slice ground truth: units of both seats, seat-2 buildings and walls."""
-    rows = from_episode(episode_path, key=key, seats=seats)
+def from_telemetry(telemetry_path, episode_path, *, key=None, seats=None, rows=None, telemetry=None):
+    """Episode replay plus sh-q17 per-slice ground truth: units of both seats, seat-2 buildings and walls. rows,
+    telemetry: the two files' rows already read."""
+    rows = from_episode(episode_path, key=key, seats=seats, rows=rows)
     header, frames = rows[0], {f["slice"]: f for f in rows[1:]}
     last_walls = None
-    for row in read_log(telemetry_path):
+    for row in read_log(telemetry_path) if telemetry is None else telemetry:
         frame = frames.get(row.get("slice"))
         if frame is None:
             continue
@@ -362,15 +365,17 @@ def _capture_gaps(static, complete):
     return [OWNER_GAP] + ([] if static.get("terrain") else ["no terrain layer"]) + ([] if complete else [CAPTURE_GAP])
 
 
-def from_capture(capture_path, episode_path, *, key=None, seats=None):
+def from_capture(capture_path, episode_path, *, key=None, seats=None, rows=None, capture=None):
     """Episode replay plus its live capture (<match>.replay.jsonl from bridge.replay_capture): the signed episode keeps
     orders, events and the outcome; the validated capture adds the ground layer and each slice's units, buildings, walls,
     crew and economy. A captured frame is used only if its fingerprint and tick equal the ones signed for that slice, so a
-    stale capture from another attempt never merges. Raises ValueError for a malformed capture or one that matches no slice."""
-    rows = from_episode(episode_path, key=key, seats=seats)
+    stale capture from another attempt never merges. Raises ValueError for a malformed capture or one that matches no slice.
+    rows, capture: the two files' rows already read."""
+    entries = read_log(episode_path) if rows is None else rows
+    rows = from_episode(episode_path, key=key, seats=seats, rows=entries)
     header, frames = rows[0], {f["slice"]: f for f in rows[1:]}
-    signed = {r.get("slice"): (r.get("tick"), r.get("fingerprint")) for r in read_log(episode_path) if r.get("kind") == "slice"}
-    capture = _public_replay(read_log(capture_path))
+    signed = {r.get("slice"): (r.get("tick"), r.get("fingerprint")) for r in entries if r.get("kind") == "slice"}
+    capture = _public_replay(read_log(capture_path) if capture is None else capture)
     captured = {f["slice"]: f for f in capture[1:] if "fingerprint" in f and signed.get(f["slice"]) == (f["tick"], f["fingerprint"])}
     if not captured:
         raise ValueError("replay capture matches no signed slice")
@@ -632,16 +637,122 @@ def _link(href, label):
     return f'<a class="back" href="{html.escape(href)}">← {html.escape(label)}</a>'
 
 
-def render_match(source, out_path, *, title=None, transcripts=(), trusted=False, back=None):
+_BASE_SEGMENT = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,63}")  # a folder name: no dots, so no hosts, IPs or file names
+_CLIPS = r'''<style>
+.clipbtn{display:block;width:calc(100% - 20px);margin:0 10px 8px;text-align:left;font-size:11px;letter-spacing:.04em;text-transform:uppercase}
+.clipbtn:before{content:"";display:inline-block;width:7px;height:7px;margin-right:7px;background:var(--hl)}
+dialog.clip{max-width:min(92vw,980px);padding:0;border:1px solid var(--strong);border-radius:2px;background:var(--card);color:var(--ink)}
+dialog.clip::backdrop{background:rgba(0,0,0,.6)}dialog.clip video,dialog.clip img{display:block;width:100%;height:auto;background:#000}
+.cliphead{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:8px 10px;font-size:12px}.clipnote{padding:6px 10px 9px;font-size:11px;color:var(--muted)}
+</style><script id="clip-data" type="application/json">__DATA__</script><script>
+'use strict';(function(){const D=JSON.parse(document.getElementById('clip-data').textContent),dlg=document.createElement('dialog');
+const note=D.authenticated?'Real game footage, filmed from a replay that, by its capture report, matched the authenticated match log slice for slice.'
+  :'Real game footage, filmed from a replay of the match log. The original log could not be authenticated: the replay matched its records, not its signatures.';
+dlg.className='clip';dlg.setAttribute('aria-label','Game footage');document.body.append(dlg);dlg.addEventListener('close',()=>dlg.replaceChildren());
+dlg.addEventListener('click',e=>{if(e.target===dlg)dlg.close()});dlg.addEventListener('keydown',e=>e.stopPropagation());
+for(const c of D.clips){const [m,b]=markItems[c.mark]||[];if(!b)continue;
+  const name=m.label+', slice '+m.slice,w=el('button','clipbtn','Watch Game Footage');w.type='button';w.setAttribute('aria-haspopup','dialog');w.setAttribute('aria-label','Watch game footage: '+name);
+  w.onclick=()=>{const head=el('div','cliphead'),x=el('button','','Close');x.type='button';x.onclick=()=>dlg.close();head.append(el('span','',m.label+' · S'+m.slice),x);
+    let v;if(c.type.startsWith('video/')){v=document.createElement('video');v.muted=true;v.playsInline=true;v.autoplay=true;v.loop=true;v.controls=true;v.preload='metadata';v.setAttribute('aria-label','Game footage: '+name);if(c.poster)v.poster=c.poster}
+    else{v=document.createElement('img');v.alt='Game footage: '+name}
+    v.width=c.width;v.height=c.height;v.src=c.src;dlg.replaceChildren(head,v,el('div','clipnote',note));dlg.showModal()};
+  b.after(w)}})();
+</script>'''
+
+
+def clips_base_url(base, *, explicit=True):
+    """A clip media base as a relative URL prefix ("" or "a/b/"), checked before anything normalizes it: plain folder
+    names only, with one leading ".." when given explicitly (a sibling media folder). Raises ValueError for anything
+    else: absolute paths, //host, backslashes, schemes, percent escapes, queries, fragments, control characters."""
+    if base is None or base in ("", "."):
+        return ""
+    if not isinstance(base, str) or len(base) > 400:
+        raise ValueError("clip base must be a relative path")
+    parts = (base[:-1] if base.endswith("/") else base).split("/")
+    if explicit and len(parts) > 1 and parts[0] == "..":
+        parts = parts[1:]
+        prefix = "../"
+    else:
+        prefix = ""
+    if not all(_BASE_SEGMENT.fullmatch(p) for p in parts):
+        raise ValueError(f"clip base must be plain relative folder names{' (one leading ..)' if explicit else ''}, got {base!r}")
+    return prefix + "/".join(parts) + "/"
+
+
+def page_clips(manifest, base, header, marks):
+    """The clips of an eval.clips manifest that belong on this page, as relative URLs under `base` (a clips_base_url).
+    The manifest is untrusted: it attaches only when its match, scenario and seed are the page's and its replay verdict
+    is REPLAY-SAME (authenticated or not); a clip attaches to the one highlight with its kind, slice, target tile and
+    players (all strictly typed; no match or several -> no card); every file name is derived from the page's match, the
+    kind and the slice (with an allowed extension), and a clip whose manifest names another file is dropped. Entries
+    naming one file (same kind and slice) must claim one highlight: identical repeats give one card, different claims
+    give none. The log
+    counts as authenticated only when the verdict is exactly "REPLAY-SAME", keyed is exactly true and authenticated, if
+    present, is exactly true. Returns {"authenticated", "clips"}, each clip bound to its highlight's index ("mark")."""
+    from .clips import MEDIA, POSTERS, STEM, VERDICTS, clip_file
+    data = json.loads(Path(manifest).read_text(encoding="utf-8")) if isinstance(manifest, (str, Path)) else manifest
+    replay = data.get("replay") if isinstance(data, dict) else None
+    match = header.get("match")
+    if (not isinstance(replay, dict) or not isinstance(match, str) or not STEM.fullmatch(match) or data.get("match") != match
+            or replay.get("scenario") != header.get("scenario") or type(replay.get("seed")) is not int
+            or replay["seed"] != header.get("seed") or type(header.get("seed")) is not int
+            or type(replay.get("verdict")) is not str or replay["verdict"] not in VERDICTS):
+        return {"authenticated": False, "clips": []}
+    authenticated = (replay["verdict"] == "REPLAY-SAME" and replay.get("keyed") is True
+                     and replay.get("authenticated", True) is True)
+    size = lambda v, d: v if type(v) is int and 0 < v <= 4096 else d  # noqa: E731
+    out, groups = [], {}
+    for c in data.get("clips") if isinstance(data.get("clips"), list) else []:
+        if (not isinstance(c, dict) or c.get("kind") not in ("lord_kill", "breach", "lord_damage", "siege")
+                or any(type(c.get(k)) is not int for k in ("slice", "x", "y")) or not isinstance(c.get("players"), list)
+                or not c["players"] or any(type(p) is not int for p in c["players"])):
+            continue
+        groups.setdefault((c["kind"], c["slice"]), []).append(((c["kind"], c["slice"], c["x"], c["y"], sorted(c["players"])), c))
+    for group in groups.values():  # one group per derived file name
+        identity, c = group[0]
+        if any(other != identity for other, _ in group):
+            continue  # entries naming one file claim different highlights: none attaches
+        hits = [i for i, m in enumerate(marks)
+                if (m["kind"], m["slice"], m.get("x"), m.get("y"), sorted(m.get("players") or [])) == identity]
+        if len(hits) != 1:
+            continue
+        media = c.get("media") if isinstance(c.get("media"), dict) else {}
+        name = lambda ext: clip_file(match, c["kind"], c["slice"], ext)  # noqa: E731
+        fmt = next((f for f in MEDIA if isinstance(media.get(f), dict) and media[f].get("src") == name(f)), None)
+        if fmt is None:
+            continue
+        poster = next((name(e) for e in POSTERS if c.get("poster") == name(e)), None)
+        out.append({"mark": hits[0], "type": MEDIA[fmt], "src": base + name(fmt),
+                    "poster": base + poster if poster else None,
+                    "width": size(media[fmt].get("width"), 640), "height": size(media[fmt].get("height"), 360)})
+    return {"authenticated": authenticated, "clips": out}
+
+
+def render_match(source, out_path, *, title=None, transcripts=(), trusted=False, back=None, clips=None, clips_base=None):
     """Write one spectator page. transcripts: private model transcripts to excerpt; leave empty to carry orders only.
     trusted: rows build just made from verified logs (internal; validated like any file otherwise). back: a relative
-    href to the replay index (index sets it), shown above the title."""
+    href to the replay index (index sets it), shown above the title. clips: an eval.clips manifest path; matching
+    highlight cards get a Watch Game Footage button linking the media at clips_base (a relative URL; by default the
+    manifest's directory relative to the page, which must then be at or below the page's directory, so no local path
+    leaks into a page). Without a manifest the page is unchanged."""
     rows = _load(source, trusted)
     header = rows[0]
     data = {"header": header, "frames": rows[1:], "highlights": highlights(rows), "agents": agent_turns(rows, transcripts)}
+    attached = []
+    if clips is not None:
+        if clips_base is not None:
+            base = clips_base_url(clips_base)
+        else:  # the manifest's folder seen from the page: at or below it, so no local path leaks into a page
+            base = Path(os.path.relpath(Path(clips).resolve().parent, Path(out_path).resolve().parent)).as_posix()
+            if base == ".." or base.startswith("../"):
+                raise ValueError("clip manifest is outside the page's directory: give clips_base, the media's URL from the page")
+            base = clips_base_url(base, explicit=False)
+        found = page_clips(clips, base, header, data["highlights"])
+        attached = found if found["clips"] else None
     page = _fill(Path(__file__).with_name("replay_viewer.html").read_text(encoding="utf-8"),
                  TITLE=html.escape(title or unquote(header.get("match") or "") or "Stronghold replay"), DATA=_json_for_html(data),
-                 BACK=_link(back, "All replays") if back else "")
+                 BACK=_link(back, "All replays") if back else "",
+                 CLIPS=_fill(_CLIPS, DATA=_json_for_html(attached)) if attached else "")
     Path(out_path).write_text(page, encoding="utf-8")
     return data
 
@@ -675,19 +786,22 @@ def home_href(href):
     return href
 
 
-def render_index(directory, transcripts=None, rejected=None, *, trusted=None, home=None, home_label="Home"):
+def render_index(directory, transcripts=None, rejected=None, *, trusted=None, home=None, home_label="Home", clips=None,
+                 clips_base=None):
     """Render a page per *.replay.jsonl in `directory` and an index.html listing them; a bad file is skipped and listed
     in `rejected`. transcripts: {replay stem: [transcript paths]} to excerpt (private, opt-in). trusted: {stem: rows}
     that build just made from MAC-verified logs (internal); every other file is validated. home: an href the index
-    links back to (the page that hosts the library), labelled home_label."""
+    links back to (the page that hosts the library), labelled home_label. clips: a directory of <stem>.clips.json
+    manifests (eval.clips) to attach to the matching pages."""
     directory = Path(directory)
     entries, rejected = [], [] if rejected is None else rejected
     for path in sorted(directory.glob("*.replay.jsonl")):
         stem = path.name.removesuffix(".replay.jsonl")
         try:
             rows = (trusted or {}).get(stem) or _load(path)
+            manifest = Path(clips) / f"{stem}.clips.json" if clips else None
             render_match(rows, directory / f"{stem}.html", transcripts=(transcripts or {}).get(stem, ()), trusted=True,
-                         back="index.html")
+                         back="index.html", clips=manifest if manifest and manifest.exists() else None, clips_base=clips_base)
             entries.append(summarize(rows, f"{stem}.html"))
         except Exception as exc:
             _rejected(rejected, path, exc)
@@ -706,7 +820,8 @@ def _is_episode(path):
         return None
 
 
-def build(source_dirs, out_dir, *, key=None, seats=None, include_transcripts=False, home=None, home_label="Home"):
+def build(source_dirs, out_dir, *, key=None, seats=None, include_transcripts=False, home=None, home_label="Home", clips=None,
+          clips_base=None):
     """Convert every episode in source_dirs (pairing <name>.jsonl telemetry with <name>.episode.jsonl) and render OUT_DIR.
     include_transcripts: excerpt <log>.p1/.p2.messages.jsonl reasoning into the pages (private; off by default)."""
     out_dir = Path(out_dir)
@@ -742,7 +857,7 @@ def build(source_dirs, out_dir, *, key=None, seats=None, include_transcripts=Fal
             continue
         if include_transcripts:
             transcripts[stem] = [t for p in (1, 2) if (t := source_dir / f"{stem}.p{p}.messages.jsonl").exists()]
-    return render_index(out_dir, transcripts, rejected, trusted=made, home=home, home_label=home_label)
+    return render_index(out_dir, transcripts, rejected, trusted=made, home=home, home_label=home_label, clips=clips, clips_base=clips_base)
 
 
 _INDEX = r'''<!doctype html>
@@ -807,6 +922,11 @@ def main(argv=None):
         if name in ("build", "index"):
             p.add_argument("--home", type=home_href, help="relative href the index links back to, e.g. ../ (the page hosting the library)")
             p.add_argument("--home-label", default="Home", help="text of that link")
+        if name in ("build", "index", "render"):
+            p.add_argument("--clips", help="eval.clips manifest (render) or a directory of <match>.clips.json (build, index): "
+                           "link game footage from matching highlights")
+            p.add_argument("--clips-base", help="URL of the clip media relative to the pages (default: the manifest's "
+                           "directory, which must then be at or below the pages' directory)")
         if name == "build":
             p.add_argument("--include-transcripts", action="store_true",
                            help="excerpt model reasoning from <log>.p1/.p2.messages.jsonl into the pages (private)")
@@ -815,7 +935,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     seats = {p: v for p in ("1", "2") if (v := getattr(args, "p" + p, None))}
     if args.action in ("build", "index"):
-        home = {"home": args.home, "home_label": args.home_label}
+        home = {"home": args.home, "home_label": args.home_label, "clips": args.clips, "clips_base": args.clips_base}
         entries, rejected = (build(args.input, args.output, key=args.key, seats=seats, include_transcripts=args.include_transcripts, **home)
                              if args.action == "build" else render_index(args.input, **home))
         for name, error in rejected:
@@ -827,7 +947,7 @@ def main(argv=None):
                 else from_episode(args.input, key=args.key, seats=seats))
         write_replay(rows, args.output)
     elif args.action == "render":
-        render_match(args.input, args.output)
+        render_match(args.input, args.output, clips=args.clips, clips_base=args.clips_base)
     else:
         capture_frames(args.input, args.output, key=args.key)
     return 0

@@ -18,3 +18,12 @@ tasks-dev/*-redteam/
 tasks-dev/*-probe/
 sdk/build/
 sdk/*.egg-info/
+# eval.clips output (game footage, posters, raw recordings, manifests): never in the repo
+*.clip.mp4
+*.clip.webm
+*.clip.webp
+*.clip.png
+*.clip.jpg
+*.clip.mkv
+*.clips.json
+.clips-tmp-*/

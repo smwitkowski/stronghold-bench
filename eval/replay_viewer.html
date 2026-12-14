@@ -686,4 +686,4 @@ function emptyState(){ctx.setTransform(dpr,0,0,dpr,0,0);ctx.fillStyle=PAPER;ctx.
 if(N){cam.s=fitScale();[cam.x,cam.y]=fitCentre();showMode();onSlice(0);requestAnimationFrame(tick)}
 else{for(const id of ['play','back','fwd','reel','skip','speed','zin','zout','fit'])$(id).disabled=true;$('clock').textContent='No slices recorded';emptyState()}
 window.__replay={N,keeps:()=>keepRects(),insets:()=>insets(),view:()=>[W,Hh],look:(x,y,s)=>flyTo(x,y,s,0),seek:(i,v)=>{pos=i;view=v||view;dirty=true},marks:MARKS.length,walls:WSHOW.map(w=>Object.values(w).reduce((n,l)=>n+l.length,0)),ready:true};
-</script></body></html>
+</script>__CLIPS__</body></html>
