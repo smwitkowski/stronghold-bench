@@ -211,6 +211,7 @@ def test_reserve_buys_assassins_once_both_engines_stand_and_not_after_dispatch()
     bot._recruit_step(game, game.data)
     assert [c for c in game.calls if c[0] == "recruit"] == [("recruit", "assassin", 7)]
     game.calls.clear()
+    game.data["gold"] = 470  # enough for the armed wave again, so only the breach guard stops the spend
     bot.breached = True
     bot._recruit_step(game, game.data)
     assert not any(c[0] == "recruit" for c in game.calls)
