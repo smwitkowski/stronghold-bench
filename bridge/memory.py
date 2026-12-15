@@ -997,7 +997,10 @@ def queue_command(command_type, *params, pid=None, timeout=5, player=None):
         return i32(pid, box) == 0
 
     check = ready if dispatch is None else _rpc_timing.measure_acknowledgement(dispatch, ready)
-    wait_for(check, timeout, "the game to pick up the command", every=0.002)
+    # A paused game answers a probe on its next frame, ~1.5 ms apart (the draw stub sleeps 1 ms a frame). Polling a
+    # probe every 2 ms caught it after ~2.2 ms; 0.5 ms catches nearly every frame (live sweep 2026-12-15: 2.27 ->
+    # 1.55 ms per probe, same decisions). Only the wait changes: one request outstanding, same order and replies.
+    wait_for(check, timeout, "the game to pick up the command", every=0.0005 if command_type == 0x7F000002 else 0.002)
 
 
 def ui_taps(pid, since=0):
