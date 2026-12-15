@@ -120,3 +120,42 @@ def test_short_reply_read_fails_closed(monkeypatch):
     with pytest.raises(memory.RealGameError, match="short process memory read"):
         memory.game_refuses("quarry", 17, 34, pid="fixture", menu=True, player=2)
     assert len(game.published) == 1
+
+
+class FrameGame(Game):
+    """Answers the mailbox only on frames every 1.5 ms of (fake) time, as a paused game does."""
+    frame = 0.0015
+
+    def __init__(self, monkeypatch, replies=()):
+        super().__init__(monkeypatch, replies)
+        self.sleeps, self.pending = [], False
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        before, self.now = self.now, self.now + seconds
+        if self.pending and int(self.now / self.frame) > int(before / self.frame):  # a frame passed: answer
+            self.pending = False
+            super().pwrite(0, self.data[self.box:self.box + 4], self.box)
+
+    def pwrite(self, fd, data, addr):
+        if addr == self.box and any(data):  # publish now, answer on the next frame
+            self.writes.append((0, 4))
+            self.data[addr:addr + 4] = data
+            self.pending = True
+            return 4
+        return super().pwrite(fd, data, addr)
+
+
+def test_probes_poll_every_half_ms_with_unchanged_decisions(monkeypatch):
+    replies = [(None, 1), (0, 1), (9, 1), (0, 0), (3, 1)]
+    game = FrameGame(monkeypatch, replies)
+    spots = [(17, 34), (18, 34), (19, 34), (20, 34), (21, 34)]
+    got = [memory.game_refuses("quarry", x, y, pid="fixture", menu=True, player=2) for x, y in spots]
+    assert got == [None, 0, 9, memory.HIDDEN, 3]
+    assert [p[1:3] for p in game.published] == spots  # same order, one at a time
+    assert set(game.sleeps) == {0.0005}
+    assert game.now <= len(spots) * (game.frame + 0.0005)  # each probe ends within a poll of its frame
+    # Ordinary commands keep the 2 ms poll.
+    game.sleeps.clear()
+    memory.queue_command(23, 1, pid="fixture", player=2)
+    assert set(game.sleeps) == {0.002}
