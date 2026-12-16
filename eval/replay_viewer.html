@@ -131,6 +131,7 @@ const BOX=bx1<bx0?{x:0,y:0,w:H.map_size||400,h:H.map_size||400}:(()=>{const pad=
 // ---- state
 const cv=$('map'),mini=$('mini'),mc=mini.getContext('2d'),tl=$('timeline'),tc=tl.getContext('2d');
 let ctx=cv.getContext('2d'),W=0,Hh=0,dpr=1,cam={x:BOX.x+BOX.w/2,y:BOX.y+BOX.h/2,s:2},fly=null,pos=0,playing=false,view='god',reel=null,spot=null,activeMark=null,shown=-1,dirty=true,picks=[],last=0,captionUntil=0;
+const RM=typeof matchMedia==='function'?matchMedia('(prefers-reduced-motion: reduce)'):null;  // reduced motion: still water, no clip autoplay
 const vis=o=>view==='god'||String(o)===view;
 function resize(){const r=cv.getBoundingClientRect();dpr=window.devicePixelRatio||1;W=r.width;Hh=r.height;cv.width=Math.round(W*dpr);cv.height=Math.round(Hh*dpr);
   for(const c of [mini,tl]){const q=c.getBoundingClientRect();c.width=Math.round(q.width*dpr);c.height=Math.round(q.height*dpr)}dirty=true}
@@ -315,7 +316,7 @@ function drawTerrain(){const want=LEVELS.find(L=>L>=2*kc*dpr*.85)||LEVELS[LEVELS
 const PX=(x,y)=>W/2+((x-cam.x)-(y-cam.y))*kc,PY=(x,y,z=0)=>Hh/2+((x-cam.x)+(y-cam.y)-z)*kc/2;
 function viewTiles(){let x0=1e9,x1=-1e9,y0=1e9,y1=-1e9;for(const [px,py] of [[0,0],[W,0],[0,Hh],[W,Hh]]){const [dx,dy]=off(px,py);x0=Math.min(x0,cam.x+dx);x1=Math.max(x1,cam.x+dx);y0=Math.min(y0,cam.y+dy);y1=Math.max(y1,cam.y+dy)}
   return[Math.max(0,Math.floor(x0)),Math.min(MS-1,Math.ceil(x1)),Math.max(0,Math.floor(y0)),Math.min(MS-1,Math.ceil(y1+MAXLV))]}
-function ripples(now){anim=false;if(kc<6)return;const [x0,x1,y0,y1]=viewTiles(),p=new Path2D(),t=now/1500;let any=false;
+function ripples(now){anim=false;if(kc<6||RM&&RM.matches)return;const [x0,x1,y0,y1]=viewTiles(),p=new Path2D(),t=now/1500;let any=false;
   for(let y=y0;y<=y1;y++)for(let x=x0;x<=x1;x++){const i=y*MS+x;if(GC[i]!==6||WD[i]<2)continue;const h=hsh(x,y,11);if(h>.28)continue;
     const X=PX(x+.5,y+.5),Y=PY(x+.5,y+.5);if(X<-kc||X>W+kc||Y<-kc||Y>Hh+kc)continue;const o=Math.sin(t+h*40)*kc*.28,w=kc*(.3+h);
     p.moveTo(X-w+o,Y);p.quadraticCurveTo(X+o,Y-kc*.16,X+w+o,Y);any=true}

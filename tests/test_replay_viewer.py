@@ -879,11 +879,15 @@ globalThis.document = {getElementById: id => id === 'replay-data' || id === 'cli
 globalThis.ResizeObserver = any; globalThis.Path2D = any; globalThis.DOMMatrix = any; globalThis.alert = () => {};
 globalThis.localStorage = {getItem: k => k === 'replay-mode' ? process.env.MODE : null, setItem: () => {}};
 globalThis.requestAnimationFrame = f => frames.push(f);
+// REDUCE unset: no matchMedia (an old browser); '1': the reduced-motion query matches; '0': it exists and does not match
+if (process.env.REDUCE) globalThis.matchMedia = q => ({matches: process.env.REDUCE === '1' && /prefers-reduced-motion: reduce/.test(q)});
 for (const code of scripts) vm.runInThisContext(code);
 for (let i = 0; i < 3 && frames.length; i++) frames.shift()(1000 + 16 * i);
 const buttons = vm.runInThisContext('markItems.map(([m, b]) => b)'), dialog = made.find(e => e.tagName === 'dialog');
 const opened = afters.map(([b, w]) => { w.onclick(); return [buttons.indexOf(b), w.textContent, dialog.children[1].src, dialog.open] });
-console.log(JSON.stringify({ready: window.__replay.ready, scripts: scripts.length, opened}));
+const motion = afters.map(([b, w]) => { w.onclick(); const v = dialog.children[1]; return [v.autoplay, v.loop] });
+console.log(JSON.stringify({ready: window.__replay.ready, scripts: scripts.length, opened, motion,
+  playing: vm.runInThisContext('playing'), slice: window.__replay.slice()}));
 })();
 """
 
@@ -1100,3 +1104,30 @@ def test_every_page_states_its_provenance(tmp_path, marked):
             rv.render_match(marked, page, trusted=True, clips=manifest)
             text = page.read_text()
             assert line(want) in text and sum(text.count(line(k)) for k in rv.PROVENANCE) == 1, (replay, clips)
+
+
+def test_pages_guard_motion_behind_the_reduced_motion_query(tmp_path, marked):
+    manifest = clip_manifest(tmp_path / "clips" / "x.clips.json", [
+        {"kind": "lord_damage", "slice": 1, "x": 30, "y": 40, "players": [2], "media": {"mp4": {"src": "x-lord-damage-s1.clip.mp4"}}}])
+    rv.render_match(marked, tmp_path / "m.html", trusted=True, clips=manifest)
+    text = (tmp_path / "m.html").read_text()
+    assert "v.autoplay=true" not in text and "v.loop=true" not in text  # footage never starts or loops unconditionally
+    assert text.count("prefers-reduced-motion: reduce") == 2  # the water ripples and the footage dialog
+    assert "v.autoplay=v.loop=!(typeof matchMedia==='function'&&matchMedia('(prefers-reduced-motion: reduce)').matches)" in text
+    assert "if(kc<6||RM&&RM.matches)return;" in text
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+@pytest.mark.parametrize("reduce, footage", [(None, [True, True]), ("0", [True, True]), ("1", [False, False])])
+def test_reduced_motion_stops_footage_autoplay_and_playback_starts_paused(tmp_path, marked, reduce, footage):
+    manifest = clip_manifest(tmp_path / "clips" / "x.clips.json", [
+        {"kind": "lord_damage", "slice": 1, "x": 30, "y": 40, "players": [2], "media": {"mp4": {"src": "x-lord-damage-s1.clip.mp4"}}}])
+    rv.render_match(marked, tmp_path / "p.html", trusted=True, clips=manifest)
+    env = {**os.environ, "MODE": "iso"}
+    if reduce is not None:
+        env["REDUCE"] = reduce
+    run = subprocess.run(["node", "-e", SHARED_HARNESS, str(tmp_path / "p.html")], capture_output=True, text=True, timeout=60, env=env)
+    assert run.returncode == 0, run.stderr[-2000:]
+    out = json.loads(run.stdout)
+    assert out["motion"] == [footage]  # [autoplay, loop] of the footage dialog's video
+    assert out["playing"] is False and out["slice"] == 0  # a page never starts playing by itself, whatever the query says
