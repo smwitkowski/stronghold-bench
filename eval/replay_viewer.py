@@ -793,8 +793,8 @@ def page_clips(manifest, base, header, marks):
     give none. The log
     counts as authenticated only when the verdict is exactly "REPLAY-SAME", keyed is exactly true and authenticated, if
     present, is exactly true. Returns {"authenticated", "verdict", "clips"}, each clip bound to its highlight's index
-    ("mark"); verdict is a PROVENANCE key: "authenticated", "unauthenticated" (keyed is false, or the verdict is
-    REPLAY-SAME (unauthenticated original) with no keyed flag), "unverified" (any other unauthenticated REPLAY-SAME, e.g.
+    ("mark"); verdict is a PROVENANCE key: "authenticated", "unauthenticated" (authenticated absent or exactly false, and
+    keyed is false or the verdict is REPLAY-SAME (unauthenticated original) with no keyed flag), "unverified" (any other unauthenticated REPLAY-SAME, e.g.
     conflicting flags: no claim about the key) or None (no usable verdict)."""
     from .clips import MEDIA, POSTERS, STEM, UNAUTHENTICATED, VERDICTS, clip_file
     data = json.loads(Path(manifest).read_text(encoding="utf-8")) if isinstance(manifest, (str, Path)) else manifest
@@ -807,7 +807,8 @@ def page_clips(manifest, base, header, marks):
         return {"authenticated": False, "verdict": None, "clips": []}
     authenticated = (replay["verdict"] == "REPLAY-SAME" and replay.get("keyed") is True
                      and replay.get("authenticated", True) is True)
-    keyless = replay.get("keyed") is False or (replay["verdict"] == UNAUTHENTICATED and "keyed" not in replay)
+    keyless = (replay.get("authenticated", False) is False  # absent or exactly false: no conflicting claim
+               and (replay.get("keyed") is False or (replay["verdict"] == UNAUTHENTICATED and "keyed" not in replay)))
     verdict = "authenticated" if authenticated else "unauthenticated" if keyless else "unverified"
     size = lambda v, d: v if type(v) is int and 0 < v <= 4096 else d  # noqa: E731
     out, groups = [], {}

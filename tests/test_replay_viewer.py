@@ -807,7 +807,9 @@ def test_clip_dialog_says_when_the_original_was_not_authenticated(tmp_path, mark
     ({}, "authenticated"), ({"keyed": False}, "unauthenticated"),
     ({"verdict": "REPLAY-SAME (unauthenticated original)", "keyed": False}, "unauthenticated"),
     ({"keyed": True, "authenticated": False}, "unverified"), ({"keyed": None}, "unverified"), ({"keyed": "false"}, "unverified"),
-    ({"verdict": "REPLAY-SAME (unauthenticated original)", "keyed": True}, "unverified")])
+    ({"verdict": "REPLAY-SAME (unauthenticated original)", "keyed": True}, "unverified"),
+    ({"keyed": False, "authenticated": True}, "unverified"), ({"keyed": False, "authenticated": "true"}, "unverified"),
+    ({"keyed": False, "authenticated": None}, "unverified"), ({"keyed": False, "authenticated": False}, "unauthenticated")])
 def test_only_a_keyless_manifest_claims_no_signing_key(tmp_path, marked, replay, want):
     """Astra PR #50: the page line and the opened dialog's note name REPLAY-SAME (unauthenticated original) and the
     missing key only when the manifest says so (keyed false, or that verdict with no keyed flag); conflicting flags
@@ -1125,7 +1127,8 @@ def test_every_page_states_its_provenance(tmp_path, marked):
     line = lambda key: f'<p class="prov" role="note">{html.escape(rv.PROVENANCE[key])}</p>'  # noqa: E731
     assert rv.PROVENANCE["unauthenticated"].startswith("Replay verdict: REPLAY-SAME (unauthenticated original). No signing key was retained")
     head = {"match": "x", "scenario": "pvp", "seed": 5}  # an external manifest with the keyless verdict and no keyed flag
-    for keyed, want in (({}, "unauthenticated"), ({"keyed": True}, "unverified"), ({"keyed": False}, "unauthenticated")):
+    for keyed, want in (({}, "unauthenticated"), ({"keyed": True}, "unverified"), ({"keyed": False}, "unauthenticated"),
+                        ({"authenticated": True}, "unverified"), ({"authenticated": False}, "unauthenticated")):
         found = rv.page_clips({"match": "x", "replay": {"verdict": "REPLAY-SAME (unauthenticated original)", "scenario": "pvp",
                                                          "seed": 5, **keyed}}, "", head, [])
         assert found["verdict"] == want and found["authenticated"] is False, keyed
