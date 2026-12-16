@@ -1017,3 +1017,21 @@ def test_capture_takes_the_world_from_game_memory_when_the_host_can_read_it(tmp_
     rows = rv.capture_frames(path, tmp_path / "x.replay.jsonl", image="crusader-base:old", check=False)
     assert [f["units"] for f in rows[1:]] == [[[7, 2, "lord", 70, 200, 1119]]] * 2
     assert [("walls" in f) for f in rows[1:]] == [True, False]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_a_slice_deep_link_opens_that_slice(tmp_path):
+    """page.html#s=N opens at signed slice N; an unknown slice or no hash stays at the start."""
+    rows = crafted()
+    rv.write_replay(rows, tmp_path / "m.replay.jsonl")
+    assert rv.main(["render", str(tmp_path / "m.replay.jsonl"), "-o", str(tmp_path / "m.html")]) == 0
+    probe = NODE_HARNESS.replace("backdrops:", "slice: r.slice(), backdrops:")
+    assert probe != NODE_HARNESS
+    target = rows[3]["slice"]
+    assert target != rows[1]["slice"]
+    for hash_, want in ((f"#s={target}", target), ("#s=9999", rows[1]["slice"]), ("", rows[1]["slice"])):
+        harness = "globalThis.location = {hash: %s}; globalThis.addEventListener = () => {};\n" % json.dumps(hash_) + probe
+        run = subprocess.run(["node", "-e", harness, str(tmp_path / "m.html")], capture_output=True, text=True, timeout=60,
+                             env={**os.environ, "MODE": "iso"})
+        assert run.returncode == 0, run.stderr[-2000:]
+        assert json.loads(run.stdout)["slice"] == want, hash_
