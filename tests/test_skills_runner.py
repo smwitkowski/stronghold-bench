@@ -212,3 +212,13 @@ def test_brief_prompt_keeps_the_default_prompt_as_its_prefix(spec):
     prompt = runner.brief_prompt(spec)
     assert prompt.startswith(default_system_prompt(1) + "\n\nSkills challenge lt-9: Tax, then hands off.")
     assert "After tick 600" in prompt
+
+
+def test_a_container_that_will_not_start_leaves_a_technical_row(spec, tmp_path):
+    class Broken(StubContainer):
+        def __enter__(self):
+            raise OSError("docker refused")
+    row = runner.run(spec, "public", "scripted:positive", tmp_path / "runs", container_factory=Broken)
+    assert (row["status"], row["failure_class"], row["error"], row["passed"]) == ("error", "technical", "OSError", False)
+    assert rows(tmp_path / "runs" / "results.jsonl") == [row]
+    assert runner.verify_run(spec, dict(row, run="../x"), tmp_path / "runs") == ["malformed run name"]

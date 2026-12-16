@@ -122,38 +122,21 @@ def run(spec, variant_id, policy, output, *, heldout=None, image=None, container
            "policy": policy, "resolved_policy": f"{kind}:{name}", "stressor": stressor_spec, "run": run_id,
            "handoff_tick": spec.get("handoff_tick"), "end_tick": spec["end_tick"], "image": image}
     started = time.monotonic()
-    failure, outcome, acted, error, agent = "technical", None, 0, None, None
+    played = {}
     key = output / f"{run_id}.key"
     with tempfile.TemporaryDirectory() as scen:
         os.chmod(scen, 0o755)
         raw = scenario_bytes(spec, var)
         Path(scen, scenario_name(spec, var["id"]) + ".json").write_bytes(raw)
-        container = container_factory(scenario=scenario_name(spec, var["id"]), seed=var["seed"], image=image,
-                                      scenario_dir=scen)
-        with container:
-            clients = {}
-            try:
-                clients[1] = container.client(1)
-                stressor = None
-                if stressor_spec != "cpu":
-                    clients[2] = container.client(2)
-                if stressor_spec.startswith("bot:"):
-                    from .policies import POLICIES
-                    stressor = POLICIES[stressor_spec[4:]](player=2)
-                elif stressor_spec == "none":
-                    stressor = None  # seat 2 only ends its turns
-                agent = _agent(spec, kind, name, meter=meter, transcript=output / f"{run_id}.p1.messages.jsonl",
-                               match_id=run_id, llm_options=llm_options)
-                outcome, failure, acted = play(spec, agent, clients, stressor, max_seconds=max_seconds)
-            except Exception as exc:
-                error = type(exc).__name__
-            finally:
-                source, last_slice = _save_episode(container, episode, key)
-                for client in clients.values():
-                    client.close()
-            if source is not None:
-                from eval.league import _export_replay
-                _export_replay(container, source, episode, last_slice)
+        try:
+            container = container_factory(scenario=scenario_name(spec, var["id"]), seed=var["seed"], image=image,
+                                          scenario_dir=scen)
+            _play_in(container, spec, kind, name, meter, output, run_id, llm_options, stressor_spec, max_seconds,
+                     episode, key, played)
+        except Exception as exc:  # the container would not start or stop: no game result
+            played.setdefault("error", type(exc).__name__)
+        failure, acted, error, agent = (played.get(k, d) for k, d in
+                                        (("failure", "technical"), ("acted", 0), ("error", None), ("agent", None)))
     row["wall_seconds"] = round(time.monotonic() - started, 1)
     row["agent_slices"] = acted
     if meter is not None:
@@ -187,6 +170,33 @@ def run(spec, variant_id, policy, output, *, heldout=None, image=None, container
         row.update(passed=False, score=0.0)
     _append(output / "results.jsonl", row)
     return row
+
+
+def _play_in(container, spec, kind, name, meter, output, run_id, llm_options, stressor_spec, max_seconds, episode, key,
+             out):
+    """Play the match inside the started container, then save its episode; results go into out."""
+    with container:
+        clients = {}
+        try:
+            clients[1] = container.client(1)
+            stressor = None
+            if stressor_spec != "cpu":
+                clients[2] = container.client(2)  # stressor none: seat 2 only ends its turns
+            if stressor_spec.startswith("bot:"):
+                from .policies import POLICIES
+                stressor = POLICIES[stressor_spec[4:]](player=2)
+            out["agent"] = _agent(spec, kind, name, meter=meter, transcript=output / f"{run_id}.p1.messages.jsonl",
+                                  match_id=run_id, llm_options=llm_options)
+            _, out["failure"], out["acted"] = play(spec, out["agent"], clients, stressor, max_seconds=max_seconds)
+        except Exception as exc:
+            out["error"] = type(exc).__name__
+        finally:
+            source, last_slice = _save_episode(container, episode, key)
+            for client in clients.values():
+                client.close()
+        if source is not None:
+            from eval.league import _export_replay
+            _export_replay(container, source, episode, last_slice)
 
 
 def _save_episode(container, episode, key):
@@ -237,6 +247,8 @@ def verify_run(spec, row, directory, heldout=None):
     """Re-check one result row against its signed episode. Returns a list of problems (empty: verified)."""
     directory = Path(directory)
     problems = []
+    if not isinstance(row.get("run"), str) or re.fullmatch(r"[a-z0-9-]+\.[a-z0-9]+\.[a-z0-9-]+", row["run"]) is None:
+        return ["malformed run name"]
     episode, key = directory / f"{row['run']}.jsonl", directory / f"{row['run']}.key"
     if not episode.exists():
         return ["episode missing"]

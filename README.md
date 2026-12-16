@@ -93,6 +93,63 @@ The league schedules each seed twice with swapped seats. For LLM opponents use `
 
 `python -m eval.dataset build MANIFEST --logs LOGS_DIR -o OUT_DIR [--replays PUBLIC_REPLAYS_DIR]` turns the same private manifest into a Hugging Face-ready directory: `matches.jsonl` (one row per started game, keyed by `run`, with its failure class, cached tokens, revision where known, pair within its cohort, cost basis and start pins), `orders.jsonl` (each order the referee accepted at submission, keyed by `run`, typed arguments only), `skills.jsonl`, public replay projections under `replays/`, a generated `README.md` card and `SHA256SUMS`. Each log must match the manifest's SHA-256 and pass the keyless checks. `python -m eval.dataset validate OUT_DIR` fails closed: every file must be listed with its hash; only the three tables, the card and `replays/<name>.replay.jsonl` may be present, all UTF-8 text; JSON is parsed strictly (duplicate keys, NaN and Infinity are errors); every row must match its file's schema (enums, in-range order arguments, player and id patterns, ids derived from players, scenario and seed); orders must join to their match and add up to its per-seat counts; pair flags must equal a cohort-local re-pairing; replays must already be public projections; the card must be byte-equal to the one the rows generate; and all text is checked for emails, long hex strings outside digest fields, paths and control characters. A replay page opens at a slice with `page.html#s=N` (decimal digits only; anything else leaves the page where it is), and every page states under its title whether its log was authenticated.
 
+### Skills track
+
+`eval.skills` scores one capability at a time against a fixed objective. There are 24 challenges, three in each of eight categories: economy, resources, planning, spatial, defense, adaptability, long-term strategy and competitive intelligence. Each is one JSON file in [eval/skills/challenges/](eval/skills/challenges/). A spec names:
+
+- an existing scenario, with only `start_gold` and `peace_ticks` overridable;
+- a seed;
+- `end_tick`, which becomes the scenario's `tick_budget`, so the match ends there and the referee signs its end-of-match summary;
+- an optional `handoff_tick`;
+- a stressor in seat 2: `none` (the seat only ends its turns), `cpu` (a CPU-lord scenario) or `bot:<name>` (a scripted bot);
+- an objective, its documented limits, a positive and a negative example state, a positive and a negative scripted policy, and its variants.
+
+Results are pass/fail plus a score in [0, 1] for each challenge. They are reported apart from head-to-head and CPU-lord play and never pooled with them.
+
+**What is measured.** An objective reads only the signed `match_end` record:
+
+- the per-seat `summary`: `gold`, `stock_sell_gold`, `tax_net`, `food_delivered`, `population`, `popularity`, `army_gold`, `siege_gold`, `kill_points`, `fort_gold`, `fort_damage_taken`, `enclosed`, `was_enclosed`, `lord_hp` and `lord_max_hp`;
+- the outcome's winner;
+- the final tick.
+
+The agent is seat 1 (`agent.<field>`) and the stressor is seat 2 (`opponent.<field>`). A metric is one field or one of `sum`, `diff`, `ratio` (x/0 reads 0), `min` or `max` over fields and numbers. `pass` compares the metric with a threshold. The score maps the metric linearly from `score.zero` to `score.full`, clamped to [0, 1]. A failed `require` gate (for example, popularity at least 50, or the lord alive) fails the run and scores 0.
+
+**Limits.**
+
+- Nothing else in a match is signed as state, so per-good stock, building counts and unit counts by type are not scored. Scoring them would need the referee to sign more, which is a protocol change (deferred to v1.1).
+- A summary is read once, at the end. "Popularity at least 50" means at `end_tick`, not throughout.
+- If a lord dies, the match ends early and is scored at that tick.
+- Seed and start-gold variants change a game's trajectory, not its map.
+- Each challenge's own limits are in its spec.
+
+**Handoff.** The handoff is enforced by the runner, not the referee. The agent seat plays every slice that opens before `handoff_tick`. After that it only ends its turns until `end_tick`, while the stressor keeps playing. `verify` proves this from the signed log: the agent seat has no row after the handoff slice except `end_turn` (no reads, accepted orders or executions).
+
+**Held-out variants.** Each spec lists public variants. Held-out variants live in a private file. Every spec carries the file's SHA-256 (`variants.heldout_commitment`), so the set can be revealed later and checked against it.
+
+```sh
+python -m eval.skills list                    # each challenge and its status: defined, fixture-ok, live-validated or draft
+python -m eval.skills run --challenge econ-1 --policy scripted:positive --output runs/skills
+python -m eval.skills run --challenge econ-1 --policy scripted:negative --variant p2 --output runs/skills
+python -m eval.skills verify runs/skills      # re-check every run's signed log, scenario, objective and handoff
+```
+
+`run` needs the private image and Docker, the same as the other live checks; set the image with `--image` or `BENCH_IMAGE`. The challenge scenario file is mounted read-only into the container as the bridge's `SCENARIO_DIR`. Its name is `skills-<id>-<variant>`, and its SHA-256 is the start record's `scenario_sha256`, which `verify` recomputes.
+
+A run writes these files to the output directory:
+
+- `<challenge>.<variant>.<policy>.jsonl`: the signed episode;
+- `.key`: its log key, mode 0600 (keep it private);
+- `.replay.jsonl`: the replay, best effort;
+- a row in `results.jsonl` with the objective value, pass, score, `status` (`finished`, `unfinished` or `error`) and `failure_class` (`none`, `wall_clock`, `budget`, `forfeit`, `no_summary` or `technical`).
+
+Policies:
+
+- `scripted:positive` and `scripted:negative`: the challenge's own scripted policies;
+- `scripted:<bot>`: any bot in `eval.skills.policies.POLICIES`;
+- `llm:<model>`: a paid run. It refuses to start without `--budget` and `--prices`. The model gets the unchanged default system prompt with the challenge brief appended, so the prompt hash used by the other tracks doesn't change.
+
+`--heldout FILE` runs or verifies a held-out variant. The file must match the spec's commitment.
+
 ### Determinism and replay
 
 Two stamped rules keep a match from depending on which seat's submit reached the referee first: `flush_order` fixes the order in which *accepted* orders reach the game, and `admission` fixes which orders are accepted in the two cases below. Some event-row orders still follow arrival; they are listed at the end.
