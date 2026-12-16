@@ -163,7 +163,8 @@ def test_verify_fails_a_log_with_an_agent_order_after_handoff(spec, tmp_path):
     path.write_text(data)
     tampered = dict(row, episode_sha256=hashlib.sha256(data.encode()).hexdigest())
     problems = runner.verify_run(spec, tampered, out)
-    assert len(problems) == 1 and problems[0].startswith("agent-seat orders or reads after the handoff slice 3")
+    assert problems[0].startswith("agent-seat orders or reads after the handoff slice 3")
+    assert "status recomputed as 'error', row has 'finished'" in problems and "passed recomputed as False, row has True" in problems
 
     entries[at + 1]["ok"] = False  # an edit without the key breaks the MAC chain
     path.write_text("".join(json.dumps(e, sort_keys=True) + "\n" for e in entries))
@@ -317,3 +318,130 @@ def test_garrison_sets_each_soldier_aggressive_once():
     bot.step(game)
     bot.step(game)
     assert game.calls == [([1], "aggressive"), ([2], "aggressive")]
+
+
+# ---- Astra's PR #49 reproductions -------------------------------------------------------------------------------------
+
+class KeepsClient(TaxEveryTurn):
+    """Keeps the seat's client from its step and acts from resolved() once the handoff slice (3) has opened."""
+    raw = False
+
+    def step(self, game):
+        self.saved = game._client if self.raw else game
+        super().step(game)
+
+    def resolved(self, result):
+        super().resolved(result)
+        if self.turn == 3:
+            self.saved.state()
+            self.saved.set_tax(2)
+
+
+class BypassesProxy(KeepsClient):
+    raw = True
+
+
+def test_a_policy_that_keeps_its_client_is_refused_after_its_turn(spec, tmp_path, monkeypatch):
+    monkeypatch.setitem(POLICIES, "keeper", KeepsClient)
+    out = tmp_path / "runs"
+    row = runner.run(spec, "public", "scripted:keeper", out, container_factory=StubContainer)
+    assert (row["status"], row["error"], row["passed"], row["score"]) == ("error", "RunError", False, 0.0)
+    entries = rows(out / f"{row['run']}.jsonl")
+    assert runner.handoff_check(entries, 600)[1] == []  # the late read and order never reached the referee
+    assert runner.verify_dir(out, {"lt-9": spec}) == [(row, [])]
+
+
+def test_post_handoff_rows_fail_the_run_and_verify_also_from_a_truncated_prefix(spec, tmp_path, monkeypatch):
+    monkeypatch.setitem(POLICIES, "bypass", BypassesProxy)
+    out = tmp_path / "runs"
+    row = runner.run(spec, "public", "scripted:bypass", out, container_factory=StubContainer)
+    assert (row["status"], row["failure_class"], row["passed"], row["score"]) == ("error", "integrity", False, 0.0)
+    assert row["problems"][0].startswith("agent-seat orders or reads after the handoff slice 3")
+    assert runner.verify_dir(out, {"lt-9": spec})[0][1][0].startswith("agent-seat orders or reads after the handoff")
+    path = out / f"{row['run']}.jsonl"
+    entries = rows(path)
+    late = next(i for i, e in enumerate(entries) if e.get("kind") == "submission" and e.get("player") == 1
+                and e.get("slice") == 3)
+    data = "".join(path.read_text().splitlines(keepends=True)[:late + 1])  # the signed prefix, no slice 3 close
+    path.write_text(data)
+    cut = dict(row, episode_sha256=hashlib.sha256(data.encode()).hexdigest(), status="unfinished", failure_class="budget",
+               passed=False, score=0.0, value=None, gates=[], scored_tick=None, outcome=None, problems=[])
+    problems = runner.verify_run(spec, cut, out)
+    assert problems[0].startswith("agent-seat orders or reads after the handoff slice 3")
+    assert not any("chain" in p or "MAC" in p for p in problems), problems  # the prefix still authenticates
+
+
+def test_verify_derives_the_result_from_the_log_whatever_the_row_says(spec, tmp_path):
+    out = tmp_path / "runs"
+    row = runner.run(spec, "public", "scripted:positive", out, container_factory=StubContainer)
+    flipped = dict(row, status="unfinished", failure_class="budget", passed=False, value=987, score=0.99)
+    problems = runner.verify_run(spec, flipped, out)
+    assert "status recomputed as 'finished', row has 'unfinished'" in problems and "value recomputed as 120, row has 987" in problems
+    assert runner.verify_run(spec, dict(row, status="unfinished", failure_class="budget", passed=False, score=0.0), out)
+    for field, value in (("scenario_sha256", "0" * 64), ("seed", 99), ("gates", []), ("scored_tick", 1200),
+                         ("outcome", {"winner": 1}), ("log_valid", False), ("stressor", "cpu")):
+        assert runner.verify_run(spec, dict(row, **{field: value}), out), field
+
+
+def test_a_cleanup_failure_is_recorded_without_changing_the_signed_result(spec, tmp_path):
+    class Teardown(StubContainer):
+        def __exit__(self, *exc):
+            super().__exit__(*exc)
+            raise RuntimeError("docker rm failed")
+    out = tmp_path / "runs"
+    row = runner.run(spec, "public", "scripted:positive", out, container_factory=Teardown)
+    assert (row["status"], row["passed"], row["score"], row["cleanup_error"], row["error"]) == ("finished", True, 0.6, "RuntimeError", None)
+    assert runner.verify_dir(out, {"lt-9": spec}) == [(row, [])]
+    assert runner.verify_run(spec, dict(row, status="error", failure_class="technical", passed=False, score=0.0), out)
+
+
+def heldout_bytes(salt="a1", indent=None):
+    doc = {"format": 1, "salt": salt, "challenges": {"lt-9": [{"id": "testonly", "seed": 77}]}}
+    return json.dumps(doc, indent=indent).encode()
+
+
+def test_held_out_bytes_must_match_the_commitment_on_run_and_verify(spec, tmp_path):
+    data = heldout_bytes()
+    spec = dict(spec, variants=dict(spec["variants"], heldout_commitment=hashlib.sha256(data).hexdigest()))
+    out = tmp_path / "runs"
+    for other in (heldout_bytes(salt="a2"), heldout_bytes(indent=1), data + b" "):
+        with pytest.raises(runner.RunError, match="commitment"):
+            runner.run(spec, "testonly", "scripted:positive", out, heldout=other, container_factory=StubContainer)
+    with pytest.raises(runner.RunError, match="raw bytes"):
+        runner.run(spec, "testonly", "scripted:positive", out, heldout=json.loads(data), container_factory=StubContainer)
+    row = runner.run(spec, "testonly", "scripted:positive", out, heldout=data, container_factory=StubContainer)
+    assert row["heldout"] == spec["variants"]["heldout_commitment"] and row["seed"] == 77
+    assert runner.verify_run(spec, row, out, data) == []
+    assert runner.verify_run(spec, row, out) == ["held-out row: the held-out file is needed to verify it"]
+    for other in (heldout_bytes(salt="a2"), heldout_bytes(indent=1)):
+        assert runner.verify_run(spec, row, out, other) == ["held-out file does not match the challenge's commitment"]
+    assert "held-out row does not carry the spec's commitment" in runner.verify_run(spec, dict(row, heldout=None), out, data)
+    path = tmp_path / "other.json"
+    path.write_bytes(heldout_bytes(salt="a2"))
+    with pytest.raises(SystemExit) as exc:
+        main(["verify", str(out), "--heldout", str(path)])
+    assert exc.value.code == 2
+
+
+def test_two_launches_cannot_claim_one_run_name(spec, tmp_path):
+    import threading
+    entered, release = threading.Event(), threading.Event()
+
+    class Slow(StubContainer):
+        def __init__(self, *args, **kwargs):
+            entered.set()
+            release.wait(10)
+            super().__init__(*args, **kwargs)
+    out = tmp_path / "runs"
+    first = {}
+    thread = threading.Thread(target=lambda: first.update(row=runner.run(spec, "public", "scripted:positive", out,
+                                                                         container_factory=Slow)))
+    thread.start()
+    assert entered.wait(10)
+    with pytest.raises(runner.RunError, match="reserved by another launch"):
+        runner.run(spec, "public", "scripted:positive", out, container_factory=StubContainer)
+    release.set()
+    thread.join(10)
+    assert first["row"]["status"] == "finished" and not list(out.glob(".*.lock"))
+    assert runner.verify_dir(out, {"lt-9": spec}) == [(first["row"], [])]
+    assert not list((out / "keys").glob("*attempt*")) and not list(out.glob("*attempt*"))

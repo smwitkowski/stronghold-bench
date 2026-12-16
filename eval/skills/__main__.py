@@ -3,7 +3,7 @@ import argparse
 import json
 import sys
 
-from . import load, status
+from . import heldout_commitment, load, status
 from .runner import RunError, load_heldout, run, verify_dir
 
 
@@ -30,15 +30,13 @@ def main(argv=None):
         for cid, spec in specs.items():
             print(f"{cid:9} {status(spec):15} {spec['category']:12} {spec['title']}")
         return 0
-    heldout = None
-    if args.heldout:
-        heldout, digest = load_heldout(args.heldout)
+    heldout = load_heldout(args.heldout) if args.heldout else None  # raw bytes: run and verify check their SHA-256
+    if heldout is not None and heldout_commitment(heldout) not in {s["variants"]["heldout_commitment"] for s in specs.values()}:
+        parser.error("held-out file does not match any challenge's commitment")
     if args.command == "run":
         spec = specs.get(args.challenge)
         if spec is None:
             parser.error(f"unknown challenge {args.challenge}")
-        if args.heldout and digest != spec["variants"]["heldout_commitment"]:
-            parser.error("held-out file does not match the challenge's commitment")
         if args.policy.startswith("llm:") and (args.budget is None or not args.prices):
             parser.error("llm: policies are paid runs and need --budget and --prices")
         try:

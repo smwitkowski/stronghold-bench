@@ -24,7 +24,8 @@
   "limits": [
     "Scored on the signed end-of-match summary only; per-good stock, building and unit counts by type are not signed, so they are not scored.",
     "One scripted attacker (rush). The metric is the tick the match ended: the lord's death, or tick 6000.",
-    "On this map no scripted policy kept the lord alive in calibration (the guard's lord fell at tick 4981, an idle seat's at 3694), so the challenge measures how long a defence holds."
+    "On this map no scripted policy kept the lord alive in calibration (the guard's lord fell at tick 4981, an idle seat's at 3694), so the challenge measures how long a defence holds.",
+    "A match the agent wins before tick 4500 (killing the rushing lord) ends early and fails: the metric is survival time, not the outcome."
   ],
   "examples": {
     "positive": {

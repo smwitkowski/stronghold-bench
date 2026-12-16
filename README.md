@@ -124,7 +124,9 @@ The agent is seat 1 (`agent.<field>`) and the stressor is seat 2 (`opponent.<fie
 - No variant changes the map. In calibration the seed changed rush fights but not scripted economies; start gold changes both.
 - Each challenge's own limits are in its spec.
 
-**Handoff.** The handoff is enforced by the runner, not the referee. The agent seat plays every slice that opens before `handoff_tick`. After that it only ends its turns until `end_tick`, while the stressor keeps playing. `verify` proves this from the signed log: the agent seat has no row after the handoff slice except `end_turn` (no reads, accepted orders or executions).
+**Handoff.** The handoff is enforced by the runner, not the referee. The agent seat plays every slice that opens before `handoff_tick`. After that it only ends its turns until `end_tick`, while the stressor keeps playing. A policy only ever holds a turn-scoped client: once its turn ends every call on it is refused, and only the runner calls `end_turn`. `verify` proves the handoff from the signed log: the agent seat has no row from the handoff slice on except `end_turn` (no reads, accepted orders or executions). It finds the handoff slice from the slice closing ticks, so a log cut short inside the open slice is checked too. A post-handoff row fails the run as `status: error`, `failure_class: integrity`, never as a pass.
+
+**Stressor identity.** Which bot played seat 2 is runner provenance, recorded in the row; the referee doesn't sign it. `verify` checks only that the log is consistent with it: a `none` or `cpu` stressor has no seat-2 rows but `end_turn`, and a `bot:` stressor has at least one.
 
 **Held-out variants.** Each spec lists public variants. Held-out variants live in a private file. Every spec carries the file's SHA-256 (`variants.heldout_commitment`), so the set can be revealed later and checked against it. A variant changes the seed and sometimes the start gold. In calibration the seed did not change a scripted economy game (a seed-only variant of an economy challenge replays the public one), but it did change rush fights. 8 of the 48 held-out variants also change start gold.
 
@@ -142,7 +144,9 @@ A run writes these files to the output directory:
 - `<challenge>.<variant>.<policy>.jsonl`: the signed episode;
 - `keys/<challenge>.<variant>.<policy>.key`: its log key, saved before play as the league saves keys (directory 0700, file 0600, never replaced; a run whose episode or key already exists is refused). Keep `keys/` private;
 - `.replay.jsonl`: the replay, best effort;
-- a row in `results.jsonl` with the objective value, pass, score, `status` (`finished`, `unfinished` or `error`) and `failure_class` (`none`, `wall_clock`, `budget`, `forfeit`, `no_summary` or `technical`).
+- a row in `results.jsonl` with the objective value, pass, score, `status` (`finished`, `unfinished` or `error`) and `failure_class` (`none`, `wall_clock`, `budget`, `forfeit`, `no_summary`, `technical` or `integrity`). A failure while tearing the container down is recorded as `cleanup_error` and leaves the result alone.
+
+The runner reserves the run name with an exclusive lock file (`.<run>.lock`) before it starts the container and holds it until the row is written, so two launches of one run can't both play. `verify` recomputes the value, pass, score, status, gates, scored tick, outcome, seed and scenario hash from the signed log and fails any row that disagrees, whatever its status says. A run with no signed summary must be `unfinished` or `error`, with score 0 and pass false.
 
 Policies:
 
@@ -150,7 +154,7 @@ Policies:
 - `scripted:<bot>`: any bot in `eval.skills.policies.POLICIES`;
 - `llm:<model>`: a paid run. It refuses to start without `--budget` and `--prices`. The model gets the unchanged default system prompt with the challenge brief appended, so the prompt hash used by the other tracks doesn't change.
 
-`--heldout FILE` runs or verifies a held-out variant. The file must match the spec's commitment.
+`--heldout FILE` runs or verifies a held-out variant. The file's raw bytes must hash to the spec's commitment before any variant is read from it, so a copy that differs only in whitespace or salt is refused. Every held-out row carries the commitment, and `verify` refuses one without it.
 
 ### Determinism and replay
 

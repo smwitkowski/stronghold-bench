@@ -23,7 +23,7 @@
   },
   "limits": [
     "Scored on the signed end-of-match summary only; per-good stock, building and unit counts by type are not signed, so they are not scored.",
-    "After the handoff the agent only ends turns; its soldiers act on their own stance. Kill points are the game's own count.",
+    "After the handoff the agent only ends turns; its soldiers act on their own stance. Kill points are the game's own count, cumulative from the start through the end of the match, so kills before the handoff count too.",
     "No scripted policy kept the lord alive after a handoff at tick 1600 (the guard's lord fell at tick 5463 in calibration; the garrison's at ticks 5625-5768 on three live seeds), so lord health is not the objective.",
     "The positive policy (garrison) spends its treasury on soldiers and sets them aggressive before the handoff; the 12+12 guard it replaced scored 0 kill points after the handoff at the spec's seed."
   ],
