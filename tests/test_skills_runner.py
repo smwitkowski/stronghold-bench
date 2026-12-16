@@ -1,0 +1,214 @@
+"""eval.skills runner and verifier against a stub bridge: a real MatchReferee over a fake game, no Docker, no engine."""
+import hashlib
+import hmac
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+
+from bridge.referee import MatchReferee
+from eval.skills import runner
+from eval.skills.__main__ import main
+from eval.skills.policies import POLICIES, SkillBot
+
+SUMMARY = {"lord_hp": 150000, "lord_max_hp": 150000, "army_gold": 90, "siege_gold": 0, "kill_points": 0, "fort_gold": 175,
+           "fort_damage_taken": 0, "enclosed": False, "was_enclosed": False, "gold": 2600, "stock_sell_gold": 436,
+           "tax_net": 120, "food_delivered": 40, "population": 12, "popularity": 66.0}
+
+
+class FakeGame:
+    def __init__(self, budget):
+        self.tick, self.budget, self.events, self.keeps = 0, budget, [], {1: (10, 10), 2: (90, 90)}
+        self.taxes = []
+
+    def state(self, *, player):
+        return {"player": player, "tick": self.tick, "orders_remaining": 12, "buildings": []}
+
+    def match_result(self):
+        return {"reason": "tick cap", "winner": None} if self.tick >= self.budget else None
+
+    def flush_deferred_effects(self):
+        pass
+
+    def advance_observed(self, ticks, observe):
+        for _ in range(ticks):
+            self.tick += 1
+            if observe():
+                break
+
+    def set_tax(self, level, *, player):
+        self.taxes.append((self.tick, player, level))
+        return {"tax": level}
+
+
+class SummaryReferee(MatchReferee):
+    """The real referee, with the engine-only summary replaced by a fixed one."""
+    def _initialize(self):
+        super()._initialize()
+        self._forts = {}
+
+    def _update_forts(self, removed=None):
+        pass
+
+    def _match_summary(self):
+        return {"1": dict(SUMMARY), "2": dict(SUMMARY, tax_net=0)}
+
+
+class StubClient:
+    def __init__(self, ref, seat):
+        self.ref, self.seat = ref, seat
+
+    def __getattr__(self, cmd):
+        return lambda **args: self.ref.call(self.seat, cmd, args)
+
+    def set_tax(self, level):
+        return self.ref.call(self.seat, "set_tax", {"level": level})
+
+    def close(self):
+        pass
+
+
+class StubContainer:
+    """BridgeContainer's interface: the scenario file is read from scenario_dir as bridge/server.py reads it."""
+    made = []
+
+    def __init__(self, scenario, seed, image=None, scenario_dir=None):
+        raw = (Path(scenario_dir) / f"{scenario}.json").read_bytes()
+        config = dict(json.loads(raw), scenario_name=scenario, scenario_sha256=hashlib.sha256(raw).hexdigest())
+        self.log_key = "k" * 64
+        self.dir = Path(scenario_dir).parent / f"stub-{len(self.made)}"
+        self.ref = SummaryReferee(FakeGame(config["tick_budget"]), config, seed, self.log_key.encode(), self.dir)
+        self.made.append(self)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.ref.log.close()
+
+    def client(self, seat=1):
+        return StubClient(self.ref, seat)
+
+    def logs(self, destination):
+        shutil.copy(self.ref.log.path, destination)
+
+
+class TaxEveryTurn(SkillBot):
+    def play(self, game, state):
+        self.order(game, "set_tax", 1)
+
+
+@pytest.fixture
+def spec(monkeypatch, tmp_path):
+    monkeypatch.setitem(POLICIES, "taxer", TaxEveryTurn)
+    monkeypatch.setattr(runner.tempfile, "tempdir", str(tmp_path))
+    return {"id": "lt-9", "category": "long-term", "brief": "Tax, then hands off.", "scenario": {"base": "pvp-ltn-fast", "peace_ticks": 0},
+            "seed": 3, "handoff_tick": 600, "end_tick": 1400, "stressor": "none",
+            "policies": {"positive": "taxer", "negative": "nop"},
+            "objective": {"metric": "agent.tax_net", "pass": {"op": ">=", "value": 100}, "score": {"zero": 0, "full": 200},
+                          "require": [{"metric": "agent.popularity", "op": ">=", "value": 50}]},
+            "variants": {"public": [{"id": "p2", "seed": 4, "start_gold": 500}], "heldout_commitment": "0" * 64}}
+
+
+def rows(path):
+    return [json.loads(line) for line in Path(path).read_text().splitlines()]
+
+
+def test_agent_gives_no_orders_after_handoff_and_the_run_verifies(spec, tmp_path):
+    out = tmp_path / "runs"
+    row = runner.run(spec, "public", "scripted:positive", out, container_factory=StubContainer)
+    assert row["status"] == "finished" and row["failure_class"] == "none"
+    assert (row["value"], row["passed"], row["score"]) == (120, True, 0.6)
+    assert row["scored_tick"] == 1400 and row["agent_slices"] == 3  # slices opening at 0, 200, 400 (< 600)
+    game = StubContainer.made[-1].ref.game
+    assert [t for t, p, _ in game.taxes if p == 1] == [0, 200, 400]
+    assert oct((out / f"{row['run']}.key").stat().st_mode & 0o777) == "0o600"
+    entries = rows(out / f"{row['run']}.jsonl")
+    assert runner.handoff_check(entries, 600) == (3, [])
+    assert entries[0]["scenario_name"] == "skills-lt-9-public" and entries[0]["tick_budget"] == 1400
+    assert runner.verify_dir(out, {"lt-9": spec}) == [(row, [])]
+    assert main(["verify", str(out)]) == 1  # the CLI loads the repository's challenges, which have no lt-9
+
+
+def test_variant_overrides_reach_the_signed_start_record(spec, tmp_path):
+    row = runner.run(spec, "p2", "scripted:negative", tmp_path / "runs", container_factory=StubContainer)
+    start = rows(tmp_path / "runs" / f"{row['run']}.jsonl")[0]
+    assert (start["seed"], start["scenario"]["start_gold"], start["scenario"]["peace_ticks"]) == (4, 500, 0)
+    assert runner.verify_dir(tmp_path / "runs", {"lt-9": spec}) == [(row, [])]
+
+
+def resign(entries, key):
+    prev = ""
+    for seq, entry in enumerate(entries):
+        entry.pop("mac", None)
+        entry.update(seq=seq, prev=prev)
+        entry["mac"] = prev = hmac.new(key, json.dumps(entry, sort_keys=True).encode(), hashlib.sha256).hexdigest()
+    return entries
+
+
+def test_verify_fails_a_log_with_an_agent_order_after_handoff(spec, tmp_path):
+    out = tmp_path / "runs"
+    row = runner.run(spec, "public", "scripted:positive", out, container_factory=StubContainer)
+    path = out / f"{row['run']}.jsonl"
+    entries = rows(path)
+    at = next(i for i, e in enumerate(entries) if e["kind"] == "end_turn" and e["player"] == 1 and e["slice"] == 4)
+    forged = [{"kind": "input", "player": 1, "slice": 4, "cmd": "set_tax", "args": {"level": 8}},
+              {"kind": "submission", "player": 1, "slice": 4, "cmd": "set_tax", "input_seq": 0, "queue_order": 0,
+               "stage": "submit", "ok": True, "error": None}]
+    entries[at:at] = forged
+    data = "".join(json.dumps(e, sort_keys=True) + "\n" for e in resign(entries, b"k" * 64))
+    path.write_text(data)
+    tampered = dict(row, episode_sha256=hashlib.sha256(data.encode()).hexdigest())
+    problems = runner.verify_run(spec, tampered, out)
+    assert len(problems) == 1 and problems[0].startswith("agent-seat orders or reads after the handoff slice 3")
+
+    entries[at + 1]["ok"] = False  # an edit without the key breaks the MAC chain
+    path.write_text("".join(json.dumps(e, sort_keys=True) + "\n" for e in entries))
+    problems = runner.verify_run(spec, row, out)
+    assert "episode SHA-256 differs from the result row" in problems
+    assert any(p.startswith("log: invalid MAC") for p in problems)
+
+
+def test_verify_recomputes_the_objective_and_checks_the_scenario(spec, tmp_path):
+    out = tmp_path / "runs"
+    row = runner.run(spec, "public", "scripted:positive", out, container_factory=StubContainer)
+    assert runner.verify_run(spec, dict(row, value=999, passed=False), out) == [
+        "value recomputed as 120, row has 999", "passed recomputed as True, row has False"]
+    harder = json.loads(json.dumps(spec))
+    harder["end_tick"] = 2000
+    assert any(p.startswith("start tick_budget") for p in runner.verify_run(harder, row, out))
+    other = dict(spec, scenario={"base": "pvp-ltn-fast", "peace_ticks": 200})
+    assert any(p.startswith("start scenario_sha256") for p in runner.verify_run(other, row, out))
+    (out / f"{row['run']}.key").unlink()
+    assert runner.verify_run(spec, row, out)[-1].startswith("UNAUTHENTICATED")
+
+
+def test_llm_policy_refuses_without_budget_and_prices(spec, tmp_path):
+    def never(**kwargs):
+        raise AssertionError("no container may start")
+    for kwargs in ({}, {"budget": 5}, {"prices": {"m": [1, 2]}}):
+        with pytest.raises(runner.RunError, match="--budget and --prices"):
+            runner.run(spec, "public", "llm:m", tmp_path / "runs", container_factory=never, **kwargs)
+    assert not (tmp_path / "runs").exists()
+    with pytest.raises(SystemExit) as exc:
+        main(["run", "--challenge", "econ-1", "--policy", "llm:some-model", "--output", str(tmp_path / "cli")])
+    assert exc.value.code == 2 and not (tmp_path / "cli").exists()
+
+
+def test_policy_names_and_repeat_runs(spec, tmp_path):
+    with pytest.raises(runner.RunError):
+        runner.resolve_policy(spec, "scripted:nonesuch")
+    with pytest.raises(runner.RunError):
+        runner.resolve_policy(spec, "human:me")
+    assert runner.resolve_policy(spec, "scripted:negative") == ("scripted", "nop")
+    runner.run(spec, "public", "scripted:negative", tmp_path / "runs", container_factory=StubContainer)
+    with pytest.raises(runner.RunError, match="already has output"):
+        runner.run(spec, "public", "scripted:negative", tmp_path / "runs", container_factory=StubContainer)
+
+
+def test_brief_prompt_keeps_the_default_prompt_as_its_prefix(spec):
+    from env.opponents import default_system_prompt
+    prompt = runner.brief_prompt(spec)
+    assert prompt.startswith(default_system_prompt(1) + "\n\nSkills challenge lt-9: Tax, then hands off.")
+    assert "After tick 600" in prompt

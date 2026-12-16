@@ -1,0 +1,61 @@
+"""python -m eval.skills list | run | verify (see README, Skills track)."""
+import argparse
+import json
+import sys
+
+from . import load, status
+from .runner import RunError, load_heldout, run, verify_dir
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="python -m eval.skills", description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("list", help="each challenge with its status")
+    p = sub.add_parser("run", help="play one challenge variant with one policy")
+    p.add_argument("--challenge", required=True)
+    p.add_argument("--policy", required=True, help="scripted:positive, scripted:negative, scripted:<bot> or llm:<model>")
+    p.add_argument("--variant", default="public")
+    p.add_argument("--output", required=True)
+    p.add_argument("--heldout", help="the private held-out variant file (held-out variants only)")
+    p.add_argument("--image", help="bridge image (default BENCH_IMAGE or crusader-base:rl-v2)")
+    p.add_argument("--max-seconds", type=float, default=3600)
+    p.add_argument("--budget", type=float, help="USD cap for llm: policies (required for them)")
+    p.add_argument("--prices", help="JSON {model: [input, output] USD per million tokens} (required for llm:)")
+    v = sub.add_parser("verify", help="re-check every run in a directory from its signed logs")
+    v.add_argument("directory")
+    v.add_argument("--heldout", help="the private held-out variant file, to verify held-out runs")
+    args = parser.parse_args(argv)
+    specs = load()
+    if args.command == "list":
+        for cid, spec in specs.items():
+            print(f"{cid:9} {status(spec):15} {spec['category']:12} {spec['title']}")
+        return 0
+    heldout = None
+    if args.heldout:
+        heldout, digest = load_heldout(args.heldout)
+    if args.command == "run":
+        spec = specs.get(args.challenge)
+        if spec is None:
+            parser.error(f"unknown challenge {args.challenge}")
+        if args.heldout and digest != spec["variants"]["heldout_commitment"]:
+            parser.error("held-out file does not match the challenge's commitment")
+        if args.policy.startswith("llm:") and (args.budget is None or not args.prices):
+            parser.error("llm: policies are paid runs and need --budget and --prices")
+        try:
+            row = run(spec, args.variant, args.policy, args.output, heldout=heldout, image=args.image,
+                      max_seconds=args.max_seconds, budget=args.budget,
+                      prices=json.loads(args.prices) if args.prices else None)
+        except RunError as exc:
+            parser.error(str(exc))
+        print(json.dumps({k: row.get(k) for k in ("run", "status", "failure_class", "value", "passed", "score", "scored_tick")}))
+        return 0 if row["status"] == "finished" else 1
+    bad = 0
+    for row, problems in verify_dir(args.directory, specs, heldout):
+        bad += bool(problems)
+        print(f"{'OK  ' if not problems else 'FAIL'} {row.get('run')} {row.get('status')} pass={row.get('passed')} "
+              f"value={row.get('value')}" + "".join(f"\n     - {p}" for p in problems))
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

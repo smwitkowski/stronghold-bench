@@ -1,0 +1,134 @@
+{
+  "id": "econ-2",
+  "category": "economy",
+  "title": "Grow the treasury",
+  "brief": "You start with 1000 gold. End at tick 6000 with as much gold as you can; 1150 or more passes.",
+  "scenario": {
+    "base": "pvp-ltn-fast",
+    "peace_ticks": 6000,
+    "start_gold": 1000
+  },
+  "seed": 12,
+  "end_tick": 6000,
+  "stressor": "none",
+  "objective": {
+    "metric": "agent.gold",
+    "pass": {
+      "op": ">=",
+      "value": 1150
+    },
+    "score": {
+      "zero": 1000,
+      "full": 1500
+    }
+  },
+  "limits": [
+    "Seat 2 only ends its turns (stressor none): nothing in the match competes for the agent's resources.",
+    "Scored on the signed end-of-match summary only; per-good stock, building and unit counts by type are not signed, so they are not scored.",
+    "Gold only: goods in store are not counted (see res-2)."
+  ],
+  "examples": {
+    "positive": {
+      "tick": 6000,
+      "outcome": {
+        "winner": null,
+        "reason": "lord health"
+      },
+      "summary": {
+        "1": {
+          "lord_hp": 150000,
+          "lord_max_hp": 150000,
+          "army_gold": 36,
+          "siege_gold": 0,
+          "kill_points": 0,
+          "fort_gold": 175,
+          "fort_damage_taken": 0,
+          "enclosed": false,
+          "was_enclosed": false,
+          "gold": 1240,
+          "stock_sell_gold": 436,
+          "tax_net": 0,
+          "food_delivered": 0,
+          "population": 8,
+          "popularity": 70.0
+        },
+        "2": {
+          "lord_hp": 150000,
+          "lord_max_hp": 150000,
+          "army_gold": 36,
+          "siege_gold": 0,
+          "kill_points": 0,
+          "fort_gold": 175,
+          "fort_damage_taken": 0,
+          "enclosed": false,
+          "was_enclosed": false,
+          "gold": 3000,
+          "stock_sell_gold": 436,
+          "tax_net": 0,
+          "food_delivered": 0,
+          "population": 8,
+          "popularity": 70.0
+        }
+      },
+      "source": "constructed"
+    },
+    "negative": {
+      "tick": 6000,
+      "outcome": {
+        "winner": null,
+        "reason": "lord health"
+      },
+      "summary": {
+        "1": {
+          "lord_hp": 150000,
+          "lord_max_hp": 150000,
+          "army_gold": 36,
+          "siege_gold": 0,
+          "kill_points": 0,
+          "fort_gold": 175,
+          "fort_damage_taken": 0,
+          "enclosed": false,
+          "was_enclosed": false,
+          "gold": 40,
+          "stock_sell_gold": 436,
+          "tax_net": 0,
+          "food_delivered": 0,
+          "population": 8,
+          "popularity": 70.0
+        },
+        "2": {
+          "lord_hp": 150000,
+          "lord_max_hp": 150000,
+          "army_gold": 36,
+          "siege_gold": 0,
+          "kill_points": 0,
+          "fort_gold": 175,
+          "fort_damage_taken": 0,
+          "enclosed": false,
+          "was_enclosed": false,
+          "gold": 3000,
+          "stock_sell_gold": 436,
+          "tax_net": 0,
+          "food_delivered": 0,
+          "population": 8,
+          "popularity": 70.0
+        }
+      },
+      "source": "constructed"
+    }
+  },
+  "policies": {
+    "positive": "taxman",
+    "negative": "spender"
+  },
+  "variants": {
+    "public": [
+      {
+        "id": "p2",
+        "seed": 13
+      }
+    ],
+    "heldout_commitment": "0cab9e077d33e359bd3b55f88c348243539f10a19f06b7b360b7d5b6ba7e6f74"
+  },
+  "status": "defined"
+}

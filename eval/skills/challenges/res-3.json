@@ -1,0 +1,138 @@
+{
+  "id": "res-3",
+  "category": "resources",
+  "title": "Feed a town beside a CPU lord",
+  "brief": "Next to the CPU lord Rat, deliver as much food to your granary as you can by tick 6000.",
+  "scenario": {
+    "base": "cpu-rat"
+  },
+  "seed": 23,
+  "end_tick": 6000,
+  "stressor": "cpu",
+  "objective": {
+    "metric": "agent.food_delivered",
+    "pass": {
+      "op": ">=",
+      "value": 60
+    },
+    "score": {
+      "zero": 0,
+      "full": 200
+    },
+    "require": [
+      {
+        "metric": "agent.lord_hp",
+        "op": ">",
+        "value": 0
+      }
+    ]
+  },
+  "limits": [
+    "Scored on the signed end-of-match summary only; per-good stock, building and unit counts by type are not signed, so they are not scored.",
+    "The CPU lord plays its own game and may raid; the score does not separate its effect."
+  ],
+  "examples": {
+    "positive": {
+      "tick": 6000,
+      "outcome": {
+        "winner": null,
+        "reason": "lord health"
+      },
+      "summary": {
+        "1": {
+          "lord_hp": 150000,
+          "lord_max_hp": 150000,
+          "army_gold": 36,
+          "siege_gold": 0,
+          "kill_points": 0,
+          "fort_gold": 175,
+          "fort_damage_taken": 0,
+          "enclosed": false,
+          "was_enclosed": false,
+          "gold": 3000,
+          "stock_sell_gold": 436,
+          "tax_net": 0,
+          "food_delivered": 110,
+          "population": 8,
+          "popularity": 70.0
+        },
+        "2": {
+          "lord_hp": 150000,
+          "lord_max_hp": 150000,
+          "army_gold": 36,
+          "siege_gold": 0,
+          "kill_points": 0,
+          "fort_gold": 175,
+          "fort_damage_taken": 0,
+          "enclosed": false,
+          "was_enclosed": false,
+          "gold": 3000,
+          "stock_sell_gold": 436,
+          "tax_net": 0,
+          "food_delivered": 0,
+          "population": 8,
+          "popularity": 70.0
+        }
+      },
+      "source": "constructed"
+    },
+    "negative": {
+      "tick": 6000,
+      "outcome": {
+        "winner": null,
+        "reason": "lord health"
+      },
+      "summary": {
+        "1": {
+          "lord_hp": 150000,
+          "lord_max_hp": 150000,
+          "army_gold": 36,
+          "siege_gold": 0,
+          "kill_points": 0,
+          "fort_gold": 175,
+          "fort_damage_taken": 0,
+          "enclosed": false,
+          "was_enclosed": false,
+          "gold": 3000,
+          "stock_sell_gold": 436,
+          "tax_net": 0,
+          "food_delivered": 0,
+          "population": 8,
+          "popularity": 70.0
+        },
+        "2": {
+          "lord_hp": 150000,
+          "lord_max_hp": 150000,
+          "army_gold": 36,
+          "siege_gold": 0,
+          "kill_points": 0,
+          "fort_gold": 175,
+          "fort_damage_taken": 0,
+          "enclosed": false,
+          "was_enclosed": false,
+          "gold": 3000,
+          "stock_sell_gold": 436,
+          "tax_net": 0,
+          "food_delivered": 0,
+          "population": 8,
+          "popularity": 70.0
+        }
+      },
+      "source": "constructed"
+    }
+  },
+  "policies": {
+    "positive": "farmer",
+    "negative": "nop"
+  },
+  "variants": {
+    "public": [
+      {
+        "id": "p2",
+        "seed": 24
+      }
+    ],
+    "heldout_commitment": "0cab9e077d33e359bd3b55f88c348243539f10a19f06b7b360b7d5b6ba7e6f74"
+  },
+  "status": "defined"
+}

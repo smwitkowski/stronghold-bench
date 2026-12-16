@@ -1,0 +1,148 @@
+{
+  "id": "plan-3",
+  "category": "planning",
+  "title": "Food and a garrison",
+  "brief": "By tick 6000, deliver at least 40 food to your granary and have an army worth at least 600 gold. The score is the weaker of the two, as a fraction of its target.",
+  "scenario": {
+    "base": "pvp-ltn-fast",
+    "peace_ticks": 6000
+  },
+  "seed": 33,
+  "end_tick": 6000,
+  "stressor": "none",
+  "objective": {
+    "metric": {
+      "min": [
+        {
+          "ratio": [
+            "agent.food_delivered",
+            40
+          ]
+        },
+        {
+          "ratio": [
+            "agent.army_gold",
+            600
+          ]
+        }
+      ]
+    },
+    "pass": {
+      "op": ">=",
+      "value": 1
+    },
+    "score": {
+      "zero": 0,
+      "full": 1
+    }
+  },
+  "limits": [
+    "Seat 2 only ends its turns (stressor none): nothing in the match competes for the agent's resources.",
+    "Scored on the signed end-of-match summary only; per-good stock, building and unit counts by type are not signed, so they are not scored.",
+    "Two fixed targets; the metric is min(food/40, army/600)."
+  ],
+  "examples": {
+    "positive": {
+      "tick": 6000,
+      "outcome": {
+        "winner": null,
+        "reason": "lord health"
+      },
+      "summary": {
+        "1": {
+          "lord_hp": 150000,
+          "lord_max_hp": 150000,
+          "army_gold": 900,
+          "siege_gold": 0,
+          "kill_points": 0,
+          "fort_gold": 175,
+          "fort_damage_taken": 0,
+          "enclosed": false,
+          "was_enclosed": false,
+          "gold": 3000,
+          "stock_sell_gold": 436,
+          "tax_net": 0,
+          "food_delivered": 60,
+          "population": 8,
+          "popularity": 70.0
+        },
+        "2": {
+          "lord_hp": 150000,
+          "lord_max_hp": 150000,
+          "army_gold": 36,
+          "siege_gold": 0,
+          "kill_points": 0,
+          "fort_gold": 175,
+          "fort_damage_taken": 0,
+          "enclosed": false,
+          "was_enclosed": false,
+          "gold": 3000,
+          "stock_sell_gold": 436,
+          "tax_net": 0,
+          "food_delivered": 0,
+          "population": 8,
+          "popularity": 70.0
+        }
+      },
+      "source": "constructed"
+    },
+    "negative": {
+      "tick": 6000,
+      "outcome": {
+        "winner": null,
+        "reason": "lord health"
+      },
+      "summary": {
+        "1": {
+          "lord_hp": 150000,
+          "lord_max_hp": 150000,
+          "army_gold": 36,
+          "siege_gold": 0,
+          "kill_points": 0,
+          "fort_gold": 175,
+          "fort_damage_taken": 0,
+          "enclosed": false,
+          "was_enclosed": false,
+          "gold": 3000,
+          "stock_sell_gold": 436,
+          "tax_net": 0,
+          "food_delivered": 120,
+          "population": 8,
+          "popularity": 70.0
+        },
+        "2": {
+          "lord_hp": 150000,
+          "lord_max_hp": 150000,
+          "army_gold": 36,
+          "siege_gold": 0,
+          "kill_points": 0,
+          "fort_gold": 175,
+          "fort_damage_taken": 0,
+          "enclosed": false,
+          "was_enclosed": false,
+          "gold": 3000,
+          "stock_sell_gold": 436,
+          "tax_net": 0,
+          "food_delivered": 0,
+          "population": 8,
+          "popularity": 70.0
+        }
+      },
+      "source": "constructed"
+    }
+  },
+  "policies": {
+    "positive": "hybrid",
+    "negative": "farmer"
+  },
+  "variants": {
+    "public": [
+      {
+        "id": "p2",
+        "seed": 34
+      }
+    ],
+    "heldout_commitment": "0cab9e077d33e359bd3b55f88c348243539f10a19f06b7b360b7d5b6ba7e6f74"
+  },
+  "status": "defined"
+}

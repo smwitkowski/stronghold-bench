@@ -1,0 +1,137 @@
+{
+  "id": "ci-2",
+  "category": "competitive",
+  "title": "Win the army race",
+  "brief": "A rival builds an army of Arabian swordsmen. At tick 3000, have an army worth more than the rival's.",
+  "scenario": {
+    "base": "pvp-ltn-fast",
+    "peace_ticks": 3000
+  },
+  "seed": 82,
+  "end_tick": 3000,
+  "stressor": "bot:spender",
+  "objective": {
+    "metric": {
+      "diff": [
+        "agent.army_gold",
+        "opponent.army_gold"
+      ]
+    },
+    "pass": {
+      "op": ">",
+      "value": 0
+    },
+    "score": {
+      "zero": -1500,
+      "full": 1500
+    }
+  },
+  "limits": [
+    "Scored on the signed end-of-match summary only; per-good stock, building and unit counts by type are not signed, so they are not scored.",
+    "Peace lasts the whole challenge, so the race is in recruiting only."
+  ],
+  "examples": {
+    "positive": {
+      "tick": 3000,
+      "outcome": {
+        "winner": null,
+        "reason": "lord health"
+      },
+      "summary": {
+        "1": {
+          "lord_hp": 150000,
+          "lord_max_hp": 150000,
+          "army_gold": 2000,
+          "siege_gold": 0,
+          "kill_points": 0,
+          "fort_gold": 175,
+          "fort_damage_taken": 0,
+          "enclosed": false,
+          "was_enclosed": false,
+          "gold": 3000,
+          "stock_sell_gold": 436,
+          "tax_net": 0,
+          "food_delivered": 0,
+          "population": 8,
+          "popularity": 70.0
+        },
+        "2": {
+          "lord_hp": 150000,
+          "lord_max_hp": 150000,
+          "army_gold": 1500,
+          "siege_gold": 0,
+          "kill_points": 0,
+          "fort_gold": 175,
+          "fort_damage_taken": 0,
+          "enclosed": false,
+          "was_enclosed": false,
+          "gold": 3000,
+          "stock_sell_gold": 436,
+          "tax_net": 0,
+          "food_delivered": 0,
+          "population": 8,
+          "popularity": 70.0
+        }
+      },
+      "source": "constructed"
+    },
+    "negative": {
+      "tick": 3000,
+      "outcome": {
+        "winner": null,
+        "reason": "lord health"
+      },
+      "summary": {
+        "1": {
+          "lord_hp": 150000,
+          "lord_max_hp": 150000,
+          "army_gold": 36,
+          "siege_gold": 0,
+          "kill_points": 0,
+          "fort_gold": 175,
+          "fort_damage_taken": 0,
+          "enclosed": false,
+          "was_enclosed": false,
+          "gold": 3000,
+          "stock_sell_gold": 436,
+          "tax_net": 0,
+          "food_delivered": 0,
+          "population": 8,
+          "popularity": 70.0
+        },
+        "2": {
+          "lord_hp": 150000,
+          "lord_max_hp": 150000,
+          "army_gold": 1500,
+          "siege_gold": 0,
+          "kill_points": 0,
+          "fort_gold": 175,
+          "fort_damage_taken": 0,
+          "enclosed": false,
+          "was_enclosed": false,
+          "gold": 3000,
+          "stock_sell_gold": 436,
+          "tax_net": 0,
+          "food_delivered": 0,
+          "population": 8,
+          "popularity": 70.0
+        }
+      },
+      "source": "constructed"
+    }
+  },
+  "policies": {
+    "positive": "guard",
+    "negative": "nop"
+  },
+  "variants": {
+    "public": [
+      {
+        "id": "p2",
+        "seed": 83
+      }
+    ],
+    "heldout_commitment": "0cab9e077d33e359bd3b55f88c348243539f10a19f06b7b360b7d5b6ba7e6f74"
+  },
+  "status": "defined"
+}
