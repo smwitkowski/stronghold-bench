@@ -753,6 +753,15 @@ def clips_base_url(base, *, explicit=True):
     return prefix + "/".join(parts) + "/"
 
 
+# The page's provenance line, chosen from the clip manifest's replay verdict (never from text in the rows).
+PROVENANCE = {
+    "authenticated": "Authenticated: a replay matched the match log, whose signatures were checked with its key.",
+    "unauthenticated": "Unauthenticated original: the match log's signing key was not kept, so its signatures cannot be "
+                       "checked. A replay matched the log's records slice for slice, not its signatures.",
+    None: "Unauthenticated: no checked replay verdict accompanies this page.",
+}
+
+
 def page_clips(manifest, base, header, marks):
     """The clips of an eval.clips manifest that belong on this page, as relative URLs under `base` (a clips_base_url).
     The manifest is untrusted: it attaches only when its match, scenario and seed are the page's and its replay verdict
@@ -762,7 +771,9 @@ def page_clips(manifest, base, header, marks):
     naming one file (same kind and slice) must claim one highlight: identical repeats give one card, different claims
     give none. The log
     counts as authenticated only when the verdict is exactly "REPLAY-SAME", keyed is exactly true and authenticated, if
-    present, is exactly true. Returns {"authenticated", "clips"}, each clip bound to its highlight's index ("mark")."""
+    present, is exactly true. Returns {"authenticated", "verdict", "clips"}, each clip bound to its highlight's index
+    ("mark"); verdict is a PROVENANCE key: "authenticated", "unauthenticated" (a REPLAY-SAME without a checked key) or
+    None (no usable verdict)."""
     from .clips import MEDIA, POSTERS, STEM, VERDICTS, clip_file
     data = json.loads(Path(manifest).read_text(encoding="utf-8")) if isinstance(manifest, (str, Path)) else manifest
     replay = data.get("replay") if isinstance(data, dict) else None
@@ -771,9 +782,10 @@ def page_clips(manifest, base, header, marks):
             or replay.get("scenario") != header.get("scenario") or type(replay.get("seed")) is not int
             or replay["seed"] != header.get("seed") or type(header.get("seed")) is not int
             or type(replay.get("verdict")) is not str or replay["verdict"] not in VERDICTS):
-        return {"authenticated": False, "clips": []}
+        return {"authenticated": False, "verdict": None, "clips": []}
     authenticated = (replay["verdict"] == "REPLAY-SAME" and replay.get("keyed") is True
                      and replay.get("authenticated", True) is True)
+    verdict = "authenticated" if authenticated else "unauthenticated"
     size = lambda v, d: v if type(v) is int and 0 < v <= 4096 else d  # noqa: E731
     out, groups = [], {}
     for c in data.get("clips") if isinstance(data.get("clips"), list) else []:
@@ -799,7 +811,7 @@ def page_clips(manifest, base, header, marks):
         out.append({"mark": hits[0], "type": MEDIA[fmt], "src": base + name(fmt),
                     "poster": base + poster if poster else None,
                     "width": size(media[fmt].get("width"), 640), "height": size(media[fmt].get("height"), 360)})
-    return {"authenticated": authenticated, "clips": out}
+    return {"authenticated": authenticated, "verdict": verdict, "clips": out}
 
 
 def render_match(source, out_path, *, title=None, transcripts=(), trusted=False, back=None, clips=None, clips_base=None):
@@ -808,11 +820,12 @@ def render_match(source, out_path, *, title=None, transcripts=(), trusted=False,
     href to the replay index (index sets it), shown above the title. clips: an eval.clips manifest path; matching
     highlight cards get a Watch Game Footage button linking the media at clips_base (a relative URL; by default the
     manifest's directory relative to the page, which must then be at or below the page's directory, so no local path
-    leaks into a page). Without a manifest the page is unchanged."""
+    leaks into a page). Without a manifest no footage is attached. Every page carries a provenance line under its title
+    (PROVENANCE): authenticated, unauthenticated original, or no checked verdict, from the manifest's replay verdict."""
     rows = _load(source, trusted)
     header = rows[0]
     data = {"header": header, "frames": rows[1:], "highlights": highlights(rows), "agents": agent_turns(rows, transcripts)}
-    attached = []
+    attached, verdict = [], None
     if clips is not None:
         if clips_base is not None:
             base = clips_base_url(clips_base)
@@ -822,10 +835,12 @@ def render_match(source, out_path, *, title=None, transcripts=(), trusted=False,
                 raise ValueError("clip manifest is outside the page's directory: give clips_base, the media's URL from the page")
             base = clips_base_url(base, explicit=False)
         found = page_clips(clips, base, header, data["highlights"])
-        attached = found if found["clips"] else None
+        attached = {"authenticated": found["authenticated"], "clips": found["clips"]} if found["clips"] else None
+        verdict = found["verdict"]
     page = _fill(Path(__file__).with_name("replay_viewer.html").read_text(encoding="utf-8"),
                  TITLE=html.escape(title or unquote(header.get("match") or "") or "Stronghold replay"), DATA=_json_for_html(data),
                  BACK=_link(back, "All replays") if back else "",
+                 PROVENANCE=f'<p class="prov" role="note">{html.escape(PROVENANCE[verdict])}</p>',
                  CLIPS=_fill(_CLIPS, DATA=_json_for_html(attached)) if attached else "")
     Path(out_path).write_text(page, encoding="utf-8")
     return data

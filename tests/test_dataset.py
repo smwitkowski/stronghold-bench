@@ -1,6 +1,7 @@
 import hashlib
 import json
 import shutil
+from urllib.parse import quote
 
 import pytest
 
@@ -9,6 +10,7 @@ from eval import dataset as ds
 from eval import results as res
 
 A, B = "llm:a/x", "llm:b/y"
+UNIT = f"{quote(A, safe='')}-vs-{quote(B, safe='')}-s1"
 
 
 def signed(path, key, *, refused_first=True, winner=1):
@@ -33,19 +35,24 @@ def signed(path, key, *, refused_first=True, winner=1):
     return path
 
 
-def manifest(tmp_path):
-    logs = tmp_path / "logs" / "c"
-    logs.mkdir(parents=True)
+def manifest(tmp_path, cohorts=("c",)):
+    """Two seat-swapped legs per cohort; every cohort reuses the same match and unit ids, as reruns do."""
     runs = []
-    for i, (p1, p2, winner) in enumerate(((A, B, 1), (B, A, 2)), 1):
-        path = signed(logs / f"m{i}.jsonl", b"CANARY-KEY", winner=winner)
-        runs.append({"id": f"run-{i:03d}", "cohort": "c", "track": "arena", "in_results": True, "match_id": f"m{i}",
-                     "dir": "c", "log": {"file": f"m{i}.jsonl", "sha256": hashlib.sha256(path.read_bytes()).hexdigest()},
-                     "players": {"p1": p1, "p2": p2}, "scenario": "pvp", "seed": 1, "unit_id": "u", "status": "finished",
-                     "winner": winner, "reason": "lord dead", "tiebreak": None, "slices": 2, "requests": 3,
-                     "cost": {"actual_cost": 0.5, "source": res.COST_BASIS_LABELS[0]},
-                     "verification": {"valid": True, "method": res.VERIFICATION_LABELS[0]},
-                     "image": "crusader-base:bench-v2 sha256:" + "ab" * 32, "path": "/root/private/m.jsonl"})
+    for cohort in cohorts:
+        logs = tmp_path / "logs" / cohort
+        logs.mkdir(parents=True)
+        for i, (p1, p2, winner) in enumerate(((A, B, 1), (B, A, 2)), 1):
+            path = signed(logs / f"m{i}.jsonl", b"CANARY-KEY", winner=winner)
+            runs.append({"id": f"run-{len(runs) + 1:03d}", "cohort": cohort, "track": "arena", "in_results": True,
+                         "match_id": f"{UNIT}-{i}", "dir": cohort,
+                         "log": {"file": f"m{i}.jsonl", "sha256": hashlib.sha256(path.read_bytes()).hexdigest()},
+                         "players": {"p1": p1, "p2": p2}, "scenario": "pvp", "seed": 1, "unit_id": UNIT,
+                         "status": "finished", "failure_class": None, "winner": winner, "reason": "lord dead",
+                         "tiebreak": None, "slices": 2, "requests": 3, "cached_tokens": 10,
+                         "revision": "7" * 40 if i == 1 else None,
+                         "cost": {"actual_cost": 0.5, "source": res.COST_BASIS_LABELS[0]},
+                         "verification": {"valid": True, "method": res.VERIFICATION_LABELS[0]},
+                         "image": "crusader-base:bench-v2 sha256:" + "ab" * 32, "path": "/root/private/m.jsonl"})
     return {"runs": runs}, tmp_path / "logs"
 
 
@@ -63,13 +70,17 @@ def test_build_writes_accepted_orders_and_a_valid_dataset(built):
     matches = [json.loads(line) for line in (out / "matches.jsonl").read_text().splitlines()]
     orders = [json.loads(line) for line in (out / "orders.jsonl").read_text().splitlines()]
     assert matches[0]["orders_refused_p1"] == {"site blocked": 1} and matches[0]["orders_accepted_p1"] == 1
-    assert matches[0]["pair_rated"] and matches[0]["pair_partner"] == "m2" and matches[0]["image_id"] == "ab" * 6
+    assert matches[0]["pair_rated"] and matches[0]["pair_partner"] == "run-002" and matches[0]["image_id"] == "ab" * 6
+    assert (matches[0]["revision"], matches[1]["revision"], matches[0]["tokens_cached"], matches[0]["tokens_total"]) == (
+        "7" * 40, None, 10, None)
     # refused build and read-only state are left out; free text and id lists never appear
-    assert [(o["cmd"], o["args"]) for o in orders if o["match_id"] == "m1"] == [
+    assert [(o["cmd"], o["args"]) for o in orders if o["run"] == "run-001"] == [
         ("recruit", {"unit": "archer", "count": 2}), ("move", {"unit_ids": 3, "x": 10, "y": 11})]
     text = "".join(p.read_text() for p in out.iterdir())
     assert "CANARY" not in text and "/root/" not in text
-    assert "CC BY 4.0 (proposed; Stephen to confirm)" in (out / "README.md").read_text()
+    readme = (out / "README.md").read_text()
+    assert "CC BY 4.0 (proposed; Stephen to confirm)" in readme
+    assert "license: other\nlicense_name: proposed-cc-by-4.0-pending-approval\n" in readme and "cc-by-4.0\n" not in readme
     assert (out / "skills.jsonl").read_text() == ""
 
 
@@ -147,6 +158,10 @@ def test_replays_must_already_be_public(tmp_path):
     src = tmp_path / "public"
     src.mkdir()
     rv.write_replay(rv._public_replay(rv.from_episode(logs / "c" / "m1.jsonl"), "m1"), src / "m1.replay.jsonl")
+    (src / "m_1.replay.jsonl").write_text("")  # a name outside [a-z0-9-] is refused at build
+    with pytest.raises(ValueError, match="replay names"):
+        ds.build(m, logs, tmp_path / "refused", src)
+    (src / "m_1.replay.jsonl").unlink()
     out = tmp_path / "out"
     assert ds.build(m, logs, out, src)["replays"] == 1
     assert ds.validate(out)["replays/m1.replay.jsonl"] == 3
@@ -157,3 +172,88 @@ def test_replays_must_already_be_public(tmp_path):
         rv.write_replay(rows, d / "replays" / "m1.replay.jsonl")
     with pytest.raises(ValueError, match="not a public replay"):
         ds.validate(_plant(out, tmp_path, "seat", private_seat))
+
+
+def _first(file, cmd, update):
+    def change(d):
+        rows = [json.loads(line) for line in (d / file).read_text().splitlines()]
+        update(next(r for r in rows if r.get("cmd") == cmd))
+        (d / file).write_text("".join(json.dumps(r) + "\n" for r in rows))
+    return change
+
+
+def _raw(file, edit):
+    return lambda d: (d / file).write_text(edit((d / file).read_text()))
+
+
+# Astra's PR #46 probes: each passed validation before the fix (one file changed, SHA256SUMS rewritten).
+PROBES = {
+    "hostname in args.x": _first("orders.jsonl", "move", lambda r: r["args"].update(x="worker.example.invalid")),
+    "non-enum building": _first("orders.jsonl", "move", lambda r: r.update(
+        cmd="build", args={"building": "TEST-ONLY-NONENUM", "x": 1, "y": 1})),
+    "non-enum unit": _first("orders.jsonl", "recruit", lambda r: r["args"].update(unit="TEST-ONLY-NONENUM")),
+    "infinite coordinate": _raw("orders.jsonl", lambda t: t.replace('"x": 10', '"x": Infinity', 1)),
+    "overflowing coordinate": _raw("orders.jsonl", lambda t: t.replace('"x": 10', '"x": 1e999', 1)),
+    "coordinate out of range": _first("orders.jsonl", "move", lambda r: r["args"].update(x=400)),
+    "float coordinate": _first("orders.jsonl", "move", lambda r: r["args"].update(x=10.5)),
+    "boolean argument": _first("orders.jsonl", "move", lambda r: r["args"].update(x=True)),
+    "id-list count too large": _first("orders.jsonl", "move", lambda r: r["args"].update(unit_ids=10 ** 6)),
+    "prompt line in README": _raw("README.md", lambda t: t + "System prompt: synthetic prompt for a test\n"),
+    "extra notes.md": lambda d: (d / "notes.md").write_text("User: test prompt\nAssistant: test response\n"),
+    "missing README": lambda d: (d / "README.md").unlink(),
+    "64-hex md filename": lambda d: (d / ("ab" * 32 + ".md")).write_text("hi\n"),
+    "duplicate p1 key": _raw("matches.jsonl", lambda t: t.replace("{", '{"p1": "synthetic private text", ', 1)),
+    "hostname as p1": _edit_row("matches.jsonl", 0, lambda r: r.update(p1="worker.example.invalid")),
+    "hostname as a model": _edit_row("matches.jsonl", 0, lambda r: r.update(p1="llm:a/worker.example.invalid")),
+    "match id not derived": _edit_row("matches.jsonl", 0, lambda r: r.update(match_id="synthetic-private-text")),
+    "order for no match": _edit_row("orders.jsonl", 0, lambda r: r.update(run="run-999")),
+    "order with another match id": _edit_row("orders.jsonl", 0, lambda r: r.update(match_id=UNIT + "-2")),
+    "order dropped": _raw("orders.jsonl", lambda t: "".join(t.splitlines(keepends=True)[1:])),
+    "order duplicated": _raw("orders.jsonl", lambda t: t + t.splitlines(keepends=True)[0]),
+    "pair flag flipped": _edit_row("matches.jsonl", 0, lambda r: r.update(pair_rated=False)),
+    "partner changed": _edit_row("matches.jsonl", 0, lambda r: r.update(pair_partner="run-001")),
+    "failure class on a finished game": _edit_row("matches.jsonl", 0, lambda r: r.update(failure_class="wall_clock")),
+    "non-revision": _edit_row("matches.jsonl", 0, lambda r: r.update(revision="main")),
+    "negative tokens": _edit_row("matches.jsonl", 0, lambda r: r.update(tokens_cached=-1)),
+    "replay with a hex name": lambda d: (d / "replays").mkdir() or (d / "replays" / ("ab" * 32 + ".replay.jsonl")).write_text(""),
+}
+
+
+@pytest.mark.parametrize("probe", sorted(PROBES))
+def test_validate_rejects_astras_probes(built, tmp_path, probe):
+    out, _ = built
+    ds.validate(out)
+    copy = _plant(out, tmp_path, probe.replace(" ", "-"), PROBES[probe])
+    with pytest.raises(ValueError):
+        ds.validate(copy)
+    assert ds.main(["validate", str(copy)]) == 1
+
+
+def test_pairs_and_orders_stay_within_their_cohort(tmp_path):
+    """Two cohorts reuse the same match and unit ids: each cohort still has one rated pair, and every order joins to
+    its own run."""
+    m, logs = manifest(tmp_path, cohorts=("c", "d"))
+    out = tmp_path / "out"
+    counts = ds.build(m, logs, out)
+    assert counts["matches"] == 4 and ds.validate(out)["orders.jsonl"] == counts["orders"]
+    matches = [json.loads(line) for line in (out / "matches.jsonl").read_text().splitlines()]
+    assert [(r["run"], r["pair_rated"], r["pair_partner"]) for r in matches] == [
+        ("run-001", True, "run-002"), ("run-002", True, "run-001"), ("run-003", True, "run-004"), ("run-004", True, "run-003")]
+    assert len({r["match_id"] for r in matches}) == 2
+    orders = [json.loads(line) for line in (out / "orders.jsonl").read_text().splitlines()]
+    joined = [(o, r) for o in orders for r in matches if r["run"] == o["run"]]
+    assert len(joined) == len(orders) and all(o["match_id"] == r["match_id"] for o, r in joined)
+    assert "| c | arena | 2 | 1 | pvp | 2 | 1 |" in (out / "README.md").read_text()
+
+
+def test_the_card_limits_come_from_the_rows(tmp_path):
+    m, logs = manifest(tmp_path, cohorts=("c", "d"))
+    for r in m["runs"][2:]:
+        r["seed"] = 2
+        r["unit_id"] = r["unit_id"].replace("-s1", "-s2")
+        r["match_id"] = r["match_id"].replace("-s1-", "-s2-")
+    out = tmp_path / "out"
+    ds.build(m, logs, out)
+    readme = (out / "README.md").read_text()
+    assert "Games by seed: seed 1: 2, seed 2: 2." in readme
+    assert "- One seed only: c (2), d (2)." in readme and "Seed 1 only" not in readme

@@ -7,27 +7,33 @@ build reads the same private manifest as eval.results (only runs with in_results
 and each run's signed log from LOGS_DIR/<run.dir>/<run.log.file>, which must match the manifest's SHA-256 and pass the
 keyless checks (eval.replay.unauthenticated). It writes:
 
-  matches.jsonl   one row per run: players, scenario, seed, status and outcome, pair, cost and its basis, pins, counts
-  orders.jsonl    one row per order the referee accepted at submission, from the signed inputs (typed arguments only:
-                  schema-declared numbers, enum strings, and id lists as counts; read-only commands left out)
+  matches.jsonl   one row per run (key: `run`): players, scenario, seed, status, failure class and outcome, pair
+                  (within its cohort, as eval.results pairs them), cost and its basis, tokens, revision, pins, counts
+  orders.jsonl    one row per order the referee accepted at submission, from the signed inputs, keyed by `run`
+                  (typed arguments only: schema-declared numbers in range, enum strings, and id lists as counts)
   skills.jsonl    Skills track rows (empty until those runs land; SKILLS_ROW is the schema)
   replays/        public replay projections (eval.replay_viewer's _public_replay), each *.replay.jsonl
   README.md       the dataset card, generated from the rows
   SHA256SUMS      every other file's SHA-256
 
-validate fails closed. Every file must be listed in SHA256SUMS with a matching hash and nothing else may be present;
-only .jsonl, .md and SHA256SUMS files are allowed and every one must be UTF-8 text (game files, saves, executables,
-images, video and archives are refused by name and by content). Every row must match its file's schema exactly (fixed
-keys and scalar types at every location); replays must already be in public form. All text is checked for emails,
-long hex strings (keys, MACs, tokens) outside digest fields, paths and control characters.
+validate fails closed. Every file must be listed in SHA256SUMS with a matching hash and nothing else may be present:
+the three tables, README.md and replays/<stem>.replay.jsonl only, all UTF-8 text. JSON is parsed strictly (no duplicate
+keys, no NaN or Infinity). Every row must match its file's schema exactly: fixed keys, scalar types, enums, ranges and
+identifier patterns (players are `cpu` or `llm:<provider>/<model>`, match and unit ids are derived from the players,
+scenario and seed). Orders must join to their match (run, match id, per-seat counts), pair flags must equal a
+re-pairing of the rows within each cohort, replays must already be in public form, and README.md must be byte-equal
+to the card generated from the rows. All text is checked for emails, long hex strings outside digest fields, paths
+and control characters.
 """
 import argparse
 import hashlib
 import json
+import math
 import re
 import sys
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
+from urllib.parse import quote
 
 from bridge.commands import SPECS
 
@@ -39,6 +45,7 @@ from .verify import read_log
 
 FORMAT = 1
 LICENSE = "CC BY 4.0 (proposed; Stephen to confirm)"
+LICENSE_NAME = "proposed-cc-by-4.0-pending-approval"  # the card's metadata: no licence is declared final until approved
 # Each approved cost-basis label (eval.results) has a short public code.
 COST_BASIS = dict(zip(COST_BASIS_LABELS, ("provider-reported", "token-estimate", "charge-upper-bound")))
 COST_BASIS_TEXT = {
@@ -52,6 +59,17 @@ _IMAGE_TAG = re.compile(r"crusader-base:[A-Za-z0-9._-]{1,40}")
 _IMAGE_ID = re.compile(r"(?:sha256:|build )([0-9a-f]{12})")
 _UCP3 = re.compile(r"[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}-[0-9a-f]{40}")
 _MODULE = re.compile(r"[0-9a-f]{64}(?::[0-9a-f]{64})*")
+_PLAYER = re.compile(r"cpu|llm:[A-Za-z0-9][A-Za-z0-9-]{0,39}/[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
+_HOSTISH = re.compile(r"[A-Za-z][A-Za-z0-9-]*(?:\.[A-Za-z][A-Za-z0-9-]*){2,}")  # a.b.c: a hostname, not a model name
+_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,79}")  # cohorts, scenarios, replay stems
+_REVISION = re.compile(r"[0-9a-f]{40}")
+FAILURE_CLASSES = ("wall_clock", "budget", "api_timeout", "context_length", "other_error")
+STATUS_FAILURES = {"finished": (None,), "timeout": ("wall_clock",), "stopped": ("budget",),
+                   "error": ("api_timeout", "context_length", "other_error")}
+WHY_NOT_RATED = ("no partner leg", "seats not swapped", "different seed or scenario", "a leg's log did not verify",
+                 *(f"a leg did not finish ({a}, {b})" for a in STATUSES for b in STATUSES),
+                 *(f"{n} legs" for n in range(3, 10)))
+MAX_IDS = 1000  # an id list is published as its length
 
 
 def _ucp3(v, where):
@@ -73,28 +91,58 @@ def _COUNTS(v, where):
     """Refusal category -> count."""
     if not isinstance(v, dict) or any(k not in REFUSALS or type(n) is not int or n < 0 for k, n in v.items()):
         raise ValueError(f"{where}: expected refusal category counts")
+
+
+def _player(v, where):
+    if not (isinstance(v, str) and _PLAYER.fullmatch(v)) or _HOSTISH.search(v):
+        raise ValueError(f"{where}: expected cpu or llm:<provider>/<model>")
+    check_text(v, where)
+
+
+def _name(v, where):
+    if not (isinstance(v, str) and _NAME.fullmatch(v)):
+        raise ValueError(f"{where}: expected a lowercase name")
+    check_text(v, where)
+
+
+def _revision(v, where):
+    if not (isinstance(v, str) and _REVISION.fullmatch(v)):
+        raise ValueError(f"{where}: expected a 40-character git revision")
+
+
+def _count(v, where):
+    if type(v) is not int or v < 0:
+        raise ValueError(f"{where}: expected a non-negative integer")
+
+
+def _money(v, where):
+    if not (type(v) in (int, float) and math.isfinite(v) and v >= 0):
+        raise ValueError(f"{where}: expected a finite non-negative number")
+
+
 MATCH_ROW = {
-    "format": _Enum(FORMAT), "match_id": LABEL, "run": RUN, "cohort": LABEL, "track": _Enum("arena", "campaign"),
-    "p1": LABEL, "p2": LABEL, "scenario": LABEL, "seed": INT, "unit_id": _Opt(LABEL),
-    "status": _Enum(*STATUSES), "outcome": _Opt(_Enum(*OUTCOMES)), "winner": _Opt(_Enum(1, 2)),
-    "reason": _Opt(_Enum(*REASONS[1:])), "slices": _Opt(INT), "last_tick": _Opt(INT), "requests": _Opt(INT),
-    "pair_rated": BOOL, "pair_partner": _Opt(LABEL), "pair_why_not_rated": _Opt(_Enum(
-        "no partner leg", "seats not swapped", "different seed or scenario", "a leg's log did not verify",
-        *(f"a leg did not finish ({a}, {b})" for a in STATUSES for b in STATUSES), *(f"{n} legs" for n in range(3, 10)))),
-    "cost": _Opt(NUM), "cost_basis": _Opt(_Enum(*COST_BASIS.values())),
-    "verification": _Enum("unauthenticated", "authenticated"), "log_sha256": SHA,
+    "format": _Enum(FORMAT), "run": RUN, "match_id": LABEL, "cohort": _name, "track": _Enum("arena", "campaign"),
+    "p1": _player, "p2": _player, "scenario": _name, "seed": _count, "unit_id": _Opt(LABEL),
+    "status": _Enum(*STATUSES), "failure_class": _Opt(_Enum(*FAILURE_CLASSES)), "outcome": _Opt(_Enum(*OUTCOMES)),
+    "winner": _Opt(_Enum(1, 2)), "reason": _Opt(_Enum(*REASONS[1:])), "slices": _count, "last_tick": _Opt(_count),
+    "requests": _Opt(_count), "tokens_cached": _Opt(_count), "tokens_total": _Opt(_count),
+    "pair_rated": BOOL, "pair_partner": _Opt(RUN), "pair_why_not_rated": _Opt(_Enum(*WHY_NOT_RATED)),
+    "cost": _Opt(_money), "cost_basis": _Opt(_Enum(*COST_BASIS.values())),
+    "verification": _Enum("unauthenticated", "authenticated"), "log_sha256": SHA, "revision": _Opt(_revision),
     "exe_sha256": SHA, "module_sha256": _module, "save_sha256": SHA, "scenario_sha256": SHA, "ucp3_version": _Opt(_ucp3),
     "image_tag": _Opt(LABEL), "image_id": _Opt(_image_id),
-    "orders_accepted_p1": INT, "orders_accepted_p2": INT, "orders_refused_p1": _COUNTS, "orders_refused_p2": _COUNTS,
+    "orders_accepted_p1": _count, "orders_accepted_p2": _count, "orders_refused_p1": _COUNTS, "orders_refused_p2": _COUNTS,
 }
-ORDER_ROW = {"format": _Enum(FORMAT), "match_id": LABEL, "slice": INT, "player": _Enum(1, 2), "seq": INT,
-             "cmd": _Enum(*SPECS), "exec_ok": _Opt(BOOL)}  # args: checked by _orders_arg
+ORDER_ROW = {"format": _Enum(FORMAT), "run": RUN, "match_id": LABEL, "slice": _count, "player": _Enum(1, 2),
+             "seq": _count, "cmd": _Enum(*SPECS), "exec_ok": _Opt(BOOL)}  # args: checked by _orders_arg
 SKILLS_ROW = {"format": _Enum(FORMAT), "challenge": LABEL, "category": LABEL, "variant": _Enum("public", "heldout"),
-              "seed": INT, "policy": LABEL, "status": _Enum("finished", "unfinished", "error"),
-              "failure_class": _Opt(LABEL), "value": _Opt(NUM), "passed": BOOL, "score": NUM, "agent_slices": INT,
-              "wall_seconds": NUM, "cost": _Opt(NUM), "requests": _Opt(INT), "log_sha256": _Opt(SHA)}
+              "seed": _count, "policy": LABEL, "status": _Enum("finished", "unfinished", "error"),
+              "failure_class": _Opt(_Enum(*FAILURE_CLASSES)), "value": _Opt(NUM), "passed": BOOL, "score": NUM,
+              "agent_slices": _count, "wall_seconds": _money, "cost": _Opt(_money), "requests": _Opt(_count),
+              "log_sha256": _Opt(SHA)}
 FILES = {"matches.jsonl": MATCH_ROW, "orders.jsonl": ORDER_ROW, "skills.jsonl": SKILLS_ROW}
-ALLOWED_SUFFIXES = (".jsonl", ".md")
+CARD = "README.md"
+_REPLAY_FILE = re.compile(r"replays/([a-z0-9][a-z0-9-]{0,79})\.replay\.jsonl")
 # Never in a dataset, whatever the name says: licensed game files, saves, executables, keys, media and archives.
 REFUSED = re.compile(r"\.(exe|dll|sav|map|bik|wav|mp3|ogg|tgx|gm1|ani|cur|bin|dat|iso|key|pem|png|jpe?g|gif|webp|mp4|"
                      r"webm|zip|gz|tgz|7z|rar|tar|parquet|pkl|npy)$", re.IGNORECASE)
@@ -103,19 +151,29 @@ _MAGIC = (b"MZ", b"PK\x03\x04", b"\x89PNG", b"RIFF", b"ID3", b"\x1f\x8b", b"7z\x
 
 
 def _orders_arg(cmd, key, value, where):
-    """An order argument is a schema-declared field holding an int, number or label (the projection's own types)."""
-    if key not in SPECS[cmd].get("properties", {}):
+    """An order argument as public_args writes it: a field the command's schema declares, holding one of its enum
+    strings, an integer inside its declared range, a finite number where the schema allows one, or for an id list its
+    length (0..MAX_IDS, within any declared item limit). Booleans, objects and lists are never published."""
+    spec = SPECS[cmd].get("properties", {}).get(key)
+    if spec is None:
         raise ValueError(f"{where}: {key!r} is not a {cmd} argument")
-    if not (type(value) is int or (isinstance(value, float) and value == value) or isinstance(value, str)):
-        raise ValueError(f"{where}: unexpected {type(value).__name__}")
+    types = spec.get("type") if isinstance(spec.get("type"), list) else [spec.get("type")]
     if isinstance(value, str):
-        _check_label_like(value, where)
-
-
-def _check_label_like(value, where):
-    if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,60}", value):
-        raise ValueError(f"{where}: expected a short label")
-    check_text(value, where)
+        if value not in (spec.get("enum") or ()):
+            raise ValueError(f"{where}: not one of the schema's values")
+        return
+    if type(value) not in (int, float) or not math.isfinite(value):
+        raise ValueError(f"{where}: expected a finite number or an enum string")
+    if "integer" in types or "number" in types:
+        if type(value) is float and "number" not in types:
+            raise ValueError(f"{where}: expected an integer")
+        if value < spec.get("minimum", -math.inf) or value > spec.get("maximum", math.inf):
+            raise ValueError(f"{where}: outside the schema's range")
+    elif "array" in types:
+        if type(value) is not int or not 0 <= value <= min(spec.get("maxItems", MAX_IDS), MAX_IDS):
+            raise ValueError(f"{where}: expected an id-list length")
+    else:
+        raise ValueError(f"{where}: the schema has no number here")
 
 
 def check_row(name, row, where):
@@ -126,6 +184,27 @@ def check_row(name, row, where):
             raise ValueError(f"{where}.args: expected an object")
         for k, v in row["args"].items():
             _orders_arg(row["cmd"], k, v, f"{where}.args.{k}")
+    if name == "matches.jsonl":
+        _check_match(row, where)
+
+
+def _side(player, scenario):
+    return scenario if player == "cpu" else quote(player, safe="")
+
+
+def _check_match(row, where):
+    """Cross-field rules: ids derived from players, scenario and seed; failure class and outcome follow the status."""
+    p1, p2, scenario, seed = row["p1"], row["p2"], row["scenario"], row["seed"]
+    units = [f"{_side(a, scenario)}-vs-{_side(b, scenario)}-s{seed}" for a, b in ((p1, p2), (p2, p1))]
+    if not any(re.fullmatch(re.escape(u) + r"(?:-[0-9]{1,3})?", row["match_id"]) and row["unit_id"] in (None, u)
+               for u in units):
+        raise ValueError(f"{where}: match_id/unit_id are not derived from the players, scenario and seed")
+    if row["failure_class"] not in STATUS_FAILURES[row["status"]]:
+        raise ValueError(f"{where}: failure_class does not match status")
+    if (row["status"] == "finished") != (row["outcome"] is not None) or (row["winner"] is not None and row["status"] != "finished"):
+        raise ValueError(f"{where}: outcome and winner are for finished games only")
+    if row["track"] == "arena" and "cpu" in (p1, p2) or row["track"] == "campaign" and "cpu" not in (p1, p2):
+        raise ValueError(f"{where}: track does not match the players")
 
 
 def orders(entries):
@@ -170,14 +249,11 @@ def build(manifest, logs, out, replays=None):
         raise ValueError(f"{out} is not empty")
     raw = [r for r in manifest["runs"] if r.get("in_results") is True]
     runs = [_project_run(r) for r in raw]
+    if len({r["id"] for r in runs}) != len(runs):
+        raise ValueError("duplicate run ids")
     seen = Counter((r["cohort"], r["match_id"]) for r in runs)
     if any(n > 1 for n in seen.values()):
         raise ValueError("duplicate match IDs within a cohort")
-    partner = {}
-    for _, legs, ok, why in pairs(runs):
-        for r in legs:
-            other = [x for x in legs if x is not r]
-            partner[r["id"]] = (ok, other[0]["match_id"] if len(other) == 1 else None, why)
     matches, all_orders = [], []
     for source, run in zip(raw, runs):
         path = logs / source["dir"] / source["log"]["file"]
@@ -191,34 +267,41 @@ def build(manifest, logs, out, replays=None):
         start = entries[0]
         accepted, refused = orders(entries)
         for o in accepted:
-            all_orders.append({"format": FORMAT, "match_id": run["match_id"], **{k: v for k, v in o.items() if k != "format"}})
-        ok, other, why = partner[run["id"]]
+            all_orders.append({"format": FORMAT, "run": run["id"], "match_id": run["match_id"],
+                               **{k: v for k, v in o.items() if k != "format"}})
         tag, ident = _image(source.get("image"))
         slices = [e for e in entries if e.get("kind") == "slice"]
         matches.append({
-            "format": FORMAT, "match_id": run["match_id"], "run": run["id"], "cohort": run["cohort"], "track": run["track"],
+            "format": FORMAT, "run": run["id"], "match_id": run["match_id"], "cohort": run["cohort"], "track": run["track"],
             "p1": run["players"]["p1"], "p2": run["players"]["p2"], "scenario": run["scenario"], "seed": run["seed"],
-            "unit_id": run["unit_id"], "status": run["status"], "outcome": outcome(run),
-            "winner": run["winner"] if run["status"] == "finished" else None, "reason": run["reason"],
-            "slices": len(slices), "last_tick": slices[-1].get("tick") if slices else None, "requests": run["requests"],
-            "pair_rated": ok, "pair_partner": other, "pair_why_not_rated": why,
+            "unit_id": run["unit_id"], "status": run["status"], "failure_class": source.get("failure_class"),
+            "outcome": outcome(run), "winner": run["winner"] if run["status"] == "finished" else None,
+            "reason": run["reason"], "slices": len(slices), "last_tick": slices[-1].get("tick") if slices else None,
+            "requests": run["requests"], "tokens_cached": source.get("cached_tokens"), "tokens_total": None,
+            "pair_rated": False, "pair_partner": None, "pair_why_not_rated": None,  # set below, within the cohort
             "cost": run["cost"]["actual_cost"], "cost_basis": COST_BASIS.get(run["cost"]["source"]),
-            "verification": "unauthenticated", "log_sha256": run["log"]["sha256"],
+            "verification": "unauthenticated", "log_sha256": run["log"]["sha256"], "revision": source.get("revision"),
             **{k: start.get(k) for k in ("exe_sha256", "module_sha256", "save_sha256", "scenario_sha256", "ucp3_version")},
             "image_tag": tag, "image_id": ident,
             "orders_accepted_p1": sum(o["player"] == 1 for o in accepted),
             "orders_accepted_p2": sum(o["player"] == 2 for o in accepted),
             "orders_refused_p1": dict(sorted(refused[1].items())), "orders_refused_p2": dict(sorted(refused[2].items()))})
+    flags = pair_flags(matches)
+    for m in matches:
+        m["pair_rated"], m["pair_partner"], m["pair_why_not_rated"] = flags[m["run"]]
     for name, rows in (("matches.jsonl", matches), ("orders.jsonl", all_orders)):
         for i, row in enumerate(rows):
             check_row(name, row, f"{name}:{i + 1}")
+    _check_join(matches, all_orders)
     projected = {}
     for src in sorted(Path(replays).glob("*.replay.jsonl")) if replays else []:
         stem = src.name.removesuffix(".replay.jsonl")
+        if not _REPLAY_FILE.fullmatch(f"replays/{src.name}"):
+            raise ValueError(f"{src.name}: replay names are lowercase letters, digits and hyphens")
         projected[stem] = _public_replay(read_log(src), stem)
     out.mkdir(parents=True, exist_ok=True)
     for name, rows in (("matches.jsonl", matches), ("orders.jsonl", all_orders), ("skills.jsonl", [])):
-        (out / name).write_text("".join(json.dumps(r, sort_keys=True) + "\n" for r in rows))
+        (out / name).write_text("".join(json.dumps(r, sort_keys=True, allow_nan=False) + "\n" for r in rows))
     if projected:
         (out / "replays").mkdir()
         for stem, rows in projected.items():
@@ -226,6 +309,47 @@ def build(manifest, logs, out, replays=None):
     (out / "README.md").write_text(card(matches, all_orders, sorted(projected)))
     write_sums(out)
     return {"matches": len(matches), "orders": len(all_orders), "skills": 0, "replays": len(projected)}
+
+
+def pair_flags(matches):
+    """run -> (rated, partner run, why not rated), pairing like eval.results: by unit id within each cohort. Every
+    exported log passed the keyless checks, so each leg counts as verified here."""
+    cohorts = defaultdict(list)
+    for m in matches:
+        cohorts[m["cohort"]].append({"id": m["run"], "match_id": m["match_id"], "unit_id": m["unit_id"], "seed": m["seed"],
+                                     "scenario": m["scenario"], "status": m["status"],
+                                     "players": {"p1": m["p1"], "p2": m["p2"]}, "verification": {"valid": True}})
+    flags = {}
+    for _, runs in sorted(cohorts.items()):
+        for _, legs, ok, why in pairs(runs):
+            for r in legs:
+                other = [x["id"] for x in legs if x is not r]
+                flags[r["id"]] = (ok, other[0] if len(other) == 1 else None, why)
+    return flags
+
+
+def _check_join(matches, all_orders):
+    """Orders join to exactly one match by run, carry its match id, and add up to its per-seat counts; pair flags are
+    the cohort-local pairing of the rows."""
+    by_run = {m["run"]: m for m in matches}
+    if len(by_run) != len(matches):
+        raise ValueError("matches.jsonl: duplicate run")
+    flags = pair_flags(matches)
+    for m in matches:
+        if (m["pair_rated"], m["pair_partner"], m["pair_why_not_rated"]) != flags[m["run"]]:
+            raise ValueError(f"matches.jsonl {m['run']}: pair flags differ from the cohort's pairing")
+    seen, counts = set(), Counter()
+    for i, o in enumerate(all_orders, 1):
+        m = by_run.get(o["run"])
+        if m is None or o["match_id"] != m["match_id"]:
+            raise ValueError(f"orders.jsonl:{i}: no match with this run and match_id")
+        if (o["run"], o["seq"]) in seen:
+            raise ValueError(f"orders.jsonl:{i}: duplicate (run, seq)")
+        seen.add((o["run"], o["seq"]))
+        counts[o["run"], o["player"]] += 1
+    for m in matches:
+        if (counts[m["run"], 1], counts[m["run"], 2]) != (m["orders_accepted_p1"], m["orders_accepted_p2"]):
+            raise ValueError(f"matches.jsonl {m['run']}: accepted-order counts differ from orders.jsonl")
 
 
 def write_sums(out):
@@ -238,59 +362,93 @@ def _table(rows, head):
     return ["| " + " | ".join(head) + " |", "|" + "---|" * len(head), *("| " + " | ".join(map(str, r)) + " |" for r in rows)]
 
 
+def _span(values):
+    lo, hi = min(values), max(values)
+    return str(lo) if lo == hi else f"{lo}–{hi}"
+
+
 def card(matches, all_orders, replays):
-    """The dataset card (README.md with Hugging Face front matter), generated from the rows."""
+    """The dataset card (README.md with Hugging Face front matter), generated from the rows alone; validate regenerates
+    it and requires README.md to be byte-equal."""
     by = Counter((m["track"], m["status"]) for m in matches)
-    cohorts = Counter((m["cohort"], m["track"]) for m in matches)
     basis = Counter(m["cost_basis"] for m in matches)
-    lines = ["---", "license: cc-by-4.0", "pretty_name: Stronghold Bench v1 matches", "configs:",
-             "- config_name: matches", "  data_files: matches.jsonl", "- config_name: orders", "  data_files: orders.jsonl",
-             "- config_name: skills", "  data_files: skills.jsonl", "---", "",
+    seeds = Counter(m["seed"] for m in matches)
+    failures = Counter(m["failure_class"] for m in matches if m["failure_class"])
+    cohort_rows, single, multi = [], [], []
+    for cohort in sorted({m["cohort"] for m in matches}):
+        games = [m for m in matches if m["cohort"] == cohort]
+        per_pairing = Counter((m["scenario"], frozenset((m["p1"], m["p2"]))) for m in games)
+        cohort_seeds = sorted({m["seed"] for m in games})
+        cohort_rows.append((cohort, games[0]["track"], len(games), ", ".join(map(str, cohort_seeds)),
+                            ", ".join(sorted({m["scenario"] for m in games})), _span(per_pairing.values()),
+                            sum(m["pair_rated"] for m in games) // 2))
+        (single if len(cohort_seeds) == 1 else multi).append(f"{cohort} ({_span(per_pairing.values())})")
+    revised = sum(m["revision"] is not None for m in matches)
+    cached = sum(m["tokens_cached"] is not None for m in matches)
+    lines = ["---", "license: other", f"license_name: {LICENSE_NAME}", "pretty_name: Stronghold Bench v1 matches",
+             "configs:", "- config_name: matches", "  data_files: matches.jsonl", "- config_name: orders",
+             "  data_files: orders.jsonl", "- config_name: skills", "  data_files: skills.jsonl", "---", "",
              "# Stronghold Bench v1: matches, orders and replays", "",
-             f"License: {LICENSE}. The licence covers these records only. No game files, saves, executables, keys, "
-             "transcripts or prompts are included; replays are positions and counts read from the game, not game assets.", "",
+             f"License: not granted yet. The proposed licence is {LICENSE}; until it is approved, no licence is granted "
+             "and the metadata above says so (`license: other`). It will cover these records only. No game files, saves, "
+             "executables, keys, transcripts or prompts are included; replays are positions and counts read from the "
+             "game, not game assets.", "",
              "## Contents", "",
-             *_table([("matches.jsonl", len(matches), "one row per started game"),
-                      ("orders.jsonl", len(all_orders), "orders the referee accepted at submission, from the signed inputs"),
+             *_table([("matches.jsonl", len(matches), "one row per started game, keyed by `run`"),
+                      ("orders.jsonl", len(all_orders), "orders the referee accepted at submission, from the signed "
+                                                        "inputs; join to matches on `run`"),
                       ("skills.jsonl", 0, "Skills track rows (schema below; no rows yet)"),
                       ("replays/", len(replays), "public replay projections: " + (", ".join(replays) or "none"))],
                      ("File", "Rows", "What")), "",
              "## Games by track and status", "",
              *_table(sorted((t, s, n) for (t, s), n in by.items()), ("Track", "Status", "Games")), "",
-             "## Cohorts", "", "Each cohort ran its own code revision, prompt and models; compare within a cohort.", "",
-             *_table(sorted((c, t, n) for (c, t), n in cohorts.items()), ("Cohort", "Track", "Games")), "",
+             "Unfinished games by failure class: " + (", ".join(f"{k} {n}" for k, n in sorted(failures.items())) or "none")
+             + ".", "",
+             "## Cohorts", "", "Each cohort ran its own code revision, prompt and models; compare within a cohort. "
+             "Games per pairing counts every game between the same two players on the same scenario.", "",
+             *_table(cohort_rows, ("Cohort", "Track", "Games", "Seeds", "Scenarios", "Games per pairing", "Rated pairs")), "",
+             "Games by seed: " + ", ".join(f"seed {k}: {n}" for k, n in sorted(seeds.items())) + ".", "",
              "## Fields", "",
-             "**matches.jsonl.** `status` is finished, timeout (the run's wall-clock cap, never a draw), stopped (budget) "
-             "or error (technical failure). `outcome` is set only for finished games: lord_dead, lord_health (the "
-             "tick-cap tiebreak on lord health), draw or other. `pair_rated` is true only for a same-seed seat swap whose "
-             "two legs both finished and verified; `pair_partner` names the other leg. `cost` is in USD; read it with "
-             "`cost_basis`:", "",
+             "**matches.jsonl.** `run` is the row's unique key; `match_id` repeats across cohorts and reruns. `status` "
+             "is finished, timeout (the run's wall-clock cap, never a draw), stopped (budget) or error (technical "
+             "failure); `failure_class` says why an unfinished game stopped (wall_clock, budget, api_timeout, "
+             "context_length, other_error). `outcome` is set only for finished games: lord_dead, lord_health (the "
+             "tick-cap tiebreak on lord health), draw or other. Pairs are formed within a cohort: `pair_rated` is true "
+             "only for a same-seed seat swap whose two legs both finished and verified, `pair_partner` is the other "
+             "leg's `run`, and `pair_why_not_rated` says why not. `cost` is in USD; read it with `cost_basis`:", "",
              *(f"- `{code}` ({basis[code]} games): {COST_BASIS_TEXT[code]}." for code in COST_BASIS_TEXT), "",
-             "`orders_accepted_p*` and `orders_refused_p*` count each seat's orders by the referee's answer at "
-             "submission (refusal categories, never the error text). `exe_sha256`, `module_sha256`, `save_sha256`, "
-             "`scenario_sha256` and `ucp3_version` are the start record's pins; `image_tag`/`image_id` name the bridge "
-             "image where it is known.", "",
-             "**orders.jsonl.** One row per accepted order: `match_id`, `slice`, `player` (seat 1 or 2), `seq` (the "
-             "signed log's record number), `cmd` and `args`. Arguments keep only the command's schema-declared fields "
-             "with number or enum values; a list of unit ids becomes its length. Read-only commands (state, events, "
-             "look, find_sites, ...) and end_turn are left out. `exec_ok` is the in-game result where the log links it, "
-             "else null (bench-v2 logs do not link in-game results to their orders).", "",
+             f"`tokens_cached` is the run's cached prompt tokens as its results recorded them ({cached} games; null "
+             "where none was recorded). `tokens_total` is null throughout: these runs did not record total tokens per "
+             "match, and cached tokens are not a total. `revision` is the bench commit the run's log directory "
+             f"recorded ({revised} games; null = unknown, never guessed). `orders_accepted_p*` and `orders_refused_p*` "
+             "count each seat's orders by the referee's answer at submission (refusal categories, never the error "
+             "text; \"cannot afford\" covers any missing resource, such as gold, weapons or idle peasants). "
+             "`exe_sha256`, `module_sha256`, `save_sha256`, `scenario_sha256` and `ucp3_version` are the start record's "
+             "pins; `image_tag`/`image_id` name the bridge image where it is known.", "",
+             "**orders.jsonl.** One row per accepted order: `run` and `match_id` (its match), `slice`, `player` (seat 1 "
+             "or 2), `seq` (the signed log's record number), `cmd` and `args`. Arguments keep only the command's "
+             "schema-declared fields with in-range numbers or enum values; a list of unit ids becomes its length. "
+             "Read-only commands (state, events, look, find_sites, ...) and end_turn are left out. `exec_ok` is the "
+             "in-game result where the log links it, else null (bench-v2 logs do not link in-game results to their "
+             "orders).", "",
              "**skills.jsonl.** Empty in this release. Each row will hold `challenge`, `category`, `variant` (public or "
              "heldout), `seed`, `policy`, `status`, `failure_class`, `value`, `passed`, `score`, `agent_slices`, "
              "`wall_seconds`, `cost`, `requests` and `log_sha256`.", "",
              "**replays/.** `python -m eval.replay_viewer render FILE -o page.html` draws one; `page.html#s=N` opens it "
              "at slice N. Units, buildings, crews and walls were read from the game's memory while the original log was "
              "replayed with the same inputs; the replayed log matched the original's pins, every slice fingerprint and "
-             "the outcome.", "",
+             "the outcome (REPLAY-SAME, unauthenticated original: see below).", "",
              "## Verification and limits", "",
              "- Every log here was signed with a throwaway key that was not kept, so its MACs cannot be checked. What was "
              "checked: the hash chain links, start pins, record shapes, slice sequence and MAC shape "
              "(`eval.replay.unauthenticated`). Treat the records as unauthenticated.",
-             "- Seed 1 only, one or two games per pairing: no result here supports a causal or significance claim on its own.",
+             "- One seed only: " + (", ".join(single) or "none") + ". Several seeds: " + (", ".join(multi) or "none")
+             + ". (Games per pairing in brackets.) No result here supports a causal or significance claim on its own.",
              "- Timeouts are wall-clock cutoffs of the harness, not game outcomes.",
              "- Players are model labels as the runs recorded them; seat 1 and seat 2 start from mirrored positions.", "",
              "## Integrity", "", "`SHA256SUMS` lists every other file. `python -m eval.dataset validate DIR` re-checks "
-             "the hashes, the file types and every row's schema.", ""]
+             "the hashes, the file names and types, every row's schema, the orders-to-matches join and the pairing, and "
+             "that this card is the one the rows generate.", ""]
     return "\n".join(lines)
 
 
@@ -304,6 +462,29 @@ def _is_text(data):
     return b"\x00" not in data
 
 
+def _unique(pairs):
+    keys = [k for k, _ in pairs]
+    if len(keys) != len(set(keys)):
+        raise ValueError(f"duplicate key {sorted(k for k in set(keys) if keys.count(k) > 1)}")
+    return dict(pairs)
+
+
+def _no_constant(name):
+    raise ValueError(f"non-finite number {name}")
+
+
+def _finite(text):
+    value = float(text)
+    if not math.isfinite(value):
+        _no_constant(text)
+    return value
+
+
+def loads(line):
+    """Strict JSON: duplicate keys, NaN, Infinity and overflowing numbers (1e999) are errors, not silently resolved."""
+    return json.loads(line, object_pairs_hook=_unique, parse_constant=_no_constant, parse_float=_finite)
+
+
 def validate(directory):
     """Raise ValueError on the first problem; return row counts when the directory is a clean dataset."""
     directory = Path(directory)
@@ -313,7 +494,7 @@ def validate(directory):
     listed = {}
     for line in sums.read_text().splitlines():
         m = re.fullmatch(r"([0-9a-f]{64})  ([A-Za-z0-9._/-]+)", line)
-        if not m or ".." in m.group(2).split("/"):
+        if not m or ".." in m.group(2).split("/") or m.group(2) in listed:
             raise ValueError(f"SHA256SUMS: malformed line {line!r}")
         listed[m.group(2)] = m.group(1)
     present = {}
@@ -325,41 +506,46 @@ def validate(directory):
     if set(present) != set(listed):
         raise ValueError(f"files and SHA256SUMS differ: unlisted {sorted(set(present) - set(listed))}, "
                          f"missing {sorted(set(listed) - set(present))}")
-    counts = {}
+    for name in (*FILES, CARD):
+        if name not in present:
+            raise ValueError(f"{name} missing")
+    counts, tables, replays, card_text = {}, {}, [], None
     for name, path in sorted(present.items()):
-        if REFUSED.search(name) or not name.endswith(ALLOWED_SUFFIXES):
-            raise ValueError(f"{name}: file type not allowed in a dataset")
+        replay = _REPLAY_FILE.fullmatch(name)
+        if name not in FILES and name != CARD and not replay or REFUSED.search(name):
+            raise ValueError(f"{name}: unexpected file (only the tables, {CARD} and replays/<name>.replay.jsonl)")
         data = path.read_bytes()
         if hashlib.sha256(data).hexdigest() != listed[name]:
             raise ValueError(f"{name}: SHA-256 does not match SHA256SUMS")
         if not _is_text(data):
             raise ValueError(f"{name}: not UTF-8 text (a game file or other binary?)")
         text = data.decode()
-        if name.endswith(".md"):
-            check_text(text, name)
+        if name == CARD:
+            card_text = text
             continue
         rows = []
         for i, line in enumerate(text.splitlines(), 1):
             try:
-                rows.append(json.loads(line))
-            except json.JSONDecodeError:
-                raise ValueError(f"{name}:{i}: not JSON") from None
+                rows.append(loads(line))
+            except ValueError as exc:
+                raise ValueError(f"{name}:{i}: not strict JSON ({exc})") from None
         if name in FILES:
             for i, row in enumerate(rows, 1):
                 if not isinstance(row, dict):
                     raise ValueError(f"{name}:{i}: expected an object")
                 check_row(name, row, f"{name}:{i}")
-        elif re.fullmatch(r"replays/[A-Za-z0-9._-]+\.replay\.jsonl", name):
-            stem = name.removeprefix("replays/").removesuffix(".replay.jsonl")
+            tables[name] = rows
+        else:
+            stem = replay.group(1)
+            check_text(stem, name)
             if json.loads(json.dumps(_public_replay(rows, stem))) != rows:
                 raise ValueError(f"{name}: not a public replay projection")
             _scan(rows, name)
-        else:
-            raise ValueError(f"{name}: unexpected file")
+            replays.append(stem)
         counts[name] = len(rows)
-    for name in FILES:
-        if name not in counts:
-            raise ValueError(f"{name} missing")
+    _check_join(tables["matches.jsonl"], tables["orders.jsonl"])
+    if card_text != card(tables["matches.jsonl"], tables["orders.jsonl"], sorted(replays)):
+        raise ValueError(f"{CARD}: not the card these rows generate (only the generated card may ship)")
     return counts
 
 

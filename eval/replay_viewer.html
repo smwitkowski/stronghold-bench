@@ -12,6 +12,7 @@ button.on,button.primary{background:var(--ink);color:var(--paper);border-color:v
 header.top{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;padding:12px 18px 10px;border-bottom:1px solid var(--strong)}
 h1{font:600 20px/1.15 'Inter',system-ui,sans-serif;margin:0;letter-spacing:-.02em;overflow-wrap:anywhere}
 .back{display:inline-block;color:var(--muted);font:11px 'JetBrains Mono',ui-monospace,"SF Mono",Menlo,Consolas,monospace;text-transform:uppercase;letter-spacing:.06em;text-decoration:none;margin-bottom:4px}.back:hover{color:var(--ink)}
+.prov{margin:4px 0 0;max-width:72ch;font-size:11px;line-height:1.45;color:var(--muted)}
 .meta{color:var(--muted);font-size:11px;letter-spacing:.04em;text-transform:uppercase;margin-top:4px}
 .meta button{font-size:10px;padding:0 5px;margin-left:6px;text-transform:uppercase}
 .seats{display:flex;gap:14px;align-items:center;flex-wrap:wrap;justify-content:flex-end}.seat{display:flex;align-items:center;gap:6px;font-weight:600}
@@ -49,7 +50,7 @@ aside{display:flex;flex-direction:column;min-height:0;background:var(--card)}
 .why pre{white-space:pre-wrap;font:12px/1.5 'Inter',system-ui,sans-serif;margin:4px 0 0;max-height:260px;overflow:auto;background:var(--paper);padding:6px}.empty{padding:14px 10px;color:var(--muted)}
 @media (max-width:900px){body{overflow:auto;height:auto}main{grid-template-columns:1fr}.mapwrap{height:62vh}aside{max-height:none}.tabbody{max-height:60vh}header.top{flex-wrap:wrap;align-items:flex-start}.seats{justify-content:flex-start}#legend{display:none}#mini{width:96px;height:96px}#viewnote{position:absolute;left:0;top:calc(100% + 4px);margin-left:0;white-space:nowrap}}
 </style></head><body>
-<header class="top"><div>__BACK__<h1>__TITLE__</h1><div class="meta" id="meta"></div></div><div class="seats" id="seats"><button id="theme" type="button">Light theme</button></div></header>
+<header class="top"><div>__BACK__<h1>__TITLE__</h1><div class="meta" id="meta"></div>__PROVENANCE__</div><div class="seats" id="seats"><button id="theme" type="button">Light theme</button></div></header>
 <main>
 <section class="stage">
   <div class="mapwrap" id="wrap">
@@ -686,7 +687,7 @@ function emptyState(){ctx.setTransform(dpr,0,0,dpr,0,0);ctx.fillStyle=PAPER;ctx.
 if(N){cam.s=fitScale();[cam.x,cam.y]=fitCentre();showMode();onSlice(0);requestAnimationFrame(tick)}
 else{for(const id of ['play','back','fwd','reel','skip','speed','zin','zout','fit'])$(id).disabled=true;$('clock').textContent='No slices recorded';emptyState()}
 // Deep link: page.html#s=N opens at signed slice N (findings and evidence panels link to exact moments).
-function fromHash(){const m=typeof location!=='undefined'&&/(?:^#|&)s=(\d+)/.exec(location.hash);if(m&&sliceIndex.has(+m[1])){setPlaying(false);stopReel();jumpSlice(+m[1])}}
+function fromHash(){const m=typeof location!=='undefined'&&/(?:^#|&)s=(\d+)(?=&|$)/.exec(location.hash);if(m&&sliceIndex.has(+m[1])){setPlaying(false);stopReel();jumpSlice(+m[1])}}
 if(N&&typeof window!=='undefined'&&window.addEventListener){fromHash();window.addEventListener('hashchange',fromHash)}
 window.__replay={N,slice:()=>N?F[Math.min(N-1,Math.floor(pos))].slice:null,keeps:()=>keepRects(),insets:()=>insets(),view:()=>[W,Hh],look:(x,y,s)=>flyTo(x,y,s,0),seek:(i,v)=>{pos=i;view=v||view;dirty=true},marks:MARKS.length,walls:WSHOW.map(w=>Object.values(w).reduce((n,l)=>n+l.length,0)),ready:true};
 </script>__CLIPS__</body></html>

@@ -1,3 +1,4 @@
+import html
 import copy
 import os
 import json
@@ -689,6 +690,11 @@ def clip_manifest(path, clips=None, **replay):
     return path
 
 
+def no_prov(page):
+    """A page without its provenance line (which names the manifest's verdict even when no footage attaches)."""
+    return re.sub(rb'<p class="prov" role="note">[^<]*</p>', b"", page)
+
+
 def clip_data(page):
     text = page.read_text()
     return json.loads(text.split('<script id="clip-data" type="application/json">', 1)[1].split("</script>", 1)[0]) if "clip-data" in text else None
@@ -708,7 +714,9 @@ def test_clip_manifest_links_footage_only_when_attached(tmp_path, marked):
     manifest = clip_manifest(tmp_path / "clips" / "x.clips.json", [{"slice": 9, "kind": "breach", "x": 1, "y": 1,
                                                                      "media": {"mp4": {"src": "x-breach-s9.clip.mp4"}}}])
     rv.render_match(marked, tmp_path / "unmatched.html", trusted=True, clips=manifest)
-    assert (tmp_path / "unmatched.html").read_bytes() == plain.read_bytes() and b"clip-data" not in plain.read_bytes()
+    unmatched = (tmp_path / "unmatched.html").read_text()  # no footage; only the provenance line names the verdict
+    assert unmatched.replace(html.escape(rv.PROVENANCE["authenticated"]), html.escape(rv.PROVENANCE[None])) == plain.read_text()
+    assert "clip-data" not in plain.read_text() and "clip-data" not in unmatched
     clip_manifest(manifest)
     page = tmp_path / "page.html"
     rv.render_match(marked, page, trusted=True, clips=manifest)
@@ -744,7 +752,7 @@ def test_clip_file_names_are_derived_never_copied(tmp_path, marked):
                 "x-lord-damage-s1.clip.mp4?x", "../x-lord-damage-s1.clip.mp4", "y-lord-damage-s1.clip.mp4"):
         clip_manifest(manifest, [{"kind": "lord_damage", "slice": 1, "x": 30, "y": 40, "players": [2], "media": {"mp4": {"src": src}}}])
         rv.render_match(marked, page, trusted=True, clips=manifest)
-        assert page.read_bytes() == plain, src
+        assert no_prov(page.read_bytes()) == no_prov(plain), src
     clip_manifest(manifest, [{"kind": "lord_damage", "slice": 1, "x": 30, "y": 40, "players": [2], "poster": "log.key",
                               "media": {"webm": {"src": "x-lord-damage-s1.clip.webm"}, "mp4": {"src": "log.key"}}}])
     rv.render_match(marked, page, trusted=True, clips=manifest)
@@ -761,17 +769,17 @@ def test_clip_attaches_only_to_its_own_match_and_highlight(tmp_path, marked):
     for replay in ({"verdict": "REPLAY-DIFF"}, {"verdict": None}, {"scenario": "pvp-ltn-fast"}, {"seed": 6}, {"seed": "5"}):
         clip_manifest(manifest, **replay)
         rv.render_match(marked, page, trusted=True, clips=manifest)
-        assert page.read_bytes() == plain, replay
+        assert no_prov(page.read_bytes()) == no_prov(plain), replay
     for other in ({"match": "rush-vs-turtle-s1-1"}, {"match": None}):
         data = json.loads(clip_manifest(manifest).read_text())
         manifest.write_text(json.dumps({**data, **other}))
         rv.render_match(marked, page, trusted=True, clips=manifest)
-        assert page.read_bytes() == plain, other
+        assert no_prov(page.read_bytes()) == no_prov(plain), other
     for clips in ([siege(138, 207, [1])], [siege(50, 60, [2])], [{**siege(30, 40, [1]), "kind": "lord_damage"}],
                   [siege(70, 80)]):  # another tile or player, or no player at all
         clip_manifest(manifest, clips)
         rv.render_match(marked, page, trusted=True, clips=manifest)
-        assert page.read_bytes() == plain, clips
+        assert no_prov(page.read_bytes()) == no_prov(plain), clips
     clip_manifest(manifest, [siege(70, 80, [2])])  # two deploys in one slice: P2's footage goes to P2's card only
     rv.render_match(marked, page, trusted=True, clips=manifest)
     assert [c["mark"] for c in clip_data(page)["clips"]] == [2]
@@ -902,13 +910,13 @@ def test_malformed_manifest_fields_never_break_the_page(tmp_path, marked):
     for replay in ({"verdict": ["REPLAY-SAME"]}, {"verdict": {"a": 1}}, {"seed": True}, {"seed": 5.0}):
         clip_manifest(manifest, **replay)
         rv.render_match(marked, page, trusted=True, clips=manifest)
-        assert page.read_bytes() == plain, replay
+        assert no_prov(page.read_bytes()) == no_prov(plain), replay
     for bad in ({"x": [30]}, {"x": {"a": 1}}, {"slice": True}, {"x": 30.0}, {"players": [[2]]}):
         clip = {"kind": "lord_damage", "slice": 1, "x": 30, "y": 40, "players": [2],
                 "media": {"mp4": {"src": "x-lord-damage-s1.clip.mp4"}}, **bad}
         clip_manifest(manifest, [clip])
         rv.render_match(marked, page, trusted=True, clips=manifest)
-        assert page.read_bytes() == plain, bad
+        assert no_prov(page.read_bytes()) == no_prov(plain), bad
 
 
 def test_capture_checks_the_replay_and_stamps_fingerprints(tmp_path):
@@ -1029,12 +1037,30 @@ def test_a_slice_deep_link_opens_that_slice(tmp_path):
     assert probe != NODE_HARNESS
     target = rows[3]["slice"]
     assert target != rows[1]["slice"]
-    for hash_, want in ((f"#s={target}", target), ("#s=9999", rows[1]["slice"]), ("", rows[1]["slice"])):
-        harness = "globalThis.location = {hash: %s}; globalThis.addEventListener = () => {};\n" % json.dumps(hash_) + probe
+    start, other = rows[1]["slice"], rows[2]["slice"]
+    assert len({start, other, target}) == 3
+
+    def opened(first, then=None):
+        """The slice shown after loading with hash `first`, and after a hashchange to `then` if given."""
+        harness = ("globalThis.location = {hash: %s}; globalThis.addEventListener = (t, f) => { if (t === 'hashchange') "
+                   "globalThis.__hc = f; };\n" % json.dumps(first)) + probe.replace(
+            "slice: r.slice(),", "slice: r.slice(), after: %s ? (location.hash = %s, globalThis.__hc(), r.slice()) : null,"
+            % (json.dumps(then is not None), json.dumps(then)))
         run = subprocess.run(["node", "-e", harness, str(tmp_path / "m.html")], capture_output=True, text=True, timeout=60,
                              env={**os.environ, "MODE": "iso"})
         assert run.returncode == 0, run.stderr[-2000:]
-        assert json.loads(run.stdout)["slice"] == want, hash_
+        out = json.loads(run.stdout)
+        return out["slice"], out["after"]
+
+    malformed = (f"#s={target}abc", f"#s={target}.5", f"#s={other}e6", f"#s=+{target}", f"#s= {target}", f"#s={target}#",
+                 f"#s=0x{target}", "#s=", "#s=-1", "#s=9999")
+    for hash_, want in ((f"#s={target}", target), (f"#x=1&s={target}", target), (f"#s={target}&y=2", target),
+                        ("", start), *((h, start) for h in malformed)):
+        assert opened(hash_)[0] == want, hash_
+    # on a hashchange: a well-formed slice jumps there, a malformed one leaves the page where it is
+    assert opened("", f"#s={target}") == (start, target)
+    for hash_ in malformed:
+        assert opened(f"#s={target}", hash_) == (target, target), hash_
 
 
 def test_legacy_submissions_mark_their_adjacent_input_refused(tmp_path):
@@ -1059,3 +1085,18 @@ def test_legacy_submissions_mark_their_adjacent_input_refused(tmp_path):
 def test_a_gold_shortfall_is_cannot_afford():
     for error in ("100 wood cost 150 gold (15 per 10); you have 40 not yet spent", "5 spearman cost 100 gold; you have 3 not yet spent"):
         assert rv.refusal({"stage": "submit", "error": error}) == "cannot afford"
+
+
+def test_every_page_states_its_provenance(tmp_path, marked):
+    """A page names its log's authentication under the title: from the clip manifest's verdict, never from the rows."""
+    line = lambda key: f'<p class="prov" role="note">{html.escape(rv.PROVENANCE[key])}</p>'  # noqa: E731
+    assert line(None) in (tmp_path / "plain.html").read_text()
+    page, manifest = tmp_path / "p.html", tmp_path / "clips" / "x.clips.json"
+    for replay, want in (({}, "authenticated"), ({"keyed": False}, "unauthenticated"),
+                         ({"verdict": "REPLAY-SAME (unauthenticated original)", "keyed": False}, "unauthenticated"),
+                         ({"verdict": "REPLAY-DIFF"}, None), ({"seed": 6}, None)):
+        for clips in (None, []):  # with footage attached, and a manifest with none
+            clip_manifest(manifest, clips, **replay)
+            rv.render_match(marked, page, trusted=True, clips=manifest)
+            text = page.read_text()
+            assert line(want) in text and sum(text.count(line(k)) for k in rv.PROVENANCE) == 1, (replay, clips)
