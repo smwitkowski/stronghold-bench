@@ -669,7 +669,7 @@ document.addEventListener('keydown',e=>{if(e.target.closest&&e.target.closest('i
 // ---- header, legend, start
 (function header(){const seats=$('seats'),o=H.outcome||(F.length&&F[N-1].match_over)||null;for(const p of [1,2]){const s=el('span','seat');s.append(el('i','chip c'+p),'P'+p+' ',el('span','dim',(H.seats||{})[p]||''));seats.append(s)}
   seats.append(el('span','outcome',!o?'Unfinished':o.status==='error'?'Stopped: referee error':(o.winner?'P'+o.winner+' wins':'Draw')+(o.reason?' · '+o.reason:'')));
-  const meta=$('meta');meta.append([H.scenario,H.map,H.seed!=null?'seed '+H.seed:null,N+' slices',(H.sources||[]).map(s=>s.kind+(s.kind==='episode'?(s.verified?' (verified)':' (unverified)'):'')).join(' + ')].filter(Boolean).join('  ·  '));
+  const meta=$('meta');meta.append([H.scenario,H.map,H.seed!=null?'seed '+H.seed:null,N+' slices',(H.sources||[]).map(s=>s.kind+(s.kind==='episode'&&s.verified?' (verified)':'')).join(' + ')].filter(Boolean).join('  ·  '));
   if((H.gaps||[]).length){const b=el('button','','data gaps');b.title=H.gaps.join('\n');b.onclick=()=>alert('Data gaps in this replay:\n\n'+H.gaps.join('\n'));meta.append(b)}
   seats.append($('theme'));legend()})();
 function legend(){const lg=$('legend'),sh={lord:'lord',siege:'siege',ranged:'ranged',melee:'melee',assassin:'assassin',engineer:'engineer',worker:'worker'};lg.replaceChildren();

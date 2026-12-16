@@ -1125,6 +1125,7 @@ def test_a_gold_shortfall_is_cannot_afford():
 def test_every_page_states_its_provenance(tmp_path, marked):
     """A page names its log's authentication under the title: from the clip manifest's verdict, never from the rows."""
     line = lambda key: f'<p class="prov" role="note">{html.escape(rv.PROVENANCE[key])}</p>'  # noqa: E731
+    assert "(unverified)" not in open(rv.__file__.replace(".py", ".html"), encoding="utf-8").read()  # the provenance line says it
     assert rv.PROVENANCE["unauthenticated"].startswith("Replay verdict: REPLAY-SAME (unauthenticated original). No signing key was retained")
     head = {"match": "x", "scenario": "pvp", "seed": 5}  # an external manifest with the keyless verdict and no keyed flag
     for keyed, want in (({}, "unauthenticated"), ({"keyed": True}, "unverified"), ({"keyed": False}, "unauthenticated"),
