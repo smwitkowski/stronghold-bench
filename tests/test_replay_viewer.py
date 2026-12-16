@@ -947,3 +947,31 @@ def test_capture_checks_the_replay_and_stamps_fingerprints(tmp_path):
     with pytest.raises(ValueError, match="REPLAY-DIFF: slice 0 fingerprint"):
         rv.capture_frames(original, out, container_factory=factory("b" * 64), check=True)
     assert not out.exists()
+
+
+def test_capture_takes_the_world_from_game_memory_when_the_host_can_read_it(tmp_path, monkeypatch):
+    """The match-over reply has no state: the memory reader still gives that slice's world, and walls only when changed."""
+    import env.container
+    path = episode(tmp_path / "episode.jsonl")
+    walls = iter([{"1": [[1, 2]], "2": []}, {"1": [[1, 2]], "2": []}])
+    world = lambda: {"units": [[7, 2, "lord", 70, 200, 1119]], "buildings": [], "crew": {}, "walls": next(walls)}  # noqa: E731
+    monkeypatch.setattr(rv, "_host_world", lambda container: ({"terrain": None, "elevation": None}, world))
+
+    class Player:
+        def _call(self, cmd, **args):
+            if cmd == "build":
+                raise ValueError("refused")  # as the log's refusal
+            return {"match_over": {"winner": 1}} if cmd == "end_turn" else {}
+        def state(self): return {"gold": 5, "units": [], "buildings": []}
+        def health(self): return {"ok": True}
+        def close(self): pass
+
+    class Container:
+        def __init__(self, scenario, seed, **kwargs): assert kwargs["image"] == "crusader-base:old"
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def client(self, seat): return Player()
+    monkeypatch.setattr(env.container, "BridgeContainer", Container)
+    rows = rv.capture_frames(path, tmp_path / "x.replay.jsonl", image="crusader-base:old", check=False)
+    assert [f["units"] for f in rows[1:]] == [[[7, 2, "lord", 70, 200, 1119]]] * 2
+    assert [("walls" in f) for f in rows[1:]] == [True, False]

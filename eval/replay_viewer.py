@@ -394,26 +394,34 @@ def from_capture(capture_path, episode_path, *, key=None, seats=None, rows=None,
 
 
 def _host_world(container):
-    """(ground layer, wall reader) from the replayed game's memory, read on the host as root beside a real container,
-    the way the live capture reads them in the referee. (None, None) when the host cannot read the game."""
+    """(ground layer, world reader) from the replayed game's memory, read on the host as root beside a real container.
+    The reader gives the paused slice's units, buildings, engine crews and walls for both seats from the same tables the
+    bridge's state() reads (memory.units, memory.buildings) and the live capture's fort scan, so it needs no HTTP call: an
+    older image's state() leaves a grouped lord's HP out and the match-over reply carries no state, and a call after the
+    match ends would add a record after match_end to the replayed log. (None, None) when the host cannot read the game."""
     try:
         from bridge import memory
         from bridge.replay_capture import static_layer
         from .clips import game_pid
         pid = int(game_pid(container.name))
-        names = {**BT_NAMES, **G2_BT, **G4_BT, **G5_BT}
+        names, units = {**BT_NAMES, **G2_BT, **G4_BT, **G5_BT}, {**UNIT_NAMES, **ENGINE_NAMES}
         terrain = memory.Terrain(pid)
         keeps = {b["owner"]: (b["x"], b["y"]) for b in memory.buildings(pid, terrain, names) if b["type"] == "keep" and b["owner"] in (1, 2)}
         static = static_layer(pid)
-    except Exception as exc:  # no terrain or walls costs the world view, never the replay
-        print(f"capture: cannot read the game's memory ({type(exc).__name__}); no terrain or walls", file=sys.stderr)
+    except Exception as exc:  # no terrain or memory world costs the world view, never the replay
+        print(f"capture: cannot read the game's memory ({type(exc).__name__}); world from state(), no terrain or walls", file=sys.stderr)
         return None, None
 
-    def walls():
+    def world():
         terrain = memory.Terrain(pid)
-        forts, _ = memory.fort_snapshot(pid, terrain, memory.buildings(pid, terrain, names), keeps)
-        return {str(p): sorted([k[1], k[2]] for k in forts[p] if k[0] == "wall") for p in (1, 2)}
-    return static, walls
+        buildings = memory.buildings(pid, terrain, names)
+        forts, _ = memory.fort_snapshot(pid, terrain, buildings, keeps)
+        live = [u for u in memory.units(pid) if u["type"] in units and u["hp"] > 0]
+        return {"units": [[u["id"], u["owner"], units[u["type"]], u["x"], u["y"], u["hp"]] for u in live],
+                "buildings": [[b["id"], b["owner"], b["type"], b["x"], b["y"], b["hp"], b["max_hp"]] for b in buildings if b["type"]],
+                "crew": {str(u["id"]): [u["crew"], memory.CREW_SIZE.get(u["type"])] for u in live if "crew" in u},
+                "walls": {str(p): sorted([k[1], k[2]] for k in forts[p] if k[0] == "wall") for p in (1, 2)}}
+    return static, world
 
 
 def capture_frames(episode_path, out_path, *, key=None, container_factory=None, image=None, check=None):
@@ -421,7 +429,8 @@ def capture_frames(episode_path, out_path, *, key=None, container_factory=None, 
     check (default: on in a real container) compares the replayed canonical log with the original (eval.replay.compare;
     without a key, REPLAY-SAME (unauthenticated original)): rows are written only when it matches, every frame then
     carries its signed fingerprint, so `build` and eval.clips pair the rows with the episode, and the header keeps the
-    verdict. A real container also gives the ground layer and walls where the host can read the game's memory."""
+    verdict. In a real container whose game the host can read (as root), the ground layer and each slice's units,
+    buildings, crews and walls come from the game's memory (_host_world); players' economy still comes from state()."""
     entries, start, slices = _episode(episode_path, key)
     rows = from_episode(episode_path)
     rows[0]["sources"].append({"kind": "capture"})
@@ -432,17 +441,19 @@ def capture_frames(episode_path, out_path, *, key=None, container_factory=None, 
         from env.container import BridgeContainer as container_factory
     kwargs = {**protocol(start), **({"image": image} if image else {})}
     with container_factory(start["scenario_name"], start["seed"], **kwargs) as container:
-        static, walls = _host_world(container) if real else (None, None)
+        static, read_world = _host_world(container) if real else (None, None)
         last = {"walls": None}
 
         def capture(entry, states):
             frame = frames[entry["slice"]]
             world = frame_from_states(states)
+            if read_world is not None:
+                world.update(read_world())
+                if world["walls"] != last["walls"]:  # as the live capture: walls only when changed
+                    frame["walls"] = last["walls"] = world["walls"]
             frame.update(units=world["units"], buildings=world["buildings"], crew=world["crew"])
             for seat, values in world["players"].items():
                 frame["players"].setdefault(seat, {}).update(values)
-            if walls is not None and (now := walls()) != last["walls"]:  # as the live capture: only when changed
-                frame["walls"] = last["walls"] = now
         _play_slices(entries, start, slices, container, capture)
         if check:
             from tempfile import TemporaryDirectory
