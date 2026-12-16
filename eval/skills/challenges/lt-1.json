@@ -129,6 +129,7 @@
     ],
     "heldout_commitment": "67e1be9e917af917491b31f7610c3a5f5630d30c470d47d7fd26d2d2fd4a7930"
   },
-  "status": "defined",
-  "handoff_tick": 1600
+  "status": "draft",
+  "handoff_tick": 1600,
+  "status_reason": "Not discriminating live: at the spec's seed (71) the guard's garrison scored 0 kill points after the handoff (60 at calibration seed 1), the same as the idle seat. The rush fight depends on the seed, and no scripted policy reliably fights on after a handoff at tick 1600."
 }

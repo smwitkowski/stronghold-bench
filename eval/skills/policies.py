@@ -206,23 +206,25 @@ class WallerBot(SkillBot):
     """Encloses the keep with one closed ring of stone wall (half a stone a tile). On its first turn it reads the map and
     takes the smallest ring: the tiles round a square of radius R (6 to 11, round the keep's middle), where the square
     swallows every blocked tile (building, trees, rock, water) its ring touches until the ring is all open ground. Each
-    turn it reads the map again and lays the ring tiles that are not wall yet as partial lines, so tiles a unit stands
-    on are skipped and tried again the next turn."""
+    turn it reads the map again and lays the ring tiles that are not wall yet as partial lines. Tiles a unit stands on
+    are skipped, so its own units on or beside an unfinished ring tile are sent to the inside tile farthest from the
+    ring (soldiers that stand still would otherwise hold a gap open), and the tiles are tried again the next turn."""
     RADII, LIMIT = range(6, 12), 14
 
     def __init__(self, player=1):
         super().__init__(player)
-        self.ring = None
+        self.ring, self.inside = None, None
 
     @staticmethod
     def contour(blocked, cx, cy, r, limit):
-        """The 8-neighbour border of the grown square (it stops a 4-connected flood), or None past `limit`."""
+        """(ring, region): the 8-neighbour border of the grown square (it stops a 4-connected flood) and the square;
+        None past `limit`."""
         region = {(x, y) for x in range(cx - r + 1, cx + r) for y in range(cy - r + 1, cy + r)}
         while True:
             ring = {(x + dx, y + dy) for x, y in region for dx in (-1, 0, 1) for dy in (-1, 0, 1)} - region
             bad = {p for p in ring if blocked(*p)}
             if not bad:
-                return ring
+                return ring, region
             if any(max(abs(x - cx), abs(y - cy)) >= limit for x, y in bad):
                 return None
             region |= bad
@@ -256,8 +258,15 @@ class WallerBot(SkillBot):
             return rows[row][col] if 0 <= row < len(rows) and 0 <= col < len(rows[row]) else " "
         if self.ring is None:
             rings = [self.contour(lambda x, y: char(x, y) not in ".,#", cx, cy, r, self.LIMIT) for r in self.RADII]
-            self.ring = min((r for r in rings if r), key=len, default=set())
-        for line in self.runs({p for p in self.ring if char(*p) != "#"}):
+            self.ring, region = min((r for r in rings if r), key=lambda r: len(r[0]), default=(set(), set()))
+            far = lambda p: min((max(abs(p[0] - q[0]), abs(p[1] - q[1])) for q in self.ring), default=0)
+            self.inside = max(sorted(p for p in region if char(*p) in ".,"), key=far, default=None)
+        todo = {p for p in self.ring if char(*p) != "#"}
+        near = {(x + dx, y + dy) for x, y in todo for dx in (-1, 0, 1) for dy in (-1, 0, 1)}
+        blockers = [u["id"] for u in self.own_units(state) if (u.get("x"), u.get("y")) in near]
+        if blockers and self.inside:
+            self.order(game, "move", blockers, *self.inside)
+        for line in self.runs(todo):
             self.order(game, "build_wall", *line, "wall", True)
 
 

@@ -79,7 +79,7 @@ def test_schema_rejects_unknown_fields(path):
     (lambda s: s["variants"]["public"].append({"id": "public", "seed": 2}), "id"),
     (lambda s: s["examples"]["positive"]["summary"]["1"].pop("gold"), "missing"),
     (lambda s: s["policies"].update(positive="nonesuch"), "policy"),
-    (lambda s: s.update(status="draft"), "status_reason"),
+    (lambda s: (s.update(status="draft"), s.pop("status_reason", None)), "status_reason"),
 ])
 def test_schema_rejects_malformed_specs(change, message):
     spec = some_spec()

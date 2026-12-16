@@ -234,7 +234,15 @@ def test_waller_rings_round_blocked_tiles_and_fills_gaps():
             self.walls, self.unit, self.orders = set(), (94, 103), []
 
         def state(self):
-            return {"orders_remaining": 12, "buildings": [{"type": "keep", "x": 97, "y": 97}]}
+            if self.unit == "leaving":
+                self.unit = None
+            units = [{"id": 7, "owner": 1, "type": "spearman", "x": self.unit[0], "y": self.unit[1]}] if self.unit else []
+            return {"orders_remaining": 12, "buildings": [{"type": "keep", "x": 97, "y": 97}], "units": units}
+
+        def move(self, ids, x, y):
+            assert ids == [7] and max(abs(x - 100), abs(y - 100)) <= 3  # well inside the ring
+            self.orders.append(("move", x, y))
+            self.unit = "leaving"  # off the tile by the next turn
 
         def map(self, x0, y0, x1, y1):
             ch = lambda x, y: "#" if (x, y) in self.walls else "T" if (x, y) in self.blocked else "."
@@ -246,7 +254,7 @@ def test_waller_rings_round_blocked_tiles_and_fills_gaps():
             for k in range(max(abs(x2 - x1), abs(y2 - y1)) + 1):
                 p = (x1 + k * (x2 > x1), y1 + k * (y2 > y1))
                 assert p not in self.blocked
-                if p != self.unit:
+                if p != (self.unit if self.unit != "leaving" else (94, 103)):
                     self.walls.add(p)
 
     def enclosed(walls):
@@ -262,11 +270,11 @@ def test_waller_rings_round_blocked_tiles_and_fills_gaps():
         return True
 
     game, bot = Map(), WallerBot()
+    bot.step(game)  # a spearman stands on one ring tile: it is sent inside, and that tile is skipped this turn
+    assert game.orders[0][0] == "move" and len(game.orders) <= 12 and not enclosed(game.walls)
+    game.orders = []
     bot.step(game)
-    assert len(game.orders) <= 12 and not enclosed(game.walls)  # a unit stood on one ring tile
-    game.unit, game.orders = None, []
-    bot.step(game)
-    assert game.orders == [(94, 103, 94, 103)] and enclosed(game.walls)
+    assert (94, 103, 94, 103) in game.orders and enclosed(game.walls)
     game.orders = []
     bot.step(game)
     assert game.orders == []

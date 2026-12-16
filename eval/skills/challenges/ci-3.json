@@ -133,5 +133,6 @@
     ],
     "heldout_commitment": "67e1be9e917af917491b31f7610c3a5f5630d30c470d47d7fd26d2d2fd4a7930"
   },
-  "status": "defined"
+  "status": "draft",
+  "status_reason": "Not discriminating live: at the spec's seed (83) the guard's lord fell at tick 5898 and it ended 76 kill points behind the rush (calibration seed 1: it survived and led by 60). The kill race against the rush depends on the seed, so the scripted positive does not reliably win it."
 }
