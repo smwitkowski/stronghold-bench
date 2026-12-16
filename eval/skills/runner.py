@@ -60,41 +60,63 @@ def _agent(spec, kind, name, *, meter=None, transcript=None, match_id=None, llm_
                        system_prompt=brief_prompt(spec), **(llm_options or {}))
 
 
-class TurnClient:
-    """A seat's client for one turn: every call is refused once the turn closes, and end_turn always is (the runner
-    alone ends turns). A policy that keeps the client past its step, for example to act from resolved() after the
-    handoff slice has opened, gets a RunError, and the run fails."""
-    __slots__ = ("_client", "_open")
+def _policy_commands():
+    from bridge.commands import SPECS
+    return frozenset(SPECS) - {"end_turn"} | {"map"}  # map: the SDK's alias of ascii_map
 
-    def __init__(self, client):
-        self._client, self._open = client, True
 
-    def close(self):
-        self._open = False
+def turn_client(client):
+    """(proxy, close) for one policy turn. The proxy offers only the bridge's read and order commands, as SDK methods or
+    through _call (by position or cmd=); never end_turn (the runner alone ends turns), reset, close, the transport or
+    the client itself, which lives only in this closure. close() refuses every later call, so a policy that keeps the
+    proxy past its step gets a RunError. In-process code can still dig the client out of the closure: this narrows the
+    interface, and the signed-log advance check (advance_check) is what catches a turn the runner did not end."""
+    allowed, state = _policy_commands(), {"open": True}
 
-    def _guard(self, name):
-        if not self._open:
+    def guard(name):
+        if not state["open"]:
             raise RunError(f"turn is over: {name} refused (a policy kept its client past step)")
-        if name == "end_turn":
-            raise RunError("end_turn is the runner's: a policy may not end its own turn")
+        if type(name) is not str or name not in allowed:
+            raise RunError(f"{name!r} is not a policy command (the runner alone ends turns)")
 
-    def __getattr__(self, name):
-        self._guard(name)
-        value = getattr(self._client, name)
-        if not callable(value):
-            return value
+    def call(*args, **kwargs):
+        if args:
+            cmd, rest = args[0], args[1:]
+        else:
+            cmd, rest = kwargs.pop("cmd", None), ()
+        if rest:
+            raise RunError("_call takes the command name and keyword arguments only")
+        guard(cmd)
+        return client._call(cmd, **kwargs)
 
-        def call(*args, **kwargs):
-            self._guard(name)
-            if name == "_call" and (args[:1] == ("end_turn",) or kwargs.get("command") == "end_turn"):
-                self._guard("end_turn")
-            return value(*args, **kwargs)
-        return call
+    class Turn:
+        __slots__ = ()
+
+        def __getattr__(self, name):
+            if name.startswith("__"):
+                raise AttributeError(name)
+            if name == "_call":
+                guard("state")  # open check only; the command is checked per call
+                return call
+            guard(name)
+            method = getattr(client, name)
+
+            def bound(*args, **kwargs):
+                guard(name)
+                return method(*args, **kwargs)
+            return bound
+
+    def close():
+        state["open"] = False
+    return Turn(), close
 
 
-def play(spec, agent, clients, stressor, *, max_seconds=None, clock=time.monotonic):
+def play(spec, agent, clients, stressor, *, max_seconds=None, clock=time.monotonic, progress=None):
     """Drive the match to its end. Returns (outcome or None, failure class, agent slices played). Each policy steps on a
-    TurnClient that is closed before the runner ends the turn, so it cannot act after its step (or after handoff)."""
+    turn_client that is closed before the runner ends the turn, so it cannot act after its step (or after handoff).
+    progress["end_turns"] counts the runner's seat-1 end_turns that returned; each must close the next slice in turn,
+    or the run stops with a RunError (a turn advanced outside the runner)."""
+    progress = {} if progress is None else progress
     handoff = spec.get("handoff_tick")
     tick = clients[1].state()["tick"]  # a read, before slice 0: the opening tick of the first slice
     start, acted = clock(), 0
@@ -108,10 +130,10 @@ def play(spec, agent, clients, stressor, *, max_seconds=None, clock=time.monoton
             steps[1] = agent
         if stressor is not None:
             steps[2] = stressor
-        turn = {p: TurnClient(clients[p]) for p in steps}
+        turn = {p: turn_client(clients[p]) for p in steps}
         try:
             with ThreadPoolExecutor(max_workers=2) as pool:
-                for future in [pool.submit(bot.step, turn[p]) for p, bot in steps.items()]:
+                for future in [pool.submit(bot.step, turn[p][0]) for p, bot in steps.items()]:
                     future.result()
         except MalformedTurnForfeit:
             return None, "forfeit", acted
@@ -120,12 +142,16 @@ def play(spec, agent, clients, stressor, *, max_seconds=None, clock=time.monoton
                 return None, "budget", acted
             raise
         finally:
-            for proxy in turn.values():
-                proxy.close()
+            for _, close in turn.values():
+                close()
         acted += acting
         with ThreadPoolExecutor(max_workers=2) as pool:
             futures = {p: pool.submit(client.end_turn) for p, client in clients.items()}
             responses = {p: f.result() for p, f in futures.items()}
+        progress["end_turns"] = progress.get("end_turns", 0) + 1
+        if responses[1].get("slice") != progress["end_turns"] - 1:
+            raise RunError(f"the runner's end_turn {progress['end_turns']} closed slice {responses[1].get('slice')}: "
+                           "a turn was advanced outside the runner")
         for p, bot in steps.items():
             bot.resolved(responses[p])
         tick += responses[1]["ticks_run"]
@@ -215,7 +241,7 @@ def _run(spec, var, kind, name, policy, output, run_id, image, container_factory
     failure, acted, error, agent = (played.get(k, d) for k, d in
                                     (("failure", "technical"), ("acted", 0), ("error", None), ("agent", None)))
     row.update(wall_seconds=round(time.monotonic() - started, 1), agent_slices=acted, error=error,
-               cleanup_error=played.get("cleanup_error"))
+               cleanup_error=played.get("cleanup_error"), agent_end_turns=played.get("end_turns", 0))
     if meter is not None:
         row["cost"] = float(meter.cost)
         row["requests"] = getattr(agent, "request_count", 0)
@@ -226,7 +252,7 @@ def _run(spec, var, kind, name, policy, output, run_id, image, container_factory
         return row
     entries = read_log(episode)
     audit = verify_log(entries, key.read_text().strip())
-    problems, derived = signed_result(spec, var, entries, audit)
+    problems, derived = signed_result(spec, var, entries, audit, row["agent_end_turns"])
     row.update(derived, episode_sha256=hashlib.sha256(episode.read_bytes()).hexdigest(), log_valid=audit["valid"],
                problems=problems)
     if "status" not in derived:  # no signed summary: the runner says why
@@ -253,7 +279,8 @@ def _play_in(container, spec, kind, name, meter, output, run_id, stressor_spec, 
             stressor = POLICIES[stressor_spec[4:]](player=2)
         out["agent"] = _agent(spec, kind, name, meter=meter, transcript=output / f"{run_id}.p1.messages.jsonl",
                               match_id=run_id, llm_options=llm_options)
-        _, out["failure"], out["acted"] = play(spec, out["agent"], clients, stressor, max_seconds=max_seconds)
+        _, out["failure"], out["acted"] = play(spec, out["agent"], clients, stressor, max_seconds=max_seconds,
+                                               progress=out)
     except Exception as exc:
         out["error"] = type(exc).__name__
     finally:
@@ -314,7 +341,40 @@ def handoff_check(entries, handoff_tick, seat=1):
     return handoff, bad
 
 
-def signed_result(spec, var, entries, audit):
+def advance_check(entries, end_turns=None):
+    """Problems with how the signed log's slices advanced. Every end_turn must ask for the full slice (max_ticks equal to
+    the scenario's slice_ticks: the runner never asks for less). Slices must close in order, each starting where the
+    last closed, and run the full slice (or to the tick budget) unless the match ended or an alert stopped it after
+    alert_min_ticks. With end_turns (the runner's own count of seat-1 end_turns), the log's seat-1 end_turns must number
+    exactly that: an extra full-length advance by anyone else is otherwise indistinguishable in the log."""
+    if not entries or entries[0].get("kind") != "start":
+        return []
+    cfg = entries[0].get("scenario") or {}
+    size, budget, alert = cfg.get("slice_ticks"), entries[0].get("tick_budget"), cfg.get("alert_min_ticks", 100)
+    if type(size) is not int:
+        return ["start record has no slice_ticks"]
+    problems = [f"end_turn row {e['seq']} asks for max_ticks {e.get('max_ticks')!r}, not the slice's {size}"
+                for e in entries if e.get("kind") == "end_turn" and e.get("max_ticks") != size]
+    tick, index = entries[0]["tick"], 0
+    for e in entries:
+        if e.get("kind") != "slice":
+            continue
+        full = size if budget is None else min(size, budget - tick)
+        run = e.get("ticks_run")
+        if e.get("slice") != index or type(run) is not int or e.get("tick") != tick + run or run > full or \
+                (run < full and not e.get("match_over") and run < alert):
+            problems.append(f"slice row {e['seq']} (slice {e.get('slice')}, {run} ticks to {e.get('tick')}) is off the "
+                            f"schedule: expected slice {index} from tick {tick}, {full} ticks unless stopped")
+            break
+        tick, index = e["tick"], index + 1
+    signed = sum(1 for e in entries if e.get("kind") == "end_turn" and e.get("player") == 1)
+    if end_turns is not None and signed != end_turns:
+        problems.append(f"seat 1 ended {signed} turns in the signed log, the runner ended {end_turns}: "
+                        "a turn was advanced outside the runner")
+    return problems
+
+
+def signed_result(spec, var, entries, audit, end_turns=None):
     """(integrity problems, derived row fields), from the signed log alone. Integrity: the log's own checks, the start
     record against the spec and variant, the handoff, and the stressor's seat. With a signed summary and no problem the
     run is finished and passed and score follow from the objective; with a problem it is an integrity error (never
@@ -332,6 +392,7 @@ def signed_result(spec, var, entries, audit):
     handoff, bad = handoff_check(entries, spec.get("handoff_tick"))
     if bad:
         problems.append(f"agent-seat orders or reads after the handoff slice {handoff}: rows {bad[:10]}")
+    problems += advance_check(entries, end_turns)
     seat2 = [e["seq"] for e in entries if e.get("player") == 2 and e.get("kind") == "input" and e.get("cmd") != "end_turn"]
     stressor = spec["stressor"]
     if stressor in ("none", "cpu") and seat2:
@@ -395,7 +456,11 @@ def verify_run(spec, row, directory, heldout=None):
     else:
         from eval.replay import unauthenticated
         audit, authenticated = unauthenticated(entries), False
-    signed_problems, derived = signed_result(spec, var, entries, audit)
+    count = row.get("agent_end_turns")
+    if "agent_end_turns" in row and (type(count) is not int or count < 0):
+        problems.append(f"row agent_end_turns is {count!r}")
+        count = -1
+    signed_problems, derived = signed_result(spec, var, entries, audit, count)
     problems += signed_problems
     if row.get("log_valid") is not audit["valid"]:
         problems.append(f"log_valid recomputed as {audit['valid']}, row has {row.get('log_valid')!r}")

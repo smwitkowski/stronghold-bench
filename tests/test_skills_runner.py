@@ -322,12 +322,18 @@ def test_garrison_sets_each_soldier_aggressive_once():
 
 # ---- Astra's PR #49 reproductions -------------------------------------------------------------------------------------
 
+def dig(proxy):
+    """The raw client, pulled out of the turn proxy's closure: in-process code can always do this."""
+    cells = type(proxy).__getattr__.__closure__
+    return next(c.cell_contents for c in cells if hasattr(c.cell_contents, "end_turn"))
+
+
 class KeepsClient(TaxEveryTurn):
     """Keeps the seat's client from its step and acts from resolved() once the handoff slice (3) has opened."""
     raw = False
 
     def step(self, game):
-        self.saved = game._client if self.raw else game
+        self.saved = dig(game) if self.raw else game
         super().step(game)
 
     def resolved(self, result):
@@ -445,3 +451,143 @@ def test_two_launches_cannot_claim_one_run_name(spec, tmp_path):
     assert first["row"]["status"] == "finished" and not list(out.glob(".*.lock"))
     assert runner.verify_dir(out, {"lt-9": spec}) == [(first["row"], [])]
     assert not list((out / "keys").glob("*attempt*")) and not list(out.glob("*attempt*"))
+
+
+# ---- Astra's PR #49 round two: turns advanced by the policy ---------------------------------------------------------
+
+from crusader import Game  # noqa: E402
+
+from eval.skills import load  # noqa: E402
+
+
+class LocalGame(Game):
+    """The real SDK client, with only its HTTP transport replaced by the fixture referee."""
+    def __init__(self, ref, seat):
+        super().__init__("http://mock")
+        self.ref, self.seat = ref, seat
+
+    def _request(self, method, path, args=None, token=None):
+        assert path.startswith("/api/")
+        return self.ref.call(self.seat, path[5:], args or {})
+
+
+class LocalContainer(StubContainer):
+    def client(self, seat=1):
+        return LocalGame(self.ref, seat)
+
+
+class Advance:
+    """Advances the game itself at its 12th step (slice 11, before lt-3's handoff at 2400): through the policy client
+    (`via` proxy), or through the raw client dug out of it (`via` raw), with these max_ticks hints."""
+    via, hints = "proxy", (200, 1)
+
+    def __init__(self, player):
+        self.turn = 0
+
+    def step(self, game):
+        self.turn += 1
+        if self.turn == 12:
+            target = dig(game) if self.via == "raw" else game
+            for n in self.hints:
+                target._call(cmd="end_turn", max_ticks=n)
+
+    def resolved(self, result):
+        pass
+
+
+class AdvanceFromResolved(TaxEveryTurn):
+    """Astra's second path: keep the step client, and after the runner's end_turn for slice 11 end the frozen slice 12
+    with a one-tick hint through the client underneath."""
+    def step(self, game):
+        self.saved = game
+        super().step(game)
+
+    def resolved(self, result):
+        super().resolved(result)
+        if result.get("slice") == 11:
+            dig(self.saved).end_turn(max_ticks=1)
+
+
+@pytest.fixture
+def lt3(monkeypatch, tmp_path):
+    monkeypatch.setattr(runner.tempfile, "tempdir", str(tmp_path))
+    return load()["lt-3"]
+
+
+def test_the_policy_client_offers_reads_and_orders_only(lt3, tmp_path):
+    container = LocalContainer(scenario="x", seed=1, scenario_dir=_scenario(lt3, tmp_path))
+    proxy, close = runner.turn_client(container.client(1))
+    assert proxy.state()["tick"] == 0 and proxy._call("state")["tick"] == 0 and proxy._call(cmd="state")["tick"] == 0
+    for attempt in (lambda: proxy.end_turn(), lambda: proxy._call("end_turn"), lambda: proxy._call(cmd="end_turn"),
+                    lambda: proxy._call(cmd="end_turn", max_ticks=1), lambda: proxy._call("end_turn ", max_ticks=200),
+                    lambda: proxy._call("state", "end_turn"), lambda: proxy._client, lambda: proxy._request,
+                    lambda: proxy.reset, lambda: proxy.close, lambda: proxy.ref, lambda: proxy.token):
+        with pytest.raises(runner.RunError):
+            attempt()
+    assert not hasattr(proxy, "__dict__")
+    close()
+    with pytest.raises(runner.RunError, match="turn is over"):
+        proxy.state()
+    container.ref.log.close()
+    assert not any(e.get("kind") == "end_turn" for e in rows(container.ref.log.path))
+
+
+def _scenario(spec, tmp_path):
+    d = tmp_path / "scen"
+    d.mkdir(exist_ok=True)
+    (d / "x.json").write_bytes(runner.scenario_bytes(spec, {"id": "public", "seed": spec["seed"]}))
+    return d
+
+
+def test_lt3_control_passes_and_verifies(lt3, tmp_path, monkeypatch):
+    monkeypatch.setitem(POLICIES, "taxer", TaxEveryTurn)  # the fake game has no find_sites for lt-3's own policies
+    out = tmp_path / "runs"
+    row = runner.run(lt3, "public", "scripted:taxer", out, container_factory=LocalContainer)
+    assert (row["status"], row["passed"], row["agent_end_turns"]) == ("finished", True, 30)
+    assert runner.verify_dir(out, {"lt-3": lt3}) == [(row, [])] and main(["verify", str(out)]) == 0
+    legacy = {k: v for k, v in row.items() if k != "agent_end_turns"}  # rows written before the runner counted
+    assert runner.verify_run(lt3, legacy, out) == []
+    assert runner.verify_run(lt3, dict(row, agent_end_turns=29), out) and runner.verify_run(lt3, dict(row, agent_end_turns="30"), out)
+
+
+@pytest.mark.parametrize("hints", [(200, 1), (200,) * 19], ids=["one-tick", "all-frozen"])
+def test_a_policy_cannot_end_turns_through_its_client(lt3, tmp_path, monkeypatch, hints):
+    monkeypatch.setitem(POLICIES, "advance", type("A", (Advance,), {"hints": hints}))
+    out = tmp_path / "runs"
+    row = runner.run(lt3, "public", "scripted:advance", out, container_factory=LocalContainer)
+    assert (row["status"], row["error"], row["passed"], row["score"]) == ("error", "RunError", False, 0.0)
+    entries = rows(out / f"{row['run']}.jsonl")
+    assert sum(e.get("kind") == "end_turn" and e.get("player") == 1 for e in entries) == row["agent_end_turns"] == 11
+    assert runner.verify_dir(out, {"lt-3": lt3}) == [(row, [])]  # an honest error row
+    forged = dict(row, status="finished", failure_class="none", passed=True, score=0.4, value=120)
+    assert runner.verify_run(lt3, forged, out)
+
+
+def _fails_everywhere(lt3, out, row):
+    assert (row["status"], row["failure_class"], row["passed"], row["score"]) == ("error", "integrity", False, 0.0)
+    problems = runner.verify_run(lt3, row, out)
+    assert any("advanced outside the runner" in p for p in problems), problems
+    assert main(["verify", str(out)]) == 1
+    forged = dict(row, status="finished", failure_class="none", passed=True, score=0.4, value=120, problems=[])
+    assert runner.verify_run(lt3, forged, out)
+    return problems
+
+
+@pytest.mark.parametrize("hints", [(200, 1), (200,) * 19, (200,)], ids=["one-tick", "all-frozen", "default-length"])
+def test_turns_advanced_past_the_client_fail_run_and_verify(lt3, tmp_path, monkeypatch, hints):
+    monkeypatch.setitem(POLICIES, "advance", type("A", (Advance,), {"via": "raw", "hints": hints}))
+    out = tmp_path / "runs"
+    row = runner.run(lt3, "public", "scripted:advance", out, container_factory=LocalContainer)
+    problems = _fails_everywhere(lt3, out, row)
+    entries = rows(out / f"{row['run']}.jsonl")
+    signed = sum(e.get("kind") == "end_turn" and e.get("player") == 1 for e in entries)
+    assert signed == row["agent_end_turns"] + len(hints)
+    assert any("max_ticks 1," in p for p in problems) == (1 in hints)
+
+
+def test_a_retained_client_cannot_end_a_frozen_turn(lt3, tmp_path, monkeypatch):
+    monkeypatch.setitem(POLICIES, "late", AdvanceFromResolved)
+    out = tmp_path / "runs"
+    row = runner.run(lt3, "public", "scripted:late", out, container_factory=StubContainer)
+    problems = _fails_everywhere(lt3, out, row)
+    assert any("max_ticks 1," in p for p in problems) and any("off the schedule" in p for p in problems)

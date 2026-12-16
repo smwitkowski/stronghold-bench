@@ -51,7 +51,9 @@ def main(argv=None):
     for row, problems in verify_dir(args.directory, specs, heldout):
         bad += bool(problems)
         print(f"{'OK  ' if not problems else 'FAIL'} {row.get('run')} {row.get('status')} pass={row.get('passed')} "
-              f"value={row.get('value')}" + "".join(f"\n     - {p}" for p in problems))
+              f"value={row.get('value')}" + "".join(f"\n     - {p}" for p in problems)
+              + ("\n     note: legacy row without agent_end_turns; a full-length turn advanced outside the runner is "
+                 "not ruled out" if "agent_end_turns" not in row else ""))
     return 1 if bad else 0
 
 
