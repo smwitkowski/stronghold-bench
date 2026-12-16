@@ -734,7 +734,7 @@ dialog.clip::backdrop{background:rgba(0,0,0,.6)}dialog.clip video,dialog.clip im
 </style><script id="clip-data" type="application/json">__DATA__</script><script>
 'use strict';(function(){const D=JSON.parse(document.getElementById('clip-data').textContent),dlg=document.createElement('dialog');
 const note=D.authenticated?'Real game footage, filmed from a replay that, by its capture report, matched the authenticated match log slice for slice.'
-  :'Real game footage, filmed from a replay of the match log. The original log could not be authenticated: the replay matched its records, not its signatures.';
+  :'Real game footage, filmed from a replay with the verdict REPLAY-SAME (unauthenticated original). No signing key was retained, so the log\'s signatures were not checked: the replay matched its records, not its signatures.';
 dlg.className='clip';dlg.setAttribute('aria-label','Game footage');document.body.append(dlg);dlg.addEventListener('close',()=>dlg.replaceChildren());
 dlg.addEventListener('click',e=>{if(e.target===dlg)dlg.close()});dlg.addEventListener('keydown',e=>e.stopPropagation());
 for(const c of D.clips){const [m,b]=markItems[c.mark]||[];if(!b)continue;
@@ -774,8 +774,9 @@ def clips_base_url(base, *, explicit=True):
 # The page's provenance line, chosen from the clip manifest's replay verdict (never from text in the rows).
 PROVENANCE = {
     "authenticated": "Authenticated: a replay matched the match log, whose signatures were checked with its key.",
-    "unauthenticated": "Unauthenticated original: the match log's signing key was not kept, so its signatures cannot be "
-                       "checked. A replay matched the log's records slice for slice, not its signatures.",
+    "unauthenticated": "Replay verdict: REPLAY-SAME (unauthenticated original). No signing key was retained for this "
+                       "match log, so its signatures cannot be checked. The replay matched the log's records slice for "
+                       "slice, not its signatures.",
     None: "Unauthenticated: no checked replay verdict accompanies this page.",
 }
 

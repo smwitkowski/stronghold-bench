@@ -800,7 +800,7 @@ def test_clip_dialog_says_when_the_original_was_not_authenticated(tmp_path, mark
         rv.render_match(marked, page, trusted=True, clips=manifest)
         assert clip_data(page)["authenticated"] is authenticated, replay
         text = page.read_text()
-        assert "signed match log" not in text and "could not be authenticated" in text
+        assert "signed match log" not in text and "verdict REPLAY-SAME (unauthenticated original). No signing key was retained" in text
 
 
 def test_clip_dialog_keeps_page_shortcuts_out_and_names_each_control(tmp_path, marked):
@@ -1098,6 +1098,7 @@ def test_a_gold_shortfall_is_cannot_afford():
 def test_every_page_states_its_provenance(tmp_path, marked):
     """A page names its log's authentication under the title: from the clip manifest's verdict, never from the rows."""
     line = lambda key: f'<p class="prov" role="note">{html.escape(rv.PROVENANCE[key])}</p>'  # noqa: E731
+    assert rv.PROVENANCE["unauthenticated"].startswith("Replay verdict: REPLAY-SAME (unauthenticated original). No signing key was retained")
     assert line(None) in (tmp_path / "plain.html").read_text()
     page, manifest = tmp_path / "p.html", tmp_path / "clips" / "x.clips.json"
     for replay, want in (({}, "authenticated"), ({"keyed": False}, "unauthenticated"),
