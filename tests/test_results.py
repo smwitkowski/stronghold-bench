@@ -70,3 +70,56 @@ def test_legacy_pilot_is_shown_unchanged_and_output_is_sanitized(tmp_path):
     text = (tmp_path / "out" / "results.json").read_text()
     assert "/root/" not in text and "llm:a/x won both legs" in text
     assert "| llm:a/x |" in (tmp_path / "out" / "summary.md").read_text()
+
+
+@pytest.mark.parametrize("leak", ["email", "hex-method", "opt-path-cost", "transcript-key"])
+def test_private_values_fail_closed_and_neither_file_is_written(tmp_path, leak):
+    """Astra's synthetic leaks: each one stops the build before results.json or summary.md exists."""
+    first, second = run(1, A, B, unit="ab"), run(2, B, A, unit="ab", winner=2)
+    if leak == "email":
+        first["reason"] = "lord dead, report to someone@example.com"
+    elif leak == "hex-method":
+        first["verification"]["method"] = "checked with " + "ab" * 32
+    elif leak == "opt-path-cost":
+        first["cost"]["source"] = "estimate from /opt/bench/prices.json"
+    pilot = {"suite": "s", "matches": [], "usage": {"requests": 3, "raw_transcript": "USER: my secret plan"}}
+    (tmp_path / "m.json").write_text(json.dumps({"runs": [first, second]}))
+    (tmp_path / "pilot.json").write_text(json.dumps(pilot))
+    argv = [str(tmp_path / "m.json"), "-o", str(tmp_path / "out"), "--resamples", "1000", "--pilot", str(tmp_path / "pilot.json")]
+    if leak == "transcript-key":  # projected away: only usage counts are copied
+        assert res.main(argv) == 0
+        text = (tmp_path / "out" / "results.json").read_text()
+        assert "raw_transcript" not in text and "secret plan" not in text and '"requests": 3' in text
+        with pytest.raises(ValueError, match="unknown field"):
+            res.sanitize_check({"usage": {"raw_transcript": "x"}})
+        return
+    with pytest.raises(ValueError):
+        res.main(argv)
+    assert not (tmp_path / "out" / "results.json").exists() and not (tmp_path / "out" / "summary.md").exists()
+
+
+def test_text_and_key_checks():
+    for bad in ("a@b.co", "x " + "0" * 40, "see /opt/x/y", "/root/m.jsonl", "~/notes", "C:\\Users\\me", "../up", "a\x00b"):
+        with pytest.raises(ValueError):
+            res.check_text(bad)
+    for ok in ("llm:openai/gpt-6.1-terra", "practicemodelabs.com /stronghold-bench/ leaderboard", "max(a, b), $8.27"):
+        res.check_text(ok)
+    res.sanitize_check({"games_list": [{"log_sha256": "a" * 64}]})
+    for bad in ({"games_list": [{"log_sha256": "x"}]}, {"cost": "a" * 64}, {"players": {"bad label!": {}}}, {"Mac": 1}):
+        with pytest.raises(ValueError):
+            res.sanitize_check(bad)
+
+
+def test_duplicate_match_ids_are_rejected_before_counting():
+    """run-175/176 given one match ID: ratings would keep only the last row, so one rated pair would fit one game."""
+    first, second = run(175, A, B, unit="ab"), run(176, B, A, unit="ab", winner=2)
+    second["match_id"] = first["match_id"]
+    with pytest.raises(ValueError, match="duplicate match IDs"):
+        res.build({"runs": [first, second]}, resamples=1000)
+
+
+def test_every_rated_pair_fits_two_games(monkeypatch):
+    real = res.rate
+    monkeypatch.setattr(res, "rate", lambda rows, **kw: real(rows[:1], **kw))  # as if a leg were dropped in the fit
+    with pytest.raises(ValueError, match="fitted games"):
+        res.build({"runs": [run(1, A, B, unit="ab"), run(2, B, A, unit="ab", winner=2)]}, resamples=1000)

@@ -11,7 +11,8 @@ Arena rates only verified paired same-seed seat swaps where both legs finished (
 swapped): paired Bradley-Terry (eval.ratings, bootstrap over pairs) and exact sign tests. Unpaired finishes, timeouts,
 budget stops and technical failures are counted, never rated, and a timeout is never a draw. Each cohort is rated on
 its own: cohorts ran different revisions and prompts. Campaign is per lord. Cost is the runs' recorded actual_cost,
-unfinished games included, so they count against efficiency. The output holds no paths, MACs, keys or transcripts.
+unfinished games included, so they count against efficiency. The output is an allowlist projection checked fail-closed
+(sanitize_check, check_text): no paths, emails, MACs, keys, tokens or transcripts; neither file is written on failure.
 """
 import argparse
 import json
@@ -25,6 +26,9 @@ from .ratings import paired_sign_test, rate
 STATUSES = ("finished", "timeout", "stopped", "error")
 OUTCOMES = ("lord_dead", "lord_health", "draw", "other")
 LEGACY_LABEL = "legacy pilot (unpaired)"
+
+
+REASONS = (None, "lord dead", "lord health")
 
 
 def outcome(run):
@@ -46,10 +50,16 @@ def _round(value, places=4):
     return None if value is None else round(value, places)
 
 
+def _reason(run):
+    if run.get("reason") not in REASONS:
+        raise ValueError(f"{run['id']}: unknown reason (known: {REASONS})")
+    return run.get("reason")
+
+
 def _game(run):
     return {"run": run["id"], "match_id": run["match_id"], "p1": run["players"]["p1"], "p2": run["players"]["p2"],
             "scenario": run["scenario"], "seed": run["seed"], "status": run["status"], "outcome": outcome(run),
-            "winner": run.get("winner") if run["status"] == "finished" else None, "reason": run.get("reason"),
+            "winner": run.get("winner") if run["status"] == "finished" else None, "reason": _reason(run),
             "slices": run.get("slices"), "requests": run.get("requests"),
             "cost": _round(float((run.get("cost") or {}).get("actual_cost") or 0)), "log_sha256": run["log"]["sha256"]}
 
@@ -126,10 +136,15 @@ def arena(runs, resamples=2000):
         if rows:
             anchor = sorted({x["p1"] for x in rows} | {x["p2"] for x in rows})[0]
             fit = rate(rows, anchor=anchor, resamples=resamples)
+            fitted = sum(s["games"] for s in fit["players"].values()) / 2
+            if fitted != 2 * len(rated):
+                raise ValueError(f"{cohort}: {len(rated)} rated pairs but {fitted:g} fitted games (expected 2 per pair)")
             ratings = {p: {k: _round(v, 1) if isinstance(v, float) else v for k, v in s.items()} for p, s in fit["players"].items()}
         rated_players = sorted({x["p1"] for x in rows} | {x["p2"] for x in rows})
         signs = [{"a": a, "b": b, **paired_sign_test(rows, a, b)} for i, a in enumerate(rated_players) for b in rated_players[i + 1:]
                  if any({x["p1"], x["p2"]} == {a, b} for x in rows)]
+        if sum(t["positive"] + t["negative"] + t["ties"] for t in signs) != len(rated):
+            raise ValueError(f"{cohort}: sign tests do not cover each rated pair exactly once")
         total = _cost(games)
         finished = sum(r["status"] == "finished" for r in games)
         cohorts.append({
@@ -191,25 +206,86 @@ def legacy(pilot, elo=None):
                 record[p]["wins" if m.get("winner") == seat else "losses" if m.get("winner") == 3 - seat else "draws"] += 1
     return {"label": LEGACY_LABEL, "suite": pilot.get("suite"), "matches": len(pilot.get("matches", [])),
             "players": {p: {k: c[k] for k in ("games", "wins", "losses", "draws", "unfinished")} for p, c in sorted(record.items())},
-            "original_elo": elo, "usage": pilot.get("usage")}
+            "original_elo": _elo(elo), "usage": _usage(pilot.get("usage"))}
 
 
-_PATHISH = re.compile(r"(^/|/Users/|/root/|/home/|/var/|/tmp/|[A-Za-z]:\\)")
-_FORBIDDEN_KEYS = {"path", "mac", "key", "log_key", "transcript", "messages", "prompt", "host"}
+USAGE_FIELDS = ("requests", "prompt_tokens", "cached_tokens", "completion_tokens", "usd")
 
 
-def sanitize_check(value, where="results"):
-    """Raise if anything that must stay private would leave: path-like strings, MACs, keys, transcripts or hosts."""
+def _number(v):
+    return type(v) in (int, float) and v == v and abs(v) != float("inf")
+
+
+def _usage(usage):
+    """Only the pilot's usage counts, as numbers."""
+    return None if usage is None else {k: v for k, v in usage.items() if k in USAGE_FIELDS and _number(v)}
+
+
+def _elo(elo):
+    """The published Elo as {ratings: {player: number}, method, source}; nothing else is copied."""
+    if elo is None:
+        return None
+    out = {k: elo[k] for k in elo if k in ("ratings", "method", "source")}
+    out["ratings"] = {p: v for p, v in (out.get("ratings") or {}).items() if _number(v)}
+    return out
+
+
+# Every key results.json may hold. Keys under "players" and "ratings" are player labels, checked as labels.
+KEYS = frozenset("""a anchor anchor_rating arena b cached_tokens campaign cohort completion_tokens cost cost_basis
+    cost_per_finished_game cost_per_rated_pair cost_total draw draws efficiency error finished format games games_list
+    high label legacy_pilot legs list log_sha256 lord lord_dead lord_health losses low match_id matches method model
+    negative notes original_elo other outcome outcomes p1 p2 p_value pairs players positive prompt_tokens rated
+    rated_games rating ratings reason requests resamples result rows run runs scenario scenarios seed seeds sign_tests
+    slices source started status stopped suite ties timeout total unfinished unit_id usage usd verification
+    why_not_rated winner wins""".split())
+LABEL_PARENTS = ("players", "ratings")
+HASH_KEYS = ("log_sha256",)  # the only place a long hex string may appear: a log's SHA-256
+_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/%+-]{0,119}")
+_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
+_HEX = re.compile(r"[0-9a-fA-F]{32,}")
+# An absolute path of two or more parts (a site path such as " /stronghold-bench/" is one part), a home or Windows path,
+# a known system root anywhere, or a parent reference.
+_PATHISH = re.compile(r"(?:^|[\s\"'(=,;\[])~?/[\w.-]+/[\w.-]|(?:^|[\s\"'(=,;\[])~/|"
+                      r"/(?:Users|root|home|opt|var|tmp|private|etc|srv|mnt|proc)/|[A-Za-z]:\\|\.\./")
+
+
+def check_text(text, where="text"):
+    """Raise on anything private in public free text: emails, long hex strings (keys, MACs, tokens), paths."""
+    if _EMAIL.search(text):
+        raise ValueError(f"{where}: email address")
+    if _HEX.search(text):
+        raise ValueError(f"{where}: long hex string (key, MAC or token?)")
+    if _PATHISH.search(text):
+        raise ValueError(f"{where}: path-like value")
+    if any(ord(c) < 32 and c != "\n" for c in text):
+        raise ValueError(f"{where}: control character")
+
+
+def sanitize_check(value, where="results", parent=None):
+    """Fail closed: every key must be a known field (or a player label under players/ratings), every string passes
+    check_text, and a long hex string is allowed only as a log SHA-256 under its own key."""
     if isinstance(value, dict):
         for k, v in value.items():
-            if str(k).lower() in _FORBIDDEN_KEYS:
-                raise ValueError(f"{where}.{k}: private field")
-            sanitize_check(v, f"{where}.{k}")
+            if not isinstance(k, str):
+                raise ValueError(f"{where}: non-string key")
+            if parent in LABEL_PARENTS:
+                if not _LABEL.fullmatch(k):
+                    raise ValueError(f"{where}: invalid player label {k!r}")
+                check_text(k, f"{where} label")
+            elif k not in KEYS:
+                raise ValueError(f"{where}.{k}: unknown field")
+            if k in HASH_KEYS and parent not in LABEL_PARENTS:
+                if not (isinstance(v, str) and re.fullmatch(r"[0-9a-f]{64}", v)):
+                    raise ValueError(f"{where}.{k}: not a SHA-256")
+                continue
+            sanitize_check(v, f"{where}.{k}", k)
     elif isinstance(value, list):
         for i, v in enumerate(value):
-            sanitize_check(v, f"{where}[{i}]")
-    elif isinstance(value, str) and _PATHISH.search(value):
-        raise ValueError(f"{where}: path-like value")
+            sanitize_check(v, f"{where}[{i}]", parent)
+    elif isinstance(value, str):
+        check_text(value, where)
+    elif not (value is None or isinstance(value, bool) or _number(value)):
+        raise ValueError(f"{where}: unexpected {type(value).__name__}")
 
 
 def build(manifest, pilot=None, elo=None, resamples=2000):
@@ -217,6 +293,11 @@ def build(manifest, pilot=None, elo=None, resamples=2000):
     bad = [r["id"] for r in runs if r["status"] not in STATUSES or r["track"] not in ("arena", "campaign")]
     if bad:
         raise ValueError(f"runs with an unknown status or track: {bad}")
+    # Before any count: eval.ratings keeps only the last row per match_id, so a duplicate would silently drop a leg.
+    seen = Counter((r["cohort"], r["match_id"]) for r in runs)
+    dupes = sorted(f"{c}/{m}" for (c, m), n in seen.items() if n > 1)
+    if dupes:
+        raise ValueError(f"duplicate match IDs within a cohort: {dupes}")
     results = {"format": 1,
                "arena": arena([r for r in runs if r["track"] == "arena"], resamples),
                "campaign": campaign([r for r in runs if r["track"] == "campaign"]),
@@ -292,11 +373,13 @@ def main(argv=None):
     manifest = json.loads(Path(args.manifest).read_text())
     pilot = json.loads(Path(args.pilot).read_text()) if args.pilot else None
     elo = json.loads(Path(args.legacy_elo).read_text()) if args.legacy_elo else None
-    results = build(manifest, pilot, elo, args.resamples)
+    results = build(manifest, pilot, elo, args.resamples)  # raises before anything is written
+    text = summary(results)
+    check_text(text, "summary.md")
     out = Path(args.output)
     out.mkdir(parents=True, exist_ok=True)
     (out / "results.json").write_text(json.dumps(results, indent=1, allow_nan=False) + "\n")
-    (out / "summary.md").write_text(summary(results))
+    (out / "summary.md").write_text(text)
     rated = sum(c["pairs"]["rated"] for c in results["arena"])
     print(f"arena: {len(results['arena'])} cohorts, {rated} rated pairs; campaign: {len(results['campaign'])} cohorts -> {out}")
     return 0
