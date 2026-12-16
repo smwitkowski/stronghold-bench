@@ -393,23 +393,70 @@ def from_capture(capture_path, episode_path, *, key=None, seats=None, rows=None,
     return _finish([header, *frames.values()])
 
 
-def capture_frames(episode_path, out_path, *, key=None, container_factory=None):
-    """Re-simulate an episode in a fresh container and record each slice's world (old logs without live capture)."""
+def _host_world(container):
+    """(ground layer, wall reader) from the replayed game's memory, read on the host as root beside a real container,
+    the way the live capture reads them in the referee. (None, None) when the host cannot read the game."""
+    try:
+        from bridge import memory
+        from bridge.replay_capture import static_layer
+        from .clips import game_pid
+        pid = int(game_pid(container.name))
+        names = {**BT_NAMES, **G2_BT, **G4_BT, **G5_BT}
+        terrain = memory.Terrain(pid)
+        keeps = {b["owner"]: (b["x"], b["y"]) for b in memory.buildings(pid, terrain, names) if b["type"] == "keep" and b["owner"] in (1, 2)}
+        static = static_layer(pid)
+    except Exception as exc:  # no terrain or walls costs the world view, never the replay
+        print(f"capture: cannot read the game's memory ({type(exc).__name__}); no terrain or walls", file=sys.stderr)
+        return None, None
+
+    def walls():
+        terrain = memory.Terrain(pid)
+        forts, _ = memory.fort_snapshot(pid, terrain, memory.buildings(pid, terrain, names), keeps)
+        return {str(p): sorted([k[1], k[2]] for k in forts[p] if k[0] == "wall") for p in (1, 2)}
+    return static, walls
+
+
+def capture_frames(episode_path, out_path, *, key=None, container_factory=None, image=None, check=None):
+    """Re-simulate an episode in a fresh container and record each slice's world (old logs without live capture).
+    check (default: on in a real container) compares the replayed canonical log with the original (eval.replay.compare;
+    without a key, REPLAY-SAME (unauthenticated original)): rows are written only when it matches, every frame then
+    carries its signed fingerprint, so `build` and eval.clips pair the rows with the episode, and the header keeps the
+    verdict. A real container also gives the ground layer and walls where the host can read the game's memory."""
     entries, start, slices = _episode(episode_path, key)
     rows = from_episode(episode_path)
     rows[0]["sources"].append({"kind": "capture"})
     frames = {f["slice"]: f for f in rows[1:]}
-    if container_factory is None:
+    real = container_factory is None
+    check = real if check is None else check
+    if real:
         from env.container import BridgeContainer as container_factory
+    kwargs = {**protocol(start), **({"image": image} if image else {})}
+    with container_factory(start["scenario_name"], start["seed"], **kwargs) as container:
+        static, walls = _host_world(container) if real else (None, None)
+        last = {"walls": None}
 
-    def capture(entry, states):
-        frame = frames[entry["slice"]]
-        world = frame_from_states(states)
-        frame.update(units=world["units"], buildings=world["buildings"], crew=world["crew"])
-        for seat, values in world["players"].items():
-            frame["players"].setdefault(seat, {}).update(values)
-    with container_factory(start["scenario_name"], start["seed"], **protocol(start)) as container:
+        def capture(entry, states):
+            frame = frames[entry["slice"]]
+            world = frame_from_states(states)
+            frame.update(units=world["units"], buildings=world["buildings"], crew=world["crew"])
+            for seat, values in world["players"].items():
+                frame["players"].setdefault(seat, {}).update(values)
+            if walls is not None and (now := walls()) != last["walls"]:  # as the live capture: only when changed
+                frame["walls"] = last["walls"] = now
         _play_slices(entries, start, slices, container, capture)
+        if check:
+            from tempfile import TemporaryDirectory
+            from .replay import compare
+            with TemporaryDirectory() as directory:
+                container.logs(directory)
+                paths = list(Path(directory).rglob("episode-*.jsonl"))
+                if len(paths) != 1:
+                    raise ValueError("REPLAY-DIFF: expected exactly one canonical log")
+                rows[0]["verdict"] = compare(entries, read_log(paths[0]), key, container.log_key)
+            for s in slices:
+                frames[s["slice"]]["fingerprint"] = s["fingerprint"]
+    if static:
+        rows[0]["static"] = static
     rows = _finish(rows)
     write_replay(rows, out_path)
     return rows
@@ -932,6 +979,8 @@ def main(argv=None):
                            help="excerpt model reasoning from <log>.p1/.p2.messages.jsonl into the pages (private)")
         if name == "convert":
             p.add_argument("--telemetry")
+        if name == "capture":
+            p.add_argument("--image", help="bridge image to replay on (default: $BENCH_IMAGE); use the log's original image")
     args = parser.parse_args(argv)
     seats = {p: v for p in ("1", "2") if (v := getattr(args, "p" + p, None))}
     if args.action in ("build", "index"):
@@ -949,7 +998,8 @@ def main(argv=None):
     elif args.action == "render":
         render_match(args.input, args.output, clips=args.clips, clips_base=args.clips_base)
     else:
-        capture_frames(args.input, args.output, key=args.key)
+        rows = capture_frames(args.input, args.output, key=args.key, image=args.image)
+        print(f"capture: {rows[0]['verdict']} ({len(rows) - 1} slices) -> {args.output}")
     return 0
 
 

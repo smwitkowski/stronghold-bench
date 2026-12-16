@@ -909,3 +909,41 @@ def test_malformed_manifest_fields_never_break_the_page(tmp_path, marked):
         clip_manifest(manifest, [clip])
         rv.render_match(marked, page, trusted=True, clips=manifest)
         assert page.read_bytes() == plain, bad
+
+
+def test_capture_checks_the_replay_and_stamps_fingerprints(tmp_path):
+    """A keyless capture writes rows only when the replayed log matches, with each frame's signed fingerprint."""
+    def log(path, key, fingerprint):
+        out = Log(path, key.encode())
+        out.write("start", scenario={"save": "map-a", "slice_ticks": 200}, scenario_name="pvp", seed=1, tick=0, scenario_sha256="x")
+        for p in (1, 2):
+            out.write("input", player=p, slice=0, cmd="end_turn", args={})
+        out.write("slice", slice=0, tick=200, ticks_run=200, fingerprint=fingerprint, match_over={"winner": 1})
+        out.write("match_end", tick=200, outcome={"winner": 1})
+        out.close()
+        return path
+
+    class Player:
+        def _call(self, cmd, **args): return {}
+        def state(self): return {"units": [], "buildings": []}
+        def health(self): return {"ok": True}
+        def close(self): pass
+
+    def factory(fingerprint):
+        class Container:
+            log_key = "replay-key"
+            def __init__(self, scenario, seed, **kwargs): pass
+            def __enter__(self): return self
+            def __exit__(self, *args): pass
+            def client(self, seat): return Player()
+            def logs(self, directory): log(tmp_path / directory / "episode-r.jsonl", self.log_key, fingerprint)
+        return Container
+    original = log(tmp_path / "m.jsonl", "lost-key", "a" * 64)
+    out = tmp_path / "m.replay.jsonl"
+    rows = rv.capture_frames(original, out, container_factory=factory("a" * 64), check=True)
+    assert rows[0]["verdict"] == "REPLAY-SAME (unauthenticated original)" and rows[1]["fingerprint"] == "a" * 64
+    assert json.loads(out.read_text().splitlines()[1])["fingerprint"] == "a" * 64
+    out.unlink()
+    with pytest.raises(ValueError, match="REPLAY-DIFF: slice 0 fingerprint"):
+        rv.capture_frames(original, out, container_factory=factory("b" * 64), check=True)
+    assert not out.exists()

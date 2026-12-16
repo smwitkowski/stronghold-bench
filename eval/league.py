@@ -563,6 +563,29 @@ def _export_replay(container, episode_name, log_path, last_slice=None):
                 pass
 
 
+def save_key(log_path, key):
+    """Keep a match's log key beside its league directory, privately: <dir>/keys/<match>.key (directory 0700, file 0600,
+    written through a private temporary file and renamed into place, so a retry's key replaces the old attempt's as its
+    log does). results.jsonl never holds it; eval.clips --key-file and eval.replay --key read it to authenticate."""
+    keys = Path(log_path).parent / "keys"
+    keys.mkdir(mode=0o700, exist_ok=True)
+    if keys.is_symlink() or stat.S_IMODE(keys.stat().st_mode) & 0o077:
+        raise RuntimeError(f"key directory {keys} must be a private directory (chmod 700), not a link")
+    path = keys / (Path(log_path).name.removesuffix(".jsonl") + ".key")
+    temporary = keys / f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(key.encode() if isinstance(key, str) else key)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+    return path
+
+
 def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=12288, max_input_tokens=114688, timeout=180.0):
     """Play one match in an owned container and export its log."""
     from env.container import BridgeContainer
@@ -572,6 +595,7 @@ def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=
     import tempfile
     import shutil
     with BridgeContainer(scenario=row["scenario"], seed=row["seed"]) as container:
+        save_key(log_path, container.log_key)  # before any play, so an error log can be authenticated too
         clients = {}
         outcome = None
         forfeit_player = None

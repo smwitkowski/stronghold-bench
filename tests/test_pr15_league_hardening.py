@@ -95,3 +95,34 @@ def test_setup_failure_exports_log_and_closes_opened_clients(tmp_path, monkeypat
         league.run_match(row, tmp_path / "m.jsonl")
     assert (tmp_path / "m.error.jsonl").read_text() == "signed"
     assert closed == [True]
+
+
+def test_run_match_keeps_its_log_key_private(tmp_path, monkeypatch):
+    import os
+    import stat
+    import pytest
+    import env.container
+    import eval.league as league
+    from eval.clips import read_key
+
+    class Container:
+        log_key = "a1" * 32
+        def __init__(self, **kwargs): pass
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def client(self, player): raise RuntimeError("client setup")
+        def logs(self, directory): (__import__("pathlib").Path(directory) / "log.jsonl").write_text("signed")
+    monkeypatch.setattr(env.container, "BridgeContainer", Container)
+    monkeypatch.setattr(league, "verify", lambda *args: {"valid": True})
+    row = {"match_id": "llm%3Aa%2Fm-5.5-vs-nop-s1-1", "scenario": "s", "seed": 1, "p1": "nop", "p2": "nop"}
+    with pytest.raises(RuntimeError, match="client setup"):  # an error log is kept, and so is its key
+        league.run_match(row, tmp_path / (row["match_id"] + ".jsonl"))
+    key = tmp_path / "keys" / (row["match_id"] + ".key")
+    assert read_key(key) == Container.log_key.encode()
+    assert stat.S_IMODE(key.stat().st_mode) == 0o600 and stat.S_IMODE(key.parent.stat().st_mode) == 0o700
+    assert os.listdir(key.parent) == [key.name]  # no temporary file left
+    league.save_key(tmp_path / (row["match_id"] + ".jsonl"), "b2" * 32)  # a retry's key replaces the attempt's
+    assert read_key(key) == b"b2" * 32
+    os.chmod(key.parent, 0o755)
+    with pytest.raises(RuntimeError, match="private directory"):
+        league.save_key(tmp_path / "m.jsonl", "c3" * 32)
