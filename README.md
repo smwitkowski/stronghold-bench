@@ -119,12 +119,12 @@ The agent is seat 1 (`agent.<field>`) and the stressor is seat 2 (`opponent.<fie
 - Nothing else in a match is signed as state, so per-good stock, building counts and unit counts by type are not scored. Scoring them would need the referee to sign more, which is a protocol change (deferred to v1.1).
 - A summary is read once, at the end. "Popularity at least 50" means at `end_tick`, not throughout.
 - If a lord dies, the match ends early and is scored at that tick.
-- Seed and start-gold variants change a game's trajectory, not its map.
+- No variant changes the map. In calibration the seed did not change a scripted player's game; start gold does.
 - Each challenge's own limits are in its spec.
 
 **Handoff.** The handoff is enforced by the runner, not the referee. The agent seat plays every slice that opens before `handoff_tick`. After that it only ends its turns until `end_tick`, while the stressor keeps playing. `verify` proves this from the signed log: the agent seat has no row after the handoff slice except `end_turn` (no reads, accepted orders or executions).
 
-**Held-out variants.** Each spec lists public variants. Held-out variants live in a private file. Every spec carries the file's SHA-256 (`variants.heldout_commitment`), so the set can be revealed later and checked against it.
+**Held-out variants.** Each spec lists public variants. Held-out variants live in a private file. Every spec carries the file's SHA-256 (`variants.heldout_commitment`), so the set can be revealed later and checked against it. A variant changes the seed and sometimes the start gold. The seed does not change a scripted player's game on these saves, so a seed-only variant is the public game under another name. Only the start-gold variants (8 of 48) play differently.
 
 ```sh
 python -m eval.skills list                    # each challenge and its status: defined, fixture-ok, live-validated or draft
