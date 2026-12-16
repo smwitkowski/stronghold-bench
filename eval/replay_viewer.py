@@ -66,6 +66,7 @@ ALERT = re.compile(r"(Enemy soldier entered territory|Own soldier damaged): id \
                    r"Own building destroyed|Own building damaged|Granary empty|Siege engine appeared")
 # Refused orders show one of these fixed categories, never the referee's error text (it can echo argument names).
 REFUSALS = (("crew", "no crew or ammunition"), ("ammunition", "no crew or ammunition"), ("needs", "cannot afford"),
+            ("not yet spent", "cannot afford"),  # "<n> wood cost <g> gold (...); you have <b> not yet spent"
             ("afford", "cannot afford"), ("not free", "site blocked"), ("cannot place", "site blocked"),
             ("unreachable", "unreachable"), ("market", "needs a market"), ("argument", "invalid arguments"))
 STAGE_REFUSAL = {"parse": "invalid order", "submit": "refused", "exec": "failed in game"}
@@ -144,6 +145,16 @@ def refusal(row):
     return next((label for pattern, label in REFUSALS if pattern in error), STAGE_REFUSAL.get(row.get("stage"), "refused"))
 
 
+def legacy_input_seq(row, previous):
+    """The input a pre-input_seq submission answers: the record just before it, if that is the same seat's same command
+    (the bench-v2 referee wrote each submission right after its input, under the lock). Exec rows are never linked."""
+    if (row.get("kind") == "submission" and isinstance(previous, dict) and previous.get("kind") == "input"
+            and previous.get("player") == row.get("player") and previous.get("cmd") == row.get("cmd")
+            and type(previous.get("seq")) is int and row.get("seq") == previous["seq"] + 1):
+        return previous["seq"]
+    return None
+
+
 def from_episode(path, *, key=None, seats=None, rows=None):
     """Replay rows from a signed episode log alone: orders, events, monthly economy and the outcome; no world snapshots.
     rows: the log's rows already read (path still names the match)."""
@@ -156,14 +167,18 @@ def from_episode(path, *, key=None, seats=None, rows=None):
     scenario = start.get("scenario") or {}
     frames, events, by_seq, outcome = [], [], {}, None
     commands = {}
+    previous = None
     for row in rows:
         kind = row.get("kind")
         if kind == "input" and row.get("cmd") not in _READ_ONLY_CMDS and row.get("cmd") != "end_turn" and row.get("player") in (1, 2):
             cmd = row.get("cmd") if row.get("cmd") in SPECS else "unknown"
             by_seq[row.get("seq")] = command = [row["player"], cmd, public_args(cmd, row.get("args")), True, None]
             commands.setdefault(row.get("slice"), []).append(command)
-        elif kind in ("submission", "command") and row.get("ok") is False and row.get("input_seq") in by_seq:
-            by_seq[row["input_seq"]][3:] = [False, refusal(row)]
+        elif kind in ("submission", "command") and row.get("ok") is False:
+            # Logs before input_seq (bench-v2) wrote each submission right after its input; exec rows stay unlinked.
+            seq = row["input_seq"] if "input_seq" in row else legacy_input_seq(row, previous)
+            if seq in by_seq:
+                by_seq[seq][3:] = [False, refusal(row)]
         elif kind == "event" and (event := public_event(row)) is not None:
             events.append(event)
         elif kind == "slice":
@@ -182,6 +197,7 @@ def from_episode(path, *, key=None, seats=None, rows=None):
             events = []
         elif kind == "match_end":
             outcome = public_outcome(row.get("outcome"))
+        previous = row
     if frames and events:
         frames[-1]["events"] += events
     header = {"kind": "header", "format": FORMAT, "match": Path(path).name.removesuffix(".jsonl").removesuffix(".episode"),
@@ -252,6 +268,16 @@ def _player_value(k, v):
     return v is None or ((v in RATION_NAMES or _int(v)) if k == "rations" else _number(v))
 
 
+MAX_IDS = 1000  # an id list is published as its length
+
+
+def id_count_ok(spec, v):
+    """An id-list length as public_args writes it: only arrays of integer ids are published (coordinate lists never
+    are), as a count within the schema's minItems..maxItems (capped at MAX_IDS)."""
+    return ((spec.get("items") or {}).get("type") == "integer" and type(v) is int
+            and spec.get("minItems", 0) <= v <= min(spec.get("maxItems", MAX_IDS), MAX_IDS))
+
+
 def _args_ok(cmd, args):
     """args as public_args leaves them: declared fields only, numbers, id-list counts and enum strings."""
     props = SPECS.get(cmd, {}).get("properties", {})
@@ -262,8 +288,11 @@ def _args_ok(cmd, args):
         if spec is None:
             return False
         types = spec.get("type") if isinstance(spec.get("type"), list) else [spec.get("type")]
-        if not (_int(v) and ("integer" in types or "array" in types) or _number(v) and "number" in types
-                or isinstance(v, str) and v in (spec.get("enum") or ())):
+        if "array" in types:
+            if not id_count_ok(spec, v):
+                return False
+        elif not (_int(v) and "integer" in types or _number(v) and "number" in types
+                  or isinstance(v, str) and v in (spec.get("enum") or ())):
             return False
     return True
 
@@ -737,6 +766,15 @@ def clips_base_url(base, *, explicit=True):
     return prefix + "/".join(parts) + "/"
 
 
+# The page's provenance line, chosen from the clip manifest's replay verdict (never from text in the rows).
+PROVENANCE = {
+    "authenticated": "Authenticated: a replay matched the match log, whose signatures were checked with its key.",
+    "unauthenticated": "Unauthenticated original: the match log's signing key was not kept, so its signatures cannot be "
+                       "checked. A replay matched the log's records slice for slice, not its signatures.",
+    None: "Unauthenticated: no checked replay verdict accompanies this page.",
+}
+
+
 def page_clips(manifest, base, header, marks):
     """The clips of an eval.clips manifest that belong on this page, as relative URLs under `base` (a clips_base_url).
     The manifest is untrusted: it attaches only when its match, scenario and seed are the page's and its replay verdict
@@ -746,7 +784,9 @@ def page_clips(manifest, base, header, marks):
     naming one file (same kind and slice) must claim one highlight: identical repeats give one card, different claims
     give none. The log
     counts as authenticated only when the verdict is exactly "REPLAY-SAME", keyed is exactly true and authenticated, if
-    present, is exactly true. Returns {"authenticated", "clips"}, each clip bound to its highlight's index ("mark")."""
+    present, is exactly true. Returns {"authenticated", "verdict", "clips"}, each clip bound to its highlight's index
+    ("mark"); verdict is a PROVENANCE key: "authenticated", "unauthenticated" (a REPLAY-SAME without a checked key) or
+    None (no usable verdict)."""
     from .clips import MEDIA, POSTERS, STEM, VERDICTS, clip_file
     data = json.loads(Path(manifest).read_text(encoding="utf-8")) if isinstance(manifest, (str, Path)) else manifest
     replay = data.get("replay") if isinstance(data, dict) else None
@@ -755,9 +795,10 @@ def page_clips(manifest, base, header, marks):
             or replay.get("scenario") != header.get("scenario") or type(replay.get("seed")) is not int
             or replay["seed"] != header.get("seed") or type(header.get("seed")) is not int
             or type(replay.get("verdict")) is not str or replay["verdict"] not in VERDICTS):
-        return {"authenticated": False, "clips": []}
+        return {"authenticated": False, "verdict": None, "clips": []}
     authenticated = (replay["verdict"] == "REPLAY-SAME" and replay.get("keyed") is True
                      and replay.get("authenticated", True) is True)
+    verdict = "authenticated" if authenticated else "unauthenticated"
     size = lambda v, d: v if type(v) is int and 0 < v <= 4096 else d  # noqa: E731
     out, groups = [], {}
     for c in data.get("clips") if isinstance(data.get("clips"), list) else []:
@@ -783,7 +824,7 @@ def page_clips(manifest, base, header, marks):
         out.append({"mark": hits[0], "type": MEDIA[fmt], "src": base + name(fmt),
                     "poster": base + poster if poster else None,
                     "width": size(media[fmt].get("width"), 640), "height": size(media[fmt].get("height"), 360)})
-    return {"authenticated": authenticated, "clips": out}
+    return {"authenticated": authenticated, "verdict": verdict, "clips": out}
 
 
 def render_match(source, out_path, *, title=None, transcripts=(), trusted=False, back=None, clips=None, clips_base=None):
@@ -792,11 +833,12 @@ def render_match(source, out_path, *, title=None, transcripts=(), trusted=False,
     href to the replay index (index sets it), shown above the title. clips: an eval.clips manifest path; matching
     highlight cards get a Watch Game Footage button linking the media at clips_base (a relative URL; by default the
     manifest's directory relative to the page, which must then be at or below the page's directory, so no local path
-    leaks into a page). Without a manifest the page is unchanged."""
+    leaks into a page). Without a manifest no footage is attached. Every page carries a provenance line under its title
+    (PROVENANCE): authenticated, unauthenticated original, or no checked verdict, from the manifest's replay verdict."""
     rows = _load(source, trusted)
     header = rows[0]
     data = {"header": header, "frames": rows[1:], "highlights": highlights(rows), "agents": agent_turns(rows, transcripts)}
-    attached = []
+    attached, verdict = [], None
     if clips is not None:
         if clips_base is not None:
             base = clips_base_url(clips_base)
@@ -806,10 +848,12 @@ def render_match(source, out_path, *, title=None, transcripts=(), trusted=False,
                 raise ValueError("clip manifest is outside the page's directory: give clips_base, the media's URL from the page")
             base = clips_base_url(base, explicit=False)
         found = page_clips(clips, base, header, data["highlights"])
-        attached = found if found["clips"] else None
+        attached = {"authenticated": found["authenticated"], "clips": found["clips"]} if found["clips"] else None
+        verdict = found["verdict"]
     page = _fill(Path(__file__).with_name("replay_viewer.html").read_text(encoding="utf-8"),
                  TITLE=html.escape(title or unquote(header.get("match") or "") or "Stronghold replay"), DATA=_json_for_html(data),
                  BACK=_link(back, "All replays") if back else "",
+                 PROVENANCE=f'<p class="prov" role="note">{html.escape(PROVENANCE[verdict])}</p>',
                  CLIPS=_fill(_CLIPS, DATA=_json_for_html(attached)) if attached else "")
     Path(out_path).write_text(page, encoding="utf-8")
     return data
