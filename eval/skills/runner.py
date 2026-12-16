@@ -7,7 +7,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -99,8 +98,9 @@ def play(spec, agent, clients, stressor, *, max_seconds=None, clock=time.monoton
 
 def run(spec, variant_id, policy, output, *, heldout=None, image=None, container_factory=None, max_seconds=3600,
         budget=None, prices=None, llm_options=None):
-    """Play one challenge variant with one policy; write <run>.jsonl (signed episode), <run>.key (0600),
-    <run>.replay.jsonl (best effort) and append a row to results.jsonl. Returns the row."""
+    """Play one challenge variant with one policy; write <run>.jsonl (signed episode), keys/<run>.key (eval.league's
+    save_key: directory 0700, file 0600, never replaced), <run>.replay.jsonl (best effort) and append a row to
+    results.jsonl. Returns the row."""
     kind, name = resolve_policy(spec, policy)
     if kind == "llm" and (budget is None or not prices):
         raise RunError("llm: policies are paid runs and need --budget and --prices")
@@ -109,7 +109,8 @@ def run(spec, variant_id, policy, output, *, heldout=None, image=None, container
     output.mkdir(parents=True, exist_ok=True)
     run_id = f"{spec['id']}.{var['id']}.{slug(policy)}"
     episode = output / f"{run_id}.jsonl"
-    if any(os.path.lexists(output / f"{run_id}{s}") for s in (".jsonl", ".key")):
+    key = output / "keys" / f"{run_id}.key"
+    if os.path.lexists(episode) or os.path.lexists(key):
         raise RunError(f"{run_id} already has output in {output}")
     meter = None
     if kind == "llm":
@@ -123,7 +124,6 @@ def run(spec, variant_id, policy, output, *, heldout=None, image=None, container
            "handoff_tick": spec.get("handoff_tick"), "end_tick": spec["end_tick"], "image": image}
     started = time.monotonic()
     played = {}
-    key = output / f"{run_id}.key"
     with tempfile.TemporaryDirectory() as scen:
         os.chmod(scen, 0o755)
         raw = scenario_bytes(spec, var)
@@ -131,8 +131,10 @@ def run(spec, variant_id, policy, output, *, heldout=None, image=None, container
         try:
             container = container_factory(scenario=scenario_name(spec, var["id"]), seed=var["seed"], image=image,
                                           scenario_dir=scen)
+            from eval.league import save_key
+            save_key(episode, container.log_key)  # before play, so an error log can be authenticated too
             _play_in(container, spec, kind, name, meter, output, run_id, llm_options, stressor_spec, max_seconds,
-                     episode, key, played)
+                     episode, played)
         except Exception as exc:  # the container would not start or stop: no game result
             played.setdefault("error", type(exc).__name__)
         failure, acted, error, agent = (played.get(k, d) for k, d in
@@ -172,8 +174,7 @@ def run(spec, variant_id, policy, output, *, heldout=None, image=None, container
     return row
 
 
-def _play_in(container, spec, kind, name, meter, output, run_id, llm_options, stressor_spec, max_seconds, episode, key,
-             out):
+def _play_in(container, spec, kind, name, meter, output, run_id, llm_options, stressor_spec, max_seconds, episode, out):
     """Play the match inside the started container, then save its episode; results go into out."""
     with container:
         clients = {}
@@ -191,7 +192,7 @@ def _play_in(container, spec, kind, name, meter, output, run_id, llm_options, st
         except Exception as exc:
             out["error"] = type(exc).__name__
         finally:
-            source, last_slice = _save_episode(container, episode, key)
+            source, last_slice = _save_episode(container, episode)
             for client in clients.values():
                 client.close()
         if source is not None:
@@ -199,19 +200,18 @@ def _play_in(container, spec, kind, name, meter, output, run_id, llm_options, st
             _export_replay(container, source, episode, last_slice)
 
 
-def _save_episode(container, episode, key):
-    """Copy the container's one valid signed episode to `episode` and its key to `key` (0600). Returns (the container's
-    episode file name, its last slice number), or (None, None) if there is no single valid episode. Never raises."""
+def _save_episode(container, episode):
+    """Publish the container's one valid signed episode to `episode` (eval.league's _publish: temporary file, then
+    rename). Returns (the container's episode file name, its last slice number), or (None, None) if there is no single
+    valid episode. Never raises."""
+    from eval.league import _publish
     try:
         with tempfile.TemporaryDirectory() as tmp:
             container.logs(tmp)
             found = [p for p in Path(tmp).rglob("episode-*.jsonl") if verify_log(p, container.log_key)["valid"]]
             if len(found) != 1:
                 return None, None
-            fd = os.open(key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "w") as stream:
-                stream.write(container.log_key)
-            shutil.copyfile(found[0], episode)
+            _publish(found[0], episode)
             return found[0].name, max((r["slice"] for r in read_log(episode) if r.get("kind") == "slice"), default=None)
     except Exception:
         return None, None
@@ -249,7 +249,7 @@ def verify_run(spec, row, directory, heldout=None):
     problems = []
     if not isinstance(row.get("run"), str) or re.fullmatch(r"[a-z0-9-]+\.[a-z0-9]+\.[a-z0-9-]+", row["run"]) is None:
         return ["malformed run name"]
-    episode, key = directory / f"{row['run']}.jsonl", directory / f"{row['run']}.key"
+    episode, key = directory / f"{row['run']}.jsonl", directory / "keys" / f"{row['run']}.key"
     if not episode.exists():
         return ["episode missing"]
     data = episode.read_bytes()

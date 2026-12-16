@@ -123,7 +123,9 @@ def test_agent_gives_no_orders_after_handoff_and_the_run_verifies(spec, tmp_path
     assert row["scored_tick"] == 1400 and row["agent_slices"] == 3  # slices opening at 0, 200, 400 (< 600)
     game = StubContainer.made[-1].ref.game
     assert [t for t, p, _ in game.taxes if p == 1] == [0, 200, 400]
-    assert oct((out / f"{row['run']}.key").stat().st_mode & 0o777) == "0o600"
+    keys = out / "keys"
+    assert oct(keys.stat().st_mode & 0o777) == "0o700" and oct((keys / f"{row['run']}.key").stat().st_mode & 0o777) == "0o600"
+    assert not (out / f"{row['run']}.key").exists()
     entries = rows(out / f"{row['run']}.jsonl")
     assert runner.handoff_check(entries, 600) == (3, [])
     assert entries[0]["scenario_name"] == "skills-lt-9-public" and entries[0]["tick_budget"] == 1400
@@ -180,7 +182,7 @@ def test_verify_recomputes_the_objective_and_checks_the_scenario(spec, tmp_path)
     assert any(p.startswith("start tick_budget") for p in runner.verify_run(harder, row, out))
     other = dict(spec, scenario={"base": "pvp-ltn-fast", "peace_ticks": 200})
     assert any(p.startswith("start scenario_sha256") for p in runner.verify_run(other, row, out))
-    (out / f"{row['run']}.key").unlink()
+    (out / "keys" / f"{row['run']}.key").unlink()
     assert runner.verify_run(spec, row, out)[-1].startswith("UNAUTHENTICATED")
 
 
@@ -205,6 +207,19 @@ def test_policy_names_and_repeat_runs(spec, tmp_path):
     runner.run(spec, "public", "scripted:negative", tmp_path / "runs", container_factory=StubContainer)
     with pytest.raises(runner.RunError, match="already has output"):
         runner.run(spec, "public", "scripted:negative", tmp_path / "runs", container_factory=StubContainer)
+    (tmp_path / "runs" / "lt-9.public.scripted-negative.jsonl").unlink()  # the key alone still blocks a re-run
+    with pytest.raises(runner.RunError, match="already has output"):
+        runner.run(spec, "public", "scripted:negative", tmp_path / "runs", container_factory=StubContainer)
+
+
+def test_the_key_never_reaches_a_result_row_even_when_play_fails_with_it(spec, tmp_path):
+    class Leaky(StubContainer):
+        def client(self, seat=1):
+            raise RuntimeError(f"bridge said {self.log_key}")
+    row = runner.run(spec, "public", "scripted:positive", tmp_path / "runs", container_factory=Leaky)
+    assert row["error"] == "RuntimeError" and row["status"] == "error"
+    assert "k" * 64 not in (tmp_path / "runs" / "results.jsonl").read_text()
+    assert (tmp_path / "runs" / "keys" / f"{row['run']}.key").read_text() == "k" * 64  # saved before play
 
 
 def test_brief_prompt_keeps_the_default_prompt_as_its_prefix(spec):

@@ -138,7 +138,7 @@ python -m eval.skills verify runs/skills      # re-check every run's signed log,
 A run writes these files to the output directory:
 
 - `<challenge>.<variant>.<policy>.jsonl`: the signed episode;
-- `.key`: its log key, mode 0600 (keep it private);
+- `keys/<challenge>.<variant>.<policy>.key`: its log key, saved before play as the league saves keys (directory 0700, file 0600, never replaced; a run whose episode or key already exists is refused). Keep `keys/` private;
 - `.replay.jsonl`: the replay, best effort;
 - a row in `results.jsonl` with the objective value, pass, score, `status` (`finished`, `unfinished` or `error`) and `failure_class` (`none`, `wall_clock`, `budget`, `forfeit`, `no_summary` or `technical`).
 
