@@ -1,3 +1,5 @@
+import pytest
+from pathlib import Path
 from decimal import Decimal
 import json
 
@@ -129,45 +131,153 @@ def test_run_match_keeps_its_log_key_private(tmp_path, monkeypatch):
         league.save_key(tmp_path / "m.jsonl", "c3" * 32)
 
 
+MATCH = "llm%3Aa%2Fm-5.5-vs-nop-s1-1"
+ROW = {"match_id": MATCH, "scenario": "s", "seed": 1, "p1": "nop", "p2": "nop"}
+
+
+def _attempt(directory, key):
+    """An earlier attempt as run_match leaves it: the key saved before play, then its signed (nonterminal) log."""
+    import eval.league as league
+    from bridge.referee import Log
+    log_path = directory / (MATCH + ".jsonl")
+    league.save_key(log_path, key)
+    log = Log(log_path, key.encode())
+    log.write("start", scenario={"save": "m"}, scenario_name="s", scenario_sha256="x", seed=1, tick=0)
+    log.close()
+    return log_path
+
+
+def _container(key, exported=None):
+    class Container:
+        log_key = key
+        def __init__(self, **kwargs): pass
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def client(self, player): raise RuntimeError("client setup")
+        def logs(self, directory):
+            if exported is not None:
+                _write_start(Path(directory) / "episode-x.jsonl", key)
+    return Container
+
+
+def _write_start(path, key):
+    from bridge.referee import Log
+    log = Log(path, key.encode())
+    log.write("start", scenario={"save": "m"}, scenario_name="s", scenario_sha256="y", seed=1, tick=0)
+    log.close()
+
+
+def _pairs_holding(directory, data, key):
+    """Names of logs holding exactly `data` that verify with a saved key file holding `key`."""
+    from eval.clips import read_key
+    from eval.verify import verify
+    keys = [k for k in (directory / "keys").glob("*.key") if read_key(k) == key.encode()]
+    return [p.name for p in directory.glob("*.jsonl") if p.read_bytes() == data and keys and verify(p, key)["valid"]]
+
+
 def test_a_failed_retry_keeps_the_earlier_log_and_key_verifying_together(tmp_path, monkeypatch):
     """A budget-stopped match's signed log and key survive a retry that fails before play, under attempt names."""
     import pytest
     import env.container
     import eval.league as league
-    from bridge.referee import Log
     from eval.clips import read_key
     from eval.verify import verify
 
-    match = "llm%3Aa%2Fm-5.5-vs-nop-s1-1"
-    log_path = tmp_path / (match + ".jsonl")
-    log = Log(log_path, b"a1" * 32)
-    log.write("start", scenario={"save": "m"}, scenario_name="s", scenario_sha256="x", seed=1, tick=0)
-    log.close()
-    league.save_key(log_path, "a1" * 32)
-    assert verify(log_path, b"a1" * 32)["valid"]
+    log_path = _attempt(tmp_path, "a1" * 32)
     original = log_path.read_bytes()
-
-    class Container:
-        log_key = "b2" * 32
-        def __init__(self, **kwargs): pass
-        def __enter__(self): return self
-        def __exit__(self, *args): pass
-        def client(self, player): raise RuntimeError("client setup")
-        def logs(self, directory): pass  # the failed retry exports no log
-    monkeypatch.setattr(env.container, "BridgeContainer", Container)
-    row = {"match_id": match, "scenario": "s", "seed": 1, "p1": "nop", "p2": "nop"}
+    monkeypatch.setattr(env.container, "BridgeContainer", _container("b2" * 32))
     with pytest.raises(RuntimeError, match="client setup"):
-        league.run_match(row, log_path)
-    aside = tmp_path / (match + ".attempt-1.jsonl")
+        league.run_match(ROW, log_path)
+    aside = tmp_path / (MATCH + ".attempt-1.jsonl")
     assert aside.read_bytes() == original and not log_path.exists()
-    assert verify(aside, read_key(tmp_path / "keys" / (match + ".attempt-1.key")))["valid"]
-    assert read_key(tmp_path / "keys" / (match + ".key")) == b"b2" * 32
+    assert verify(aside, read_key(tmp_path / "keys" / (MATCH + ".attempt-1.key")))["valid"]
+    assert read_key(tmp_path / "keys" / (MATCH + ".key")) == b"b2" * 32
     # A second retry takes the next free attempt name; nothing is ever replaced.
     league.save_key(log_path, "c3" * 32)
-    assert read_key(tmp_path / "keys" / (match + ".attempt-2.key")) == b"b2" * 32
-    assert verify(aside, read_key(tmp_path / "keys" / (match + ".attempt-1.key")))["valid"]
+    assert read_key(tmp_path / "keys" / (MATCH + ".attempt-2.key")) == b"b2" * 32
+    assert verify(aside, read_key(tmp_path / "keys" / (MATCH + ".attempt-1.key")))["valid"]
     assert sorted(p.name for p in (tmp_path / "keys").iterdir()) == sorted(
-        [match + ".key", match + ".attempt-1.key", match + ".attempt-2.key"])
+        [MATCH + ".key", MATCH + ".attempt-1.key", MATCH + ".attempt-2.key"])
+
+
+@pytest.mark.parametrize("stop", range(5))  # before the first link, then after each link and each unlink
+def test_an_interrupted_archive_never_loses_the_earlier_pair(tmp_path, monkeypatch, stop):
+    """Astra's repro: a retry interrupted inside the archive, then a direct run_match. The original bytes must survive
+    and verify with their key at every step, and the next attempt must refuse until someone reconciles."""
+    import os
+    import env.container
+    import eval.league as league
+
+    log_path = _attempt(tmp_path, "a1" * 32)
+    original = log_path.read_bytes()
+    calls, real_link, real_unlink = [], os.link, os.unlink
+
+    class Interrupted(BaseException):
+        pass
+
+    def step(real):
+        def op(*args, **kwargs):
+            if Path(args[0]).parent in (tmp_path, tmp_path / "keys") and ".archiving" not in str(args[0]) \
+                    and ".tmp" not in str(args[0]):
+                if len(calls) == stop:
+                    raise Interrupted
+                calls.append(args[0])
+                result = real(*args, **kwargs)
+                if len(calls) == stop:
+                    raise Interrupted
+                return result
+            return real(*args, **kwargs)
+        return op
+    monkeypatch.setattr(league.os, "link", step(real_link))
+    monkeypatch.setattr(league.os, "unlink", step(real_unlink))
+    with pytest.raises(Interrupted):
+        league.save_key(log_path, "b2" * 32)
+    monkeypatch.setattr(league.os, "link", real_link)
+    monkeypatch.setattr(league.os, "unlink", real_unlink)
+    assert _pairs_holding(tmp_path, original, "a1" * 32)
+
+    monkeypatch.setattr(env.container, "BridgeContainer", _container("c3" * 32, exported=True))
+    with pytest.raises(RuntimeError, match="reconcile manually"):
+        league.run_match(ROW, log_path, max_seconds=0)
+    assert _pairs_holding(tmp_path, original, "a1" * 32)
+
+
+def test_an_ambiguous_or_unprivate_earlier_attempt_is_refused(tmp_path):
+    import os
+    import eval.league as league
+
+    log_path = _attempt(tmp_path, "a1" * 32)
+    key = tmp_path / "keys" / (MATCH + ".key")
+    os.chmod(key, 0o644)  # a key eval.clips.read_key would refuse is never archived
+    with pytest.raises(RuntimeError, match="private regular file"):
+        league.save_key(log_path, "b2" * 32)
+    os.chmod(key, 0o600)
+    os.link(log_path, tmp_path / "other.jsonl")  # an active log sharing its inode
+    with pytest.raises(RuntimeError, match="linked"):
+        league.save_key(log_path, "b2" * 32)
+    os.unlink(tmp_path / "other.jsonl")
+    target = tmp_path / "elsewhere.key"
+    os.rename(key, target)
+    os.symlink(target, key)  # a key that is a link
+    with pytest.raises(RuntimeError, match="private regular file"):
+        league.save_key(log_path, "b2" * 32)
+    os.unlink(key)  # an active log with no key at all
+    with pytest.raises(RuntimeError, match="no saved key"):
+        league.save_key(log_path, "b2" * 32)
+    assert sorted(p.name for p in (tmp_path / "keys").iterdir()) == []
+
+
+def test_publishing_a_log_never_writes_through_an_existing_name(tmp_path):
+    """The new log replaces the name; an inode another name still holds keeps its bytes."""
+    import os
+    import eval.league as league
+    old, other, new = tmp_path / "m.jsonl", tmp_path / "m.attempt-1.jsonl", tmp_path / "src.jsonl"
+    old.write_bytes(b"original")
+    os.link(old, other)
+    new.write_bytes(b"replacement")
+    league._publish(new, old)
+    assert old.read_bytes() == b"replacement" and other.read_bytes() == b"original"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["m.attempt-1.jsonl", "m.jsonl", "src.jsonl"]
 
 
 def test_a_failed_container_launch_never_prints_the_log_key(tmp_path, monkeypatch):
