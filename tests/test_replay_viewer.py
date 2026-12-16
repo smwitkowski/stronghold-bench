@@ -869,6 +869,7 @@ class E {
   constructor(tag) { this.tagName = tag; this.children = []; this.attrs = {}; this.classList = {toggle() {}, add() {}, remove() {}} }
   append(...k) { this.children.push(...k) } after(w) { afters.push([this, w]) } setAttribute(k, v) { this.attrs[k] = v }
   addEventListener() {} replaceChildren(...k) { this.children = k } showModal() { this.open = true } close() { this.open = false }
+  removeAttribute(k) { delete this[k]; delete this.attrs[k] }
 }
 const element = tag => { const e = new Proxy(new E(tag), {get: (t, k) => k in t ? t[k] : k === Symbol.toPrimitive ? () => 0 :
   k === Symbol.iterator ? undefined : any, set: (t, k, v) => { t[k] = v; return true }}); made.push(e); return e };
@@ -886,7 +887,10 @@ for (let i = 0; i < 3 && frames.length; i++) frames.shift()(1000 + 16 * i);
 const buttons = vm.runInThisContext('markItems.map(([m, b]) => b)'), dialog = made.find(e => e.tagName === 'dialog');
 const opened = afters.map(([b, w]) => { w.onclick(); return [buttons.indexOf(b), w.textContent, dialog.children[1].src, dialog.open] });
 const motion = afters.map(([b, w]) => { w.onclick(); const v = dialog.children[1]; return [v.autoplay, v.loop] });
-console.log(JSON.stringify({ready: window.__replay.ready, scripts: scripts.length, opened, motion,
+const held = afters.map(([b, w]) => { w.onclick(); const [, v, p] = dialog.children; const before = v.src === undefined ? null : v.src;
+  if (!p || p.tagName !== 'button') return [v.tagName, before, null];
+  p.onclick(); const on = v.src; p.onclick(); return [v.tagName, before, on, v.src === undefined ? null : v.src] });
+console.log(JSON.stringify({ready: window.__replay.ready, scripts: scripts.length, opened, motion, held,
   playing: vm.runInThisContext('playing'), slice: window.__replay.slice()}));
 })();
 """
@@ -1113,7 +1117,8 @@ def test_pages_guard_motion_behind_the_reduced_motion_query(tmp_path, marked):
     text = (tmp_path / "m.html").read_text()
     assert "v.autoplay=true" not in text and "v.loop=true" not in text  # footage never starts or loops unconditionally
     assert text.count("prefers-reduced-motion: reduce") == 2  # the water ripples and the footage dialog
-    assert "v.autoplay=v.loop=!(typeof matchMedia==='function'&&matchMedia('(prefers-reduced-motion: reduce)').matches)" in text
+    assert "const still=typeof matchMedia==='function'&&matchMedia('(prefers-reduced-motion: reduce)').matches" in text
+    assert "v.autoplay=v.loop=!still" in text and "if(still){const rest=" in text  # video and animated image both held
     assert "if(kc<6||RM&&RM.matches)return;" in text
 
 
@@ -1131,3 +1136,20 @@ def test_reduced_motion_stops_footage_autoplay_and_playback_starts_paused(tmp_pa
     out = json.loads(run.stdout)
     assert out["motion"] == [footage]  # [autoplay, loop] of the footage dialog's video
     assert out["playing"] is False and out["slice"] == 0  # a page never starts playing by itself, whatever the query says
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+@pytest.mark.parametrize("reduce", [None, "0", "1"])
+def test_reduced_motion_holds_animated_image_footage_until_play(tmp_path, marked, reduce):
+    """Astra PR #48: an animated WebP loops by itself, so under reduced motion the dialog opens without it and Play/Stop
+    start and remove it; otherwise it opens straight away as before."""
+    manifest = clip_manifest(tmp_path / "clips" / "x.clips.json", [
+        {"kind": "lord_damage", "slice": 1, "x": 30, "y": 40, "players": [2],
+         "media": {"webp": {"src": "x-lord-damage-s1.clip.webp", "width": 16, "height": 16}}}])
+    rv.render_match(marked, tmp_path / "w.html", trusted=True, clips=manifest)
+    env = {**os.environ, "MODE": "iso", **({"REDUCE": reduce} if reduce is not None else {})}
+    run = subprocess.run(["node", "-e", SHARED_HARNESS, str(tmp_path / "w.html")], capture_output=True, text=True, timeout=60, env=env)
+    assert run.returncode == 0, run.stderr[-2000:]
+    src = "clips/x-lord-damage-s1.clip.webp"
+    want = ["img", None, src, None] if reduce == "1" else ["img", src, None]
+    assert json.loads(run.stdout)["held"] == [want]
