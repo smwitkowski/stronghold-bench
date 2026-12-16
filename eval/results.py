@@ -243,7 +243,7 @@ def summary(results):
                   f"{g['started']} started · {g['finished']} finished · {g['timeout']} wall-clock timeouts · "
                   f"{g['error']} technical failures · {g['stopped']} budget stops · "
                   f"{c['pairs']['rated']} of {c['pairs']['total']} pairs rated · scenarios {', '.join(c['scenarios'])} · seeds {c['seeds']}", "",
-                  "| Model | Rating (95% CI) | Rated games | W | L | D | Timeouts | Failures |", "|---|---|---|---|---|---|---|---|"]
+                  "| Model | Rating (95% CI) | Rated games | W (all finished) | L | D | Timeouts | Failures |", "|---|---|---|---|---|---|---|---|"]
         ratings = c["rating"]["players"] or {}
         for p, s in sorted(c["players"].items(), key=lambda kv: -(ratings.get(kv[0], {}).get("rating") or -1e9)):
             r = ratings.get(p)
