@@ -2,7 +2,7 @@
 
 For every number Stronghold Bench publishes, this page gives four things: the command that produces it, its inputs (each marked **public** or **private**), whether it needs the licensed game, and what to compare the result against.
 
-Commands run from the repository root with `PYTHONPATH=.:bridge:sdk` (pytest sets this itself). Upper-case words are placeholders. Every flag shown is checked against the module's own `--help` by `tests/test_reproduce_doc.py`.
+Commands run from the repository root with `PYTHONPATH=.:bridge:sdk` (pytest sets this itself). Upper-case words are placeholders. `tests/test_reproduce_doc.py` runs every command in this page's `sh` blocks through its module's real argument parser, with typed stand-ins for the placeholders, and stops right after parsing, so nothing runs. Each flag must be spelled exactly as the parser defines it (no abbreviations). The one non-Python line, the `cmp` check under Results, is matched as written. Flags named only in the prose, such as `--resamples`, must exist on one of these parsers.
 
 **What "needs the game" means.** The engine only runs inside the private bridge image. You build that image from your own licensed copy of Stronghold Crusader and UCP3 with `scripts/build-real-image.sh`, which tags it `crusader-base:rl-v2` by default. You also need Docker on a Linux host. Nothing in this repository contains game files, and nothing here can replace them. A step marked **game: no** runs anywhere Python 3.12 does.
 
@@ -11,7 +11,7 @@ Commands run from the repository root with `PYTHONPATH=.:bridge:sdk` (pytest set
 | Arena / Campaign results (`results.json`, `summary.md`) | `eval.results` | private manifest; public pilot JSON | no | a byte-identical rebuild |
 | Dataset (`matches.jsonl`, `orders.jsonl`, `skills.jsonl`, `replays/`, card) | `eval.dataset build` / `validate` | private manifest and signed logs | no | `validate` passes and `SHA256SUMS` match |
 | Replay pages | `eval.replay_viewer render` | public `*.replay.jsonl` | no | the published page |
-| Replay world snapshots (strict) | `eval.replay_viewer capture` | private original log; key if kept | **yes** (the log's own image) | verdict `REPLAY-SAME` |
+| Replay world snapshots (strict) | `eval.replay_viewer capture` | private original log; its key, if supplied | **yes** (the log's own image) | verdict `REPLAY-SAME` with the key, `REPLAY-SAME (unauthenticated original)` without it |
 | Highlight clips | `eval.clips film` | private log and key file | **yes**, plus root and an X display | the film's own REPLAY-SAME check |
 | Skills validation | `eval.skills run` / `verify` | public specs; private held-out file | **yes** for `run`, no for `verify` and `list` | the published value, pass and score per challenge |
 | Arena and Campaign games | `eval.league` / `eval.cpu_ladder --run` | prereg configs; provider keys | **yes**, and paid | new runs, not the old numbers |
@@ -65,7 +65,7 @@ python -m eval.replay_viewer index REPLAY_DIR --home ../
 
 **Game:** no.
 
-**Compare against:** the published page. `render` rebuilds every row from typed, allow-listed slots before drawing, so a page shows only what the public file holds. Each page states under its title whether its log was authenticated.
+**Compare against:** the published page. `render` rebuilds every row from typed, allow-listed slots before drawing, so a page shows only what the public file holds. Each page carries a provenance line under its title. It comes from the replay verdict in a matching clip manifest (`--clips`): authenticated, unauthenticated original, or, with no matching manifest, the default notice that no checked verdict is attached. A page built from a keyed `convert` or `build` still shows the default notice unless a manifest is given.
 
 ### A replay file from a signed log
 
@@ -78,7 +78,7 @@ python -m eval.replay_viewer build EPISODE_DIR -o OUT_DIR --home ../
 
 **Game:** no.
 
-**Key:** `--key` takes the key text itself, so it shows in the host's process list. Use it only on a single-user machine. Without it, the log is checked on its records only and pages say "unauthenticated".
+**Key:** with `--key`, `convert` and `build` first verify the log (its HMAC chain and record structure, `eval.verify`) and refuse one that fails. Without `--key` they verify nothing: they project the log's records into replay rows and check only the shape of that public output, so a log with a broken chain or bad MACs still converts. The keyless chain, pin and MAC-shape checks belong to the strict comparison below (`eval.replay`). `--key` takes the key text itself, so it shows in the host's process list; use it only on a single-user machine.
 
 ### Strict comparison against the engine
 
@@ -96,7 +96,7 @@ python -m eval.replay_viewer capture EPISODE.jsonl -o CAPTURE.replay.jsonl --ima
 **Compare against:** the verdict.
 
 - `REPLAY-SAME`: the original was authenticated with its key (`--key`), and the replay matched it.
-- `REPLAY-SAME (unauthenticated original)`: the original's key is gone, so its HMACs can't be checked. Its chain, pins, records and MAC shapes were checked, and the replay matched it slice for slice. The replayed log's own key authenticates the new log. This says the log is internally consistent and reproduces on the engine. It does **not** prove who wrote the original.
+- `REPLAY-SAME (unauthenticated original)`: no key was supplied for the original (lost, or just not given), so its HMACs weren't checked. Its chain, pins, records and MAC shapes were checked, and the replay matched it slice for slice. The replayed log's own key authenticates the new log. This says the log is internally consistent and reproduces on the engine. It does **not** prove who wrote the original.
 - `REPLAY-DIFF: ...`: names the first field that differed.
 
 ## Highlight clips
@@ -118,7 +118,7 @@ python -m eval.clips film EPISODE.jsonl --match STEM --out OUT --key-file KEY_FI
 - `plan`: no. It prints which clips a film would take.
 - `film`: yes, on the game host as root, with the bridge image. The film draws every frame on the container's Xvfb display and grabs it with the host's ffmpeg.
 
-**Compare against:** the film itself. Every film replays the log and must end `REPLAY-SAME` (authenticated or not) against the original, or no manifest is written and the exit code is 1. `film` refuses an output directory inside this repository. Publish only the media files and the manifest.
+**Compare against:** the film itself. Every film replays the log and must end `REPLAY-SAME` against the original (`REPLAY-SAME (unauthenticated original)` when no key file is supplied; see the verdicts above), or no manifest is written and the exit code is 1. `film` refuses an output directory inside this repository. Publish only the media files and the manifest.
 
 ## Skills
 
