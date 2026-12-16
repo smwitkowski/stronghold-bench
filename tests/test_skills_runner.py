@@ -682,3 +682,46 @@ def test_seat_2s_alert_stops_the_shared_slice_when_seat_2_is_not_the_cpu(spec, t
     out, row = _early_close_row(spec, tmp_path, monkeypatch, container=StubContainer)
     assert (row["status"], row["passed"]) == (("finished", True) if ok else ("error", False))
     assert (runner.verify_run(spec, row, out) == []) == ok
+
+
+# ---- Astra's PR #49 round five: alerts belong to their slice, and a match-ending slice is the last ---------------------
+
+@pytest.mark.parametrize("at,ok", [(2399, False), (2400, False), (2401, True)])
+@pytest.mark.parametrize("legacy", [False, True], ids=["count", "legacy"])
+def test_an_alert_counts_only_inside_its_slice(lt3, tmp_path, monkeypatch, at, ok, legacy):
+    """The engine advances a tick before it observes, so slice 12 (opened at 2400) can't carry an alert stamped 2400."""
+    stop_early(monkeypatch, 2400, 100, [(1, at)])
+    out, row = _early_close_row(lt3, tmp_path, monkeypatch)
+    assert (row["status"], row["passed"]) == (("finished", True) if ok else ("error", False))
+    if legacy:
+        row, = _drop_count(out)
+    problems = runner.verify_run(lt3, row, out, allow_legacy_count=legacy)
+    assert (problems == []) == ok
+    if not ok:
+        assert any("stamped outside slice 12 (ticks 2400-2500]" in p for p in problems), problems
+        forged = dict(row, status="finished", failure_class="none", passed=True, score=0.4, problems=[])
+        assert runner.verify_run(lt3, forged, out, allow_legacy_count=legacy)
+    args = ["verify", str(out)] + (["--allow-legacy-count"] if legacy else [])
+    assert (main(args) == 0) == ok
+
+
+def test_a_slice_that_ends_the_match_must_be_the_last_and_agree_with_match_end(lt3, tmp_path, monkeypatch):
+    """Astra's re-signed fixture: slice 12 claims a lord death at 2550, the match runs on to the tick cap at 6000."""
+    stop_early(monkeypatch, 2400, 150)
+    out, row = _early_close_row(lt3, tmp_path, monkeypatch)
+    path = out / f"{row['run']}.jsonl"
+    entries = rows(path)
+    s12 = next(e for e in entries if e.get("kind") == "slice" and e.get("slice") == 12)
+    s12["match_over"] = {"reason": "lord dead", "winner": 1}
+    path.write_text("".join(json.dumps(e, sort_keys=True) + "\n" for e in resign(entries, b"k" * 64)))
+    forged = dict(row, status="finished", failure_class="none", passed=True, score=0.4, problems=[],
+                  episode_sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+    (out / "results.jsonl").write_text(json.dumps(forged, sort_keys=True) + "\n")
+    problems = runner.verify_run(lt3, forged, out)
+    assert any("follows slice 12, which ended the match" in p for p in problems), problems
+    assert main(["verify", str(out)]) == 1
+    entries = entries[:entries.index(s12) + 1] + [e for e in entries if e.get("kind") == "match_end"]
+    path.write_text("".join(json.dumps(e, sort_keys=True) + "\n" for e in resign(entries, b"k" * 64)))
+    forged["episode_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    problems = runner.verify_run(lt3, forged, out)  # cut after slice 12: the one match_end still says 6000, tick cap
+    assert any("disagrees on the tick or outcome" in p for p in problems), problems

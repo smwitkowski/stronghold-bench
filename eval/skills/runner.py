@@ -360,26 +360,41 @@ def advance_check(entries, end_turns=None):
         return ["start record has no slice_ticks or alert_min_ticks"]
     problems = [f"end_turn row {e['seq']} asks for max_ticks {e.get('max_ticks')!r}, not the slice's {size}"
                 for e in entries if e.get("kind") == "end_turn" and e.get("max_ticks") != size]
-    tick, index, alerts = entries[0]["tick"], 0, []
+    tick, index, alerts, over = entries[0]["tick"], 0, [], None
     for e in entries:
-        if e.get("kind") == "event" and e.get("type") == "match_alert" and e.get("player") in (1, 2) \
-                and e.get("player") != ai_seat and type(e.get("tick")) is int:
-            alerts.append(e["tick"])
+        if e.get("kind") == "event" and e.get("type") == "match_alert":
+            alerts.append(e)
             continue
         if e.get("kind") != "slice":
             continue
+        if over is not None:
+            problems.append(f"slice row {e['seq']} follows slice {over['slice']}, which ended the match")
+            break
+        run, close = e.get("ticks_run"), e.get("tick")
+        # the engine advances a tick before it observes, so an alert of this slice is stamped after its opening tick
+        stale = [a["seq"] for a in alerts if type(a.get("tick")) is not int or type(close) is not int
+                 or not tick < a["tick"] <= close]
+        if stale:
+            problems.append(f"match_alert rows {stale[:10]} are stamped outside slice {index} (ticks {tick}-{close}]")
+            break
+        eligible = [a["tick"] for a in alerts if a.get("player") in (1, 2) and a.get("player") != ai_seat]
         end = tick + (size if budget is None else min(size, budget - tick))
-        if alerts:
-            end = min(end, max(min(alerts), tick + alert))
-        run = e.get("ticks_run")
-        close = e.get("tick")
+        if eligible:
+            end = min(end, max(min(eligible), tick + alert))
         if e.get("slice") != index or type(run) is not int or close != tick + run or \
                 (close != end if not e.get("match_over") else not tick < close <= end):
-            why = f"a signed alert stops it at {end}" if alerts else "no signed alert stops it early"
+            why = f"its first eligible signed alert stops it at {end}" if eligible else "no signed alert stops it early"
             problems.append(f"slice row {e['seq']} (slice {e.get('slice')}, {run} ticks to {close}) is off the "
                             f"schedule: slice {index} opened at {tick} must close at {end} ({why})")
             break
+        if e.get("match_over"):
+            over = e
         tick, index, alerts = close, index + 1, []
+    if over is not None:
+        ends = [e for e in entries if e.get("kind") == "match_end"]
+        if len(ends) != 1 or ends[0].get("tick") != over["tick"] or ends[0].get("outcome") != over["match_over"]:
+            problems.append(f"slice {over['slice']} ended the match at {over['tick']}, but the signed match_end "
+                            "disagrees on the tick or outcome")
     signed = sum(1 for e in entries if e.get("kind") == "end_turn" and e.get("player") == 1)
     if end_turns is not None and signed != end_turns:
         problems.append(f"seat 1 ended {signed} turns in the signed log, the runner ended {end_turns}: "
