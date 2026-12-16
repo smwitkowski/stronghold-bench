@@ -268,6 +268,16 @@ def _player_value(k, v):
     return v is None or ((v in RATION_NAMES or _int(v)) if k == "rations" else _number(v))
 
 
+MAX_IDS = 1000  # an id list is published as its length
+
+
+def id_count_ok(spec, v):
+    """An id-list length as public_args writes it: only arrays of integer ids are published (coordinate lists never
+    are), as a count within the schema's minItems..maxItems (capped at MAX_IDS)."""
+    return ((spec.get("items") or {}).get("type") == "integer" and type(v) is int
+            and spec.get("minItems", 0) <= v <= min(spec.get("maxItems", MAX_IDS), MAX_IDS))
+
+
 def _args_ok(cmd, args):
     """args as public_args leaves them: declared fields only, numbers, id-list counts and enum strings."""
     props = SPECS.get(cmd, {}).get("properties", {})
@@ -278,8 +288,11 @@ def _args_ok(cmd, args):
         if spec is None:
             return False
         types = spec.get("type") if isinstance(spec.get("type"), list) else [spec.get("type")]
-        if not (_int(v) and ("integer" in types or "array" in types) or _number(v) and "number" in types
-                or isinstance(v, str) and v in (spec.get("enum") or ())):
+        if "array" in types:
+            if not id_count_ok(spec, v):
+                return False
+        elif not (_int(v) and "integer" in types or _number(v) and "number" in types
+                  or isinstance(v, str) and v in (spec.get("enum") or ())):
             return False
     return True
 

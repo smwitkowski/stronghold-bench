@@ -216,6 +216,13 @@ PROBES = {
     "non-revision": _edit_row("matches.jsonl", 0, lambda r: r.update(revision="main")),
     "negative tokens": _edit_row("matches.jsonl", 0, lambda r: r.update(tokens_cached=-1)),
     "replay with a hex name": lambda d: (d / "replays").mkdir() or (d / "replays" / ("ab" * 32 + ".replay.jsonl")).write_text(""),
+    # round 2
+    "hostname image tag": _edit_row("matches.jsonl", 0, lambda r: r.update(image_tag="worker.example.invalid")),
+    "hostname after the image prefix": _edit_row("matches.jsonl", 0, lambda r: r.update(
+        image_tag="crusader-base:worker.example.invalid")),
+    "zero waypoints count": _first("orders.jsonl", "move", lambda r: r["args"].update(waypoints=0)),
+    "coordinate list as a count": _first("orders.jsonl", "move", lambda r: r["args"].update(waypoints=2)),
+    "negative id-list count": _first("orders.jsonl", "move", lambda r: r["args"].update(unit_ids=-1)),
 }
 
 
@@ -257,3 +264,14 @@ def test_the_card_limits_come_from_the_rows(tmp_path):
     readme = (out / "README.md").read_text()
     assert "Games by seed: seed 1: 2, seed 2: 2." in readme
     assert "- One seed only: c (2), d (2)." in readme and "Seed 1 only" not in readme
+
+
+def test_replay_commands_take_the_same_count_checks_as_orders():
+    """Astra PR #46 r2: only integer-id lists are published, as a count within the schema's item limits."""
+    from eval import replay_viewer as rv
+    assert rv._args_ok("move", {"unit_ids": 9, "x": 10, "y": 10})
+    assert rv._args_ok("move", {"unit_ids": 0})
+    for cmd, args in (("move", {"unit_ids": -1}), ("move", {"unit_ids": rv.MAX_IDS + 1}), ("move", {"waypoints": 0}),
+                      ("move", {"waypoints": 3}), ("patrol", {"points": 0}), ("patrol", {"points": 2})):
+        assert not rv._args_ok(cmd, args), (cmd, args)
+    assert rv.public_args("move", {"waypoints": [[1, 2]], "unit_ids": [4, 5]}) == {"unit_ids": 2}

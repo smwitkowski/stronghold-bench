@@ -38,7 +38,8 @@ from urllib.parse import quote
 from bridge.commands import SPECS
 
 from .replay import _READ_ONLY_CMDS, unauthenticated
-from .replay_viewer import REFUSAL_LABELS, _public_replay, legacy_input_seq, public_args, refusal, write_replay
+from .replay_viewer import (REFUSAL_LABELS, _public_replay, id_count_ok, legacy_input_seq, public_args, refusal,
+                            write_replay)
 from .results import (BOOL, COST_BASIS_LABELS, INT, LABEL, NUM, OUTCOMES, REASONS, RUN, SHA, STATUSES, _Enum, _Opt,
                       _project_run, check_text, conform, outcome, pairs)
 from .verify import read_log
@@ -55,6 +56,7 @@ COST_BASIS_TEXT = {
                           "$8.27 for the whole 4-game cohort, which the logs do not split per match",
 }
 REFUSALS = tuple(sorted(set(REFUSAL_LABELS)))
+IMAGE_TAGS = ("crusader-base:bench-v2", "crusader-base:rl-v2")  # the only bridge image tags a dataset may name
 _IMAGE_TAG = re.compile(r"crusader-base:[A-Za-z0-9._-]{1,40}")
 _IMAGE_ID = re.compile(r"(?:sha256:|build )([0-9a-f]{12})")
 _UCP3 = re.compile(r"[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}-[0-9a-f]{40}")
@@ -69,7 +71,6 @@ STATUS_FAILURES = {"finished": (None,), "timeout": ("wall_clock",), "stopped": (
 WHY_NOT_RATED = ("no partner leg", "seats not swapped", "different seed or scenario", "a leg's log did not verify",
                  *(f"a leg did not finish ({a}, {b})" for a in STATUSES for b in STATUSES),
                  *(f"{n} legs" for n in range(3, 10)))
-MAX_IDS = 1000  # an id list is published as its length
 
 
 def _ucp3(v, where):
@@ -130,7 +131,7 @@ MATCH_ROW = {
     "cost": _Opt(_money), "cost_basis": _Opt(_Enum(*COST_BASIS.values())),
     "verification": _Enum("unauthenticated", "authenticated"), "log_sha256": SHA, "revision": _Opt(_revision),
     "exe_sha256": SHA, "module_sha256": _module, "save_sha256": SHA, "scenario_sha256": SHA, "ucp3_version": _Opt(_ucp3),
-    "image_tag": _Opt(LABEL), "image_id": _Opt(_image_id),
+    "image_tag": _Opt(_Enum(*IMAGE_TAGS)), "image_id": _Opt(_image_id),
     "orders_accepted_p1": _count, "orders_accepted_p2": _count, "orders_refused_p1": _COUNTS, "orders_refused_p2": _COUNTS,
 }
 ORDER_ROW = {"format": _Enum(FORMAT), "run": RUN, "match_id": LABEL, "slice": _count, "player": _Enum(1, 2),
@@ -153,7 +154,7 @@ _MAGIC = (b"MZ", b"PK\x03\x04", b"\x89PNG", b"RIFF", b"ID3", b"\x1f\x8b", b"7z\x
 def _orders_arg(cmd, key, value, where):
     """An order argument as public_args writes it: a field the command's schema declares, holding one of its enum
     strings, an integer inside its declared range, a finite number where the schema allows one, or for an id list its
-    length (0..MAX_IDS, within any declared item limit). Booleans, objects and lists are never published."""
+    length (see replay_viewer.id_count_ok). Booleans, objects and lists are never published."""
     spec = SPECS[cmd].get("properties", {}).get(key)
     if spec is None:
         raise ValueError(f"{where}: {key!r} is not a {cmd} argument")
@@ -170,8 +171,8 @@ def _orders_arg(cmd, key, value, where):
         if value < spec.get("minimum", -math.inf) or value > spec.get("maximum", math.inf):
             raise ValueError(f"{where}: outside the schema's range")
     elif "array" in types:
-        if type(value) is not int or not 0 <= value <= min(spec.get("maxItems", MAX_IDS), MAX_IDS):
-            raise ValueError(f"{where}: expected an id-list length")
+        if not id_count_ok(spec, value):
+            raise ValueError(f"{where}: expected an id-list length within the schema's item limits")
     else:
         raise ValueError(f"{where}: the schema has no number here")
 
@@ -240,7 +241,10 @@ def _image(text):
     if not isinstance(text, str):
         return None, None
     tag, ident = _IMAGE_TAG.search(text), _IMAGE_ID.search(text)
-    return (tag.group(0) if tag else None), (ident.group(1) if ident else None)
+    tag = tag.group(0) if tag else None
+    if tag is not None and tag not in IMAGE_TAGS:
+        raise ValueError(f"image tag {tag!r} is not an approved public tag")
+    return tag, (ident.group(1) if ident else None)
 
 
 def build(manifest, logs, out, replays=None):
