@@ -740,9 +740,14 @@ dlg.addEventListener('click',e=>{if(e.target===dlg)dlg.close()});dlg.addEventLis
 for(const c of D.clips){const [m,b]=markItems[c.mark]||[];if(!b)continue;
   const name=m.label+', slice '+m.slice,w=el('button','clipbtn','Watch Game Footage');w.type='button';w.setAttribute('aria-haspopup','dialog');w.setAttribute('aria-label','Watch game footage: '+name);
   w.onclick=()=>{const head=el('div','cliphead'),x=el('button','','Close');x.type='button';x.onclick=()=>dlg.close();head.append(el('span','',m.label+' · S'+m.slice),x);
-    let v;if(c.type.startsWith('video/')){v=document.createElement('video');v.muted=true;v.playsInline=true;v.autoplay=true;v.loop=true;v.controls=true;v.preload='metadata';v.setAttribute('aria-label','Game footage: '+name);if(c.poster)v.poster=c.poster}
-    else{v=document.createElement('img');v.alt='Game footage: '+name}
-    v.width=c.width;v.height=c.height;v.src=c.src;dlg.replaceChildren(head,v,el('div','clipnote',note));dlg.showModal()};
+    const still=typeof matchMedia==='function'&&matchMedia('(prefers-reduced-motion: reduce)').matches;let v,p=null;
+    if(c.type.startsWith('video/')){v=document.createElement('video');v.muted=true;v.playsInline=true;v.autoplay=v.loop=!still;v.controls=true;v.preload='metadata';v.setAttribute('aria-label','Game footage: '+name);if(c.poster)v.poster=c.poster;v.src=c.src}
+    else{v=document.createElement('img');v.alt='Game footage: '+name;
+      // An animated image loops by itself: under reduced motion show the poster (or nothing) until the reader presses Play, and Stop puts it back.
+      if(still){const rest=()=>{if(c.poster)v.src=c.poster;else v.removeAttribute('src')};rest();p=el('button','','Play footage');p.type='button';
+        p.onclick=()=>{const on=p.textContent==='Play footage';if(on)v.src=c.src;else rest();p.textContent=on?'Stop footage':'Play footage'}}
+      else v.src=c.src}
+    v.width=c.width;v.height=c.height;dlg.replaceChildren(...[head,v,p,el('div','clipnote',note)].filter(Boolean));dlg.showModal()};
   b.after(w)}})();
 </script>'''
 
