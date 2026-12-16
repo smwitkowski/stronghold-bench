@@ -144,6 +144,16 @@ def refusal(row):
     return next((label for pattern, label in REFUSALS if pattern in error), STAGE_REFUSAL.get(row.get("stage"), "refused"))
 
 
+def legacy_input_seq(row, previous):
+    """The input a pre-input_seq submission answers: the record just before it, if that is the same seat's same command
+    (the bench-v2 referee wrote each submission right after its input, under the lock). Exec rows are never linked."""
+    if (row.get("kind") == "submission" and isinstance(previous, dict) and previous.get("kind") == "input"
+            and previous.get("player") == row.get("player") and previous.get("cmd") == row.get("cmd")
+            and type(previous.get("seq")) is int and row.get("seq") == previous["seq"] + 1):
+        return previous["seq"]
+    return None
+
+
 def from_episode(path, *, key=None, seats=None, rows=None):
     """Replay rows from a signed episode log alone: orders, events, monthly economy and the outcome; no world snapshots.
     rows: the log's rows already read (path still names the match)."""
@@ -156,14 +166,18 @@ def from_episode(path, *, key=None, seats=None, rows=None):
     scenario = start.get("scenario") or {}
     frames, events, by_seq, outcome = [], [], {}, None
     commands = {}
+    previous = None
     for row in rows:
         kind = row.get("kind")
         if kind == "input" and row.get("cmd") not in _READ_ONLY_CMDS and row.get("cmd") != "end_turn" and row.get("player") in (1, 2):
             cmd = row.get("cmd") if row.get("cmd") in SPECS else "unknown"
             by_seq[row.get("seq")] = command = [row["player"], cmd, public_args(cmd, row.get("args")), True, None]
             commands.setdefault(row.get("slice"), []).append(command)
-        elif kind in ("submission", "command") and row.get("ok") is False and row.get("input_seq") in by_seq:
-            by_seq[row["input_seq"]][3:] = [False, refusal(row)]
+        elif kind in ("submission", "command") and row.get("ok") is False:
+            # Logs before input_seq (bench-v2) wrote each submission right after its input; exec rows stay unlinked.
+            seq = row["input_seq"] if "input_seq" in row else legacy_input_seq(row, previous)
+            if seq in by_seq:
+                by_seq[seq][3:] = [False, refusal(row)]
         elif kind == "event" and (event := public_event(row)) is not None:
             events.append(event)
         elif kind == "slice":
@@ -182,6 +196,7 @@ def from_episode(path, *, key=None, seats=None, rows=None):
             events = []
         elif kind == "match_end":
             outcome = public_outcome(row.get("outcome"))
+        previous = row
     if frames and events:
         frames[-1]["events"] += events
     header = {"kind": "header", "format": FORMAT, "match": Path(path).name.removesuffix(".jsonl").removesuffix(".episode"),

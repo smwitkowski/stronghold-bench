@@ -1035,3 +1035,22 @@ def test_a_slice_deep_link_opens_that_slice(tmp_path):
                              env={**os.environ, "MODE": "iso"})
         assert run.returncode == 0, run.stderr[-2000:]
         assert json.loads(run.stdout)["slice"] == want, hash_
+
+
+def test_legacy_submissions_mark_their_adjacent_input_refused(tmp_path):
+    """bench-v2 logs have no input_seq: a submission right after its seat's input answers it; exec rows stay unlinked."""
+    out = Log(tmp_path / "m.jsonl", b"k")
+    out.write("start", scenario={"save": "map-a", "slice_ticks": 200}, scenario_name="pvp", seed=1, tick=0, scenario_sha256="x")
+    out.write("input", player=1, slice=0, cmd="build", args={"building": "granary", "x": 5, "y": 6})
+    out.write("submission", player=1, slice=0, cmd="build", stage="submit", ok=False, error="cannot place granary at (5,6)")
+    out.write("input", player=2, slice=0, cmd="recruit", args={"unit": "archer", "count": 2})
+    out.write("submission", player=2, slice=0, cmd="recruit", stage="submit", ok=True, error=None)
+    out.write("input", player=1, slice=0, cmd="build", args={"building": "hovel", "x": 9, "y": 9})
+    out.write("input", player=2, slice=0, cmd="build", args={"building": "hovel", "x": 1, "y": 1})
+    out.write("submission", player=1, slice=0, cmd="build", stage="submit", ok=False, error="not adjacent: never linked")
+    out.write("command", player=2, slice=0, cmd="recruit", stage="exec", ok=False, error="failed in game")
+    out.write("slice", slice=0, tick=200, ticks_run=200, fingerprint="f", match_over=None)
+    out.close()
+    commands = rv.from_episode(tmp_path / "m.jsonl")[1]["commands"]
+    assert [(c[0], c[1], c[3], c[4]) for c in commands] == [
+        (1, "build", False, "site blocked"), (2, "recruit", True, None), (1, "build", True, None), (2, "build", True, None)]
