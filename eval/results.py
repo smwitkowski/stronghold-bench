@@ -5,14 +5,18 @@
 
 MANIFEST is {"runs": [...]}; each run has id, cohort, track (arena | campaign), in_results, players {p1, p2},
 scenario, seed, unit_id, status (finished | timeout | stopped | error), winner, reason, tiebreak, slices, requests,
-cost {actual_cost}, verification {valid} and log {sha256}. Only runs with in_results true are used.
+cost {actual_cost, source}, verification {valid, method} and log {sha256}. Only runs with in_results true are used,
+and only those fields are read, typed (_project_run): players must be exactly p1 and p2, and cost.source,
+verification.method and the legacy Elo's method/source must equal an approved public label (COST_BASIS_LABELS,
+VERIFICATION_LABELS, ELO_TEXT_LABELS), or the build stops.
 
 Arena rates only verified paired same-seed seat swaps where both legs finished (a unit_id with exactly two legs, seats
 swapped): paired Bradley-Terry (eval.ratings, bootstrap over pairs) and exact sign tests. Unpaired finishes, timeouts,
 budget stops and technical failures are counted, never rated, and a timeout is never a draw. Each cohort is rated on
 its own: cohorts ran different revisions and prompts. Campaign is per lord. Cost is the runs' recorded actual_cost,
-unfinished games included, so they count against efficiency. The output is an allowlist projection checked fail-closed
-(sanitize_check, check_text): no paths, emails, MACs, keys, tokens or transcripts; neither file is written on failure.
+unfinished games included, so they count against efficiency. The output must match RESULTS_SCHEMA exactly (conform):
+fixed keys and scalar types at every location, a long hex string only as a game log's SHA-256; summary.md is rendered
+from that checked object. Neither file is written on failure.
 """
 import argparse
 import json
@@ -29,6 +33,101 @@ LEGACY_LABEL = "legacy pilot (unpaired)"
 
 
 REASONS = (None, "lord dead", "lord health")
+# Approved public labels. Free text from a manifest, pilot or Elo file is never copied: each such field must equal one
+# of these, or the build stops. Add a label here (reviewed) to publish a new kind of cost basis or verification.
+COST_BASIS_LABELS = (
+    "results.jsonl actual_cost: provider-reported usage.cost per request (price-table estimate where the provider gave none)",
+    "results.jsonl actual_cost: token-price estimate for self-hosted Modal vLLM; real cost is Modal GPU time (billed per "
+    "app, not per match)",
+    "results.jsonl actual_cost: PR #9 usage charge = max(uncached price estimate, provider cost), an upper bound; "
+    "OpenRouter billed $8.27 for the whole cohort (usage.jsonl provider_cost, 1,175 requests), which the log does not "
+    "split per match",
+)
+VERIFICATION_LABELS = ("unauthenticated (eval.replay.unauthenticated)", "authenticated (eval.verify)")
+ELO_TEXT_LABELS = (
+    "Bradley-Terry Elo over the seven games that ended in a lord's death; the five timeouts carry no score (as published)",
+    "practicemodelabs.com /stronghold-bench/ preliminary leaderboard (org repo public/stronghold-bench/index.html at "
+    "7709aec31419)",
+)
+_RUN_ID = re.compile(r"run-[0-9]{1,6}")
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+TIEBREAKS = (None, "lord_health")
+PILOT_STATUSES = ("finished", "unfinished")
+
+
+def _int(v, where, optional=False):
+    if (v is None and optional) or (type(v) is int and v >= 0):
+        return v
+    raise ValueError(f"{where}: expected a non-negative integer")
+
+
+def _label(v, where, optional=False):
+    if v is None and optional:
+        return v
+    if not (isinstance(v, str) and _LABEL.fullmatch(v)):
+        raise ValueError(f"{where}: expected a label")
+    check_text(v, where)
+    return v
+
+
+def _one_of(v, allowed, where):
+    if v not in allowed or type(v) not in {type(a) for a in allowed}:
+        raise ValueError(f"{where}: {v!r} is not an approved value")
+    return v
+
+
+def _project_run(run):
+    """The fields results use, typed; nothing else from a manifest run is read."""
+    where = f"run {run.get('id')!r}"
+    players = run.get("players")
+    if not isinstance(players, dict) or set(players) != {"p1", "p2"}:
+        raise ValueError(f"{where}: players must be exactly p1 and p2")
+    cost, verification, log = (run.get(k) if isinstance(run.get(k), dict) else {} for k in ("cost", "verification", "log"))
+    actual = cost.get("actual_cost")
+    if not (actual is None or _number(actual)):
+        raise ValueError(f"{where}: actual_cost must be a number")
+    source = cost.get("source")
+    if not (isinstance(log.get("sha256"), str) and _SHA256.fullmatch(log["sha256"])):
+        raise ValueError(f"{where}: log sha256 must be 64 lowercase hex characters")
+    if not (isinstance(run.get("id"), str) and _RUN_ID.fullmatch(run["id"])):
+        raise ValueError(f"{where}: run id must look like run-<n>")
+    return {"id": run["id"], "cohort": _label(run.get("cohort"), where + " cohort"),
+            "track": _one_of(run.get("track"), ("arena", "campaign"), where + " track"),
+            "match_id": _label(run.get("match_id"), where + " match_id"),
+            "players": {p: _label(players[p], f"{where} {p}") for p in ("p1", "p2")},
+            "scenario": _label(run.get("scenario"), where + " scenario"), "seed": _int(run.get("seed"), where + " seed"),
+            "unit_id": _label(run.get("unit_id"), where + " unit_id", optional=True),
+            "status": _one_of(run.get("status"), STATUSES, where + " status"),
+            "winner": _one_of(run.get("winner"), (1, 2, None), where + " winner"),
+            "reason": _one_of(run.get("reason"), REASONS, where + " reason"),
+            "tiebreak": _one_of(run.get("tiebreak"), TIEBREAKS, where + " tiebreak"),
+            "slices": _int(run.get("slices"), where + " slices", optional=True),
+            "requests": _int(run.get("requests"), where + " requests", optional=True),
+            "cost": {"actual_cost": actual,
+                     "source": None if source is None else _one_of(source, COST_BASIS_LABELS, where + " cost source")},
+            "verification": {"valid": verification.get("valid") is True,
+                             "method": None if verification.get("method") is None else
+                             _one_of(verification.get("method"), VERIFICATION_LABELS, where + " verification method")},
+            "log": {"sha256": log["sha256"]}}
+
+
+def _project_pilot(pilot):
+    if not isinstance(pilot, dict) or not isinstance(pilot.get("matches"), list):
+        raise ValueError("pilot: expected {suite, matches: [...], usage}")
+    matches = []
+    for i, m in enumerate(pilot["matches"]):
+        if not isinstance(m, dict):
+            raise ValueError(f"pilot match {i}: expected an object")
+        matches.append({"p1": _label(m.get("p1"), f"pilot match {i} p1"), "p2": _label(m.get("p2"), f"pilot match {i} p2"),
+                        "status": _one_of(m.get("status"), PILOT_STATUSES, f"pilot match {i} status"),
+                        "winner": _one_of(m.get("winner"), (1, 2, None), f"pilot match {i} winner")})
+    usage = pilot.get("usage")
+    if usage is not None and not isinstance(usage, dict):
+        raise ValueError("pilot usage: expected an object")
+    return {"suite": _label(pilot.get("suite"), "pilot suite", optional=True), "matches": matches, "usage": usage}
+
+
+
 
 
 def outcome(run):
@@ -50,16 +149,10 @@ def _round(value, places=4):
     return None if value is None else round(value, places)
 
 
-def _reason(run):
-    if run.get("reason") not in REASONS:
-        raise ValueError(f"{run['id']}: unknown reason (known: {REASONS})")
-    return run.get("reason")
-
-
 def _game(run):
     return {"run": run["id"], "match_id": run["match_id"], "p1": run["players"]["p1"], "p2": run["players"]["p2"],
             "scenario": run["scenario"], "seed": run["seed"], "status": run["status"], "outcome": outcome(run),
-            "winner": run.get("winner") if run["status"] == "finished" else None, "reason": _reason(run),
+            "winner": run.get("winner") if run["status"] == "finished" else None, "reason": run.get("reason"),
             "slices": run.get("slices"), "requests": run.get("requests"),
             "cost": _round(float((run.get("cost") or {}).get("actual_cost") or 0)), "log_sha256": run["log"]["sha256"]}
 
@@ -225,21 +318,17 @@ def _elo(elo):
     """The published Elo as {ratings: {player: number}, method, source}; nothing else is copied."""
     if elo is None:
         return None
-    out = {k: elo[k] for k in elo if k in ("ratings", "method", "source")}
-    out["ratings"] = {p: v for p, v in (out.get("ratings") or {}).items() if _number(v)}
+    if not isinstance(elo, dict) or not isinstance(elo.get("ratings"), dict):
+        raise ValueError("legacy Elo: expected {ratings: {player: number}, method, source}")
+    out = {}
+    for k in elo:
+        if k == "ratings":
+            out[k] = {_label(p, "legacy Elo player"): v for p, v in elo[k].items() if _number(v)}
+        elif k in ("method", "source"):
+            out[k] = _one_of(elo[k], ELO_TEXT_LABELS, f"legacy Elo {k}")
     return out
 
 
-# Every key results.json may hold. Keys under "players" and "ratings" are player labels, checked as labels.
-KEYS = frozenset("""a anchor anchor_rating arena b cached_tokens campaign cohort completion_tokens cost cost_basis
-    cost_per_finished_game cost_per_rated_pair cost_total draw draws efficiency error finished format games games_list
-    high label legacy_pilot legs list log_sha256 lord lord_dead lord_health losses low match_id matches method model
-    negative notes original_elo other outcome outcomes p1 p2 p_value pairs players positive prompt_tokens rated
-    rated_games rating ratings reason requests resamples result rows run runs scenario scenarios seed seeds sign_tests
-    slices source started status stopped suite ties timeout total unfinished unit_id usage usd verification
-    why_not_rated winner wins""".split())
-LABEL_PARENTS = ("players", "ratings")
-HASH_KEYS = ("log_sha256",)  # the only place a long hex string may appear: a log's SHA-256
 _LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/%+-]{0,119}")
 _EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
 _HEX = re.compile(r"[0-9a-fA-F]{32,}")
@@ -261,38 +350,134 @@ def check_text(text, where="text"):
         raise ValueError(f"{where}: control character")
 
 
-def sanitize_check(value, where="results", parent=None):
-    """Fail closed: every key must be a known field (or a player label under players/ratings), every string passes
-    check_text, and a long hex string is allowed only as a log SHA-256 under its own key."""
-    if isinstance(value, dict):
+# ---- the output schema: every location has fixed keys and scalar types; nothing else may be published.
+class _Opt:
+    def __init__(self, spec): self.spec = spec
+
+
+class _Enum:
+    def __init__(self, *values): self.values = values
+
+
+class _Labels:
+    """A mapping from player labels to `spec` (player tables, ratings)."""
+    def __init__(self, spec): self.spec = spec
+
+
+class _Partial:
+    """A mapping whose keys are a subset of `spec`'s."""
+    def __init__(self, spec): self.spec = spec
+
+
+def _check_int(v, where):
+    if type(v) is not int:
+        raise ValueError(f"{where}: expected an integer")
+
+
+def _check_num(v, where):
+    if not _number(v):
+        raise ValueError(f"{where}: expected a number")
+
+
+def _check_bool(v, where):
+    if type(v) is not bool:
+        raise ValueError(f"{where}: expected true or false")
+
+
+def _check_label(v, where):
+    _label(v, where)
+
+
+def _check_text(v, where):
+    if not isinstance(v, str) or len(v) > 400 or "\n" in v:
+        raise ValueError(f"{where}: expected one line of text")
+    check_text(v, where)
+
+
+def _check_sha(v, where):
+    if not (isinstance(v, str) and _SHA256.fullmatch(v)):
+        raise ValueError(f"{where}: expected a SHA-256")
+
+
+def _check_run(v, where):
+    if not (isinstance(v, str) and _RUN_ID.fullmatch(v)):
+        raise ValueError(f"{where}: expected a run id")
+
+
+INT, NUM, BOOL, LABEL, TEXT, SHA, RUN = _check_int, _check_num, _check_bool, _check_label, _check_text, _check_sha, _check_run
+_OUTCOMES = {o: INT for o in OUTCOMES}
+_TALLY = {"started": INT, **{s: INT for s in STATUSES}, "outcomes": _OUTCOMES}
+_GAME = {"run": RUN, "match_id": LABEL, "p1": LABEL, "p2": LABEL, "scenario": LABEL, "seed": INT,
+         "status": _Enum(*STATUSES), "outcome": _Opt(_Enum(*OUTCOMES)), "winner": _Opt(_Enum(1, 2)),
+         "reason": _Opt(_Enum(*REASONS[1:])), "slices": _Opt(INT), "requests": _Opt(INT), "cost": NUM,
+         "log_sha256": SHA}  # the only place a long hex string may appear
+_RECORD = {"wins": INT, "losses": INT, "draws": INT}
+_EFFICIENCY = {"cost_total": NUM, "cost_basis": [_Enum(*COST_BASIS_LABELS, "unknown")],
+               "cost_per_finished_game": _Opt(NUM), "requests": INT}
+_ARENA = {"cohort": LABEL, "scenarios": [LABEL], "seeds": [INT], "games": _TALLY,
+          "players": _Labels({**_TALLY, **_RECORD, "rated_games": INT}),
+          "pairs": {"total": INT, "rated": INT,
+                    "list": [{"unit_id": LABEL, "rated": BOOL, "why_not_rated": _Opt(TEXT), "legs": [RUN],
+                              "result": _Opt(TEXT)}]},
+          "rating": {"method": TEXT, "resamples": INT, "anchor": _Opt(LABEL), "anchor_rating": INT,
+                     "players": _Opt(_Labels({"rating": NUM, "low": NUM, "high": NUM, "games": INT, **_RECORD}))},
+          "sign_tests": [{"a": LABEL, "b": LABEL, "positive": INT, "negative": INT, "ties": INT, "p_value": NUM}],
+          "efficiency": {**_EFFICIENCY, "cost_per_rated_pair": _Opt(NUM)},
+          "games_list": [_GAME]}
+_CAMPAIGN = {"cohort": LABEL, "games": _TALLY,
+             "rows": [{"model": LABEL, "lord": LABEL, "seeds": [INT], **_TALLY, **_RECORD, "cost_total": NUM,
+                       "runs": [RUN]}],
+             "efficiency": _EFFICIENCY, "games_list": [_GAME]}
+_LEGACY = {"label": _Enum(LEGACY_LABEL), "suite": _Opt(LABEL), "matches": INT,
+           "players": _Labels({"games": INT, **_RECORD, "unfinished": INT}),
+           "original_elo": _Opt(_Partial({"ratings": _Labels(NUM), "method": _Enum(*ELO_TEXT_LABELS),
+                                          "source": _Enum(*ELO_TEXT_LABELS)})),
+           "usage": _Opt(_Partial({k: NUM for k in USAGE_FIELDS}))}
+RESULTS_SCHEMA = {"format": _Enum(1), "arena": [_ARENA], "campaign": [_CAMPAIGN], "legacy_pilot": _Opt(_LEGACY),
+                  "verification": [_Enum(*VERIFICATION_LABELS, "unknown")], "notes": [TEXT]}
+
+
+def conform(value, spec=RESULTS_SCHEMA, where="results"):
+    """Raise unless value matches spec exactly: known keys only, required keys present, the declared scalar type at
+    every location (a list or mapping where a scalar belongs is rejected)."""
+    if isinstance(spec, _Opt):
+        if value is not None:
+            conform(value, spec.spec, where)
+    elif isinstance(spec, _Enum):
+        if isinstance(value, (dict, list)) or value not in spec.values or type(value) not in {type(v) for v in spec.values}:
+            raise ValueError(f"{where}: not an approved value")
+    elif isinstance(spec, list):
+        if not isinstance(value, list):
+            raise ValueError(f"{where}: expected a list")
+        for i, item in enumerate(value):
+            conform(item, spec[0], f"{where}[{i}]")
+    elif isinstance(spec, (dict, _Partial, _Labels)):
+        if not isinstance(value, dict):
+            raise ValueError(f"{where}: expected an object")
+        if isinstance(spec, _Labels):
+            for k, v in value.items():
+                _label(k, f"{where} key")
+                conform(v, spec.spec, f"{where}.{k}")
+            return
+        fields = spec.spec if isinstance(spec, _Partial) else spec
+        unknown = [k for k in value if k not in fields]
+        missing = [] if isinstance(spec, _Partial) else [k for k in fields if k not in value]
+        if unknown or missing:
+            raise ValueError(f"{where}: unknown fields {unknown} or missing fields {missing}")
         for k, v in value.items():
-            if not isinstance(k, str):
-                raise ValueError(f"{where}: non-string key")
-            if parent in LABEL_PARENTS:
-                if not _LABEL.fullmatch(k):
-                    raise ValueError(f"{where}: invalid player label {k!r}")
-                check_text(k, f"{where} label")
-            elif k not in KEYS:
-                raise ValueError(f"{where}.{k}: unknown field")
-            if k in HASH_KEYS and parent not in LABEL_PARENTS:
-                if not (isinstance(v, str) and re.fullmatch(r"[0-9a-f]{64}", v)):
-                    raise ValueError(f"{where}.{k}: not a SHA-256")
-                continue
-            sanitize_check(v, f"{where}.{k}", k)
-    elif isinstance(value, list):
-        for i, v in enumerate(value):
-            sanitize_check(v, f"{where}[{i}]", parent)
-    elif isinstance(value, str):
-        check_text(value, where)
-    elif not (value is None or isinstance(value, bool) or _number(value)):
-        raise ValueError(f"{where}: unexpected {type(value).__name__}")
+            conform(v, fields[k], f"{where}.{k}")
+    else:
+        spec(value, where)
+
+
+def sanitize_check(results):
+    """The published results must match RESULTS_SCHEMA (raises ValueError otherwise)."""
+    conform(results)
 
 
 def build(manifest, pilot=None, elo=None, resamples=2000):
-    runs = [r for r in manifest["runs"] if r.get("in_results")]
-    bad = [r["id"] for r in runs if r["status"] not in STATUSES or r["track"] not in ("arena", "campaign")]
-    if bad:
-        raise ValueError(f"runs with an unknown status or track: {bad}")
+    runs = [_project_run(r) for r in manifest["runs"] if r.get("in_results") is True]
+    pilot = None if pilot is None else _project_pilot(pilot)
     # Before any count: eval.ratings keeps only the last row per match_id, so a duplicate would silently drop a leg.
     seen = Counter((r["cohort"], r["match_id"]) for r in runs)
     dupes = sorted(f"{c}/{m}" for (c, m), n in seen.items() if n > 1)

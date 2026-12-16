@@ -10,7 +10,7 @@ def run(i, p1, p2, *, status="finished", winner=1, reason="lord dead", unit="u1"
     return {"id": f"run-{i:03d}", "cohort": cohort, "track": track, "in_results": True, "match_id": f"m{i}",
             "players": {"p1": p1, "p2": p2}, "scenario": scenario, "seed": seed, "unit_id": unit, "status": status,
             "winner": winner if status == "finished" else None, "reason": reason if status == "finished" else None,
-            "tiebreak": tiebreak, "slices": 10, "requests": 5, "cost": {"actual_cost": cost, "source": "test"},
+            "tiebreak": tiebreak, "slices": 10, "requests": 5, "cost": {"actual_cost": cost, "source": res.COST_BASIS_LABELS[0]},
             "verification": {"valid": valid}, "log": {"sha256": "0" * 64}}
 
 
@@ -59,7 +59,7 @@ def test_campaign_is_per_lord_and_failures_stay_separate():
 def test_legacy_pilot_is_shown_unchanged_and_output_is_sanitized(tmp_path):
     pilot = {"suite": "s", "matches": [{"match_id": "x", "p1": A, "p2": B, "status": "finished", "winner": 1},
                                        {"match_id": "y", "p1": B, "p2": A, "status": "unfinished", "winner": None}]}
-    out = res.build({"runs": []}, pilot, {"ratings": {A: 1200}, "source": "the published page"})
+    out = res.build({"runs": []}, pilot, {"ratings": {A: 1200}, "source": res.ELO_TEXT_LABELS[1]})
     assert out["legacy_pilot"]["label"] == "legacy pilot (unpaired)"
     assert out["legacy_pilot"]["players"][A] == {"games": 2, "wins": 1, "losses": 0, "draws": 0, "unfinished": 1}
     for leak in ({"path": "x"}, {"a": "/root/crusader-bench/logs/m.jsonl"}, {"mac": "f" * 64}, {"b": ["/Users/me/x"]}):
@@ -90,24 +90,55 @@ def test_private_values_fail_closed_and_neither_file_is_written(tmp_path, leak):
         assert res.main(argv) == 0
         text = (tmp_path / "out" / "results.json").read_text()
         assert "raw_transcript" not in text and "secret plan" not in text and '"requests": 3' in text
-        with pytest.raises(ValueError, match="unknown field"):
-            res.sanitize_check({"usage": {"raw_transcript": "x"}})
+        out = res.build({"runs": [first, second]}, pilot, resamples=1000)
+        out["legacy_pilot"]["usage"]["raw_transcript"] = "x"
+        with pytest.raises(ValueError, match="unknown fields"):
+            res.sanitize_check(out)
         return
     with pytest.raises(ValueError):
         res.main(argv)
     assert not (tmp_path / "out" / "results.json").exists() and not (tmp_path / "out" / "summary.md").exists()
 
 
-def test_text_and_key_checks():
+def test_text_and_schema_checks():
     for bad in ("a@b.co", "x " + "0" * 40, "see /opt/x/y", "/root/m.jsonl", "~/notes", "C:\\Users\\me", "../up", "a\x00b"):
         with pytest.raises(ValueError):
             res.check_text(bad)
     for ok in ("llm:openai/gpt-6.1-terra", "practicemodelabs.com /stronghold-bench/ leaderboard", "max(a, b), $8.27"):
         res.check_text(ok)
-    res.sanitize_check({"games_list": [{"log_sha256": "a" * 64}]})
-    for bad in ({"games_list": [{"log_sha256": "x"}]}, {"cost": "a" * 64}, {"players": {"bad label!": {}}}, {"Mac": 1}):
+    good = res.build({"runs": [run(1, A, B, unit="ab"), run(2, B, A, unit="ab", winner=2)]}, resamples=1000)
+    res.sanitize_check(good)
+    edits = [lambda r: r["arena"][0]["games_list"][0].update(log_sha256="x"),        # not a digest
+             lambda r: r["arena"][0]["games_list"][0].update(cost="a" * 64),         # a string where a number belongs
+             lambda r: r["arena"][0]["players"].update({"bad label!": {}}),          # not a label
+             lambda r: r["arena"][0].update(Mac=1),                                  # unknown field
+             lambda r: r["arena"][0]["games_list"][0].update(slices=[{"log_sha256": "ab" * 32}]),  # nested where a scalar belongs
+             lambda r: r["arena"][0]["efficiency"].update(cost_basis=["USER: hello"])]  # not an approved label
+    for edit in edits:
+        bad = json.loads(json.dumps(good))
+        edit(bad)
         with pytest.raises(ValueError):
             res.sanitize_check(bad)
+
+
+@pytest.mark.parametrize("probe", ["nested-suite", "hex-under-slices", "free-text-cost", "observer-player"])
+def test_astras_second_probes_fail_closed(tmp_path, probe):
+    """Each probe once wrote both files; now the build stops and neither file exists."""
+    first, second = run(175, A, B, unit="ab"), run(176, B, A, unit="ab", winner=2)
+    pilot = {"suite": "s", "matches": [{"match_id": "x", "p1": A, "p2": B, "status": "finished", "winner": 1}]}
+    if probe == "nested-suite":
+        pilot["suite"] = [[{"source": "USER: synthetic conversation"}]]
+    elif probe == "hex-under-slices":
+        first["slices"] = [{"log_sha256": "ab" * 32}]
+    elif probe == "free-text-cost":
+        first["cost"]["source"] = "USER: synthetic conversation"
+    elif probe == "observer-player":
+        first["players"]["observer"] = "internal.example.test"
+    (tmp_path / "m.json").write_text(json.dumps({"runs": [first, second]}))
+    (tmp_path / "pilot.json").write_text(json.dumps(pilot))
+    with pytest.raises(ValueError):
+        res.main([str(tmp_path / "m.json"), "-o", str(tmp_path / "out"), "--resamples", "1000", "--pilot", str(tmp_path / "pilot.json")])
+    assert not (tmp_path / "out" / "results.json").exists() and not (tmp_path / "out" / "summary.md").exists()
 
 
 def test_duplicate_match_ids_are_rejected_before_counting():
