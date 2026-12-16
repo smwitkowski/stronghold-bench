@@ -79,7 +79,8 @@ def test_build_writes_accepted_orders_and_a_valid_dataset(built):
     text = "".join(p.read_text() for p in out.iterdir())
     assert "CANARY" not in text and "/root/" not in text
     readme = (out / "README.md").read_text()
-    assert "CC BY 4.0 (proposed; Stephen to confirm)" in readme
+    assert "CC BY 4.0 proposed, pending approval. No licence granted." in readme
+    assert "Stephen" not in readme and "mirrored" not in readme  # Astra V1-C4: no internal reminder, no symmetry claim
     assert "license: other\nlicense_name: proposed-cc-by-4.0-pending-approval\n" in readme and "cc-by-4.0\n" not in readme
     assert (out / "skills.jsonl").read_text() == ""
 

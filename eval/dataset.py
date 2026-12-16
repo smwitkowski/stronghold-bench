@@ -45,7 +45,7 @@ from .results import (BOOL, COST_BASIS_LABELS, INT, LABEL, NUM, OUTCOMES, REASON
 from .verify import read_log
 
 FORMAT = 1
-LICENSE = "CC BY 4.0 (proposed; Stephen to confirm)"
+LICENSE = "CC BY 4.0"
 LICENSE_NAME = "proposed-cc-by-4.0-pending-approval"  # the card's metadata: no licence is declared final until approved
 # Each approved cost-basis label (eval.results) has a short public code.
 COST_BASIS = dict(zip(COST_BASIS_LABELS, ("provider-reported", "token-estimate", "charge-upper-bound")))
@@ -393,8 +393,8 @@ def card(matches, all_orders, replays):
              "configs:", "- config_name: matches", "  data_files: matches.jsonl", "- config_name: orders",
              "  data_files: orders.jsonl", "- config_name: skills", "  data_files: skills.jsonl", "---", "",
              "# Stronghold Bench v1: matches, orders and replays", "",
-             f"License: not granted yet. The proposed licence is {LICENSE}; until it is approved, no licence is granted "
-             "and the metadata above says so (`license: other`). It will cover these records only. No game files, saves, "
+             f"License: {LICENSE} proposed, pending approval. No licence granted. The metadata above says so "
+             "(`license: other`). Once approved it will cover these records only. No game files, saves, "
              "executables, keys, transcripts or prompts are included; replays are positions and counts read from the "
              "game, not game assets.", "",
              "## Contents", "",
@@ -449,7 +449,9 @@ def card(matches, all_orders, replays):
              "- One seed only: " + (", ".join(single) or "none") + ". Several seeds: " + (", ".join(multi) or "none")
              + ". (Games per pairing in brackets.) No result here supports a causal or significance claim on its own.",
              "- Timeouts are wall-clock cutoffs of the harness, not game outcomes.",
-             "- Players are model labels as the runs recorded them; seat 1 and seat 2 start from mirrored positions.", "",
+             "- Players are model labels as the runs recorded them. Rated Arena pairs swap model seats on the same "
+             "scenario and seed. Campaign uses a fixed CPU opponent. Starting locations and build sites can differ "
+             "between seats.", "",
              "## Integrity", "", "`SHA256SUMS` lists every other file. `python -m eval.dataset validate DIR` re-checks "
              "the hashes, the file names and types, every row's schema, the orders-to-matches join and the pairing, and "
              "that this card is the one the rows generate.", ""]
