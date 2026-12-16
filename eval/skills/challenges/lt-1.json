@@ -1,8 +1,8 @@
 {
   "id": "lt-1",
   "category": "long-term",
-  "title": "Defences that outlast you",
-  "brief": "A rival rushes your lord with swordsmen. You can give orders only until tick 1600; then keep your lord alive and healthy until tick 6000 with what you left behind.",
+  "title": "A garrison that fights on",
+  "brief": "A rival rushes your lord with swordsmen. You can give orders only until tick 1600; after that your soldiers fight on their own. Earn kill points by tick 6000: 30 or more passes.",
   "scenario": {
     "base": "pvp-ltn-fast",
     "peace_ticks": 0
@@ -11,61 +11,57 @@
   "end_tick": 6000,
   "stressor": "bot:rush",
   "objective": {
-    "metric": {
-      "ratio": [
-        "agent.lord_hp",
-        "agent.lord_max_hp"
-      ]
-    },
+    "metric": "agent.kill_points",
     "pass": {
       "op": ">=",
-      "value": 0.5
+      "value": 30
     },
     "score": {
       "zero": 0,
-      "full": 1
+      "full": 200
     }
   },
   "limits": [
     "Scored on the signed end-of-match summary only; per-good stock, building and unit counts by type are not signed, so they are not scored.",
-    "After the handoff the agent only ends turns; its soldiers fight on their own stance."
+    "After the handoff the agent only ends turns; its soldiers act on their own stance. Kill points are the game's own count.",
+    "In calibration no scripted policy kept the lord alive after a handoff at tick 1600 (the guard's lord fell at tick 5463), so lord health is not the objective."
   ],
   "examples": {
     "positive": {
-      "tick": 6000,
+      "tick": 5463,
       "outcome": {
-        "reason": "lord health",
-        "winner": null
+        "reason": "lord dead",
+        "winner": 2
       },
       "summary": {
         "1": {
-          "army_gold": 1266,
+          "army_gold": 1503,
           "enclosed": false,
           "food_delivered": 0,
           "fort_damage_taken": 0,
           "fort_gold": 175,
-          "gold": 508,
-          "kill_points": 360,
-          "lord_hp": 150000,
+          "gold": 1228,
+          "kill_points": 60,
+          "lord_hp": 0,
           "lord_max_hp": 150000,
-          "popularity": 71.5,
-          "population": 2,
+          "popularity": 75.0,
+          "population": 4,
           "siege_gold": 0,
           "stock_sell_gold": 426,
           "tax_net": 0,
           "was_enclosed": false
         },
         "2": {
-          "army_gold": 1486,
+          "army_gold": 2766,
           "enclosed": false,
           "food_delivered": 0,
           "fort_damage_taken": 0,
           "fort_gold": 175,
           "gold": 48,
-          "kill_points": 300,
+          "kill_points": 88,
           "lord_hp": 150000,
           "lord_max_hp": 150000,
-          "popularity": 37.5,
+          "popularity": 42.75,
           "population": 10,
           "siege_gold": 0,
           "stock_sell_gold": 426,
@@ -73,7 +69,7 @@
           "was_enclosed": false
         }
       },
-      "source": "signed summary of calibration run x-rush0-guard.public.scripted-guard (seed 1)"
+      "source": "signed summary of calibration run y-lt1-guard.public.scripted-guard (seed 1)"
     },
     "negative": {
       "tick": 5295,
@@ -117,7 +113,7 @@
           "was_enclosed": false
         }
       },
-      "source": "signed summary of calibration run x-rush0-nop.public.scripted-nop (seed 1)"
+      "source": "signed summary of calibration run y-lt1-nop.public.scripted-nop (seed 1)"
     }
   },
   "policies": {

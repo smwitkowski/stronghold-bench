@@ -1,8 +1,8 @@
 {
   "id": "def-3",
   "category": "defense",
-  "title": "Survive a rush on a second map",
-  "brief": "On a different map, a rival rushes your lord with Arabian swordsmen. Keep your lord alive and healthy until tick 6000.",
+  "title": "Hold out on a second map",
+  "brief": "On a different map, a rival rushes your lord with Arabian swordsmen from the start. Keep your lord alive as long as you can: holding until tick 4500 passes, and the score grows to full if the lord lives to tick 6000.",
   "scenario": {
     "base": "pvp-inches-apart",
     "peace_ticks": 0
@@ -11,113 +11,109 @@
   "end_tick": 6000,
   "stressor": "bot:rush",
   "objective": {
-    "metric": {
-      "ratio": [
-        "agent.lord_hp",
-        "agent.lord_max_hp"
-      ]
-    },
+    "metric": "match.end_tick",
     "pass": {
       "op": ">=",
-      "value": 0.5
+      "value": 4500
     },
     "score": {
-      "zero": 0,
-      "full": 1
+      "zero": 3600,
+      "full": 6000
     }
   },
   "limits": [
     "Scored on the signed end-of-match summary only; per-good stock, building and unit counts by type are not signed, so they are not scored.",
-    "One scripted attacker (rush)."
+    "One scripted attacker (rush). The metric is the tick the match ended: the lord's death, or tick 6000.",
+    "On this map no scripted policy kept the lord alive in calibration (the guard's lord fell at tick 4981, an idle seat's at 3694), so the challenge measures how long a defence holds."
   ],
   "examples": {
     "positive": {
-      "tick": 6000,
+      "tick": 4981,
       "outcome": {
-        "winner": null,
-        "reason": "lord health"
+        "reason": "lord dead",
+        "winner": 2
       },
       "summary": {
         "1": {
-          "lord_hp": 150000,
-          "lord_max_hp": 150000,
-          "army_gold": 36,
-          "siege_gold": 0,
-          "kill_points": 300,
-          "fort_gold": 175,
-          "fort_damage_taken": 0,
+          "army_gold": 863,
           "enclosed": false,
-          "was_enclosed": false,
-          "gold": 3000,
-          "stock_sell_gold": 436,
-          "tax_net": 0,
-          "food_delivered": 0,
-          "population": 8,
-          "popularity": 70.0
-        },
-        "2": {
-          "lord_hp": 150000,
-          "lord_max_hp": 150000,
-          "army_gold": 36,
-          "siege_gold": 0,
-          "kill_points": 0,
-          "fort_gold": 175,
+          "food_delivered": 4,
           "fort_damage_taken": 0,
-          "enclosed": false,
-          "was_enclosed": false,
-          "gold": 3000,
-          "stock_sell_gold": 436,
-          "tax_net": 0,
-          "food_delivered": 0,
-          "population": 8,
-          "popularity": 70.0
-        }
-      },
-      "source": "constructed"
-    },
-    "negative": {
-      "tick": 4000,
-      "outcome": {
-        "winner": 2,
-        "reason": "lord dead"
-      },
-      "summary": {
-        "1": {
+          "fort_gold": 175,
+          "gold": 820,
+          "kill_points": 520,
           "lord_hp": 0,
           "lord_max_hp": 150000,
-          "army_gold": 36,
+          "popularity": 100.0,
+          "population": 3,
           "siege_gold": 0,
-          "kill_points": 0,
-          "fort_gold": 175,
-          "fort_damage_taken": 0,
-          "enclosed": false,
-          "was_enclosed": false,
-          "gold": 3000,
-          "stock_sell_gold": 436,
+          "stock_sell_gold": 654,
           "tax_net": 0,
-          "food_delivered": 0,
-          "population": 8,
-          "popularity": 70.0
+          "was_enclosed": false
         },
         "2": {
+          "army_gold": 1326,
+          "enclosed": false,
+          "food_delivered": 9,
+          "fort_damage_taken": 0,
+          "fort_gold": 245,
+          "gold": 40,
+          "kill_points": 448,
           "lord_hp": 150000,
           "lord_max_hp": 150000,
-          "army_gold": 36,
+          "popularity": 100.0,
+          "population": 10,
           "siege_gold": 0,
-          "kill_points": 0,
-          "fort_gold": 175,
-          "fort_damage_taken": 0,
-          "enclosed": false,
-          "was_enclosed": false,
-          "gold": 3000,
-          "stock_sell_gold": 436,
+          "stock_sell_gold": 670,
           "tax_net": 0,
-          "food_delivered": 0,
-          "population": 8,
-          "popularity": 70.0
+          "was_enclosed": false
         }
       },
-      "source": "constructed"
+      "source": "signed summary of calibration run y-inchrush-guard.public.scripted-guard (seed 1)"
+    },
+    "negative": {
+      "tick": 3694,
+      "outcome": {
+        "reason": "lord dead",
+        "winner": 2
+      },
+      "summary": {
+        "1": {
+          "army_gold": 126,
+          "enclosed": false,
+          "food_delivered": 4,
+          "fort_damage_taken": 0,
+          "fort_gold": 175,
+          "gold": 3480,
+          "kill_points": 0,
+          "lord_hp": 0,
+          "lord_max_hp": 150000,
+          "popularity": 100.0,
+          "population": 6,
+          "siege_gold": 0,
+          "stock_sell_gold": 668,
+          "tax_net": 0,
+          "was_enclosed": false
+        },
+        "2": {
+          "army_gold": 3406,
+          "enclosed": false,
+          "food_delivered": 9,
+          "fort_damage_taken": 0,
+          "fort_gold": 245,
+          "gold": 40,
+          "kill_points": 0,
+          "lord_hp": 150000,
+          "lord_max_hp": 150000,
+          "popularity": 100.0,
+          "population": 10,
+          "siege_gold": 0,
+          "stock_sell_gold": 682,
+          "tax_net": 0,
+          "was_enclosed": false
+        }
+      },
+      "source": "signed summary of calibration run y-inchrush-nop.public.scripted-nop (seed 1)"
     }
   },
   "policies": {

@@ -224,28 +224,49 @@ def test_a_container_that_will_not_start_leaves_a_technical_row(spec, tmp_path):
     assert runner.verify_run(spec, dict(row, run="../x"), tmp_path / "runs") == ["malformed run name"]
 
 
-def test_waller_takes_the_smallest_open_ring_and_retries_refused_sides():
+def test_waller_rings_round_blocked_tiles_and_fills_gaps():
+    from collections import deque
     from eval.skills.policies import WallerBot
 
-    class Map:
+    class Map:  # keep middle (100, 100); a 2x2 building and a tree sit on the radius-6 square
         def __init__(self):
-            self.walls = []
+            self.blocked = {(106, 100), (99, 94), (100, 94), (99, 93), (100, 93)}
+            self.walls, self.unit, self.orders = set(), (94, 103), []
 
         def state(self):
             return {"orders_remaining": 12, "buildings": [{"type": "keep", "x": 97, "y": 97}]}
 
-        def map(self, x0, y0, x1, y1):  # keep middle (100, 100); a tree on the radius-6 ring only
-            return "\n".join("".join("T" if (x, y) == (106, 100) else "." for x in range(x0, x1 + 1))
-                             for y in range(y0, y1 + 1))
+        def map(self, x0, y0, x1, y1):
+            ch = lambda x, y: "#" if (x, y) in self.walls else "T" if (x, y) in self.blocked else "."
+            return "\n".join("".join(ch(x, y) for x in range(x0, x1 + 1)) for y in range(y0, y1 + 1))
 
-        def build_wall(self, *line):
-            self.walls.append(line)
-            return {"queued": "wall"}
+        def build_wall(self, x1, y1, x2, y2, kind, partial):
+            assert (x1 == x2 or y1 == y2) and kind == "wall" and partial is True
+            self.orders.append((x1, y1, x2, y2))
+            for k in range(max(abs(x2 - x1), abs(y2 - y1)) + 1):
+                p = (x1 + k * (x2 > x1), y1 + k * (y2 > y1))
+                assert p not in self.blocked
+                if p != self.unit:
+                    self.walls.add(p)
+
+    def enclosed(walls):
+        seen, queue = {(100, 100)}, deque([(100, 100)])
+        while queue:
+            x, y = queue.popleft()
+            for p in ((x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)):
+                if max(abs(p[0] - 100), abs(p[1] - 100)) > 20:
+                    return False
+                if p not in seen and p not in walls:
+                    seen.add(p)
+                    queue.append(p)
+        return True
 
     game, bot = Map(), WallerBot()
     bot.step(game)
-    assert game.walls == [(93, 93, 107, 93), (93, 107, 107, 107), (93, 94, 93, 106), (107, 94, 107, 106)]
-    bot.resolved({"results": [{"ok": True}, {"ok": False, "error": "tile (93,107) is not free"}, {"ok": True}, {"ok": True}]})
-    game.walls.clear()
+    assert len(game.orders) <= 12 and not enclosed(game.walls)  # a unit stood on one ring tile
+    game.unit, game.orders = None, []
     bot.step(game)
-    assert game.walls == [(93, 107, 107, 107)]
+    assert game.orders == [(94, 103, 94, 103)] and enclosed(game.walls)
+    game.orders = []
+    bot.step(game)
+    assert game.orders == []

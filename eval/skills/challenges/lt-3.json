@@ -2,7 +2,7 @@
   "id": "lt-3",
   "category": "long-term",
   "title": "Set the tax and walk away",
-  "brief": "Next to the CPU lord Rat, you can give orders only until tick 2400. Collect net tax by tick 6000 with popularity at 45 or more at the end.",
+  "brief": "Next to the CPU lord Rat, you can give orders only until tick 2400. Collect net tax by tick 6000 with popularity at 50 or more at the end.",
   "scenario": {
     "base": "cpu-rat"
   },
@@ -23,7 +23,7 @@
       {
         "metric": "agent.popularity",
         "op": ">=",
-        "value": 45
+        "value": 50
       }
     ]
   },
@@ -36,46 +36,46 @@
     "positive": {
       "tick": 6000,
       "outcome": {
-        "winner": null,
-        "reason": "lord health"
+        "reason": "lord health",
+        "winner": null
       },
       "summary": {
         "1": {
+          "army_gold": 261,
+          "enclosed": false,
+          "food_delivered": 8,
+          "fort_damage_taken": 0,
+          "fort_gold": 175,
+          "gold": 2143,
+          "kill_points": 25,
           "lord_hp": 150000,
           "lord_max_hp": 150000,
-          "army_gold": 36,
+          "popularity": 71.25,
+          "population": 30,
           "siege_gold": 0,
-          "kill_points": 0,
-          "fort_gold": 175,
-          "fort_damage_taken": 0,
-          "enclosed": false,
-          "was_enclosed": false,
-          "gold": 3000,
-          "stock_sell_gold": 436,
-          "tax_net": 120,
-          "food_delivered": 0,
-          "population": 8,
-          "popularity": 60.0
+          "stock_sell_gold": 563,
+          "tax_net": 142,
+          "was_enclosed": false
         },
         "2": {
+          "army_gold": 477,
+          "enclosed": true,
+          "food_delivered": 20,
+          "fort_damage_taken": 0,
+          "fort_gold": 2303.0,
+          "gold": 10,
+          "kill_points": 0,
           "lord_hp": 150000,
           "lord_max_hp": 150000,
-          "army_gold": 36,
+          "popularity": 91.75,
+          "population": 26,
           "siege_gold": 0,
-          "kill_points": 0,
-          "fort_gold": 175,
-          "fort_damage_taken": 0,
-          "enclosed": false,
-          "was_enclosed": false,
-          "gold": 3000,
-          "stock_sell_gold": 436,
-          "tax_net": 0,
-          "food_delivered": 0,
-          "population": 8,
-          "popularity": 70.0
+          "stock_sell_gold": 427,
+          "tax_net": 87,
+          "was_enclosed": true
         }
       },
-      "source": "constructed"
+      "source": "signed summary of calibration run y-lt3-steady.public.scripted-steady (seed 1)"
     },
     "negative": {
       "tick": 6000,

@@ -45,46 +45,46 @@
     "positive": {
       "tick": 6000,
       "outcome": {
-        "winner": null,
-        "reason": "lord health"
+        "reason": "lord health",
+        "winner": null
       },
       "summary": {
         "1": {
+          "army_gold": 1056,
+          "enclosed": false,
+          "food_delivered": 16,
+          "fort_damage_taken": 0,
+          "fort_gold": 175,
+          "gold": 2158,
+          "kill_points": 0,
           "lord_hp": 150000,
           "lord_max_hp": 150000,
-          "army_gold": 1100,
+          "popularity": 100.0,
+          "population": 30,
           "siege_gold": 0,
-          "kill_points": 0,
-          "fort_gold": 175,
-          "fort_damage_taken": 0,
-          "enclosed": false,
-          "was_enclosed": false,
-          "gold": 3000,
-          "stock_sell_gold": 436,
+          "stock_sell_gold": 563,
           "tax_net": 0,
-          "food_delivered": 16,
-          "population": 8,
-          "popularity": 70.0
+          "was_enclosed": false
         },
         "2": {
+          "army_gold": 126,
+          "enclosed": false,
+          "food_delivered": 0,
+          "fort_damage_taken": 0,
+          "fort_gold": 175,
+          "gold": 3088,
+          "kill_points": 0,
           "lord_hp": 150000,
           "lord_max_hp": 150000,
-          "army_gold": 36,
+          "popularity": 9.5,
+          "population": 12,
           "siege_gold": 0,
-          "kill_points": 0,
-          "fort_gold": 175,
-          "fort_damage_taken": 0,
-          "enclosed": false,
-          "was_enclosed": false,
-          "gold": 3000,
           "stock_sell_gold": 436,
           "tax_net": 0,
-          "food_delivered": 0,
-          "population": 8,
-          "popularity": 70.0
+          "was_enclosed": false
         }
       },
-      "source": "constructed"
+      "source": "signed summary of calibration run y-ltn-steward.public.scripted-steward (seed 1)"
     },
     "negative": {
       "tick": 6000,

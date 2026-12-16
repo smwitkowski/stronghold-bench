@@ -203,42 +203,62 @@ class StewardBot(FarmerBot):
 
 
 class WallerBot(SkillBot):
-    """Encloses the keep with one closed square ring of stone wall (half a stone a tile). It reads the map once and takes
-    the smallest radius from 6 to 11 tiles (round the keep's middle) whose whole ring is open ground; each side is laid
-    as one whole line, and a side the game refuses (a unit standing on it) is tried again the next turn."""
-    RADII = range(6, 12)
+    """Encloses the keep with one closed ring of stone wall (half a stone a tile). On its first turn it reads the map and
+    takes the smallest ring: the tiles round a square of radius R (6 to 11, round the keep's middle), where the square
+    swallows every blocked tile (building, trees, rock, water) its ring touches until the ring is all open ground. Each
+    turn it reads the map again and lays the ring tiles that are not wall yet as partial lines, so tiles a unit stands
+    on are skipped and tried again the next turn."""
+    RADII, LIMIT = range(6, 12), 14
 
     def __init__(self, player=1):
         super().__init__(player)
-        self.sides, self.done, self._side_orders = None, set(), {}
+        self.ring = None
+
+    @staticmethod
+    def contour(blocked, cx, cy, r, limit):
+        """The 8-neighbour border of the grown square (it stops a 4-connected flood), or None past `limit`."""
+        region = {(x, y) for x in range(cx - r + 1, cx + r) for y in range(cy - r + 1, cy + r)}
+        while True:
+            ring = {(x + dx, y + dy) for x, y in region for dx in (-1, 0, 1) for dy in (-1, 0, 1)} - region
+            bad = {p for p in ring if blocked(*p)}
+            if not bad:
+                return ring
+            if any(max(abs(x - cx), abs(y - cy)) >= limit for x, y in bad):
+                return None
+            region |= bad
+
+    @staticmethod
+    def runs(tiles):
+        """Straight lines covering `tiles`: horizontal runs of two or more first, then the rest as vertical runs."""
+        lines, rest = [], set(tiles)
+        for axis in (0, 1):
+            for p in sorted(rest, key=lambda p: (p[1 - axis], p[axis])):
+                if p not in rest:
+                    continue
+                step = (1, 0) if axis == 0 else (0, 1)
+                end = p
+                while (end[0] + step[0], end[1] + step[1]) in rest:
+                    end = (end[0] + step[0], end[1] + step[1])
+                if axis == 0 and end == p:
+                    continue
+                line = [(p[0] + k * step[0], p[1] + k * step[1]) for k in range(max(end[0] - p[0], end[1] - p[1]) + 1)]
+                rest -= set(line)
+                lines.append((*p, *end))
+        return lines
 
     def play(self, game, state):
         if not self.home:
             return
-        cx, cy = self.home
-        if self.sides is None:
-            r_max = max(self.RADII)
-            rows = game.map(cx - r_max, cy - r_max, cx + r_max, cy + r_max).splitlines()
-            def ring(r):
-                return ([(x, cy - r) for x in range(cx - r, cx + r + 1)] + [(x, cy + r) for x in range(cx - r, cx + r + 1)]
-                        + [(cx - r, y) for y in range(cy - r + 1, cy + r)] + [(cx + r, y) for y in range(cy - r + 1, cy + r)])
-            def open_ground(x, y):
-                row, col = y - cy + r_max, x - cx + r_max
-                return 0 <= row < len(rows) and 0 <= col < len(rows[row]) and rows[row][col] in ".,"
-            r = min(self.RADII, key=lambda r: (sum(not open_ground(*p) for p in ring(r)), r))
-            self.sides = [(cx - r, cy - r, cx + r, cy - r), (cx - r, cy + r, cx + r, cy + r),
-                          (cx - r, cy - r + 1, cx - r, cy + r - 1), (cx + r, cy - r + 1, cx + r, cy + r - 1)]
-        for k, side in enumerate(self.sides):
-            if k not in self.done and self.order(game, "build_wall", *side) is not None:
-                self._side_orders[len(self.pending) - 1] = k
-
-    def resolved(self, result):
-        for index, k in self._side_orders.items():
-            items = result.get("results") or []
-            if index < len(items) and items[index].get("ok") is True:
-                self.done.add(k)
-        self._side_orders = {}
-        super().resolved(result)
+        cx, cy, w = *self.home, self.LIMIT + 2
+        rows = game.map(cx - w, cy - w, cx + w, cy + w).splitlines()
+        def char(x, y):
+            row, col = y - cy + w, x - cx + w
+            return rows[row][col] if 0 <= row < len(rows) and 0 <= col < len(rows[row]) else " "
+        if self.ring is None:
+            rings = [self.contour(lambda x, y: char(x, y) not in ".,#", cx, cy, r, self.LIMIT) for r in self.RADII]
+            self.ring = min((r for r in rings if r), key=len, default=set())
+        for line in self.runs({p for p in self.ring if char(*p) != "#"}):
+            self.order(game, "build_wall", *line, "wall", True)
 
 
 POLICIES = {**LEAGUE, "farmer": FarmerBot, "taxman": TaxmanBot, "gouger": GougerBot, "spender": SpenderBot,
