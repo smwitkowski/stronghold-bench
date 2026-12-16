@@ -432,7 +432,7 @@ def capture_frames(episode_path, out_path, *, key=None, container_factory=None, 
     verdict. In a real container whose game the host can read (as root), the ground layer and each slice's units,
     buildings, crews and walls come from the game's memory (_host_world); players' economy still comes from state()."""
     entries, start, slices = _episode(episode_path, key)
-    rows = from_episode(episode_path)
+    rows = from_episode(episode_path, rows=entries)  # one read: projection, replay and comparison share these entries
     rows[0]["sources"].append({"kind": "capture"})
     frames = {f["slice"]: f for f in rows[1:]}
     real = container_factory is None

@@ -563,15 +563,38 @@ def _export_replay(container, episode_name, log_path, last_slice=None):
                 pass
 
 
+def _set_aside(log_path, key_path):
+    """Move an earlier attempt's log and key together to the first free <match>.attempt-<n> names, so a retry never
+    replaces a key whose log still exists. Hard links first, then unlinks: a crash in between leaves copies, never a log
+    without its key."""
+    stem = key_path.name.removesuffix(".key")
+    log_path = Path(log_path)
+    for n in range(1, 1000):
+        moves = [(key_path, key_path.with_name(f"{stem}.attempt-{n}.key"))]
+        if os.path.lexists(log_path):
+            moves.append((log_path, log_path.with_name(f"{stem}.attempt-{n}.jsonl")))
+        if any(os.path.lexists(target) for _, target in moves):
+            continue
+        for source, target in moves:
+            os.link(source, target, follow_symlinks=False)
+        for source, _ in moves:
+            os.unlink(source)
+        return
+    raise RuntimeError(f"too many earlier attempts of {stem}; reconcile manually")
+
+
 def save_key(log_path, key):
-    """Keep a match's log key beside its league directory, privately: <dir>/keys/<match>.key (directory 0700, file 0600,
-    written through a private temporary file and renamed into place, so a retry's key replaces the old attempt's as its
-    log does). results.jsonl never holds it; eval.clips --key-file and eval.replay --key read it to authenticate."""
+    """Keep a match's log key beside its league directory, privately: <dir>/keys/<match>.key (directory 0700, file 0600).
+    An existing key is never replaced: a retry first moves the earlier attempt's log and key together to
+    <match>.attempt-<n>.jsonl and keys/<match>.attempt-<n>.key. results.jsonl never holds the key; eval.clips --key-file
+    and eval.replay --key read it to authenticate."""
     keys = Path(log_path).parent / "keys"
     keys.mkdir(mode=0o700, exist_ok=True)
     if keys.is_symlink() or stat.S_IMODE(keys.stat().st_mode) & 0o077:
         raise RuntimeError(f"key directory {keys} must be a private directory (chmod 700), not a link")
     path = keys / (Path(log_path).name.removesuffix(".jsonl") + ".key")
+    if os.path.lexists(path):
+        _set_aside(log_path, path)
     temporary = keys / f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
@@ -579,10 +602,9 @@ def save_key(log_path, key):
             stream.write(key.encode() if isinstance(key, str) else key)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
-    except BaseException:
+        os.link(temporary, path, follow_symlinks=False)  # fails if the name is taken: never replaces a key
+    finally:
         temporary.unlink(missing_ok=True)
-        raise
     return path
 
 

@@ -121,8 +121,81 @@ def test_run_match_keeps_its_log_key_private(tmp_path, monkeypatch):
     assert read_key(key) == Container.log_key.encode()
     assert stat.S_IMODE(key.stat().st_mode) == 0o600 and stat.S_IMODE(key.parent.stat().st_mode) == 0o700
     assert os.listdir(key.parent) == [key.name]  # no temporary file left
-    league.save_key(tmp_path / (row["match_id"] + ".jsonl"), "b2" * 32)  # a retry's key replaces the attempt's
+    league.save_key(tmp_path / (row["match_id"] + ".jsonl"), "b2" * 32)  # a retry never replaces a key: it is set aside
     assert read_key(key) == b"b2" * 32
+    assert read_key(key.with_name(row["match_id"] + ".attempt-1.key")) == Container.log_key.encode()
     os.chmod(key.parent, 0o755)
     with pytest.raises(RuntimeError, match="private directory"):
         league.save_key(tmp_path / "m.jsonl", "c3" * 32)
+
+
+def test_a_failed_retry_keeps_the_earlier_log_and_key_verifying_together(tmp_path, monkeypatch):
+    """A budget-stopped match's signed log and key survive a retry that fails before play, under attempt names."""
+    import pytest
+    import env.container
+    import eval.league as league
+    from bridge.referee import Log
+    from eval.clips import read_key
+    from eval.verify import verify
+
+    match = "llm%3Aa%2Fm-5.5-vs-nop-s1-1"
+    log_path = tmp_path / (match + ".jsonl")
+    log = Log(log_path, b"a1" * 32)
+    log.write("start", scenario={"save": "m"}, scenario_name="s", scenario_sha256="x", seed=1, tick=0)
+    log.close()
+    league.save_key(log_path, "a1" * 32)
+    assert verify(log_path, b"a1" * 32)["valid"]
+    original = log_path.read_bytes()
+
+    class Container:
+        log_key = "b2" * 32
+        def __init__(self, **kwargs): pass
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def client(self, player): raise RuntimeError("client setup")
+        def logs(self, directory): pass  # the failed retry exports no log
+    monkeypatch.setattr(env.container, "BridgeContainer", Container)
+    row = {"match_id": match, "scenario": "s", "seed": 1, "p1": "nop", "p2": "nop"}
+    with pytest.raises(RuntimeError, match="client setup"):
+        league.run_match(row, log_path)
+    aside = tmp_path / (match + ".attempt-1.jsonl")
+    assert aside.read_bytes() == original and not log_path.exists()
+    assert verify(aside, read_key(tmp_path / "keys" / (match + ".attempt-1.key")))["valid"]
+    assert read_key(tmp_path / "keys" / (match + ".key")) == b"b2" * 32
+    # A second retry takes the next free attempt name; nothing is ever replaced.
+    league.save_key(log_path, "c3" * 32)
+    assert read_key(tmp_path / "keys" / (match + ".attempt-2.key")) == b"b2" * 32
+    assert verify(aside, read_key(tmp_path / "keys" / (match + ".attempt-1.key")))["valid"]
+    assert sorted(p.name for p in (tmp_path / "keys").iterdir()) == sorted(
+        [match + ".key", match + ".attempt-1.key", match + ".attempt-2.key"])
+
+
+def test_a_failed_container_launch_never_prints_the_log_key(tmp_path, monkeypatch):
+    """A nonzero docker run raises CalledProcessError, whose message is the command: the key must not be in it."""
+    import os
+    import subprocess
+    import traceback
+    import pytest
+    import env.container
+    import eval.league as league
+
+    key = "d4" * 32
+    fake = tmp_path / "bin" / "docker"
+    fake.parent.mkdir()
+    fake.write_text(f'#!/bin/sh\nprintenv BENCH_LOG_KEY > "{tmp_path}/received"\necho "docker: launch failed" >&2\nexit 125\n')
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake.parent}{os.pathsep}{os.environ['PATH']}")
+    with pytest.raises(subprocess.CalledProcessError) as caught:
+        env.container.BridgeContainer(scenario="s", seed=1, log_key=key).start()
+    assert key not in "".join(traceback.format_exception(caught.value))
+    assert (tmp_path / "received").read_text().strip() == key  # the container still gets it, through the environment
+
+    # The league path: run_match's own traceback, with its default (random) key.
+    monkeypatch.delenv("BENCH_LOG_KEY", raising=False)
+    made = []
+    real = env.container.BridgeContainer
+    monkeypatch.setattr(env.container, "BridgeContainer", lambda **kw: made.append(real(**kw)) or made[-1])
+    row = {"match_id": "m-s1-1", "scenario": "s", "seed": 1, "p1": "nop", "p2": "nop"}
+    with pytest.raises(subprocess.CalledProcessError) as caught:
+        league.run_match(row, tmp_path / "m-s1-1.jsonl")
+    assert made and made[0].log_key not in "".join(traceback.format_exception(caught.value))
