@@ -78,7 +78,8 @@ def check(text):
         problems += [f"{line}: {w} is not spelled as the parser defines it" for w in argv
                      if w.startswith("-") and not re.fullmatch(r"-?\d+(\.\d+)?", w) and w not in known]
     known = set().union(*map(options, parsers.values())) if parsers else set()
-    prose = set(re.findall(r"`[^`\n]*?(?<![\w-])(--[a-z][a-z0-9_-]*)", re.sub(r"```.*?```", "", text, flags=re.S)))
+    spans = re.findall(r"`([^`\n]+)`", re.sub(r"```.*?```", "", text, flags=re.S))  # every inline code span, then every flag in it
+    prose = {flag for span in spans for flag in re.findall(r"(?<![\w-])(--[a-z][a-z0-9_-]*)", span)}
     problems += [f"prose flag {flag} is on none of the page's parsers" for flag in sorted(prose - known)]
     return problems, parsers
 
@@ -99,7 +100,9 @@ def test_every_command_on_the_page_parses_with_the_real_cli(capsys):
      "--budget USD --prices PRICES --max-sec 3600\npython -m eval.cpu_ladder", "not spelled as"),
     ("cmp OUT/results.json OUT2/results.json", "diff OUT/results.json OUT2/results.json", "non-Python lines"),
     ("`--resamples` (default", "`--resample-count` (default", "prose flag --resample-count"),
-], ids=["underscore-flag", "missing-value", "abbreviation", "abbreviated-max-seconds", "other-compare", "prose-flag"])
+    ("--variant h1 --heldout FILE`", "--variant h1 --heldotu FILE`", "prose flag --heldotu"),
+], ids=["underscore-flag", "missing-value", "abbreviation", "abbreviated-max-seconds", "other-compare", "prose-flag",
+        "second-prose-flag"])
 def test_a_broken_command_fails_the_check(capsys, old, new, why):
     text = DOC.read_text()
     assert text.count(old) == 1

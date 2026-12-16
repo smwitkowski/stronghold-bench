@@ -78,7 +78,7 @@ python -m eval.replay_viewer build EPISODE_DIR -o OUT_DIR --home ../
 
 **Game:** no.
 
-**Key:** with `--key`, `convert` and `build` first verify the log (its HMAC chain and record structure, `eval.verify`) and refuse one that fails. Without `--key` they verify nothing: they project the log's records into replay rows and check only the shape of that public output, so a log with a broken chain or bad MACs still converts. The keyless chain, pin and MAC-shape checks belong to the strict comparison below (`eval.replay`). `--key` takes the key text itself, so it shows in the host's process list; use it only on a single-user machine.
+**Key:** with `--key`, `convert` and `build` first verify the log (its HMAC chain and record structure, `eval.verify`) and refuse one that fails. Without `--key` neither command authenticates the log, so a log with a broken chain or bad MACs still converts. Keyless `convert` writes the projected replay rows directly, without checking them; keyless `build` checks the shape of its public output before writing and refuses a malformed one. Check a converted file with `render` before relying on it: it refuses a malformed replay. The keyless chain, pin and MAC-shape checks belong to the strict comparison below (`eval.replay`). `--key` takes the key text itself, so it shows in the host's process list; use it only on a single-user machine.
 
 ### Strict comparison against the engine
 
