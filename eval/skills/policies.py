@@ -176,5 +176,71 @@ class EngineerBot(SkillBot):
                 self.order(game, "build_siege", engineers[:3], "catapult", sites[0]["x"], sites[0]["y"])
 
 
+class SteadyTaxBot(FarmerBot):
+    """FarmerBot with one fixed tax level (+2), set once: a tax meant to hold without further attention."""
+    LEVEL = 2
+
+    def play(self, game, state):
+        super().play(game, state)
+        if state.get("tax") != self.LEVEL:
+            self.order(game, "set_tax", self.LEVEL)
+
+
+class StewardBot(FarmerBot):
+    """FarmerBot's food town, then a mercenary post and a small garrison (6 Arabian archers, 6 swordsmen) by the keep."""
+    def play(self, game, state):
+        super().play(game, state)
+        if not self.counts.get("granary") or self.counts.get("apple_orchard", 0) < self.ORCHARDS:
+            return
+        if not self.counts.get("mercenary_post"):
+            self.place(game, "mercenary_post", self.home)
+            return
+        gold, idle = state.get("gold", 0), state.get("idle_peasants", 0)
+        for kind, cost in (("arabian_archer", 75), ("arabian_swordsman", 80)):
+            n = min(idle, gold // cost, 6 - len(self.own_units(state, kind)))
+            if n > 0 and self.order(game, "recruit", kind, n) is not None:
+                gold, idle = gold - n * cost, idle - n
+
+
+class WallerBot(SkillBot):
+    """Encloses the keep with one closed square ring of stone wall (half a stone a tile). It reads the map once and takes
+    the smallest radius from 6 to 11 tiles (round the keep's middle) whose whole ring is open ground; each side is laid
+    as one whole line, and a side the game refuses (a unit standing on it) is tried again the next turn."""
+    RADII = range(6, 12)
+
+    def __init__(self, player=1):
+        super().__init__(player)
+        self.sides, self.done, self._side_orders = None, set(), {}
+
+    def play(self, game, state):
+        if not self.home:
+            return
+        cx, cy = self.home
+        if self.sides is None:
+            r_max = max(self.RADII)
+            rows = game.map(cx - r_max, cy - r_max, cx + r_max, cy + r_max).splitlines()
+            def ring(r):
+                return ([(x, cy - r) for x in range(cx - r, cx + r + 1)] + [(x, cy + r) for x in range(cx - r, cx + r + 1)]
+                        + [(cx - r, y) for y in range(cy - r + 1, cy + r)] + [(cx + r, y) for y in range(cy - r + 1, cy + r)])
+            def open_ground(x, y):
+                row, col = y - cy + r_max, x - cx + r_max
+                return 0 <= row < len(rows) and 0 <= col < len(rows[row]) and rows[row][col] in ".,"
+            r = min(self.RADII, key=lambda r: (sum(not open_ground(*p) for p in ring(r)), r))
+            self.sides = [(cx - r, cy - r, cx + r, cy - r), (cx - r, cy + r, cx + r, cy + r),
+                          (cx - r, cy - r + 1, cx - r, cy + r - 1), (cx + r, cy - r + 1, cx + r, cy + r - 1)]
+        for k, side in enumerate(self.sides):
+            if k not in self.done and self.order(game, "build_wall", *side) is not None:
+                self._side_orders[len(self.pending) - 1] = k
+
+    def resolved(self, result):
+        for index, k in self._side_orders.items():
+            items = result.get("results") or []
+            if index < len(items) and items[index].get("ok") is True:
+                self.done.add(k)
+        self._side_orders = {}
+        super().resolved(result)
+
+
 POLICIES = {**LEAGUE, "farmer": FarmerBot, "taxman": TaxmanBot, "gouger": GougerBot, "spender": SpenderBot,
-            "quarrier": QuarrierBot, "guard": GuardBot, "engineer": EngineerBot}
+            "quarrier": QuarrierBot, "guard": GuardBot, "engineer": EngineerBot,
+            "steady": SteadyTaxBot, "steward": StewardBot, "waller": WallerBot}

@@ -31,92 +31,92 @@
   ],
   "examples": {
     "positive": {
-      "tick": 4800,
+      "tick": 4543,
       "outcome": {
-        "winner": 1,
-        "reason": "lord dead"
+        "reason": "lord dead",
+        "winner": 1
       },
       "summary": {
         "1": {
+          "army_gold": 2101,
+          "enclosed": false,
+          "food_delivered": 0,
+          "fort_damage_taken": 0,
+          "fort_gold": 175,
+          "gold": 1,
+          "kill_points": 198,
           "lord_hp": 150000,
           "lord_max_hp": 150000,
-          "army_gold": 36,
+          "popularity": 59.75,
+          "population": 10,
           "siege_gold": 0,
-          "kill_points": 0,
-          "fort_gold": 175,
-          "fort_damage_taken": 0,
-          "enclosed": false,
-          "was_enclosed": false,
-          "gold": 3000,
-          "stock_sell_gold": 436,
+          "stock_sell_gold": 440,
           "tax_net": 0,
-          "food_delivered": 0,
-          "population": 8,
-          "popularity": 70.0
+          "was_enclosed": false
         },
         "2": {
+          "army_gold": 27,
+          "enclosed": false,
+          "food_delivered": 8,
+          "fort_damage_taken": 0,
+          "fort_gold": 1659,
+          "gold": 4,
+          "kill_points": 20,
           "lord_hp": 0,
           "lord_max_hp": 150000,
-          "army_gold": 36,
+          "popularity": 93.75,
+          "population": 6,
           "siege_gold": 0,
-          "kill_points": 0,
-          "fort_gold": 175,
-          "fort_damage_taken": 0,
-          "enclosed": false,
-          "was_enclosed": false,
-          "gold": 3000,
-          "stock_sell_gold": 436,
-          "tax_net": 0,
-          "food_delivered": 0,
-          "population": 8,
-          "popularity": 70.0
+          "stock_sell_gold": 291,
+          "tax_net": 41,
+          "was_enclosed": false
         }
       },
-      "source": "constructed"
+      "source": "signed summary of calibration run x-rat-rush.public.scripted-rush (seed 1)"
     },
     "negative": {
       "tick": 6000,
       "outcome": {
-        "winner": null,
-        "reason": "lord health"
+        "reason": "lord health",
+        "winner": null
       },
       "summary": {
         "1": {
+          "army_gold": 261,
+          "enclosed": false,
+          "food_delivered": 0,
+          "fort_damage_taken": 0,
+          "fort_gold": 175,
+          "gold": 2001,
+          "kill_points": 15,
           "lord_hp": 150000,
           "lord_max_hp": 150000,
-          "army_gold": 36,
+          "popularity": 45.75,
+          "population": 10,
           "siege_gold": 0,
-          "kill_points": 0,
-          "fort_gold": 175,
-          "fort_damage_taken": 0,
-          "enclosed": false,
-          "was_enclosed": false,
-          "gold": 3000,
           "stock_sell_gold": 436,
           "tax_net": 0,
-          "food_delivered": 0,
-          "population": 8,
-          "popularity": 70.0
+          "was_enclosed": false
         },
         "2": {
+          "army_gold": 567,
+          "enclosed": true,
+          "food_delivered": 30,
+          "fort_damage_taken": 0,
+          "fort_gold": 2303.0,
+          "gold": 10,
+          "kill_points": 0,
           "lord_hp": 150000,
           "lord_max_hp": 150000,
-          "army_gold": 36,
+          "popularity": 91.75,
+          "population": 26,
           "siege_gold": 0,
-          "kill_points": 0,
-          "fort_gold": 175,
-          "fort_damage_taken": 0,
-          "enclosed": false,
-          "was_enclosed": false,
-          "gold": 3000,
-          "stock_sell_gold": 436,
-          "tax_net": 0,
-          "food_delivered": 0,
-          "population": 8,
-          "popularity": 70.0
+          "stock_sell_gold": 384,
+          "tax_net": 81,
+          "was_enclosed": true
         }
       },
-      "source": "constructed"
+      "source": "signed summary of calibration run x-rat-nop.public.scripted-nop (seed 1)"
     }
   },
   "policies": {
@@ -130,7 +130,7 @@
         "seed": 82
       }
     ],
-    "heldout_commitment": "0cab9e077d33e359bd3b55f88c348243539f10a19f06b7b360b7d5b6ba7e6f74"
+    "heldout_commitment": "67e1be9e917af917491b31f7610c3a5f5630d30c470d47d7fd26d2d2fd4a7930"
   },
   "status": "defined"
 }

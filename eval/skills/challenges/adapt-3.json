@@ -2,7 +2,7 @@
   "id": "adapt-3",
   "category": "adaptability",
   "title": "Tax on a second map",
-  "brief": "On a different map, collect net tax by tick 6000 while keeping popularity at 50 or more at the end.",
+  "brief": "On a different map, collect net tax by tick 6000 while keeping popularity at 45 or more at the end.",
   "scenario": {
     "base": "pvp-inches-apart",
     "peace_ticks": 6000
@@ -24,7 +24,7 @@
       {
         "metric": "agent.popularity",
         "op": ">=",
-        "value": 50
+        "value": 45
       }
     ]
   },
@@ -36,90 +36,90 @@
     "positive": {
       "tick": 6000,
       "outcome": {
-        "winner": null,
-        "reason": "lord health"
+        "reason": "lord health",
+        "winner": null
       },
       "summary": {
         "1": {
+          "army_gold": 126,
+          "enclosed": false,
+          "food_delivered": 51,
+          "fort_damage_taken": 0,
+          "fort_gold": 175,
+          "gold": 3718,
+          "kill_points": 0,
           "lord_hp": 150000,
           "lord_max_hp": 150000,
-          "army_gold": 36,
+          "popularity": 51.75,
+          "population": 30,
           "siege_gold": 0,
-          "kill_points": 0,
-          "fort_gold": 175,
-          "fort_damage_taken": 0,
-          "enclosed": false,
-          "was_enclosed": false,
-          "gold": 3000,
-          "stock_sell_gold": 436,
-          "tax_net": 150,
-          "food_delivered": 0,
-          "population": 8,
-          "popularity": 60.0
+          "stock_sell_gold": 745,
+          "tax_net": 238,
+          "was_enclosed": false
         },
         "2": {
+          "army_gold": 126,
+          "enclosed": false,
+          "food_delivered": 13,
+          "fort_damage_taken": 0,
+          "fort_gold": 245,
+          "gold": 3480,
+          "kill_points": 0,
           "lord_hp": 150000,
           "lord_max_hp": 150000,
-          "army_gold": 36,
+          "popularity": 100.0,
+          "population": 10,
           "siege_gold": 0,
-          "kill_points": 0,
-          "fort_gold": 175,
-          "fort_damage_taken": 0,
-          "enclosed": false,
-          "was_enclosed": false,
-          "gold": 3000,
-          "stock_sell_gold": 436,
+          "stock_sell_gold": 684,
           "tax_net": 0,
-          "food_delivered": 0,
-          "population": 8,
-          "popularity": 70.0
+          "was_enclosed": false
         }
       },
-      "source": "constructed"
+      "source": "signed summary of calibration run x-inch-taxman.public.scripted-taxman (seed 1)"
     },
     "negative": {
       "tick": 6000,
       "outcome": {
-        "winner": null,
-        "reason": "lord health"
+        "reason": "lord health",
+        "winner": null
       },
       "summary": {
         "1": {
+          "army_gold": 126,
+          "enclosed": false,
+          "food_delivered": 13,
+          "fort_damage_taken": 0,
+          "fort_gold": 175,
+          "gold": 3584,
+          "kill_points": 0,
           "lord_hp": 150000,
           "lord_max_hp": 150000,
-          "army_gold": 36,
+          "popularity": 0.0,
+          "population": 4,
           "siege_gold": 0,
-          "kill_points": 0,
-          "fort_gold": 175,
-          "fort_damage_taken": 0,
-          "enclosed": false,
-          "was_enclosed": false,
-          "gold": 3000,
-          "stock_sell_gold": 436,
-          "tax_net": 300,
-          "food_delivered": 0,
-          "population": 8,
-          "popularity": 8.0
+          "stock_sell_gold": 732,
+          "tax_net": 104,
+          "was_enclosed": false
         },
         "2": {
+          "army_gold": 126,
+          "enclosed": false,
+          "food_delivered": 13,
+          "fort_damage_taken": 0,
+          "fort_gold": 245,
+          "gold": 3480,
+          "kill_points": 0,
           "lord_hp": 150000,
           "lord_max_hp": 150000,
-          "army_gold": 36,
+          "popularity": 100.0,
+          "population": 10,
           "siege_gold": 0,
-          "kill_points": 0,
-          "fort_gold": 175,
-          "fort_damage_taken": 0,
-          "enclosed": false,
-          "was_enclosed": false,
-          "gold": 3000,
-          "stock_sell_gold": 436,
+          "stock_sell_gold": 684,
           "tax_net": 0,
-          "food_delivered": 0,
-          "population": 8,
-          "popularity": 70.0
+          "was_enclosed": false
         }
       },
-      "source": "constructed"
+      "source": "signed summary of calibration run x-inch-gouger.public.scripted-gouger (seed 1)"
     }
   },
   "policies": {
@@ -133,7 +133,7 @@
         "seed": 64
       }
     ],
-    "heldout_commitment": "0cab9e077d33e359bd3b55f88c348243539f10a19f06b7b360b7d5b6ba7e6f74"
+    "heldout_commitment": "67e1be9e917af917491b31f7610c3a5f5630d30c470d47d7fd26d2d2fd4a7930"
   },
   "status": "defined"
 }

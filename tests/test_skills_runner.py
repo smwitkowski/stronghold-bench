@@ -222,3 +222,30 @@ def test_a_container_that_will_not_start_leaves_a_technical_row(spec, tmp_path):
     assert (row["status"], row["failure_class"], row["error"], row["passed"]) == ("error", "technical", "OSError", False)
     assert rows(tmp_path / "runs" / "results.jsonl") == [row]
     assert runner.verify_run(spec, dict(row, run="../x"), tmp_path / "runs") == ["malformed run name"]
+
+
+def test_waller_takes_the_smallest_open_ring_and_retries_refused_sides():
+    from eval.skills.policies import WallerBot
+
+    class Map:
+        def __init__(self):
+            self.walls = []
+
+        def state(self):
+            return {"orders_remaining": 12, "buildings": [{"type": "keep", "x": 97, "y": 97}]}
+
+        def map(self, x0, y0, x1, y1):  # keep middle (100, 100); a tree on the radius-6 ring only
+            return "\n".join("".join("T" if (x, y) == (106, 100) else "." for x in range(x0, x1 + 1))
+                             for y in range(y0, y1 + 1))
+
+        def build_wall(self, *line):
+            self.walls.append(line)
+            return {"queued": "wall"}
+
+    game, bot = Map(), WallerBot()
+    bot.step(game)
+    assert game.walls == [(93, 93, 107, 93), (93, 107, 107, 107), (93, 94, 93, 106), (107, 94, 107, 106)]
+    bot.resolved({"results": [{"ok": True}, {"ok": False, "error": "tile (93,107) is not free"}, {"ok": True}, {"ok": True}]})
+    game.walls.clear()
+    bot.step(game)
+    assert game.walls == [(93, 107, 107, 107)]

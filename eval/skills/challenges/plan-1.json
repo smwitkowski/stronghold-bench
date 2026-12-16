@@ -5,7 +5,7 @@
   "brief": "By tick 3000, have an army worth as much gold as possible (siege engines and the lord excluded).",
   "scenario": {
     "base": "pvp-ltn-fast",
-    "peace_ticks": 6000
+    "peace_ticks": 3000
   },
   "seed": 31,
   "end_tick": 3000,
@@ -17,103 +17,104 @@
       "value": 1000
     },
     "score": {
-      "zero": 100,
-      "full": 2500
+      "zero": 126,
+      "full": 2000
     }
   },
   "limits": [
     "Seat 2 only ends its turns (stressor none): nothing in the match competes for the agent's resources.",
     "Scored on the signed end-of-match summary only; per-good stock, building and unit counts by type are not signed, so they are not scored.",
-    "Army value is the recruit price of living soldiers; it does not measure quality."
+    "Army value is the recruit price of living soldiers; it does not measure quality.",
+    "The starting spearmen are worth 126."
   ],
   "examples": {
     "positive": {
       "tick": 3000,
       "outcome": {
-        "winner": null,
-        "reason": "lord health"
+        "reason": "lord health",
+        "winner": null
       },
       "summary": {
         "1": {
+          "army_gold": 1986,
+          "enclosed": false,
+          "food_delivered": 0,
+          "fort_damage_taken": 0,
+          "fort_gold": 175,
+          "gold": 1228,
+          "kill_points": 0,
           "lord_hp": 150000,
           "lord_max_hp": 150000,
-          "army_gold": 1800,
+          "popularity": 63.75,
+          "population": 10,
           "siege_gold": 0,
-          "kill_points": 0,
-          "fort_gold": 175,
-          "fort_damage_taken": 0,
-          "enclosed": false,
-          "was_enclosed": false,
-          "gold": 3000,
-          "stock_sell_gold": 436,
+          "stock_sell_gold": 426,
           "tax_net": 0,
-          "food_delivered": 0,
-          "population": 8,
-          "popularity": 70.0
+          "was_enclosed": false
         },
         "2": {
+          "army_gold": 3166,
+          "enclosed": false,
+          "food_delivered": 0,
+          "fort_damage_taken": 0,
+          "fort_gold": 175,
+          "gold": 48,
+          "kill_points": 0,
           "lord_hp": 150000,
           "lord_max_hp": 150000,
-          "army_gold": 36,
+          "popularity": 63.75,
+          "population": 9,
           "siege_gold": 0,
-          "kill_points": 0,
-          "fort_gold": 175,
-          "fort_damage_taken": 0,
-          "enclosed": false,
-          "was_enclosed": false,
-          "gold": 3000,
-          "stock_sell_gold": 436,
+          "stock_sell_gold": 426,
           "tax_net": 0,
-          "food_delivered": 0,
-          "population": 8,
-          "popularity": 70.0
+          "was_enclosed": false
         }
       },
-      "source": "constructed"
+      "source": "signed summary of calibration run x-ci2-guard.public.scripted-guard (seed 1)"
     },
     "negative": {
       "tick": 3000,
       "outcome": {
-        "winner": null,
-        "reason": "lord health"
+        "reason": "lord health",
+        "winner": null
       },
       "summary": {
         "1": {
+          "army_gold": 126,
+          "enclosed": false,
+          "food_delivered": 0,
+          "fort_damage_taken": 0,
+          "fort_gold": 175,
+          "gold": 3088,
+          "kill_points": 0,
           "lord_hp": 150000,
           "lord_max_hp": 150000,
-          "army_gold": 36,
+          "popularity": 49.75,
+          "population": 14,
           "siege_gold": 0,
-          "kill_points": 0,
-          "fort_gold": 175,
-          "fort_damage_taken": 0,
-          "enclosed": false,
-          "was_enclosed": false,
-          "gold": 3000,
           "stock_sell_gold": 436,
           "tax_net": 0,
-          "food_delivered": 0,
-          "population": 8,
-          "popularity": 70.0
+          "was_enclosed": false
         },
         "2": {
+          "army_gold": 3166,
+          "enclosed": false,
+          "food_delivered": 0,
+          "fort_damage_taken": 0,
+          "fort_gold": 175,
+          "gold": 48,
+          "kill_points": 0,
           "lord_hp": 150000,
           "lord_max_hp": 150000,
-          "army_gold": 36,
+          "popularity": 63.75,
+          "population": 9,
           "siege_gold": 0,
-          "kill_points": 0,
-          "fort_gold": 175,
-          "fort_damage_taken": 0,
-          "enclosed": false,
-          "was_enclosed": false,
-          "gold": 3000,
-          "stock_sell_gold": 436,
+          "stock_sell_gold": 426,
           "tax_net": 0,
-          "food_delivered": 0,
-          "population": 8,
-          "popularity": 70.0
+          "was_enclosed": false
         }
       },
-      "source": "constructed"
+      "source": "signed summary of calibration run x-ci2-nop.public.scripted-nop (seed 1)"
     }
   },
   "policies": {
@@ -127,7 +128,7 @@
         "seed": 32
       }
     ],
-    "heldout_commitment": "0cab9e077d33e359bd3b55f88c348243539f10a19f06b7b360b7d5b6ba7e6f74"
+    "heldout_commitment": "67e1be9e917af917491b31f7610c3a5f5630d30c470d47d7fd26d2d2fd4a7930"
   },
   "status": "defined"
 }
