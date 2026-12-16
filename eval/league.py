@@ -12,6 +12,7 @@ from .verify import verify, read_log
 from decimal import Decimal, InvalidOperation
 import fcntl
 import os
+import shutil
 import stat
 import threading
 import time
@@ -563,6 +564,100 @@ def _export_replay(container, episode_name, log_path, last_slice=None):
                 pass
 
 
+def _private_key_file(path):
+    """An existing key must be a private regular file (0600, not a link) before it is archived or kept."""
+    info = os.lstat(path)
+    if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1:
+        raise RuntimeError(f"key {path} must be a private regular file (0600, one link); reconcile manually")
+
+
+def _archive_marker(key_path):
+    return key_path.with_name(f".{key_path.name.removesuffix('.key')}.archiving")
+
+
+def check_attempt(log_path):
+    """Refuse an ambiguous earlier attempt before a fresh key is saved: an interrupted archive (its marker is left), an
+    active log without its key, or an active log that shares an inode with another name (a half-finished archive)."""
+    log_path = Path(log_path)
+    key_path = log_path.parent / "keys" / (log_path.name.removesuffix(".jsonl") + ".key")
+    if os.path.lexists(_archive_marker(key_path)):
+        raise RuntimeError(f"an earlier attempt's archive was interrupted; reconcile manually: {log_path.name}")
+    if os.path.lexists(log_path):
+        info = os.lstat(log_path)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise RuntimeError(f"active log is linked or not a regular file; reconcile manually: {log_path.name}")
+        if not os.path.lexists(key_path):
+            raise RuntimeError(f"active log has no saved key; reconcile manually: {log_path.name}")
+    if os.path.lexists(key_path):
+        _private_key_file(key_path)
+
+
+def _set_aside(log_path, key_path):
+    """Move an earlier attempt's log and key together to the first free <match>.attempt-<n> names, so a retry never
+    replaces a key whose log still exists. A marker brackets the links and unlinks: if any step is interrupted the marker
+    stays, and check_attempt refuses the next attempt until someone reconciles by hand, so no step can lose a pair."""
+    stem = key_path.name.removesuffix(".key")
+    log_path = Path(log_path)
+    for n in range(1, 1000):
+        moves = [(key_path, key_path.with_name(f"{stem}.attempt-{n}.key"))]
+        if os.path.lexists(log_path):
+            moves.append((log_path, log_path.with_name(f"{stem}.attempt-{n}.jsonl")))
+        if any(os.path.lexists(target) for _, target in moves):
+            continue
+        marker = _archive_marker(key_path)
+        os.close(os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
+        for source, target in moves:
+            os.link(source, target, follow_symlinks=False)
+        for source, _ in moves:
+            os.unlink(source)
+        os.unlink(marker)
+        return
+    raise RuntimeError(f"too many earlier attempts of {stem}; reconcile manually")
+
+
+def save_key(log_path, key):
+    """Keep a match's log key beside its league directory, privately: <dir>/keys/<match>.key (directory 0700, file 0600).
+    An existing key is never replaced: after check_attempt, a retry first moves the earlier attempt's log and key together
+    to <match>.attempt-<n>.jsonl and keys/<match>.attempt-<n>.key. results.jsonl never holds the key; eval.clips
+    --key-file and eval.replay --key read it to authenticate."""
+    keys = Path(log_path).parent / "keys"
+    keys.mkdir(mode=0o700, exist_ok=True)
+    if keys.is_symlink() or stat.S_IMODE(keys.stat().st_mode) & 0o077:
+        raise RuntimeError(f"key directory {keys} must be a private directory (chmod 700), not a link")
+    check_attempt(log_path)
+    path = keys / (Path(log_path).name.removesuffix(".jsonl") + ".key")
+    if os.path.lexists(path):
+        _set_aside(log_path, path)
+    temporary = keys / f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(key.encode() if isinstance(key, str) else key)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.link(temporary, path, follow_symlinks=False)  # fails if the name is taken: never replaces a key
+    finally:
+        temporary.unlink(missing_ok=True)
+    return path
+
+
+def _publish(source, destination):
+    """Copy a signed log into place through a new temporary file and os.replace: an existing name is swapped, never
+    opened or truncated, so an inode another name still holds keeps its bytes."""
+    destination = Path(destination)
+    temporary = destination.with_name(f".{destination.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    try:
+        with os.fdopen(fd, "wb") as stream, open(source, "rb") as src:
+            shutil.copyfileobj(src, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, destination)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
 def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=12288, max_input_tokens=114688, timeout=180.0):
     """Play one match in an owned container and export its log."""
     from env.container import BridgeContainer
@@ -572,6 +667,7 @@ def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=
     import tempfile
     import shutil
     with BridgeContainer(scenario=row["scenario"], seed=row["seed"]) as container:
+        save_key(log_path, container.log_key)  # before any play, so an error log can be authenticated too
         clients = {}
         outcome = None
         forfeit_player = None
@@ -682,9 +778,9 @@ def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=
                             raise ValueError("expected one canonical episode log")
                     else:
                         destination = Path(log_path).with_suffix(".error.jsonl") if failed else log_path
-                        shutil.copyfile(candidates[0], destination)
+                        _publish(candidates[0], destination)
                         if forfeit_player is not None:
-                            shutil.copyfile(candidates[0], Path(log_path).with_suffix(".error.jsonl"))
+                            _publish(candidates[0], Path(log_path).with_suffix(".error.jsonl"))
                         episode_name = candidates[0].name
                         last_slice = _last_slice(candidates[0])
             finally:

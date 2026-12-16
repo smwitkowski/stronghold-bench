@@ -909,3 +909,111 @@ def test_malformed_manifest_fields_never_break_the_page(tmp_path, marked):
         clip_manifest(manifest, [clip])
         rv.render_match(marked, page, trusted=True, clips=manifest)
         assert page.read_bytes() == plain, bad
+
+
+def test_capture_checks_the_replay_and_stamps_fingerprints(tmp_path):
+    """A keyless capture writes rows only when the replayed log matches, with each frame's signed fingerprint."""
+    def log(path, key, fingerprint):
+        out = Log(path, key.encode())
+        out.write("start", scenario={"save": "map-a", "slice_ticks": 200}, scenario_name="pvp", seed=1, tick=0, scenario_sha256="x")
+        for p in (1, 2):
+            out.write("input", player=p, slice=0, cmd="end_turn", args={})
+        out.write("slice", slice=0, tick=200, ticks_run=200, fingerprint=fingerprint, match_over={"winner": 1})
+        out.write("match_end", tick=200, outcome={"winner": 1})
+        out.close()
+        return path
+
+    class Player:
+        def _call(self, cmd, **args): return {}
+        def state(self): return {"units": [], "buildings": []}
+        def health(self): return {"ok": True}
+        def close(self): pass
+
+    def factory(fingerprint):
+        class Container:
+            log_key = "replay-key"
+            def __init__(self, scenario, seed, **kwargs): pass
+            def __enter__(self): return self
+            def __exit__(self, *args): pass
+            def client(self, seat): return Player()
+            def logs(self, directory): log(tmp_path / directory / "episode-r.jsonl", self.log_key, fingerprint)
+        return Container
+    original = log(tmp_path / "m.jsonl", "lost-key", "a" * 64)
+    out = tmp_path / "m.replay.jsonl"
+    rows = rv.capture_frames(original, out, container_factory=factory("a" * 64), check=True)
+    assert rows[0]["verdict"] == "REPLAY-SAME (unauthenticated original)" and rows[1]["fingerprint"] == "a" * 64
+    assert json.loads(out.read_text().splitlines()[1])["fingerprint"] == "a" * 64
+    out.unlink()
+    with pytest.raises(ValueError, match="REPLAY-DIFF: slice 0 fingerprint"):
+        rv.capture_frames(original, out, container_factory=factory("b" * 64), check=True)
+    assert not out.exists()
+
+
+def test_capture_reads_the_episode_once(tmp_path, monkeypatch):
+    """Swapping the file after capture starts (same length, opposite winner) changes nothing: the projection, the
+    replayed inputs, the comparison and the fingerprints all come from the one read."""
+    def log(path, key, winner, fingerprint):
+        out = Log(path, key.encode())
+        out.write("start", scenario={"save": "map-a", "slice_ticks": 200}, scenario_name="pvp", seed=1, tick=0, scenario_sha256="x")
+        for p in (1, 2):
+            out.write("input", player=p, slice=0, cmd="end_turn", args={})
+        out.write("slice", slice=0, tick=200, ticks_run=200, fingerprint=fingerprint, match_over={"winner": winner, "reason": "lord dead"})
+        out.write("match_end", tick=200, outcome={"winner": winner, "reason": "lord dead"})
+        out.close()
+        return path
+
+    original = log(tmp_path / "m.jsonl", "lost-key", 1, "a" * 64)
+    swapped = log(tmp_path / "swap.jsonl", "lost-key", 2, "b" * 64)
+    assert len(original.read_bytes()) == len(swapped.read_bytes())
+
+    class Player:
+        def _call(self, cmd, **args): return {}
+        def state(self): return {"units": [], "buildings": []}
+        def health(self): return {"ok": True}
+        def close(self): pass
+
+    class Container:
+        log_key = "replay-key"
+        def __init__(self, scenario, seed, **kwargs): pass
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def client(self, seat): return Player()
+        def logs(self, directory): log(tmp_path / directory / "episode-r.jsonl", self.log_key, 1, "a" * 64)
+    read = rv._episode
+
+    def read_then_swap(path, key):
+        result = read(path, key)
+        original.write_bytes(swapped.read_bytes())  # the file changes right after capture has read it
+        return result
+    monkeypatch.setattr(rv, "_episode", read_then_swap)
+    rows = rv.capture_frames(original, tmp_path / "m.replay.jsonl", container_factory=Container, check=True)
+    assert rows[0]["outcome"]["winner"] == 1 and rows[0]["verdict"] == "REPLAY-SAME (unauthenticated original)"
+    assert rows[1]["fingerprint"] == "a" * 64 and rows[1]["match_over"]["winner"] == 1
+
+
+def test_capture_takes_the_world_from_game_memory_when_the_host_can_read_it(tmp_path, monkeypatch):
+    """The match-over reply has no state: the memory reader still gives that slice's world, and walls only when changed."""
+    import env.container
+    path = episode(tmp_path / "episode.jsonl")
+    walls = iter([{"1": [[1, 2]], "2": []}, {"1": [[1, 2]], "2": []}])
+    world = lambda: {"units": [[7, 2, "lord", 70, 200, 1119]], "buildings": [], "crew": {}, "walls": next(walls)}  # noqa: E731
+    monkeypatch.setattr(rv, "_host_world", lambda container: ({"terrain": None, "elevation": None}, world))
+
+    class Player:
+        def _call(self, cmd, **args):
+            if cmd == "build":
+                raise ValueError("refused")  # as the log's refusal
+            return {"match_over": {"winner": 1}} if cmd == "end_turn" else {}
+        def state(self): return {"gold": 5, "units": [], "buildings": []}
+        def health(self): return {"ok": True}
+        def close(self): pass
+
+    class Container:
+        def __init__(self, scenario, seed, **kwargs): assert kwargs["image"] == "crusader-base:old"
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def client(self, seat): return Player()
+    monkeypatch.setattr(env.container, "BridgeContainer", Container)
+    rows = rv.capture_frames(path, tmp_path / "x.replay.jsonl", image="crusader-base:old", check=False)
+    assert [f["units"] for f in rows[1:]] == [[[7, 2, "lord", 70, 200, 1119]]] * 2
+    assert [("walls" in f) for f in rows[1:]] == [True, False]

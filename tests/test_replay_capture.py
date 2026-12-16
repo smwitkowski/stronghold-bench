@@ -582,13 +582,15 @@ def test_storage_failures_leave_the_signed_episode_and_result_unchanged(tmp_path
 
 
 def test_the_signed_episode_is_saved_before_the_replay(tmp_path, monkeypatch):
-    order, real = [], shutil.copyfile
+    # the signed episode is published by league._publish (temporary file + rename), the replay by shutil.copyfile
+    order, real, publish = [], shutil.copyfile, league._publish
     monkeypatch.setattr(shutil, "copyfile", lambda src, dst, **kw: (order.append(pathlib.Path(dst).name), real(src, dst, **kw))[1])
+    monkeypatch.setattr(league, "_publish", lambda src, dst: (order.append(pathlib.Path(dst).name), publish(src, dst))[1])
     result, _, target = league_match(tmp_path / "m", monkeypatch)
     assert result["status"] == "finished" and target.exists()
     assert order.index("m.jsonl") < min(i for i, name in enumerate(order) if name.startswith(".replay-"))
-    monkeypatch.setattr(shutil, "copyfile", lambda src, dst, **kw: (_ for _ in ()).throw(OSError(28, "quota"))
-                        if pathlib.Path(dst).name == "m.jsonl" else real(src, dst, **kw))
+    monkeypatch.setattr(league, "_publish", lambda src, dst: (_ for _ in ()).throw(OSError(28, "quota"))
+                        if pathlib.Path(dst).name == "m.jsonl" else publish(src, dst))
     with pytest.raises(OSError):
         league_match(tmp_path / "full", monkeypatch)
     assert not (tmp_path / "full" / "out" / "m.replay.jsonl").exists()  # no replay without its signed episode

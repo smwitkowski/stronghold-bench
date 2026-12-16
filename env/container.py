@@ -98,7 +98,7 @@ class BridgeContainer:
         if self.url is not None:
             return self
         try:
-            command = ["docker", "run", "-d", "--name", self.name, "-p", "127.0.0.1::8000", "-e", f"SCENARIO={self.scenario}", "-e", f"SEED={self.seed}", "-e", f"BENCH_LOG_KEY={self.log_key}"]
+            command = ["docker", "run", "-d", "--name", self.name, "-p", "127.0.0.1::8000", "-e", f"SCENARIO={self.scenario}", "-e", f"SEED={self.seed}", "-e", "BENCH_LOG_KEY"]
             if self.vnc:
                 command += ["-e", "VNC=1", "-e", "BENCH_DRAW_EVERY=1", "-p", f"127.0.0.1:{self.vnc_port}:5900"]
             if self.speed is not None:
@@ -109,7 +109,10 @@ class BridgeContainer:
                 command += ["-e", f"{ADMISSION_ENV}={self.admission}"]
             if CAPTURE_ENV in os.environ:  # the referee reads the replay-capture opt-out inside the container
                 command += ["-e", f"{CAPTURE_ENV}={os.environ[CAPTURE_ENV]}"]
-            subprocess.run(command + [self.image], check=True, capture_output=True)
+            # The key reaches docker through its environment (`-e NAME` copies the value), never its arguments, so a
+            # failed launch's CalledProcessError, which prints the command, cannot leak it.
+            subprocess.run(command + [self.image], check=True, capture_output=True,
+                           env={**os.environ, "BENCH_LOG_KEY": self.log_key})
             self.owned = True
             _register_signals(self)
             result = subprocess.run(["docker", "port", self.name, "8000/tcp"], check=True, capture_output=True, text=True)
