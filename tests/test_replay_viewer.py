@@ -1054,3 +1054,8 @@ def test_legacy_submissions_mark_their_adjacent_input_refused(tmp_path):
     commands = rv.from_episode(tmp_path / "m.jsonl")[1]["commands"]
     assert [(c[0], c[1], c[3], c[4]) for c in commands] == [
         (1, "build", False, "site blocked"), (2, "recruit", True, None), (1, "build", True, None), (2, "build", True, None)]
+
+
+def test_a_gold_shortfall_is_cannot_afford():
+    for error in ("100 wood cost 150 gold (15 per 10); you have 40 not yet spent", "5 spearman cost 100 gold; you have 3 not yet spent"):
+        assert rv.refusal({"stage": "submit", "error": error}) == "cannot afford"

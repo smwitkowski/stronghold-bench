@@ -66,6 +66,7 @@ ALERT = re.compile(r"(Enemy soldier entered territory|Own soldier damaged): id \
                    r"Own building destroyed|Own building damaged|Granary empty|Siege engine appeared")
 # Refused orders show one of these fixed categories, never the referee's error text (it can echo argument names).
 REFUSALS = (("crew", "no crew or ammunition"), ("ammunition", "no crew or ammunition"), ("needs", "cannot afford"),
+            ("not yet spent", "cannot afford"),  # "<n> wood cost <g> gold (...); you have <b> not yet spent"
             ("afford", "cannot afford"), ("not free", "site blocked"), ("cannot place", "site blocked"),
             ("unreachable", "unreachable"), ("market", "needs a market"), ("argument", "invalid arguments"))
 STAGE_REFUSAL = {"parse": "invalid order", "submit": "refused", "exec": "failed in game"}
