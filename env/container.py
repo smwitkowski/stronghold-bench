@@ -16,6 +16,7 @@ from crusader import Game
 from bridge.referee import ADMISSION_ENV, FLUSH_ORDER_ENV
 from bridge.replay_capture import CAPTURE_ENV
 
+SCENARIO_MOUNT = "/opt/bench/skills-scenarios"
 _active = set()
 _previous_handlers = {}
 _signal_scopes = 0
@@ -70,8 +71,11 @@ def container_signal_scope():
 
 
 class BridgeContainer:
-    def __init__(self, scenario="pvp-ltn-fast", seed=1, *, url=None, client_factory=None, image=None, log_key=None, vnc=False, vnc_port=None, speed=None, flush_order=None, admission=None):
+    def __init__(self, scenario="pvp-ltn-fast", seed=1, *, url=None, client_factory=None, image=None, log_key=None, vnc=False, vnc_port=None, speed=None, flush_order=None, admission=None, scenario_dir=None):
         self.scenario, self.seed = scenario, seed
+        # A host directory of scenario files mounted read-only as the bridge's SCENARIO_DIR (eval.skills challenge
+        # scenarios); None keeps the image's own bridge/scenarios.
+        self.scenario_dir = scenario_dir
         self.flush_order = flush_order  # None: the bridge's default rule (bridge.referee.FLUSH_ORDER)
         self.admission = admission  # None: the bridge's default rule (bridge.referee.ADMISSION)
         self.vnc, self.vnc_port, self.speed = vnc, vnc_port, speed
@@ -103,6 +107,8 @@ class BridgeContainer:
                 command += ["-e", "VNC=1", "-e", "BENCH_DRAW_EVERY=1", "-p", f"127.0.0.1:{self.vnc_port}:5900"]
             if self.speed is not None:
                 command += ["-e", f"BENCH_SPEED={int(self.speed)}"]
+            if self.scenario_dir is not None:
+                command += ["-v", f"{os.path.abspath(self.scenario_dir)}:{SCENARIO_MOUNT}:ro", "-e", f"SCENARIO_DIR={SCENARIO_MOUNT}"]
             if self.flush_order is not None:
                 command += ["-e", f"{FLUSH_ORDER_ENV}={self.flush_order}"]
             if self.admission is not None:

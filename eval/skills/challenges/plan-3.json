@@ -1,0 +1,149 @@
+{
+  "id": "plan-3",
+  "category": "planning",
+  "title": "Food and a garrison",
+  "brief": "By tick 6000, deliver at least 8 food to your granary and have an army worth at least 800 gold. The score is the weaker of the two, as a fraction of its target.",
+  "scenario": {
+    "base": "pvp-ltn-fast",
+    "peace_ticks": 6000
+  },
+  "seed": 33,
+  "end_tick": 6000,
+  "stressor": "none",
+  "objective": {
+    "metric": {
+      "min": [
+        {
+          "ratio": [
+            "agent.food_delivered",
+            8
+          ]
+        },
+        {
+          "ratio": [
+            "agent.army_gold",
+            800
+          ]
+        }
+      ]
+    },
+    "pass": {
+      "op": ">=",
+      "value": 1
+    },
+    "score": {
+      "zero": 0,
+      "full": 1
+    }
+  },
+  "limits": [
+    "Seat 2 only ends its turns (stressor none): nothing in the match competes for the agent's resources.",
+    "Scored on the signed end-of-match summary only; per-good stock, building and unit counts by type are not signed, so they are not scored.",
+    "Two fixed targets; the metric is min(food/8, army/800). The negative policy builds only the food side."
+  ],
+  "examples": {
+    "positive": {
+      "tick": 6000,
+      "outcome": {
+        "reason": "lord health",
+        "winner": null
+      },
+      "summary": {
+        "1": {
+          "army_gold": 1056,
+          "enclosed": false,
+          "food_delivered": 16,
+          "fort_damage_taken": 0,
+          "fort_gold": 175,
+          "gold": 2158,
+          "kill_points": 0,
+          "lord_hp": 150000,
+          "lord_max_hp": 150000,
+          "popularity": 100.0,
+          "population": 30,
+          "siege_gold": 0,
+          "stock_sell_gold": 563,
+          "tax_net": 0,
+          "was_enclosed": false
+        },
+        "2": {
+          "army_gold": 126,
+          "enclosed": false,
+          "food_delivered": 0,
+          "fort_damage_taken": 0,
+          "fort_gold": 175,
+          "gold": 3088,
+          "kill_points": 0,
+          "lord_hp": 150000,
+          "lord_max_hp": 150000,
+          "popularity": 9.5,
+          "population": 12,
+          "siege_gold": 0,
+          "stock_sell_gold": 436,
+          "tax_net": 0,
+          "was_enclosed": false
+        }
+      },
+      "source": "signed summary of calibration run y-ltn-steward.public.scripted-steward (seed 1)"
+    },
+    "negative": {
+      "tick": 6000,
+      "outcome": {
+        "reason": "lord health",
+        "winner": null
+      },
+      "summary": {
+        "1": {
+          "army_gold": 126,
+          "enclosed": false,
+          "food_delivered": 16,
+          "fort_damage_taken": 0,
+          "fort_gold": 175,
+          "gold": 3088,
+          "kill_points": 0,
+          "lord_hp": 150000,
+          "lord_max_hp": 150000,
+          "popularity": 100.0,
+          "population": 30,
+          "siege_gold": 0,
+          "stock_sell_gold": 569,
+          "tax_net": 0,
+          "was_enclosed": false
+        },
+        "2": {
+          "army_gold": 126,
+          "enclosed": false,
+          "food_delivered": 0,
+          "fort_damage_taken": 0,
+          "fort_gold": 175,
+          "gold": 3088,
+          "kill_points": 0,
+          "lord_hp": 150000,
+          "lord_max_hp": 150000,
+          "popularity": 9.5,
+          "population": 12,
+          "siege_gold": 0,
+          "stock_sell_gold": 436,
+          "tax_net": 0,
+          "was_enclosed": false
+        }
+      },
+      "source": "signed summary of calibration run x-ltn-farmer.public.scripted-farmer (seed 1)"
+    }
+  },
+  "policies": {
+    "positive": "steward",
+    "negative": "farmer"
+  },
+  "variants": {
+    "public": [
+      {
+        "id": "p2",
+        "seed": 34
+      }
+    ],
+    "heldout_commitment": "67e1be9e917af917491b31f7610c3a5f5630d30c470d47d7fd26d2d2fd4a7930"
+  },
+  "status": "live-validated",
+  "status_reason": "Live-validated 2026-12-15/16 on the real engine (scripted players): the positive policy passed and the negative failed at the spec's seed, and every signed log re-verified."
+}

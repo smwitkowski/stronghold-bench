@@ -1,0 +1,134 @@
+{
+  "id": "spat-2",
+  "category": "spatial",
+  "title": "Enclose the keep on a second map",
+  "brief": "On a different map, by tick 6000, surround your keep completely with your own walls, towers or gatehouses.",
+  "scenario": {
+    "base": "pvp-inches-apart",
+    "peace_ticks": 6000
+  },
+  "seed": 42,
+  "end_tick": 6000,
+  "stressor": "none",
+  "objective": {
+    "metric": "agent.enclosed",
+    "pass": {
+      "op": "==",
+      "value": 1
+    },
+    "score": {
+      "zero": 0,
+      "full": 1
+    }
+  },
+  "limits": [
+    "Seat 2 only ends its turns (stressor none): nothing in the match competes for the agent's resources.",
+    "Scored on the signed end-of-match summary only; per-good stock, building and unit counts by type are not signed, so they are not scored.",
+    "Enclosure is the referee's fort scan at the end (pass/fail)."
+  ],
+  "examples": {
+    "positive": {
+      "tick": 6000,
+      "outcome": {
+        "reason": "lord health",
+        "winner": null
+      },
+      "summary": {
+        "1": {
+          "army_gold": 126,
+          "enclosed": true,
+          "food_delivered": 9,
+          "fort_damage_taken": 0,
+          "fort_gold": 588,
+          "gold": 3480,
+          "kill_points": 0,
+          "lord_hp": 150000,
+          "lord_max_hp": 150000,
+          "popularity": 100.0,
+          "population": 10,
+          "siege_gold": 0,
+          "stock_sell_gold": 465,
+          "tax_net": 0,
+          "was_enclosed": true
+        },
+        "2": {
+          "army_gold": 126,
+          "enclosed": false,
+          "food_delivered": 13,
+          "fort_damage_taken": 0,
+          "fort_gold": 245,
+          "gold": 3480,
+          "kill_points": 0,
+          "lord_hp": 150000,
+          "lord_max_hp": 150000,
+          "popularity": 100.0,
+          "population": 10,
+          "siege_gold": 0,
+          "stock_sell_gold": 684,
+          "tax_net": 0,
+          "was_enclosed": false
+        }
+      },
+      "source": "signed summary of live validation run spat-2.public.scripted-positive (seed 42)"
+    },
+    "negative": {
+      "tick": 6000,
+      "outcome": {
+        "reason": "lord health",
+        "winner": null
+      },
+      "summary": {
+        "1": {
+          "army_gold": 126,
+          "enclosed": false,
+          "food_delivered": 13,
+          "fort_damage_taken": 0,
+          "fort_gold": 175,
+          "gold": 3480,
+          "kill_points": 0,
+          "lord_hp": 150000,
+          "lord_max_hp": 150000,
+          "popularity": 100.0,
+          "population": 10,
+          "siege_gold": 0,
+          "stock_sell_gold": 684,
+          "tax_net": 0,
+          "was_enclosed": false
+        },
+        "2": {
+          "army_gold": 126,
+          "enclosed": false,
+          "food_delivered": 13,
+          "fort_damage_taken": 0,
+          "fort_gold": 245,
+          "gold": 3480,
+          "kill_points": 0,
+          "lord_hp": 150000,
+          "lord_max_hp": 150000,
+          "popularity": 100.0,
+          "population": 10,
+          "siege_gold": 0,
+          "stock_sell_gold": 684,
+          "tax_net": 0,
+          "was_enclosed": false
+        }
+      },
+      "source": "signed summary of calibration run x-inch-nop.public.scripted-nop (seed 1)"
+    }
+  },
+  "policies": {
+    "positive": "waller",
+    "negative": "nop"
+  },
+  "variants": {
+    "public": [
+      {
+        "id": "p2",
+        "seed": 43
+      }
+    ],
+    "heldout_commitment": "67e1be9e917af917491b31f7610c3a5f5630d30c470d47d7fd26d2d2fd4a7930"
+  },
+  "status": "live-validated",
+  "status_reason": "Live-validated 2026-12-15/16 on the real engine (scripted players): the positive policy passed and the negative failed at the spec's seed, and every signed log re-verified."
+}

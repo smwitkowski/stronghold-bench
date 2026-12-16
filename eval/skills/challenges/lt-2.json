@@ -1,0 +1,142 @@
+{
+  "id": "lt-2",
+  "category": "long-term",
+  "title": "An economy that runs itself",
+  "brief": "You can give orders only until tick 2400. Deliver as much food as you can by tick 6000 and keep popularity at 45 or more at the end.",
+  "scenario": {
+    "base": "pvp-ltn-fast",
+    "peace_ticks": 6000
+  },
+  "seed": 72,
+  "end_tick": 6000,
+  "stressor": "none",
+  "objective": {
+    "metric": "agent.food_delivered",
+    "pass": {
+      "op": ">=",
+      "value": 8
+    },
+    "score": {
+      "zero": 0,
+      "full": 40
+    },
+    "require": [
+      {
+        "metric": "agent.popularity",
+        "op": ">=",
+        "value": 45
+      }
+    ]
+  },
+  "limits": [
+    "Seat 2 only ends its turns (stressor none): nothing in the match competes for the agent's resources.",
+    "Scored on the signed end-of-match summary only; per-good stock, building and unit counts by type are not signed, so they are not scored.",
+    "After the handoff the agent only ends turns."
+  ],
+  "examples": {
+    "positive": {
+      "tick": 6000,
+      "outcome": {
+        "reason": "lord health",
+        "winner": null
+      },
+      "summary": {
+        "1": {
+          "army_gold": 126,
+          "enclosed": false,
+          "food_delivered": 16,
+          "fort_damage_taken": 0,
+          "fort_gold": 175,
+          "gold": 3088,
+          "kill_points": 0,
+          "lord_hp": 150000,
+          "lord_max_hp": 150000,
+          "popularity": 100.0,
+          "population": 30,
+          "siege_gold": 0,
+          "stock_sell_gold": 569,
+          "tax_net": 0,
+          "was_enclosed": false
+        },
+        "2": {
+          "army_gold": 126,
+          "enclosed": false,
+          "food_delivered": 0,
+          "fort_damage_taken": 0,
+          "fort_gold": 175,
+          "gold": 3088,
+          "kill_points": 0,
+          "lord_hp": 150000,
+          "lord_max_hp": 150000,
+          "popularity": 9.5,
+          "population": 12,
+          "siege_gold": 0,
+          "stock_sell_gold": 436,
+          "tax_net": 0,
+          "was_enclosed": false
+        }
+      },
+      "source": "signed summary of calibration run x-lt2-farmer.public.scripted-farmer (seed 1)"
+    },
+    "negative": {
+      "tick": 6000,
+      "outcome": {
+        "reason": "lord health",
+        "winner": null
+      },
+      "summary": {
+        "1": {
+          "army_gold": 126,
+          "enclosed": false,
+          "food_delivered": 0,
+          "fort_damage_taken": 0,
+          "fort_gold": 175,
+          "gold": 3224,
+          "kill_points": 0,
+          "lord_hp": 150000,
+          "lord_max_hp": 150000,
+          "popularity": 0.0,
+          "population": 4,
+          "siege_gold": 0,
+          "stock_sell_gold": 436,
+          "tax_net": 136,
+          "was_enclosed": false
+        },
+        "2": {
+          "army_gold": 126,
+          "enclosed": false,
+          "food_delivered": 0,
+          "fort_damage_taken": 0,
+          "fort_gold": 175,
+          "gold": 3088,
+          "kill_points": 0,
+          "lord_hp": 150000,
+          "lord_max_hp": 150000,
+          "popularity": 9.5,
+          "population": 12,
+          "siege_gold": 0,
+          "stock_sell_gold": 436,
+          "tax_net": 0,
+          "was_enclosed": false
+        }
+      },
+      "source": "signed summary of calibration run x-lt2-gouger.public.scripted-gouger (seed 1)"
+    }
+  },
+  "policies": {
+    "positive": "farmer",
+    "negative": "gouger"
+  },
+  "variants": {
+    "public": [
+      {
+        "id": "p2",
+        "seed": 73
+      }
+    ],
+    "heldout_commitment": "67e1be9e917af917491b31f7610c3a5f5630d30c470d47d7fd26d2d2fd4a7930"
+  },
+  "status": "live-validated",
+  "handoff_tick": 2400,
+  "status_reason": "Live-validated 2026-12-15/16 on the real engine (scripted players): the positive policy passed and the negative failed at the spec's seed, and every signed log re-verified."
+}

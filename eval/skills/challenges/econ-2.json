@@ -1,0 +1,136 @@
+{
+  "id": "econ-2",
+  "category": "economy",
+  "title": "Grow the treasury",
+  "brief": "You start with 1000 gold. End at tick 6000 with as much gold as you can; 1150 or more passes.",
+  "scenario": {
+    "base": "pvp-ltn-fast",
+    "peace_ticks": 6000,
+    "start_gold": 1000
+  },
+  "seed": 12,
+  "end_tick": 6000,
+  "stressor": "none",
+  "objective": {
+    "metric": "agent.gold",
+    "pass": {
+      "op": ">=",
+      "value": 1150
+    },
+    "score": {
+      "zero": 1000,
+      "full": 1500
+    }
+  },
+  "limits": [
+    "Seat 2 only ends its turns (stressor none): nothing in the match competes for the agent's resources.",
+    "Scored on the signed end-of-match summary only; per-good stock, building and unit counts by type are not signed, so they are not scored.",
+    "Gold only: goods in store are not counted.",
+    "The match setup adds 88 gold to the start gold on this map, so doing nothing ends near 1088."
+  ],
+  "examples": {
+    "positive": {
+      "tick": 6000,
+      "outcome": {
+        "reason": "lord health",
+        "winner": null
+      },
+      "summary": {
+        "1": {
+          "army_gold": 126,
+          "enclosed": false,
+          "food_delivered": 16,
+          "fort_damage_taken": 0,
+          "fort_gold": 175,
+          "gold": 1271,
+          "kill_points": 0,
+          "lord_hp": 150000,
+          "lord_max_hp": 150000,
+          "popularity": 56.0,
+          "population": 30,
+          "siege_gold": 0,
+          "stock_sell_gold": 569,
+          "tax_net": 183,
+          "was_enclosed": false
+        },
+        "2": {
+          "army_gold": 126,
+          "enclosed": false,
+          "food_delivered": 0,
+          "fort_damage_taken": 0,
+          "fort_gold": 175,
+          "gold": 1088,
+          "kill_points": 0,
+          "lord_hp": 150000,
+          "lord_max_hp": 150000,
+          "popularity": 9.5,
+          "population": 12,
+          "siege_gold": 0,
+          "stock_sell_gold": 436,
+          "tax_net": 0,
+          "was_enclosed": false
+        }
+      },
+      "source": "signed summary of calibration run x-ltn1000-taxman.public.scripted-taxman (seed 1)"
+    },
+    "negative": {
+      "tick": 6000,
+      "outcome": {
+        "reason": "lord health",
+        "winner": null
+      },
+      "summary": {
+        "1": {
+          "army_gold": 1166,
+          "enclosed": false,
+          "food_delivered": 0,
+          "fort_damage_taken": 0,
+          "fort_gold": 175,
+          "gold": 48,
+          "kill_points": 0,
+          "lord_hp": 150000,
+          "lord_max_hp": 150000,
+          "popularity": 37.5,
+          "population": 10,
+          "siege_gold": 0,
+          "stock_sell_gold": 426,
+          "tax_net": 0,
+          "was_enclosed": false
+        },
+        "2": {
+          "army_gold": 126,
+          "enclosed": false,
+          "food_delivered": 0,
+          "fort_damage_taken": 0,
+          "fort_gold": 175,
+          "gold": 1088,
+          "kill_points": 0,
+          "lord_hp": 150000,
+          "lord_max_hp": 150000,
+          "popularity": 9.5,
+          "population": 12,
+          "siege_gold": 0,
+          "stock_sell_gold": 436,
+          "tax_net": 0,
+          "was_enclosed": false
+        }
+      },
+      "source": "signed summary of calibration run x-ltn1000-spender.public.scripted-spender (seed 1)"
+    }
+  },
+  "policies": {
+    "positive": "taxman",
+    "negative": "spender"
+  },
+  "variants": {
+    "public": [
+      {
+        "id": "p2",
+        "seed": 13
+      }
+    ],
+    "heldout_commitment": "67e1be9e917af917491b31f7610c3a5f5630d30c470d47d7fd26d2d2fd4a7930"
+  },
+  "status": "live-validated",
+  "status_reason": "Live-validated 2026-12-15/16 on the real engine (scripted players): the positive policy passed and the negative failed at the spec's seed, and every signed log re-verified."
+}

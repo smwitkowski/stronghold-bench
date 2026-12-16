@@ -1,0 +1,138 @@
+{
+  "id": "def-1",
+  "category": "defense",
+  "title": "Survive a rush",
+  "brief": "A rival recruits Arabian swordsmen from the start and sends them at your lord. Keep your lord alive and healthy until tick 6000.",
+  "scenario": {
+    "base": "pvp-ltn-fast",
+    "peace_ticks": 0
+  },
+  "seed": 51,
+  "end_tick": 6000,
+  "stressor": "bot:rush",
+  "objective": {
+    "metric": {
+      "ratio": [
+        "agent.lord_hp",
+        "agent.lord_max_hp"
+      ]
+    },
+    "pass": {
+      "op": ">=",
+      "value": 0.5
+    },
+    "score": {
+      "zero": 0,
+      "full": 1
+    }
+  },
+  "limits": [
+    "Scored on the signed end-of-match summary only; per-good stock, building and unit counts by type are not signed, so they are not scored.",
+    "One scripted attacker (rush); its timing is fixed by its own script."
+  ],
+  "examples": {
+    "positive": {
+      "tick": 6000,
+      "outcome": {
+        "reason": "lord health",
+        "winner": null
+      },
+      "summary": {
+        "1": {
+          "army_gold": 1266,
+          "enclosed": false,
+          "food_delivered": 0,
+          "fort_damage_taken": 0,
+          "fort_gold": 175,
+          "gold": 508,
+          "kill_points": 360,
+          "lord_hp": 150000,
+          "lord_max_hp": 150000,
+          "popularity": 71.5,
+          "population": 2,
+          "siege_gold": 0,
+          "stock_sell_gold": 426,
+          "tax_net": 0,
+          "was_enclosed": false
+        },
+        "2": {
+          "army_gold": 1486,
+          "enclosed": false,
+          "food_delivered": 0,
+          "fort_damage_taken": 0,
+          "fort_gold": 175,
+          "gold": 48,
+          "kill_points": 300,
+          "lord_hp": 150000,
+          "lord_max_hp": 150000,
+          "popularity": 37.5,
+          "population": 10,
+          "siege_gold": 0,
+          "stock_sell_gold": 426,
+          "tax_net": 0,
+          "was_enclosed": false
+        }
+      },
+      "source": "signed summary of calibration run x-rush0-guard.public.scripted-guard (seed 1)"
+    },
+    "negative": {
+      "tick": 5295,
+      "outcome": {
+        "reason": "lord dead",
+        "winner": 2
+      },
+      "summary": {
+        "1": {
+          "army_gold": 108,
+          "enclosed": false,
+          "food_delivered": 0,
+          "fort_damage_taken": 0,
+          "fort_gold": 175,
+          "gold": 3088,
+          "kill_points": 0,
+          "lord_hp": 0,
+          "lord_max_hp": 150000,
+          "popularity": 75.0,
+          "population": 4,
+          "siege_gold": 0,
+          "stock_sell_gold": 436,
+          "tax_net": 0,
+          "was_enclosed": false
+        },
+        "2": {
+          "army_gold": 3086,
+          "enclosed": false,
+          "food_delivered": 0,
+          "fort_damage_taken": 0,
+          "fort_gold": 175,
+          "gold": 48,
+          "kill_points": 4,
+          "lord_hp": 150000,
+          "lord_max_hp": 150000,
+          "popularity": 44.5,
+          "population": 10,
+          "siege_gold": 0,
+          "stock_sell_gold": 426,
+          "tax_net": 0,
+          "was_enclosed": false
+        }
+      },
+      "source": "signed summary of calibration run x-rush0-nop.public.scripted-nop (seed 1)"
+    }
+  },
+  "policies": {
+    "positive": "guard",
+    "negative": "nop"
+  },
+  "variants": {
+    "public": [
+      {
+        "id": "p2",
+        "seed": 52
+      }
+    ],
+    "heldout_commitment": "67e1be9e917af917491b31f7610c3a5f5630d30c470d47d7fd26d2d2fd4a7930"
+  },
+  "status": "live-validated",
+  "status_reason": "Live-validated 2026-12-15/16 on the real engine (scripted players): the positive policy passed and the negative failed at the spec's seed and at its public p2 seed (fights depend on the seed), and every signed log re-verified."
+}
