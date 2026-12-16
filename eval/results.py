@@ -124,6 +124,9 @@ def _project_pilot(pilot):
     usage = pilot.get("usage")
     if usage is not None and not isinstance(usage, dict):
         raise ValueError("pilot usage: expected an object")
+    for k, v in (usage or {}).items():
+        if k not in USAGE_FIELDS or not _number(v):
+            raise ValueError(f"pilot usage: unknown field or non-number {k!r}")
     return {"suite": _label(pilot.get("suite"), "pilot suite", optional=True), "matches": matches, "usage": usage}
 
 
@@ -299,7 +302,7 @@ def legacy(pilot, elo=None):
                 record[p]["wins" if m.get("winner") == seat else "losses" if m.get("winner") == 3 - seat else "draws"] += 1
     return {"label": LEGACY_LABEL, "suite": pilot.get("suite"), "matches": len(pilot.get("matches", [])),
             "players": {p: {k: c[k] for k in ("games", "wins", "losses", "draws", "unfinished")} for p, c in sorted(record.items())},
-            "original_elo": _elo(elo), "usage": _usage(pilot.get("usage"))}
+            "original_elo": _elo(elo, set(record)), "usage": _usage(pilot.get("usage"))}
 
 
 USAGE_FIELDS = ("requests", "prompt_tokens", "cached_tokens", "completion_tokens", "usd")
@@ -314,8 +317,8 @@ def _usage(usage):
     return None if usage is None else {k: v for k, v in usage.items() if k in USAGE_FIELDS and _number(v)}
 
 
-def _elo(elo):
-    """The published Elo as {ratings: {player: number}, method, source}; nothing else is copied."""
+def _elo(elo, players):
+    """The published Elo as {ratings: {player: number}, method, source}; ratings only for the pilot's seated players."""
     if elo is None:
         return None
     if not isinstance(elo, dict) or not isinstance(elo.get("ratings"), dict):
@@ -323,7 +326,10 @@ def _elo(elo):
     out = {}
     for k in elo:
         if k == "ratings":
-            out[k] = {_label(p, "legacy Elo player"): v for p, v in elo[k].items() if _number(v)}
+            for p, v in elo[k].items():
+                if p not in players or not _number(v):
+                    raise ValueError(f"legacy Elo: rating for a player not seated in the pilot, or not a number: {p!r}")
+            out[k] = {_label(p, "legacy Elo player"): v for p, v in elo[k].items()}
         elif k in ("method", "source"):
             out[k] = _one_of(elo[k], ELO_TEXT_LABELS, f"legacy Elo {k}")
     return out

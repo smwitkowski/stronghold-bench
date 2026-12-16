@@ -82,19 +82,12 @@ def test_private_values_fail_closed_and_neither_file_is_written(tmp_path, leak):
         first["verification"]["method"] = "checked with " + "ab" * 32
     elif leak == "opt-path-cost":
         first["cost"]["source"] = "estimate from /opt/bench/prices.json"
-    pilot = {"suite": "s", "matches": [], "usage": {"requests": 3, "raw_transcript": "USER: my secret plan"}}
+    pilot = {"suite": "s", "matches": [], "usage": {"requests": 3}}
+    if leak == "transcript-key":
+        pilot["usage"]["raw_transcript"] = "USER: my secret plan"
     (tmp_path / "m.json").write_text(json.dumps({"runs": [first, second]}))
     (tmp_path / "pilot.json").write_text(json.dumps(pilot))
     argv = [str(tmp_path / "m.json"), "-o", str(tmp_path / "out"), "--resamples", "1000", "--pilot", str(tmp_path / "pilot.json")]
-    if leak == "transcript-key":  # projected away: only usage counts are copied
-        assert res.main(argv) == 0
-        text = (tmp_path / "out" / "results.json").read_text()
-        assert "raw_transcript" not in text and "secret plan" not in text and '"requests": 3' in text
-        out = res.build({"runs": [first, second]}, pilot, resamples=1000)
-        out["legacy_pilot"]["usage"]["raw_transcript"] = "x"
-        with pytest.raises(ValueError, match="unknown fields"):
-            res.sanitize_check(out)
-        return
     with pytest.raises(ValueError):
         res.main(argv)
     assert not (tmp_path / "out" / "results.json").exists() and not (tmp_path / "out" / "summary.md").exists()
@@ -154,3 +147,18 @@ def test_every_rated_pair_fits_two_games(monkeypatch):
     monkeypatch.setattr(res, "rate", lambda rows, **kw: real(rows[:1], **kw))  # as if a leg were dropped in the fit
     with pytest.raises(ValueError, match="fitted games"):
         res.build({"runs": [run(1, A, B, unit="ab"), run(2, B, A, unit="ab", winner=2)]}, resamples=1000)
+
+
+def test_legacy_elo_rejects_a_player_not_seated_in_the_pilot(tmp_path):
+    """Astra r3: a valid-looking label outside every pilot seat stops the build; neither file is written."""
+    first, second = run(1, A, B, unit="ab"), run(2, B, A, unit="ab", winner=2)
+    pilot = {"suite": "s", "matches": [{"match_id": "x", "p1": A, "p2": B, "status": "finished", "winner": 1}]}
+    elo = {"ratings": {A: 1200, B: 1000, "internal.example.test": 1234}, "source": res.ELO_TEXT_LABELS[1]}
+    for name, obj in (("m.json", {"runs": [first, second]}), ("pilot.json", pilot), ("elo.json", elo)):
+        (tmp_path / name).write_text(json.dumps(obj))
+    with pytest.raises(ValueError, match="not seated"):
+        res.main([str(tmp_path / "m.json"), "-o", str(tmp_path / "out"), "--resamples", "1000",
+                  "--pilot", str(tmp_path / "pilot.json"), "--legacy-elo", str(tmp_path / "elo.json")])
+    assert not (tmp_path / "out" / "results.json").exists() and not (tmp_path / "out" / "summary.md").exists()
+    del elo["ratings"]["internal.example.test"]
+    assert set(res.build({"runs": []}, pilot, elo)["legacy_pilot"]["original_elo"]["ratings"]) == {A, B}
