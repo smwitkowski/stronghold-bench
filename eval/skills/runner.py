@@ -414,7 +414,7 @@ def signed_result(spec, var, entries, audit, end_turns=None):
 
 # ---- verify ---------------------------------------------------------------------------------------------------------
 
-def verify_run(spec, row, directory, heldout=None):
+def verify_run(spec, row, directory, heldout=None, allow_legacy_count=False):
     """Re-check one result row against its signed episode. Returns a list of problems (empty: verified). heldout is the
     private file's raw bytes: a held-out row needs it, its SHA-256 must equal the spec's commitment, and the row must
     carry that commitment (a public row carries none)."""
@@ -457,7 +457,12 @@ def verify_run(spec, row, directory, heldout=None):
         from eval.replay import unauthenticated
         audit, authenticated = unauthenticated(entries), False
     count = row.get("agent_end_turns")
-    if "agent_end_turns" in row and (type(count) is not int or count < 0):
+    if "agent_end_turns" not in row:
+        if not allow_legacy_count:
+            problems.append("integrity: the row has no agent_end_turns (the runner's end_turn count), so a turn advanced "
+                            "outside the runner can't be ruled out; rows written before the count was recorded verify "
+                            "only with allow_legacy_count (--allow-legacy-count)")
+    elif type(count) is not int or count < 0:
         problems.append(f"row agent_end_turns is {count!r}")
         count = -1
     signed_problems, derived = signed_result(spec, var, entries, audit, count)
@@ -478,13 +483,13 @@ INCOMPLETE = {("unfinished", f) for f in ("wall_clock", "budget", "forfeit")} | 
                                                                                   ("error", "no_summary")}
 
 
-def verify_dir(directory, specs, heldout=None):
+def verify_dir(directory, specs, heldout=None, allow_legacy_count=False):
     """[(row, problems)] for every row of directory/results.jsonl."""
     directory = Path(directory)
     out = []
     for row in read_log(directory / "results.jsonl"):
         spec = specs.get(row.get("challenge"))
-        out.append((row, ["unknown challenge"] if spec is None else verify_run(spec, row, directory, heldout)))
+        out.append((row, ["unknown challenge"] if spec is None else verify_run(spec, row, directory, heldout, allow_legacy_count)))
     return out
 
 

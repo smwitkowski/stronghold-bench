@@ -24,6 +24,9 @@ def main(argv=None):
     v = sub.add_parser("verify", help="re-check every run in a directory from its signed logs")
     v.add_argument("directory")
     v.add_argument("--heldout", help="the private held-out variant file, to verify held-out runs")
+    v.add_argument("--allow-legacy-count", action="store_true",
+                   help="accept rows written before the runner recorded agent_end_turns, skipping that count check "
+                        "(without it they fail)")
     args = parser.parse_args(argv)
     specs = load()
     if args.command == "list":
@@ -48,12 +51,11 @@ def main(argv=None):
         print(json.dumps({k: row.get(k) for k in ("run", "status", "failure_class", "value", "passed", "score", "scored_tick")}))
         return 0 if row["status"] == "finished" else 1
     bad = 0
-    for row, problems in verify_dir(args.directory, specs, heldout):
+    for row, problems in verify_dir(args.directory, specs, heldout, args.allow_legacy_count):
         bad += bool(problems)
+        legacy = " (legacy: end_turn count not recorded, check skipped)" if "agent_end_turns" not in row and not problems else ""
         print(f"{'OK  ' if not problems else 'FAIL'} {row.get('run')} {row.get('status')} pass={row.get('passed')} "
-              f"value={row.get('value')}" + "".join(f"\n     - {p}" for p in problems)
-              + ("\n     note: legacy row without agent_end_turns; a full-length turn advanced outside the runner is "
-                 "not ruled out" if "agent_end_turns" not in row else ""))
+              f"value={row.get('value')}{legacy}" + "".join(f"\n     - {p}" for p in problems))
     return 1 if bad else 0
 
 

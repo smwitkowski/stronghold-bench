@@ -545,8 +545,6 @@ def test_lt3_control_passes_and_verifies(lt3, tmp_path, monkeypatch):
     row = runner.run(lt3, "public", "scripted:taxer", out, container_factory=LocalContainer)
     assert (row["status"], row["passed"], row["agent_end_turns"]) == ("finished", True, 30)
     assert runner.verify_dir(out, {"lt-3": lt3}) == [(row, [])] and main(["verify", str(out)]) == 0
-    legacy = {k: v for k, v in row.items() if k != "agent_end_turns"}  # rows written before the runner counted
-    assert runner.verify_run(lt3, legacy, out) == []
     assert runner.verify_run(lt3, dict(row, agent_end_turns=29), out) and runner.verify_run(lt3, dict(row, agent_end_turns="30"), out)
 
 
@@ -591,3 +589,37 @@ def test_a_retained_client_cannot_end_a_frozen_turn(lt3, tmp_path, monkeypatch):
     row = runner.run(lt3, "public", "scripted:late", out, container_factory=StubContainer)
     problems = _fails_everywhere(lt3, out, row)
     assert any("max_ticks 1," in p for p in problems) and any("off the schedule" in p for p in problems)
+
+
+def _drop_count(out):
+    """Rewrite results.jsonl with agent_end_turns deleted from every row, as in a row written before it was recorded."""
+    path = out / "results.jsonl"
+    stripped = [{k: v for k, v in r.items() if k != "agent_end_turns"} for r in rows(path)]
+    path.write_text("".join(json.dumps(r, sort_keys=True) + "\n" for r in stripped))
+    return stripped
+
+
+def test_a_row_without_the_end_turn_count_fails_unless_legacy_is_allowed(lt3, tmp_path, monkeypatch, capsys):
+    monkeypatch.setitem(POLICIES, "taxer", TaxEveryTurn)
+    out = tmp_path / "runs"
+    runner.run(lt3, "public", "scripted:taxer", out, container_factory=LocalContainer)
+    row, = _drop_count(out)
+    problems = runner.verify_run(lt3, row, out)
+    assert problems == [p for p in problems if "agent_end_turns" in p] and problems[0].startswith("integrity:")
+    capsys.readouterr()
+    assert main(["verify", str(out)]) == 1 and "FAIL" in capsys.readouterr().out
+    assert runner.verify_run(lt3, row, out, allow_legacy_count=True) == []
+    assert main(["verify", str(out), "--allow-legacy-count"]) == 0
+    assert "OK   lt-3.public.scripted-taxer finished pass=True value=120 (legacy: end_turn count not recorded, check skipped)" \
+        in capsys.readouterr().out
+
+
+def test_an_extra_full_length_advance_with_the_count_deleted_fails_without_the_flag(lt3, tmp_path, monkeypatch):
+    monkeypatch.setitem(POLICIES, "advance", type("A", (Advance,), {"via": "raw", "hints": (200,)}))
+    out = tmp_path / "runs"
+    runner.run(lt3, "public", "scripted:advance", out, container_factory=LocalContainer)
+    row, = _drop_count(out)
+    forged = dict(row, status="finished", failure_class="none", passed=True, score=0.4, value=120, problems=[])
+    (out / "results.jsonl").write_text(json.dumps(forged, sort_keys=True) + "\n")
+    assert any("agent_end_turns" in p for p in runner.verify_run(lt3, forged, out))
+    assert main(["verify", str(out)]) == 1
