@@ -30,46 +30,46 @@
     "positive": {
       "tick": 6000,
       "outcome": {
-        "winner": null,
-        "reason": "lord health"
+        "reason": "lord health",
+        "winner": null
       },
       "summary": {
         "1": {
+          "army_gold": 126,
+          "enclosed": true,
+          "food_delivered": 9,
+          "fort_damage_taken": 0,
+          "fort_gold": 588,
+          "gold": 3480,
+          "kill_points": 0,
           "lord_hp": 150000,
           "lord_max_hp": 150000,
-          "army_gold": 36,
+          "popularity": 100.0,
+          "population": 10,
           "siege_gold": 0,
-          "kill_points": 0,
-          "fort_gold": 511,
-          "fort_damage_taken": 0,
-          "enclosed": true,
-          "was_enclosed": true,
-          "gold": 3000,
-          "stock_sell_gold": 436,
+          "stock_sell_gold": 465,
           "tax_net": 0,
-          "food_delivered": 0,
-          "population": 8,
-          "popularity": 70.0
+          "was_enclosed": true
         },
         "2": {
+          "army_gold": 126,
+          "enclosed": false,
+          "food_delivered": 13,
+          "fort_damage_taken": 0,
+          "fort_gold": 245,
+          "gold": 3480,
+          "kill_points": 0,
           "lord_hp": 150000,
           "lord_max_hp": 150000,
-          "army_gold": 36,
+          "popularity": 100.0,
+          "population": 10,
           "siege_gold": 0,
-          "kill_points": 0,
-          "fort_gold": 175,
-          "fort_damage_taken": 0,
-          "enclosed": false,
-          "was_enclosed": false,
-          "gold": 3000,
-          "stock_sell_gold": 436,
+          "stock_sell_gold": 684,
           "tax_net": 0,
-          "food_delivered": 0,
-          "population": 8,
-          "popularity": 70.0
+          "was_enclosed": false
         }
       },
-      "source": "constructed"
+      "source": "signed summary of live validation run spat-2.public.scripted-positive (seed 42)"
     },
     "negative": {
       "tick": 6000,
@@ -130,5 +130,5 @@
     "heldout_commitment": "67e1be9e917af917491b31f7610c3a5f5630d30c470d47d7fd26d2d2fd4a7930"
   },
   "status": "live-validated",
-  "status_reason": "Live-validated 2026-12-15 on crusader-bench-pml (crusader-base:ss-poll): the positive policy passed and the negative failed at the spec's own seed, one run each, and both signed logs re-verified."
+  "status_reason": "Live-validated 2026-12-15/16 on the real engine (scripted players): the positive policy passed and the negative failed at the spec's seed, and every signed log re-verified."
 }

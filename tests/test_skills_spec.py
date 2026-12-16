@@ -134,3 +134,10 @@ def test_list_command_shows_every_challenge(capsys):
     assert main(["list"]) == 0
     lines = capsys.readouterr().out.splitlines()
     assert len(lines) == 24 and all(line.split()[1] in ("defined", "fixture-ok", "live-validated", "draft") for line in lines)
+
+
+def test_the_challenges_readme_lists_every_challenge_with_its_status():
+    from pathlib import Path
+    text = (Path(skills.__file__).parent / "challenges" / "README.md").read_text()
+    for spec in load().values():
+        assert f"| {spec['id']} | {spec['category']} |" in text and f"| {spec['status']} |" in text

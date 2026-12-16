@@ -293,3 +293,27 @@ def test_waller_rings_round_blocked_tiles_and_fills_gaps():
     game.orders = []
     bot.step(game)
     assert game.orders == []
+
+
+def test_garrison_sets_each_soldier_aggressive_once():
+    from eval.skills.policies import GarrisonBot
+
+    class Game:
+        def __init__(self):
+            self.calls, self.units = [], [{"id": 1, "owner": 1, "type": "arabian_archer", "x": 100, "y": 100}]
+
+        def state(self):
+            return {"orders_remaining": 12, "gold": 0, "idle_peasants": 0, "units": self.units,
+                    "buildings": [{"type": "keep", "x": 97, "y": 97}, {"type": "mercenary_post"}]}
+
+        def set_stance(self, ids, stance):
+            self.calls.append((list(ids), stance))
+            return {"set": stance}
+
+    game, bot = Game(), GarrisonBot()
+    bot.step(game)
+    game.units = game.units + [{"id": 2, "owner": 1, "type": "arabian_swordsman", "x": 101, "y": 100},
+                               {"id": 3, "owner": 1, "type": "spearman", "x": 101, "y": 101}]
+    bot.step(game)
+    bot.step(game)
+    assert game.calls == [([1], "aggressive"), ([2], "aggressive")]

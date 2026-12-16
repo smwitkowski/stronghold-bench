@@ -138,5 +138,5 @@
   },
   "status": "live-validated",
   "handoff_tick": 2400,
-  "status_reason": "Live-validated 2026-12-15 on crusader-bench-pml (crusader-base:ss-poll): the positive policy passed and the negative failed at the spec's own seed, one run each, and both signed logs re-verified."
+  "status_reason": "Live-validated 2026-12-15/16 on the real engine (scripted players): the positive policy passed and the negative failed at the spec's seed, and every signed log re-verified."
 }

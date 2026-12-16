@@ -106,6 +106,8 @@ The league schedules each seed twice with swapped seats. For LLM opponents use `
 
 Results are pass/fail plus a score in [0, 1] for each challenge. They are reported apart from head-to-head and CPU-lord play and never pooled with them.
 
+All 24 are `live-validated` with scripted players: on the real engine the positive policy passed and the negative failed at the spec's seed, plus a second public seed for every challenge with a fight, because fight outcomes depend on the seed. [eval/skills/challenges/README.md](eval/skills/challenges/README.md) tables them. This validates the challenges; no LLM has been run on Skills yet.
+
 **What is measured.** An objective reads only the signed `match_end` record:
 
 - the per-seat `summary`: `gold`, `stock_sell_gold`, `tax_net`, `food_delivered`, `population`, `popularity`, `army_gold`, `siege_gold`, `kill_points`, `fort_gold`, `fort_damage_taken`, `enclosed`, `was_enclosed`, `lord_hp` and `lord_max_hp`;

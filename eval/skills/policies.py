@@ -155,6 +155,23 @@ class GuardBot(SkillBot):
                 self.order(game, "move", far, hx + 4, hy + 4)
 
 
+class GarrisonBot(GuardBot):
+    """GuardBot with the treasury spent on it (18 archers and 20 swordsmen, about 2950 gold) and every soldier set to the
+    aggressive stance once, so the garrison also engages on its own when no order comes (after a handoff)."""
+    ARCHERS, SWORDS = 18, 20
+
+    def __init__(self, player=1):
+        super().__init__(player)
+        self.stanced = set()
+
+    def play(self, game, state):
+        fresh = [u["id"] for u in self.own_units(state) if u.get("type") in ("arabian_archer", "arabian_swordsman")
+                 and u["id"] not in self.stanced]
+        if fresh and self.order(game, "set_stance", fresh, "aggressive") is not None:
+            self.stanced.update(fresh)
+        super().play(game, state)
+
+
 class EngineerBot(SkillBot):
     """Siege train: an engineers' guild, six engineers (30 gold), then catapults ordered in its own half (by the keep)."""
     def play(self, game, state):
@@ -271,5 +288,5 @@ class WallerBot(SkillBot):
 
 
 POLICIES = {**LEAGUE, "farmer": FarmerBot, "taxman": TaxmanBot, "gouger": GougerBot, "spender": SpenderBot,
-            "quarrier": QuarrierBot, "guard": GuardBot, "engineer": EngineerBot,
+            "quarrier": QuarrierBot, "guard": GuardBot, "garrison": GarrisonBot, "engineer": EngineerBot,
             "steady": SteadyTaxBot, "steward": StewardBot, "waller": WallerBot}
