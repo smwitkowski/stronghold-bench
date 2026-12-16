@@ -344,29 +344,42 @@ def handoff_check(entries, handoff_tick, seat=1):
 def advance_check(entries, end_turns=None):
     """Problems with how the signed log's slices advanced. Every end_turn must ask for the full slice (max_ticks equal to
     the scenario's slice_ticks: the runner never asks for less). Slices must close in order, each starting where the
-    last closed, and run the full slice (or to the tick budget) unless the match ended or an alert stopped it after
-    alert_min_ticks. With end_turns (the runner's own count of seat-1 end_turns), the log's seat-1 end_turns must number
-    exactly that: an extra full-length advance by anyone else is otherwise indistinguishable in the log."""
+    last closed, exactly where the referee would have stopped them: at the full slice (or the tick budget), or earlier
+    only on a signed alert. The referee checks after every tick and stops a slice at the later of its first alert for a
+    seat that isn't the AI seat and alert_min_ticks into the slice; that alert is signed as a match_alert event before
+    the slice record. Either non-AI seat's alert stops the shared slice, so seat 2's excuses seat 1's early close unless
+    seat 2 is the CPU. A match that ends may close its slice sooner. With end_turns (the runner's own count of seat-1
+    end_turns), the log's seat-1 end_turns must number exactly that: an extra full-length advance by anyone else is
+    otherwise indistinguishable in the log."""
     if not entries or entries[0].get("kind") != "start":
         return []
     cfg = entries[0].get("scenario") or {}
     size, budget, alert = cfg.get("slice_ticks"), entries[0].get("tick_budget"), cfg.get("alert_min_ticks", 100)
-    if type(size) is not int:
-        return ["start record has no slice_ticks"]
+    ai_seat = cfg.get("ai_seat")
+    if type(size) is not int or type(alert) is not int:
+        return ["start record has no slice_ticks or alert_min_ticks"]
     problems = [f"end_turn row {e['seq']} asks for max_ticks {e.get('max_ticks')!r}, not the slice's {size}"
                 for e in entries if e.get("kind") == "end_turn" and e.get("max_ticks") != size]
-    tick, index = entries[0]["tick"], 0
+    tick, index, alerts = entries[0]["tick"], 0, []
     for e in entries:
+        if e.get("kind") == "event" and e.get("type") == "match_alert" and e.get("player") in (1, 2) \
+                and e.get("player") != ai_seat and type(e.get("tick")) is int:
+            alerts.append(e["tick"])
+            continue
         if e.get("kind") != "slice":
             continue
-        full = size if budget is None else min(size, budget - tick)
+        end = tick + (size if budget is None else min(size, budget - tick))
+        if alerts:
+            end = min(end, max(min(alerts), tick + alert))
         run = e.get("ticks_run")
-        if e.get("slice") != index or type(run) is not int or e.get("tick") != tick + run or run > full or \
-                (run < full and not e.get("match_over") and run < alert):
-            problems.append(f"slice row {e['seq']} (slice {e.get('slice')}, {run} ticks to {e.get('tick')}) is off the "
-                            f"schedule: expected slice {index} from tick {tick}, {full} ticks unless stopped")
+        close = e.get("tick")
+        if e.get("slice") != index or type(run) is not int or close != tick + run or \
+                (close != end if not e.get("match_over") else not tick < close <= end):
+            why = f"a signed alert stops it at {end}" if alerts else "no signed alert stops it early"
+            problems.append(f"slice row {e['seq']} (slice {e.get('slice')}, {run} ticks to {close}) is off the "
+                            f"schedule: slice {index} opened at {tick} must close at {end} ({why})")
             break
-        tick, index = e["tick"], index + 1
+        tick, index, alerts = close, index + 1, []
     signed = sum(1 for e in entries if e.get("kind") == "end_turn" and e.get("player") == 1)
     if end_turns is not None and signed != end_turns:
         problems.append(f"seat 1 ended {signed} turns in the signed log, the runner ended {end_turns}: "

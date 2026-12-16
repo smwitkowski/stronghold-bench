@@ -623,3 +623,62 @@ def test_an_extra_full_length_advance_with_the_count_deleted_fails_without_the_f
     (out / "results.jsonl").write_text(json.dumps(forged, sort_keys=True) + "\n")
     assert any("agent_end_turns" in p for p in runner.verify_run(lt3, forged, out))
     assert main(["verify", str(out)]) == 1
+
+
+# ---- Astra's PR #49 round four: a slice that closes early needs a signed alert ------------------------------------------
+
+def stop_early(monkeypatch, at, run, alerts=()):
+    """The fake engine stops the slice opening at `at` after `run` ticks, signing these (player, tick) match alerts."""
+    original = FakeGame.advance_observed
+
+    def advance(self, ticks, observe):
+        if self.tick != at:
+            return original(self, ticks, observe)
+        self.events += [{"type": "match_alert", "tick": t, "player": p, "text": "test alert"} for p, t in alerts]
+        return original(self, run, observe)
+    monkeypatch.setattr(FakeGame, "advance_observed", advance)
+
+
+def _early_close_row(spec, tmp_path, monkeypatch, container=LocalContainer):
+    monkeypatch.setitem(POLICIES, "taxer", TaxEveryTurn)
+    out = tmp_path / "runs"
+    return out, runner.run(spec, "public", "scripted:taxer", out, container_factory=container)
+
+
+@pytest.mark.parametrize("run", [99, 100, 150])
+def test_a_frozen_slice_closed_early_without_an_alert_fails(lt3, tmp_path, monkeypatch, run):
+    stop_early(monkeypatch, 2400, run)
+    out, row = _early_close_row(lt3, tmp_path, monkeypatch)
+    assert (row["status"], row["failure_class"], row["passed"], row["score"]) == ("error", "integrity", False, 0.0)
+    problems = runner.verify_run(lt3, row, out)
+    assert any(f"slice 12 opened at 2400 must close at 2600 (no signed alert" in p for p in problems), problems
+    assert main(["verify", str(out)]) == 1
+    assert runner.verify_run(lt3, dict(row, status="finished", failure_class="none", passed=True, score=0.4, problems=[]), out)
+    assert any("must close at 2600" in p for p in runner.verify_run(lt3, row, out, allow_legacy_count=True))
+
+
+@pytest.mark.parametrize("alerts,run,ok", [
+    ([(1, 2550)], 150, True),               # the alert stops the slice where it fires
+    ([(1, 2420)], 100, True),               # an alert before alert_min_ticks stops it at the minimum
+    ([(1, 2420)], 150, False),              # stale: the referee would have stopped at 2500
+    ([(1, 2550)], 100, False),              # closed before the alert
+    ([(1, 2490)], 99, False),               # never before alert_min_ticks
+    ([(2, 2550)], 150, False),              # seat 2 is lt-3's CPU: its alerts never stop a slice
+    ([(2, 2550), (1, 2550)], 150, True),
+], ids=["at-alert", "at-minimum", "stale", "before-alert", "under-minimum", "cpu-alert-only", "both-seats"])
+def test_an_early_close_needs_the_alert_that_stops_it(lt3, tmp_path, monkeypatch, alerts, run, ok):
+    stop_early(monkeypatch, 2400, run, alerts)
+    out, row = _early_close_row(lt3, tmp_path, monkeypatch)
+    assert (row["status"], row["passed"]) == (("finished", True) if ok else ("error", False))
+    assert (runner.verify_run(lt3, row, out) == []) == ok and (main(["verify", str(out)]) == 0) == ok
+
+
+@pytest.mark.parametrize("alerts,ok", [([(2, 950)], True), ([], False)], ids=["seat-2-alert", "no-alert"])
+def test_seat_2s_alert_stops_the_shared_slice_when_seat_2_is_not_the_cpu(spec, tmp_path, monkeypatch, alerts, ok):
+    """With seat 2 a player (stressor none, no AI seat), the referee stops the shared slice on either seat's alert. On
+    pvp-inches-apart alert_min_ticks is 100 (on pvp-ltn-fast it is 200, so an alert never shortens a slice there)."""
+    spec = dict(spec, scenario={"base": "pvp-inches-apart", "peace_ticks": 0})
+    stop_early(monkeypatch, 800, 150, alerts)
+    out, row = _early_close_row(spec, tmp_path, monkeypatch, container=StubContainer)
+    assert (row["status"], row["passed"]) == (("finished", True) if ok else ("error", False))
+    assert (runner.verify_run(spec, row, out) == []) == ok
