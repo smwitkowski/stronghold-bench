@@ -734,7 +734,8 @@ dialog.clip::backdrop{background:rgba(0,0,0,.6)}dialog.clip video,dialog.clip im
 </style><script id="clip-data" type="application/json">__DATA__</script><script>
 'use strict';(function(){const D=JSON.parse(document.getElementById('clip-data').textContent),dlg=document.createElement('dialog');
 const note=D.authenticated?'Real game footage, filmed from a replay that, by its capture report, matched the authenticated match log slice for slice.'
-  :'Real game footage, filmed from a replay of the match log. The original log could not be authenticated: the replay matched its records, not its signatures.';
+  :D.verdict!=='unauthenticated'?'Real game footage, filmed from a replay of the match log. The original log was not authenticated: the replay matched its records, not its signatures.'
+  :'Real game footage, filmed from a replay with the verdict REPLAY-SAME (unauthenticated original). No signing key was retained, so the log\'s signatures were not checked: the replay matched its records, not its signatures.';
 dlg.className='clip';dlg.setAttribute('aria-label','Game footage');document.body.append(dlg);dlg.addEventListener('close',()=>dlg.replaceChildren());
 dlg.addEventListener('click',e=>{if(e.target===dlg)dlg.close()});dlg.addEventListener('keydown',e=>e.stopPropagation());
 for(const c of D.clips){const [m,b]=markItems[c.mark]||[];if(!b)continue;
@@ -774,8 +775,10 @@ def clips_base_url(base, *, explicit=True):
 # The page's provenance line, chosen from the clip manifest's replay verdict (never from text in the rows).
 PROVENANCE = {
     "authenticated": "Authenticated: a replay matched the match log, whose signatures were checked with its key.",
-    "unauthenticated": "Unauthenticated original: the match log's signing key was not kept, so its signatures cannot be "
-                       "checked. A replay matched the log's records slice for slice, not its signatures.",
+    "unauthenticated": "Replay verdict: REPLAY-SAME (unauthenticated original). No signing key was retained for this "
+                       "match log, so its signatures cannot be checked. The replay matched the log's records slice for "
+                       "slice, not its signatures.",
+    "unverified": "Unauthenticated: a replay matched the match log's records, but its signatures were not checked.",
     None: "Unauthenticated: no checked replay verdict accompanies this page.",
 }
 
@@ -790,9 +793,10 @@ def page_clips(manifest, base, header, marks):
     give none. The log
     counts as authenticated only when the verdict is exactly "REPLAY-SAME", keyed is exactly true and authenticated, if
     present, is exactly true. Returns {"authenticated", "verdict", "clips"}, each clip bound to its highlight's index
-    ("mark"); verdict is a PROVENANCE key: "authenticated", "unauthenticated" (a REPLAY-SAME without a checked key) or
-    None (no usable verdict)."""
-    from .clips import MEDIA, POSTERS, STEM, VERDICTS, clip_file
+    ("mark"); verdict is a PROVENANCE key: "authenticated", "unauthenticated" (authenticated absent or exactly false, and
+    keyed is false or the verdict is REPLAY-SAME (unauthenticated original) with no keyed flag), "unverified" (any other unauthenticated REPLAY-SAME, e.g.
+    conflicting flags: no claim about the key) or None (no usable verdict)."""
+    from .clips import MEDIA, POSTERS, STEM, UNAUTHENTICATED, VERDICTS, clip_file
     data = json.loads(Path(manifest).read_text(encoding="utf-8")) if isinstance(manifest, (str, Path)) else manifest
     replay = data.get("replay") if isinstance(data, dict) else None
     match = header.get("match")
@@ -803,7 +807,9 @@ def page_clips(manifest, base, header, marks):
         return {"authenticated": False, "verdict": None, "clips": []}
     authenticated = (replay["verdict"] == "REPLAY-SAME" and replay.get("keyed") is True
                      and replay.get("authenticated", True) is True)
-    verdict = "authenticated" if authenticated else "unauthenticated"
+    keyless = (replay.get("authenticated", False) is False  # absent or exactly false: no conflicting claim
+               and (replay.get("keyed") is False or (replay["verdict"] == UNAUTHENTICATED and "keyed" not in replay)))
+    verdict = "authenticated" if authenticated else "unauthenticated" if keyless else "unverified"
     size = lambda v, d: v if type(v) is int and 0 < v <= 4096 else d  # noqa: E731
     out, groups = [], {}
     for c in data.get("clips") if isinstance(data.get("clips"), list) else []:
@@ -853,7 +859,7 @@ def render_match(source, out_path, *, title=None, transcripts=(), trusted=False,
                 raise ValueError("clip manifest is outside the page's directory: give clips_base, the media's URL from the page")
             base = clips_base_url(base, explicit=False)
         found = page_clips(clips, base, header, data["highlights"])
-        attached = {"authenticated": found["authenticated"], "clips": found["clips"]} if found["clips"] else None
+        attached = {"authenticated": found["authenticated"], "verdict": found["verdict"], "clips": found["clips"]} if found["clips"] else None
         verdict = found["verdict"]
     page = _fill(Path(__file__).with_name("replay_viewer.html").read_text(encoding="utf-8"),
                  TITLE=html.escape(title or unquote(header.get("match") or "") or "Stronghold replay"), DATA=_json_for_html(data),

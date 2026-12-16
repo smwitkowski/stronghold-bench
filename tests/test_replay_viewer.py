@@ -720,7 +720,7 @@ def test_clip_manifest_links_footage_only_when_attached(tmp_path, marked):
     clip_manifest(manifest)
     page = tmp_path / "page.html"
     rv.render_match(marked, page, trusted=True, clips=manifest)
-    assert clip_data(page) == {"authenticated": True, "clips": [
+    assert clip_data(page) == {"authenticated": True, "verdict": "authenticated", "clips": [
         {"mark": 0, "type": "video/mp4", "src": "clips/x-lord-damage-s1.clip.mp4",
          "poster": "clips/x-lord-damage-s1.clip.png", "width": 640, "height": 388}]}  # relative to the page, bound to MARKS[0]
     assert "Watch Game Footage" in page.read_text()
@@ -799,8 +799,34 @@ def test_clip_dialog_says_when_the_original_was_not_authenticated(tmp_path, mark
         clip_manifest(manifest, **replay)
         rv.render_match(marked, page, trusted=True, clips=manifest)
         assert clip_data(page)["authenticated"] is authenticated, replay
-        text = page.read_text()
-        assert "signed match log" not in text and "could not be authenticated" in text
+        assert "signed match log" not in page.read_text()
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+@pytest.mark.parametrize("replay, want", [
+    ({}, "authenticated"), ({"keyed": False}, "unauthenticated"),
+    ({"verdict": "REPLAY-SAME (unauthenticated original)", "keyed": False}, "unauthenticated"),
+    ({"keyed": True, "authenticated": False}, "unverified"), ({"keyed": None}, "unverified"), ({"keyed": "false"}, "unverified"),
+    ({"verdict": "REPLAY-SAME (unauthenticated original)", "keyed": True}, "unverified"),
+    ({"keyed": False, "authenticated": True}, "unverified"), ({"keyed": False, "authenticated": "true"}, "unverified"),
+    ({"keyed": False, "authenticated": None}, "unverified"), ({"keyed": False, "authenticated": False}, "unauthenticated")])
+def test_only_a_keyless_manifest_claims_no_signing_key(tmp_path, marked, replay, want):
+    """Astra PR #50: the page line and the opened dialog's note name REPLAY-SAME (unauthenticated original) and the
+    missing key only when the manifest says so (keyed false, or that verdict with no keyed flag); conflicting flags
+    get neutral wording."""
+    manifest = clip_manifest(tmp_path / "clips" / "x.clips.json", [
+        {"kind": "lord_damage", "slice": 1, "x": 30, "y": 40, "players": [2], "media": {"mp4": {"src": "x-lord-damage-s1.clip.mp4"}}}],
+        **replay)
+    rv.render_match(marked, tmp_path / "p.html", trusted=True, clips=manifest)
+    page = (tmp_path / "p.html").read_text()
+    assert f'<p class="prov" role="note">{html.escape(rv.PROVENANCE[want])}</p>' in page
+    run = subprocess.run(["node", "-e", SHARED_HARNESS, str(tmp_path / "p.html")], capture_output=True, text=True, timeout=60,
+                         env={**os.environ, "MODE": "iso"})
+    assert run.returncode == 0, run.stderr[-2000:]
+    [note] = json.loads(run.stdout)["notes"]
+    keyless = "No signing key was retained" in note and "REPLAY-SAME (unauthenticated original)" in note
+    assert keyless is (want == "unauthenticated") and ("authenticated match log" in note) is (want == "authenticated"), note
+    assert ("No signing key" in rv.PROVENANCE[want]) is (want == "unauthenticated")
 
 
 def test_clip_dialog_keeps_page_shortcuts_out_and_names_each_control(tmp_path, marked):
@@ -890,7 +916,8 @@ const motion = afters.map(([b, w]) => { w.onclick(); const v = dialog.children[1
 const held = afters.map(([b, w]) => { w.onclick(); const [, v, p] = dialog.children; const before = v.src === undefined ? null : v.src;
   if (!p || p.tagName !== 'button') return [v.tagName, before, null];
   p.onclick(); const on = v.src; p.onclick(); return [v.tagName, before, on, v.src === undefined ? null : v.src] });
-console.log(JSON.stringify({ready: window.__replay.ready, scripts: scripts.length, opened, motion, held,
+const notes = afters.map(([b, w]) => { w.onclick(); const k = dialog.children; return k[k.length - 1].textContent });
+console.log(JSON.stringify({ready: window.__replay.ready, scripts: scripts.length, opened, motion, held, notes,
   playing: vm.runInThisContext('playing'), slice: window.__replay.slice()}));
 })();
 """
@@ -1098,10 +1125,18 @@ def test_a_gold_shortfall_is_cannot_afford():
 def test_every_page_states_its_provenance(tmp_path, marked):
     """A page names its log's authentication under the title: from the clip manifest's verdict, never from the rows."""
     line = lambda key: f'<p class="prov" role="note">{html.escape(rv.PROVENANCE[key])}</p>'  # noqa: E731
+    assert rv.PROVENANCE["unauthenticated"].startswith("Replay verdict: REPLAY-SAME (unauthenticated original). No signing key was retained")
+    head = {"match": "x", "scenario": "pvp", "seed": 5}  # an external manifest with the keyless verdict and no keyed flag
+    for keyed, want in (({}, "unauthenticated"), ({"keyed": True}, "unverified"), ({"keyed": False}, "unauthenticated"),
+                        ({"authenticated": True}, "unverified"), ({"authenticated": False}, "unauthenticated")):
+        found = rv.page_clips({"match": "x", "replay": {"verdict": "REPLAY-SAME (unauthenticated original)", "scenario": "pvp",
+                                                         "seed": 5, **keyed}}, "", head, [])
+        assert found["verdict"] == want and found["authenticated"] is False, keyed
     assert line(None) in (tmp_path / "plain.html").read_text()
     page, manifest = tmp_path / "p.html", tmp_path / "clips" / "x.clips.json"
     for replay, want in (({}, "authenticated"), ({"keyed": False}, "unauthenticated"),
                          ({"verdict": "REPLAY-SAME (unauthenticated original)", "keyed": False}, "unauthenticated"),
+                         ({"keyed": True, "authenticated": False}, "unverified"),
                          ({"verdict": "REPLAY-DIFF"}, None), ({"seed": 6}, None)):
         for clips in (None, []):  # with footage attached, and a manifest with none
             clip_manifest(manifest, clips, **replay)
