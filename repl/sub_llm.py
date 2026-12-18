@@ -32,12 +32,13 @@ def billing_usage(response, reserved, failure):
         cost = None
     byok = extra.get("is_byok")
     status = getattr(failure, "status_code", None)
+    billing = dict(cost=cost, reserved_charge=reserved, cached_tokens=cached,
+                   generation_id=getattr(response, "id", None), is_byok=byok)
     if status in (400, 401, 402, 403, 404, 405, 413, 415, 422, 429):
-        cost = 0  # rejected before inference
+        billing["cost_basis"] = "rejected"
     elif not valid and (cost is None or byok):
-        cost, byok = reserved, None
-    return prompt, completion, dict(cost=cost, reserved_charge=reserved, cached_tokens=cached,
-                                    generation_id=getattr(response, "id", None), is_byok=byok)
+        billing["cost_basis"] = "uncertain"
+    return prompt, completion, billing
 
 
 class SubLLM:

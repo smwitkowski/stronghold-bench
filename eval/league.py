@@ -102,6 +102,10 @@ class BudgetMeter:
         if reported is not None and (not reported.is_finite() or reported < 0):
             raise ValueError("invalid reported cost")
         charge = estimate if reported is None or is_byok or (reported == 0 and (prompt_tokens or completion_tokens)) else reported
+        if context.get("cost_basis") == "uncertain":
+            charge = reserved_charge
+        elif context.get("cost_basis") == "rejected":
+            charge = Decimal(0)
         if reserved_charge is not None:
             adjustment = charge - reserved_charge
             if adjustment:

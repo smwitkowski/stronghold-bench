@@ -97,6 +97,9 @@ def test_reserve_before_dispatch_and_keep_unknown_charge(meter, failure):
     assert tool.sub_llm_calls == 1
     assert meter.cost == meter.actual_cost > 0
     assert tool.sub_llm_cost == float(meter.cost)
+    usage = json.loads((meter.path.parent / "usage.jsonl").read_text())
+    assert usage["cost_basis"] == "uncertain" and "provider_cost" not in usage
+    assert usage["charge"] == json.loads(meter.path.read_text())["charge"]
 
 
 @pytest.mark.parametrize("status,released", [(400, True), (429, True), (408, False), (503, False)])
@@ -113,6 +116,9 @@ def test_failed_request_settlement(meter, status, released):
         SubLLM(client, "seat", meter=meter).llm_query("hello")
     assert meter.cost == meter.actual_cost
     assert (meter.cost == 0) == released
+    usage = json.loads((meter.path.parent / "usage.jsonl").read_text())
+    assert usage["cost_basis"] == ("rejected" if released else "uncertain")
+    assert "provider_cost" not in usage
 
 
 def test_reported_cost_without_counts(meter):
@@ -120,6 +126,7 @@ def test_reported_cost_without_counts(meter):
     client.usage = Obj(cost="0.012")
     SubLLM(client, "seat", meter=meter).llm_query("hello")
     assert meter.cost == meter.actual_cost == Decimal("0.012")
+    assert json.loads((meter.path.parent / "usage.jsonl").read_text())["provider_cost"] == "0.012"
 
 
 @pytest.mark.parametrize("operation", ["reserve", "record_actual"])
