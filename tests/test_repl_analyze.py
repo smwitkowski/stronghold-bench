@@ -1,3 +1,4 @@
+from decimal import Decimal
 import json
 import os
 from pathlib import Path
@@ -8,9 +9,23 @@ from types import SimpleNamespace as Obj
 import pytest
 
 from eval.repl_analyze import Dataset, main
-from repl.sandbox import IMAGE
+from repl.sandbox import IMAGE, Sandbox
 
 FIXTURE = Path(__file__).parent / "fixtures" / "repl"
+
+
+@pytest.fixture
+def workers(monkeypatch):
+    processes = []
+    start = Sandbox.__init__
+
+    def track(self, backend):
+        start(self, backend)
+        processes.append(self.process)
+
+    monkeypatch.setattr(Sandbox, "__init__", track)
+    yield
+    assert processes and all(p.poll() is not None and p.stdin.closed and p.stdout.closed for p in processes)
 
 
 def test_tools():
@@ -84,7 +99,7 @@ def test_prices_cover_both(tmp_path, missing):
         main(args, client=object())
 
 
-def test_prior_spend_stops_dispatch(tmp_path):
+def test_prior_spend_stops_dispatch(workers, tmp_path):
     ledger = tmp_path / "spend.jsonl"
     ledger.write_text('{"charge":"1"}\n')
     with pytest.raises(ValueError, match="budget exceeded"):
@@ -158,7 +173,7 @@ def exercise(directory, out, task, docker=False):
 
 
 @pytest.mark.parametrize("task", list(SCRIPTS))
-def test_submission_retry(tmp_path, task):
+def test_submission_retry(workers, tmp_path, task):
     numbers, report = exercise(FIXTURE, tmp_path / "report.json", task)
     assert numbers == [2, 3, 1]
     if task == "diagnostics":
@@ -167,7 +182,7 @@ def test_submission_retry(tmp_path, task):
         assert report["skills"][0]["supporting_runs"] == ["run-1"]
 
 
-def test_docker(tmp_path):
+def test_docker(workers, tmp_path):
     if not shutil.which("docker") or subprocess.run(
             ["docker", "image", "inspect", IMAGE], capture_output=True).returncode:
         pytest.skip("local Docker REPL image unavailable")
@@ -185,7 +200,7 @@ def test_private_dataset(tmp_path):
         assert numbers[1] == len((directory / "orders.jsonl").read_text().splitlines())
 
 
-def test_turn_limit_keeps_ledger_without_report(tmp_path):
+def test_turn_limit_keeps_ledger_without_report(workers, tmp_path):
     out = tmp_path / "report.json"
     args = arguments(out)
     args[-1] = "1"
@@ -203,3 +218,78 @@ def test_replaced_input_directory(tmp_path):
     root.symlink_to(FIXTURE)
     with pytest.raises(ValueError):
         data.load_run("run-1")
+
+
+class Parent:
+    def __init__(self, result):
+        self.chat = Obj(completions=self)
+        self.result = result
+        self.calls = 0
+
+    def create(self, **kwargs):
+        self.calls += 1
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+
+class Rejected(Exception):
+    status_code = 429
+
+
+@pytest.mark.parametrize("result, error, basis, cost", [
+    (Obj(choices=[Obj(message=Obj())]), RuntimeError, "uncertain", None),
+    (TimeoutError(), TimeoutError, "uncertain", None),
+    (Rejected(), Rejected, "rejected", None),
+    (Obj(choices=[Obj(message=Obj())], usage=Obj(cost="0.004")), RuntimeError, None, "0.004"),
+])
+def test_parent_settlement(tmp_path, workers, result, error, basis, cost):
+    args = arguments(tmp_path / "report.json")
+    args[-1] = "1"
+    with pytest.raises(error):
+        main(args, client=Parent(result))
+    spend = [json.loads(line) for line in (tmp_path / "spend.jsonl").read_text().splitlines()]
+    usage = json.loads((tmp_path / "usage.jsonl").read_text())
+    reserved = Decimal(spend[0]["input_tokens"] + 2 * 4096) / 1_000_000
+    expected = reserved if basis == "uncertain" else Decimal(cost or 0)
+    assert Decimal(spend[0]["charge"]) == reserved
+    assert sum(Decimal(row["charge"]) for row in spend) == Decimal(usage["charge"]) == expected
+    assert usage.get("cost_basis") == basis
+    if cost is None:
+        assert "provider_cost" not in usage
+    else:
+        assert usage["provider_cost"] == cost
+
+
+def test_fatal_settlement(tmp_path, workers, monkeypatch):
+    from eval import league
+
+    append = league._append_line
+
+    def fail_usage(stream, line):
+        if Path(stream.name).name == "usage.jsonl":
+            raise OSError("ledger write failed")
+        append(stream, line)
+
+    monkeypatch.setattr(league, "_append_line", fail_usage)
+    client = Scripted("diagnostics")
+    out = tmp_path / "report.json"
+    with pytest.raises(OSError, match="ledger write failed"):
+        main(arguments(out), client=client)
+    assert client.rounds == 1 and not out.exists()
+    assert not out.with_suffix(".messages.jsonl").read_text()
+
+
+@pytest.mark.parametrize("choices", [[], [Obj()], [Obj(message=None)]])
+def test_missing_message(tmp_path, choices):
+    with pytest.raises(ValueError, match="no choice message"):
+        main(arguments(tmp_path / "report.json"), client=Parent(Obj(choices=choices)))
+    assert json.loads((tmp_path / "usage.jsonl").read_text())["cost_basis"] == "uncertain"
+
+
+@pytest.mark.parametrize("call", [Obj(), Obj(id="1", function=Obj(name="run_python", arguments="[" * 5000))])
+def test_malformed_call_uses_turn(tmp_path, call):
+    client = Parent(Obj(choices=[Obj(message=Obj(tool_calls=[call]))]))
+    with pytest.raises(RuntimeError, match="max turns"):
+        main(arguments(tmp_path / "report.json"), client=client)
+    assert client.calls == 2

@@ -10,7 +10,7 @@ import stat
 from pydantic_core import SchemaError, SchemaValidator, ValidationError, core_schema
 
 from repl.runtime import REPLSession
-from repl.sub_llm import SubLLM
+from repl.sub_llm import SubLLM, billing_usage
 from .league import BudgetMeter
 from .repl_schemas import DistilledPlaybook, FailureDiagnosticsReport
 
@@ -180,24 +180,20 @@ def _request(client, model, messages, meter):
     tokens = 4096
     size = len(json.dumps([messages, RUN_PYTHON], ensure_ascii=False).encode())
     reserved = meter.reserve(model, size + 4096 + 24 * len(messages), tokens)
-    prompt = completion = 0
-    billing = {"cost": reserved}
+    response = failure = None
     try:
         response = client.chat.completions.create(model=model, messages=messages, tools=[RUN_PYTHON],
                                                   tool_choice="required", max_completion_tokens=tokens)
-        usage = getattr(response, "usage", None)
-        p, c = getattr(usage, "prompt_tokens", None), getattr(usage, "completion_tokens", None)
-        if type(p) is int and p > 0 and type(c) is int and c >= 0:
-            prompt, completion = p, c
-            extra = getattr(usage, "model_extra", None) or {}
-            details = getattr(usage, "prompt_tokens_details", None) or extra.get("prompt_tokens_details")
-            cached = (details.get("cached_tokens") if isinstance(details, dict)
-                      else getattr(details, "cached_tokens", None))
-            billing = dict(cost=getattr(usage, "cost", extra.get("cost")), is_byok=extra.get("is_byok"),
-                           cached_tokens=cached, generation_id=getattr(response, "id", None))
-        return response.choices[0].message
+    except Exception as exc:
+        failure = exc
+        raise
     finally:
-        meter.record_actual(model, prompt, completion, reserved_charge=reserved, **billing)
+        prompt, completion, billing = billing_usage(response, reserved, failure)
+        meter.record_actual(model, prompt, completion, **billing)
+    choices = getattr(response, "choices", None)
+    if not isinstance(choices, list) or not choices or getattr(choices[0], "message", None) is None:
+        raise ValueError("LLM response contains no choice message")
+    return choices[0].message
 
 
 def analyze(args, data, client, meter, trace):
@@ -233,19 +229,23 @@ Call FINAL(payload) with a Python dict matching this schema. Correct validation 
             raise RuntimeError("REPL startup failed")
         for _ in range(args.max_turns):
             message = _request(client, args.model, messages, meter)
-            calls = message.tool_calls or []
-            if len(calls) != 1 or calls[0].function.name != "run_python":
+            calls = getattr(message, "tool_calls", None)
+            call = calls[0] if isinstance(calls, list) and len(calls) == 1 else None
+            fn = getattr(call, "function", None)
+            arguments = getattr(fn, "arguments", None)
+            call_id = getattr(call, "id", None)
+            if (getattr(fn, "name", None) != "run_python" or not isinstance(arguments, str)
+                    or not isinstance(call_id, str) or not call_id):
                 messages.append(dict(role="user", content="Call run_python exactly once."))
                 continue
-            call = calls[0]
-            arguments = call.function.arguments
-            messages.append(dict(role="assistant", content=message.content, tool_calls=[
-                dict(id=call.id, type="function", function=dict(name="run_python", arguments=arguments))]))
+            messages.append(dict(role="assistant", content=getattr(message, "content", None), tool_calls=[
+                dict(id=call_id, type="function", function=dict(name="run_python", arguments=arguments))]))
             try:
-                code = json.loads(arguments)["code"]
-                if not isinstance(code, str):
+                payload = json.loads(arguments)
+                if not isinstance(payload, dict) or set(payload) != {"code"} or not isinstance(payload["code"], str):
                     raise ValueError
-            except (ValueError, KeyError, TypeError):
+                code = payload["code"]
+            except (ValueError, TypeError, RecursionError):
                 output = "Expected a JSON object with a code string."
             else:
                 result = session.exec(code)
@@ -253,7 +253,7 @@ Call FINAL(payload) with a Python dict matching this schema. Correct validation 
                 record(code=code, stdout=result.stdout, stderr=result.stderr, submitted=result.submitted)
                 if result.submitted:
                     return result.submission
-            messages.append(dict(role="tool", tool_call_id=call.id, content=output))
+            messages.append(dict(role="tool", tool_call_id=call_id, content=output))
     raise RuntimeError("max turns reached without a valid FINAL")
 
 
