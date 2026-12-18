@@ -184,6 +184,11 @@ class Dataset:
                     accepted=sum(r["orders_accepted_p1"] + r["orders_accepted_p2"] for r in rows))
 
 
+def _text(value):
+    """A trace field: plain strings only, so the JSON trace row can always be written."""
+    return value if type(value) is str else None
+
+
 def _request(client, model, messages, meter, tokens):
     size = len(json.dumps([messages, RUN_PYTHON], ensure_ascii=False).encode())
     reserved = meter.reserve(model, size + 4096 + 24 * len(messages), tokens)
@@ -246,9 +251,8 @@ Call FINAL(payload) with a Python dict matching this schema. Correct validation 
                     or not isinstance(call_id, str) or not call_id):
                 names = [getattr(getattr(c, "function", None), "name", None) for c in calls] \
                     if isinstance(calls, list) else []
-                content = getattr(message, "content", None)
-                record(rejected="not one run_python call", names=[n if isinstance(n, str) else None for n in names],
-                       content=content if isinstance(content, str) else None)
+                record(rejected="not one run_python call", names=[_text(n) for n in names],
+                       content=_text(getattr(message, "content", None)))
                 messages.append(dict(role="user", content="Call run_python exactly once."))
                 continue
             messages.append(dict(role="assistant", content=getattr(message, "content", None), tool_calls=[
@@ -259,7 +263,7 @@ Call FINAL(payload) with a Python dict matching this schema. Correct validation 
                     raise ValueError
                 code = payload["code"]
             except (ValueError, TypeError, RecursionError):
-                record(rejected="arguments are not {\"code\": str}", arguments=arguments)
+                record(rejected="arguments are not {\"code\": str}", arguments=_text(arguments))
                 output = "Expected a JSON object with a code string."
             else:
                 result = session.exec(code)
