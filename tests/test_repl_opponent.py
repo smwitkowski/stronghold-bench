@@ -231,3 +231,15 @@ def test_parent_rejection_refunded():
         with pytest.raises(RuntimeError):
             agent.step(Game())
         assert agent.meter.cost == agent.meter.actual_cost == 0
+
+
+def test_scenario_bounds_and_rebinding_recovery():
+    game = Game()
+    scenario = {"mvm": {"slice_ticks": 20, "allowed_commands": ["build"],
+                        "excluded_buildings": ["hunters_post"]}}
+    with bot("last_turn_results = None; submit_turn([dict(cmd='build', building='hovel', x=1, y=1)]*3)",
+             "submit_turn([dict(cmd='build', building='hunters_post', x=1, y=1)])",
+             "submit_turn([dict(cmd='recruit', unit='archer', count=1)])",
+             "assert LAST_TURN_RESULTS == []; submit_turn([])", scenario=scenario) as agent:
+        agent.step(game)
+        assert not game.orders and agent.request_count == 4 and agent.consecutive_malformed == 0

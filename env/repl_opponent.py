@@ -5,9 +5,10 @@ import time
 from datetime import datetime, timezone
 from typing import Annotated, Literal, Union
 
-from pydantic import BaseModel, ConfigDict, Field, create_model
+from pydantic import ConfigDict, Field, create_model
 
 from bridge.commands import SPECS, openai_tools, validate
+from bridge.referee import match_order_cap
 from crusader import CrusaderError, request_timeout
 from repl.runtime import REPLSession, RESTART
 from repl.sub_llm import IO_TIMEOUT, SubLLM, billing_usage
@@ -36,20 +37,27 @@ def _argument(cmd, key, spec):
     return Annotated[int, Field(ge=spec.get("minimum"), le=spec.get("maximum"))]
 
 
-def _order_model(cmd):
-    spec = SPECS[cmd]
+def _order_model(cmd, spec):
     fields = {k: (_argument(cmd, k, v), ... if k in spec["required"] else None)
               for k, v in spec["properties"].items()}
     return create_model(cmd, __config__=STRICT, cmd=(Literal[cmd], ...), **fields)
 
 
-Order = Annotated[Union[tuple(_order_model(cmd) for cmd in sorted(ORDERS))], Field(discriminator="cmd")]
+def _schemas(scenario):
+    return {fn["name"]: fn["parameters"] for tool in openai_tools(scenario, llm=True)
+            if (fn := tool["function"])["name"] in ORDERS
+            and all(prop.get("enum") != [] for prop in fn["parameters"]["properties"].values())}
 
 
-class TurnSubmission(BaseModel):
-    model_config = STRICT
-    orders: list[Order]
-    note: str = Field(default="", max_length=1000)
+def _submission_model(schemas, cap):
+    models = tuple(_order_model(cmd, spec) for cmd, spec in schemas.items())
+    order = Annotated[Union[models], Field(discriminator="cmd")] if models else dict
+    return create_model("TurnSubmission", __config__=STRICT,
+                        orders=(list[order], Field(max_length=cap if models else 0)),
+                        note=(str, Field(default="", max_length=1000)))
+
+
+TurnSubmission = _submission_model(_schemas(None), match_order_cap(200))
 
 
 TOOLS = [{"type": "function", "function": {
@@ -83,22 +91,23 @@ class REPLOpponent(LLMOpponent):
         if self.sub:
             tools["llm_query"] = self._query
             query = " llm_query(prompt, max_output_tokens=1024) returns text and shares your budget."
-        self.session = REPLSession(tools, TurnSubmission, submission_name="submit_turn", sandbox=sandbox)
+        scenario = self.scenario or {}
+        cap = match_order_cap(scenario.get("mvm", scenario).get("slice_ticks", 200))
+        schemas = _schemas(scenario)
+        self.session = REPLSession(tools, _submission_model(schemas, cap),
+                                   submission_name="submit_turn", sandbox=sandbox)
         commands = []
-        for tool in openai_tools(self.scenario, llm=True):
-            fn = tool["function"]
-            if fn["name"] in ORDERS:
-                schema = fn["parameters"]
-                args = [k + ("" if k in schema["required"] else "?") +
-                        ("=" + "|".join(v["enum"]) if "enum" in v else "")
-                        for k, v in schema["properties"].items()]
-                commands.append(f"{fn['name']}({', '.join(args)})")
+        for cmd, schema in schemas.items():
+            args = [k + ("" if k in schema["required"] else "?") +
+                    ("=" + "|".join(v["enum"]) if "enum" in v else "")
+                    for k, v in schema["properties"].items()]
+            commands.append(f"{cmd}({', '.join(args)})")
         self.system_prompt += f"""
 
 Use exactly one run_python(code) per response. Variables persist across slices. Only printed output
 and errors (limited to 4000 characters each) reach you. Live reads: state(), look(x,y),
 find_sites(building,limit=5,near=None), events(), last_turn_results() or LAST_TURN_RESULTS.{query}
-Within {self.max_requests} rounds call submit_turn(orders, note="") once. Use flat dicts, e.g.
+Within {self.max_requests} rounds call submit_turn(orders, note="") once. At most {cap} orders. Use flat dicts, e.g.
 submit_turn([dict(cmd="set_tax", level=1)], note="plan"). Use [] to pass. Note limit 1000.
 Schema errors allow retry. Check resources yourself. See results next slice. {self.max_consecutive_malformed} consecutive
 misses forfeit. Order fields (? optional):
