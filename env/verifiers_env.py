@@ -84,6 +84,8 @@ class CrusaderSingleEnvConfig(vf.EnvConfig):
 
     @model_validator(mode="after")
     def compatible_scenarios(self):
+        if self.opponent.startswith("repl:"):
+            raise ValueError("verifiers does not support REPL opponents")
         _validate_scenarios(self.taskset, self.opponent == "cpu")
         return self
 

@@ -1,10 +1,12 @@
 """Side-swapped league scheduling and bounded concurrent match execution."""
 import argparse
 import builtins
+from contextlib import ExitStack, contextmanager
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import itertools
 import json
 import math
+import re
 from pathlib import Path
 
 from .verify import verify, read_log
@@ -100,6 +102,10 @@ class BudgetMeter:
         if reported is not None and (not reported.is_finite() or reported < 0):
             raise ValueError("invalid reported cost")
         charge = estimate if reported is None or is_byok or (reported == 0 and (prompt_tokens or completion_tokens)) else reported
+        if context.get("cost_basis") == "uncertain":
+            charge = reserved_charge
+        elif context.get("cost_basis") == "rejected":
+            charge = Decimal(0)
         if reserved_charge is not None:
             adjustment = charge - reserved_charge
             if adjustment:
@@ -135,6 +141,24 @@ class BudgetMeter:
 
 
 
+MODEL_PREFIXES = ("llm:", "repl:")
+
+
+def paid_policy(policy):
+    return policy.startswith(MODEL_PREFIXES) and policy != "repl:mock-scripted"
+
+
+def scaffold_fields(policy, bot):
+    if policy.startswith("llm:"):
+        return {"scaffold": "react"}
+    if policy.startswith("repl:"):
+        if bot is None:
+            return {"scaffold": "repl"}
+        return {"scaffold": "repl", "prompt_hash": bot.prompt_hash,
+                "sandbox": bot.sandbox, "sub_llm_calls": bot.sub_llm_calls}
+    return {}
+
+
 def schedule(players, seeds, scenario="pvp-ltn-fast"):
     rows = []
     for a, b in itertools.combinations(players, 2):
@@ -160,13 +184,29 @@ def _error_result(row, exc):
           and exc.args[0] == "match exceeded reserved budget"):
         error += ": match exceeded reserved budget"
     result = {**row, "status": "error", "error": error, "winner": None, "outcome": None}
+    seats = {p: scaffold_fields(row.get("p" + p, ""), None) for p in ("1", "2")}
+    if any(seats.values()):
+        result["seats"] = {p: seat for p, seat in seats.items() if seat}
     try:
         usage = getattr(exc, "match_usage", None)
         if isinstance(usage, dict):
-            for field in ("cost", "actual_cost", "requests"):
+            for field in ("cost", "actual_cost", "requests", "cached_tokens"):
                 value = usage.get(field)
                 if type(value) is int or (type(value) is float and math.isfinite(value)):
                     result[field] = value
+            # Never copy arbitrary exception fields or provider text into results.
+            for p, seat in result.get("seats", {}).items():
+                stats = usage.get("seats", {}).get(p, {})
+                for key in ("requests", "prompt_tokens", "completion_tokens", "cached_tokens", "sub_llm_calls"):
+                    if type(stats.get(key)) is int and stats[key] >= 0:
+                        seat[key] = stats[key]
+                if type(stats.get("actual_cost")) in (int, float) and math.isfinite(stats["actual_cost"]):
+                    seat["actual_cost"] = stats["actual_cost"]
+                digest = stats.get("prompt_hash")
+                if isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest):
+                    seat["prompt_hash"] = digest
+                if stats.get("sandbox") in ("docker", "subprocess"):
+                    seat["sandbox"] = stats["sandbox"]
     except Exception:
         pass
     return result
@@ -267,7 +307,13 @@ def _pending_matches(rows, results, metered=False):
     return pending
 
 
-def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_seconds=None, continue_on_error=False, max_output_tokens=12288, max_input_tokens=114688, timeout=180.0):
+def cli_budget(players, budget):
+    if budget is None and any(p.startswith("repl:") and paid_policy(p) for p in players):
+        raise ValueError("paid REPL seats require an explicit --budget")
+    return 0 if budget is None else budget
+
+
+def run_league(rows, directory, runner, *, jobs=1, budget=None, prices=None, max_seconds=None, continue_on_error=False, max_output_tokens=12288, max_input_tokens=114688, timeout=180.0):
     """Run matches via runner(row, log_path) -> (result, HMAC key).
 
     Runner owns its container and must close it before returning or raising.
@@ -275,6 +321,9 @@ def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_s
     On a match exception, record the failure and drain already submitted matches
     before raising. With continue_on_error, also dispatch the remaining matches.
     """
+    implicit_budget = budget is None
+    if implicit_budget:
+        budget = 25
     if jobs < 1 or budget < 0:
         raise ValueError("invalid jobs or budget")
     directory = Path(directory)
@@ -305,8 +354,11 @@ def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_s
         if runner is run_match:
             for row in pending:
                 for player in (row.get("p1", ""), row.get("p2", "")):
-                    if player.startswith("llm:") and player[4:] not in (prices or {}):
-                        raise ValueError(f"missing explicit pricing for {player[4:]}")
+                    model = player.partition(":")[2]
+                    if paid_policy(player) and model not in (prices or {}):
+                        raise ValueError(f"missing explicit pricing for {model}")
+                    if implicit_budget and player.startswith("repl:") and paid_policy(player):
+                        raise ValueError("paid REPL seats require an explicit budget")
         # Require a declared upper bound for any paid work; zero is for scripted bots.
         reserved = 0.0
         selected = []
@@ -326,7 +378,7 @@ def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_s
                                      max_output_tokens=max_output_tokens,
                                      max_input_tokens=max_input_tokens, timeout=timeout)
             else:
-                if any(str(row.get(f"p{p}", "")).startswith("llm:") for p in (1, 2)):
+                if any(str(row.get(f"p{p}", "")).startswith(MODEL_PREFIXES) for p in (1, 2)):
                     raise ValueError("LLM matches require the metered built-in runner")
                 result, key = runner(row, path)
             try:
@@ -353,7 +405,7 @@ def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_s
                     raise ValueError("match exceeded reserved budget")
                 return {**row, **result, "outcome": audit["outcome"]}
             except Exception as exc:
-                exc.match_usage = {k: result[k] for k in ("cost", "actual_cost", "requests") if k in result}
+                exc.match_usage = {k: result[k] for k in ("cost", "actual_cost", "requests", "cached_tokens", "seats") if k in result}
                 raise
         from env.container import container_signal_scope
         with container_signal_scope():
@@ -430,7 +482,7 @@ def main(argv=None):
     parser.add_argument("--scenario", default="pvp-ltn-fast")
     parser.add_argument("--output", required=True)
     parser.add_argument("--jobs", type=int, default=1)
-    parser.add_argument("--budget", type=float, default=0)
+    parser.add_argument("--budget", type=float)
     parser.add_argument("--max-seconds", type=float, default=None)
     parser.add_argument("--max-output-tokens", type=int, default=12288)
     parser.add_argument("--max-input-tokens", type=int, default=114688)
@@ -439,7 +491,7 @@ def main(argv=None):
     parser.add_argument("--continue-on-error", action="store_true", help="Keep scheduling matches after recording a match error")
     args = parser.parse_args(argv)
     run_league(schedule(args.players, args.seeds, args.scenario), args.output, run_match,
-               jobs=args.jobs, budget=args.budget, prices=json.loads(args.prices), max_seconds=args.max_seconds,
+               jobs=args.jobs, budget=cli_budget(args.players, args.budget), prices=json.loads(args.prices), max_seconds=args.max_seconds,
                continue_on_error=args.continue_on_error, max_output_tokens=args.max_output_tokens,
                max_input_tokens=args.max_input_tokens, timeout=args.timeout)
 
@@ -658,32 +710,70 @@ def _publish(source, destination):
         raise
 
 
+def _match_usage(row, bots, meter):
+    seats = {}
+    for p, bot in bots.items():
+        sub = getattr(bot, "sub", None)
+        seat = scaffold_fields(row[f"p{p}"], bot)
+        seat["requests"] = getattr(bot, "request_count", 0)
+        for key in ("prompt_tokens", "completion_tokens", "cached_tokens", "cost"):
+            # Requests count parent rounds only. Include depth-one usage in totals.
+            seat["actual_cost" if key == "cost" else key] = (
+                getattr(bot, "actual_" + key, 0) + getattr(sub, "sub_llm_" + key, 0))
+        seats[str(p)] = seat
+    return dict(cost=float(meter.cost) if meter else 0, actual_cost=float(meter.actual_cost) if meter else 0,
+                requests=sum(s["requests"] for s in seats.values()),
+                cached_tokens=sum(s["cached_tokens"] for s in seats.values()), seats=seats)
+
+
+@contextmanager
+def _capture_usage(row, bots, meter):
+    # Outermost scope so even cleanup and episode export failures retain usage.
+    try:
+        yield
+    except Exception as exc:
+        exc.match_usage = _match_usage(row, bots, meter)
+        raise
+
+
 def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=12288, max_input_tokens=114688, timeout=180.0):
     """Play one match in an owned container and export its log."""
     from env.container import BridgeContainer
     from env.opponents import make_opponent, MalformedTurnForfeit
-    if any(row[f"p{p}"].startswith("llm:") for p in (1, 2)) and meter is None:
+    if any(paid_policy(row[f"p{p}"]) for p in (1, 2)) and meter is None:
         raise ValueError("LLM league matches require a meter")
+    for policy in (row["p1"], row["p2"]):
+        if policy.startswith("repl:") and paid_policy(policy) and policy[5:] not in meter.prices:
+            raise ValueError(f"missing explicit pricing for {policy[5:]}")
     import tempfile
     import shutil
-    with BridgeContainer(scenario=row["scenario"], seed=row["seed"]) as container:
+    bots = {}
+    with (_capture_usage(row, bots, meter),
+          BridgeContainer(scenario=row["scenario"], seed=row["seed"]) as container,
+          ExitStack() as sessions):
         save_key(log_path, container.log_key)  # before any play, so an error log can be authenticated too
         clients = {}
         outcome = None
         forfeit_player = None
         failed = True
-        bots = {}
         try:
             active = (1,) if row.get("p2") == "cpu" else (1, 2)
             for p in active:
                 clients[p] = container.client(p)
             scenario_path = Path(__file__).resolve().parent.parent / "bridge" / "scenarios" / f"{row['scenario']}.json"
-            scenario = json.loads(scenario_path.read_text()) if any(row[f"p{p}"].startswith("llm:") for p in active) else None
+            scenario = json.loads(scenario_path.read_text()) if any(row[f"p{p}"].startswith(MODEL_PREFIXES) for p in active) else None
             transcript_paths = {p: Path(log_path).with_suffix(f".p{p}.messages.jsonl") for p in active}
             for p in active:
-                if row[f"p{p}"].startswith("llm:"):
+                policy = row[f"p{p}"]
+                options = {}
+                if policy.startswith(MODEL_PREFIXES):
                     transcript_paths[p].write_text("")
-            bots = {p: make_opponent(row[f"p{p}"], player=p, **({"meter": meter, "max_output_tokens": max_output_tokens, "max_input_tokens": max_input_tokens, "timeout": timeout, "scenario": scenario, "transcript_path": transcript_paths[p], "match_id": row["match_id"]} if row[f"p{p}"].startswith("llm:") else {})) for p in active}
+                    options = dict(meter=meter, max_output_tokens=max_output_tokens, max_input_tokens=max_input_tokens,
+                                   timeout=timeout, scenario=scenario, transcript_path=transcript_paths[p],
+                                   match_id=row["match_id"])
+                bots[p] = make_opponent(policy, player=p, **options)
+                if policy.startswith("repl:"):
+                    sessions.callback(bots[p].close)
             start = time.monotonic()
             unfinished_reason = None
             forfeit_player = None
@@ -726,46 +816,16 @@ def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=
                 if outcome:
                     break
             failed = False
-            cost = float(meter.cost) if meter else 0
-            actual_cost = float(meter.actual_cost) if meter else 0
-            requests = sum(getattr(b, "request_count", 0) for b in bots.values())
-            cached_tokens = sum(getattr(b, "actual_cached_tokens", 0) for b in bots.values())
-            seat_stats = {str(p): {"requests": getattr(b, "request_count", 0),
-                                   "prompt_tokens": getattr(b, "actual_prompt_tokens", 0),
-                                   "completion_tokens": getattr(b, "actual_completion_tokens", 0),
-                                   "cached_tokens": getattr(b, "actual_cached_tokens", 0),
-                                   "actual_cost": getattr(b, "actual_cost", 0.0)} for p, b in bots.items()}
+            sessions.close()
+            usage = _match_usage(row, bots, meter)
             if forfeit_player is not None:
                 return {"status": "forfeit", "winner": 3 - forfeit_player,
-                        "forfeit_player": forfeit_player, "cost": cost, "actual_cost": actual_cost,
-                        "requests": requests, "cached_tokens": cached_tokens, "seats": seat_stats}, container.log_key
+                        "forfeit_player": forfeit_player, **usage}, container.log_key
             if outcome is None:
-                return {
-                    "status": "unfinished",
-                    "unfinished_reason": unfinished_reason,
-                    "winner": None,
-                    "outcome": None,
-                    "cost": cost,
-                    "actual_cost": actual_cost,
-                    "requests": requests,
-                    "cached_tokens": cached_tokens,
-                    "seats": seat_stats,
-                }, container.log_key
-            return {
-                "status": "finished",
-                "winner": outcome.get("winner"),
-                "outcome": outcome,
-                "cost": cost,
-                "actual_cost": actual_cost,
-                "requests": requests,
-                "cached_tokens": cached_tokens,
-                "seats": seat_stats,
-            }, container.log_key
-        except Exception as exc:
-            exc.match_usage = {"cost": float(meter.cost) if meter else 0,
-                               "actual_cost": float(meter.actual_cost) if meter else 0,
-                               "requests": sum(getattr(b, "request_count", 0) for b in bots.values())}
-            raise
+                return {"status": "unfinished", "unfinished_reason": unfinished_reason,
+                        "winner": None, "outcome": None, **usage}, container.log_key
+            return {"status": "finished", "winner": outcome.get("winner"),
+                    "outcome": outcome, **usage}, container.log_key
         finally:
             episode_name = last_slice = None
             try:

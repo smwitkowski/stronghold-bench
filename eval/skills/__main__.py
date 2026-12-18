@@ -13,14 +13,14 @@ def main(argv=None):
     sub.add_parser("list", help="each challenge with its status")
     p = sub.add_parser("run", help="play one challenge variant with one policy")
     p.add_argument("--challenge", required=True)
-    p.add_argument("--policy", required=True, help="scripted:positive, scripted:negative, scripted:<bot> or llm:<model>")
+    p.add_argument("--policy", required=True, help="scripted:positive, scripted:negative, scripted:<bot>, llm:<model> or repl:<model>")
     p.add_argument("--variant", default="public")
     p.add_argument("--output", required=True)
     p.add_argument("--heldout", help="the private held-out variant file (held-out variants only)")
     p.add_argument("--image", help="bridge image (default BENCH_IMAGE or crusader-base:rl-v2)")
     p.add_argument("--max-seconds", type=float, default=3600)
-    p.add_argument("--budget", type=float, help="USD cap for llm: policies (required for them)")
-    p.add_argument("--prices", help="JSON {model: [input, output] USD per million tokens} (required for llm:)")
+    p.add_argument("--budget", type=float, help="USD cap for paid llm: and repl: policies")
+    p.add_argument("--prices", help="JSON {model: [input, output] USD per million tokens} (required for paid policies)")
     v = sub.add_parser("verify", help="re-check every run in a directory from its signed logs")
     v.add_argument("directory")
     v.add_argument("--heldout", help="the private held-out variant file, to verify held-out runs")
@@ -40,8 +40,9 @@ def main(argv=None):
         spec = specs.get(args.challenge)
         if spec is None:
             parser.error(f"unknown challenge {args.challenge}")
-        if args.policy.startswith("llm:") and (args.budget is None or not args.prices):
-            parser.error("llm: policies are paid runs and need --budget and --prices")
+        from eval.league import paid_policy
+        if paid_policy(args.policy) and (args.budget is None or not args.prices):
+            parser.error(f"{args.policy.partition(':')[0]}: policies are paid runs and need --budget and --prices")
         try:
             row = run(spec, args.variant, args.policy, args.output, heldout=heldout, image=args.image,
                       max_seconds=args.max_seconds, budget=args.budget,

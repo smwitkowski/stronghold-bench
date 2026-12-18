@@ -19,7 +19,7 @@ keyless checks (eval.replay.unauthenticated). It writes:
 validate fails closed. Every file must be listed in SHA256SUMS with a matching hash and nothing else may be present:
 the three tables, README.md and replays/<stem>.replay.jsonl only, all UTF-8 text. JSON is parsed strictly (no duplicate
 keys, no NaN or Infinity). Every row must match its file's schema exactly: fixed keys, scalar types, enums, ranges and
-identifier patterns (players are `cpu` or `llm:<provider>/<model>`, match and unit ids are derived from the players,
+identifier patterns (players are `cpu`, `llm:<provider>/<model>` or `repl:<provider>/<model>`, match and unit ids are derived from the players,
 scenario and seed). Orders must join to their match (run, match id, per-seat counts), pair flags must equal a
 re-pairing of the rows within each cohort, replays must already be in public form, and README.md must be byte-equal
 to the card generated from the rows. All text is checked for emails, long hex strings outside digest fields, paths
@@ -61,7 +61,7 @@ _IMAGE_TAG = re.compile(r"crusader-base:[A-Za-z0-9._-]{1,40}")
 _IMAGE_ID = re.compile(r"(?:sha256:|build )([0-9a-f]{12})")
 _UCP3 = re.compile(r"[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}-[0-9a-f]{40}")
 _MODULE = re.compile(r"[0-9a-f]{64}(?::[0-9a-f]{64})*")
-_PLAYER = re.compile(r"cpu|llm:[A-Za-z0-9][A-Za-z0-9-]{0,39}/[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
+_PLAYER = re.compile(r"cpu|(?:llm|repl):[A-Za-z0-9][A-Za-z0-9-]{0,39}/[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
 _HOSTISH = re.compile(r"[A-Za-z][A-Za-z0-9-]*(?:\.[A-Za-z][A-Za-z0-9-]*){2,}")  # a.b.c: a hostname, not a model name
 _NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,79}")  # cohorts, scenarios, replay stems
 _REVISION = re.compile(r"[0-9a-f]{40}")
@@ -96,7 +96,7 @@ def _COUNTS(v, where):
 
 def _player(v, where):
     if not (isinstance(v, str) and _PLAYER.fullmatch(v)) or _HOSTISH.search(v):
-        raise ValueError(f"{where}: expected cpu or llm:<provider>/<model>")
+        raise ValueError(f"{where}: expected cpu or llm:<provider>/<model> or repl:<provider>/<model>")
     check_text(v, where)
 
 

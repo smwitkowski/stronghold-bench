@@ -1,6 +1,8 @@
 """Standard-library client for the lockstep Crusader bridge."""
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 import json
 import os
 import http.client
@@ -24,6 +26,19 @@ class CrusaderError(Exception):
         self.status = status
         self.stage = stage
         self.raw_body = raw_body
+
+
+_timeout = ContextVar("bridge_timeout", default=600)
+
+
+@contextmanager
+def request_timeout(seconds):
+    """Limit bridge I/O for this execution context, including proxied calls."""
+    token = _timeout.set(seconds)
+    try:
+        yield
+    finally:
+        _timeout.reset(token)
 
 
 class Game:
@@ -56,9 +71,12 @@ class Game:
             headers["Authorization"] = f"Bearer {auth}"
         body = None if args is None else json.dumps(args).encode()
         for attempt in range(2):
+            timeout = _timeout.get()
+            if self._connection is not None and self._connection.timeout != timeout:
+                self.close()
             if self._connection is None:
                 cls = http.client.HTTPSConnection if self._parsed.scheme == "https" else http.client.HTTPConnection
-                self._connection = cls(self._parsed.hostname, self._parsed.port, timeout=600)
+                self._connection = cls(self._parsed.hostname, self._parsed.port, timeout=timeout)
             try:
                 self._connection.request(method, self._parsed.path.rstrip("/") + path, body, headers)
                 response = self._connection.getresponse()
