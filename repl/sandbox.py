@@ -52,9 +52,11 @@ class Sandbox:
         if self.process is None:
             return
         try:
-            if self.process.poll() is None:
-                os.killpg(self.process.pid, signal.SIGKILL)
-        except (PermissionError, ProcessLookupError):
+            # Descendants can outlive the process group leader.
+            os.killpg(self.process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except PermissionError:
             self.process.kill()
         with self.process:
             if self.name:

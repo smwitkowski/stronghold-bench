@@ -1,4 +1,6 @@
 import json
+import os
+import select
 from pathlib import Path
 import subprocess
 
@@ -29,6 +31,22 @@ assert sys.flags.isolated
 assert resource.getrlimit(resource.RLIMIT_NOFILE)[0] <= 64
 assert resource.getrlimit(resource.RLIMIT_CPU)[0] <= 120""")
         assert result.ok, result.stderr
+
+
+def test_close_kills_descendant_after_leader_exits():
+    with REPLSession({}, sandbox="subprocess") as session:
+        result = session.exec("import subprocess, sys; child = subprocess.Popen("
+                              "[sys.executable, '-c', 'import time; time.sleep(10)'])")
+        assert result.ok, result.stderr
+        leader = session.worker.process
+        # The child keeps stdout open after the worker exits on stdin EOF.
+        with os.fdopen(os.dup(leader.stdout.fileno()), "rb") as pipe:
+            leader.stdin.close()
+            leader.wait(timeout=3)
+            assert not select.select([pipe], [], [], 0)[0]
+            session.close()
+            assert select.select([pipe], [], [], 3)[0]
+            assert pipe.read() == b""
 
 
 @pytest.fixture(scope="session")
