@@ -1,0 +1,247 @@
+"""A match-scoped Python workspace with host-validated, ordered turn submission."""
+import hashlib
+import json
+import time
+from datetime import datetime, timezone
+from typing import Annotated, Literal, Union
+
+from pydantic import BaseModel, ConfigDict, Field, create_model
+
+from bridge.commands import SPECS, openai_tools, validate
+from crusader import CrusaderError
+from repl.runtime import REPLSession, RESTART
+from repl.sub_llm import SubLLM
+from .opponents import LLMOpponent, MalformedTurnForfeit, _trace_span
+
+# Selection is SDK state, not a queued order. Every order names its units explicitly.
+ORDERS = SPECS.keys() - {"state", "look", "events", "find_sites", "report", "building_info",
+                         "commands", "health", "ascii_map", "select", "end_turn"}
+STRICT = ConfigDict(extra="forbid", strict=True)
+
+
+def _argument(cmd, key, spec):
+    if "enum" in spec:
+        return Literal[tuple(spec["enum"])]
+    if "items" in spec:
+        item = _argument(cmd, key, spec["items"])
+        return Annotated[list[item], Field(min_length=spec.get("minItems", 1), max_length=spec.get("maxItems"))]
+    if spec["type"] == "boolean":
+        return bool
+    if key in ("points", "waypoints"):
+        return Annotated[int, Field(ge=0, le=399)]
+    if key == "qty" and cmd == "trade":  # negative quantities sell
+        return Annotated[int, Field(ge=spec["minimum"], lt=0)] | Annotated[int, Field(gt=0, le=spec["maximum"])]
+    if key == "qty":
+        return Annotated[int, Field(gt=0)]
+    return Annotated[int, Field(ge=spec.get("minimum"), le=spec.get("maximum"))]
+
+
+def _order_model(cmd):
+    spec = SPECS[cmd]
+    fields = {k: (_argument(cmd, k, v), ... if k in spec["required"] else None)
+              for k, v in spec["properties"].items()}
+    return create_model(cmd, __config__=STRICT, cmd=(Literal[cmd], ...), **fields)
+
+
+Order = Annotated[Union[tuple(_order_model(cmd) for cmd in sorted(ORDERS))], Field(discriminator="cmd")]
+
+
+class TurnSubmission(BaseModel):
+    model_config = STRICT
+    orders: list[Order]
+    note: str = Field(default="", max_length=1000)
+
+
+TOOLS = [{"type": "function", "function": {
+    "name": "run_python", "description": "Execute Python in your persistent match REPL.",
+    "parameters": {"type": "object", "properties": {"code": {"type": "string"}},
+                   "required": ["code"], "additionalProperties": False}}}]
+
+
+class REPLOpponent(LLMOpponent):
+    def __init__(self, model, player=2, *, sandbox="docker", allow_sub_llm=True, max_sub_llm_calls=32,
+                 client=None, meter=None, budget=None, system_prompt=None, **kwargs):
+        if model == "mock-scripted":
+            from .repl_mock import ScriptedClient
+            client, meter, allow_sub_llm = ScriptedClient(), None, False
+        elif meter is None and client is None:
+            raise ValueError("REPL model requires a budget meter")
+        super().__init__(model, player, client=client, meter=meter, system_prompt=system_prompt, **kwargs)
+        self.sandbox, self.budget = sandbox, budget
+        self.sub = (SubLLM(self.client, model, meter=meter, max_sub_llm_calls=max_sub_llm_calls)
+                    if allow_sub_llm and meter is not None else None)
+        self.results = []
+        tools = dict(state=self._state, look=self._look, find_sites=self._sites,
+                     events=self._events, last_turn_results=lambda: self.results)
+        query = ""
+        if self.sub:
+            tools["llm_query"] = self._query
+            query = " llm_query(prompt, max_output_tokens=1024) returns text and shares your budget."
+        self.session = REPLSession(tools, TurnSubmission, submission_name="submit_turn", sandbox=sandbox)
+        commands = []
+        for tool in openai_tools(self.scenario, llm=True):
+            fn = tool["function"]
+            if fn["name"] in ORDERS:
+                schema = fn["parameters"]
+                args = [k + ("" if k in schema["required"] else "?") +
+                        ("=" + "|".join(v["enum"]) if "enum" in v else "")
+                        for k, v in schema["properties"].items()]
+                commands.append(f"{fn['name']}({', '.join(args)})")
+        self.system_prompt += f"""
+
+Use exactly one run_python(code) per response. Variables persist across slices. Only printed output
+and errors (limited to 4000 characters each) reach you. Live reads: state(), look(x,y),
+find_sites(building,limit=5,near=None), events(), last_turn_results() or LAST_TURN_RESULTS.{query}
+Within {self.max_requests} rounds call submit_turn(orders, note="") once. Use flat dicts, e.g.
+submit_turn([dict(cmd="set_tax", level=1)], note="plan"). Use [] to pass. Note limit 1000.
+Schema errors allow retry. Check resources yourself. See results next slice. {self.max_consecutive_malformed} consecutive
+misses forfeit. Order fields (? optional):
+""" + "\n".join(commands)
+        self.messages = [{"role": "system", "content": self.system_prompt}]
+        self.prompt_hash = hashlib.sha256(self.system_prompt.encode()).hexdigest()
+
+    @property
+    def sub_llm_calls(self):
+        return self.sub.sub_llm_calls if self.sub else 0
+
+    def close(self):
+        self.session.close()
+
+    def _state(self):
+        state = self.game.state()
+        self._tick = state.get("tick")
+        return state
+
+    def _look(self, x, y):
+        validate("look", dict(x=x, y=y))
+        return self.game.look(x=x, y=y)
+
+    def _sites(self, building, limit=5, near=None):
+        args = dict(building=building, limit=limit)
+        if near is not None:
+            if not isinstance(near, list) or len(near) != 2 or None in near:
+                raise ValueError("near must be an (x, y) pair")
+            args.update(near_x=near[0], near_y=near[1])
+        validate("find_sites", args)
+        return self.game.find_sites(**args)
+
+    def _events(self):
+        data = self._fetch_recent_events(self.game) or []
+        return data.get("events", []) if isinstance(data, dict) else data
+
+    def _query(self, prompt, max_output_tokens=1024):
+        trace = self._queries
+        reply = self.sub.llm_query(prompt, max_output_tokens=max_output_tokens)
+        trace.append({"prompt": prompt, "reply": reply})
+        return reply
+
+    def _dispatch(self, turn):
+        self.note = turn.note
+        self.results = []
+        for order in turn.orders:
+            args = order.model_dump(exclude_unset=True)
+            cmd = args.pop("cmd")
+            try:
+                reply = getattr(self.game, cmd)(**args)
+                item = {"cmd": cmd, "ok": True, "result": reply}
+                if isinstance(reply, dict) and reply.get("ok") is False:
+                    item.update(reply)
+            except CrusaderError as exc:
+                item = {"cmd": cmd, "ok": False, "error": str(exc), "status": exc.status}
+            self.results.append(item)
+
+    def resolved(self, result):
+        # end_turn returns only queued orders. Preserve immediate refusals in their original slots.
+        final = iter(result.get("results") or [])
+        for item in self.results:
+            if item["ok"]:
+                item.update(next(final, {}))
+
+    def _request(self, index, origin):
+        self._trim_to_budget(TOOLS)
+        if self._input_bound(TOOLS) > self.max_input_tokens:
+            raise ValueError("LLM request exceeds input token bound")
+        messages, tools = self._prepare_request(TOOLS)
+        context = dict(match_id=self.match_id, player=self.player, slice=self._turn - 1,
+                       round=index + 1, tick=self._tick, ts=datetime.now(timezone.utc).isoformat())
+        if self.meter is not None:
+            reserved = self.meter.reserve(self.model, self._reservation_bound(TOOLS), self.max_output_tokens, **context)
+        start = time.monotonic()
+        response = None
+        try:
+            with _trace_span(self, self._spans, origin, "model"):
+                response = self.client.chat.completions.create(model=self.model, messages=messages, tools=tools,
+                                                               max_completion_tokens=self.max_output_tokens)
+            self.request_count += 1
+        finally:
+            usage = getattr(response, "usage", None)
+            prompt = getattr(usage, "prompt_tokens", None)
+            completion = getattr(usage, "completion_tokens", None)
+            extra = getattr(usage, "model_extra", None) or {}
+            details = getattr(usage, "prompt_tokens_details", None) or extra.get("prompt_tokens_details")
+            cached = details.get("cached_tokens") if isinstance(details, dict) else getattr(details, "cached_tokens", 0)
+            cost = getattr(usage, "cost", None)
+            if cost is None:
+                cost = extra.get("cost")
+            self.actual_prompt_tokens += prompt or 0
+            self.actual_completion_tokens += completion or 0
+            self.actual_cached_tokens += cached or 0
+            generation = getattr(response, "id", None)
+            if self.meter is not None:
+                if not prompt or completion is None:
+                    cost = reserved
+                charge = self.meter.record_actual(self.model, prompt or 0, completion or 0, cost=cost,
+                    reserved_charge=reserved, generation_id=generation, cached_tokens=cached,
+                    is_byok=extra.get("is_byok"), **context)
+                self.actual_cost += float(charge or 0)
+        self._request_context = dict(context, elapsed_ms=round((time.monotonic() - start)*1000),
+                                     generation_id=generation, cost=cost)
+        return next(iter(getattr(response, "choices", None) or []), None), usage
+
+    def step(self, game):
+        self.game, self._tick = game, None
+        self._turn += 1
+        self._timing_failed = False
+        notice = RESTART if self.session.restart else ""
+        self.messages.append({"role": "user", "content": f"{notice} Slice {self._turn}. Note: {self.note}"})
+        self._trim_messages()
+        for index in range(self.max_requests):
+            origin = self._timing_now() if self.timing_clock and self.transcript_path else None
+            self._spans = [] if origin is not None else None
+            choice, usage = self._request(index, origin)
+            message = getattr(choice, "message", None)
+            calls = getattr(message, "tool_calls", None) or []
+            fn = getattr(calls[0], "function", None) if len(calls) == 1 else None
+            try:
+                args = json.loads(fn.arguments)
+                if (fn.name != "run_python" or not isinstance(args, dict) or set(args) != {"code"}
+                        or not isinstance(args["code"], str)):
+                    raise ValueError
+            except (AttributeError, TypeError, ValueError, RecursionError):
+                self.parse_refusals += 1
+                raw = [c.model_dump() if hasattr(c, "model_dump") else str(c) for c in calls]
+                self._write_transcript(index, choice, message, raw, [], usage)
+                break
+            call_id = getattr(calls[0], "id", None) or f"call_{index}"
+            raw = [{"id": call_id, "type": "function", "function": {"name": fn.name, "arguments": fn.arguments}}]
+            self.messages.append({"role": "assistant", "content": getattr(message, "content", None) or "",
+                                  "tool_calls": raw})
+            self._queries = []
+            with _trace_span(self, self._spans, origin, "tool", call_index=0):
+                result = self.session.exec("LAST_TURN_RESULTS = last_turn_results()\n" + args["code"])
+            output = dict(stdout=result.stdout, stderr=result.stderr, submitted=result.submitted,
+                          round=f"{index + 1}/{self.max_requests}")
+            if self.session.restart:
+                output["notice"] = RESTART
+            self.messages.append({"role": "tool", "tool_call_id": call_id, "content": json.dumps(output)})
+            private = dict(tool_call_id=call_id, result=output, sub_llm=self._queries)
+            self._write_transcript(index, choice, message, raw, [private], usage)
+            if result.submitted:
+                self.consecutive_malformed = 0
+                self._dispatch(result.submission)
+                return
+        self.results = []
+        self.consecutive_malformed += 1
+        self.messages.append({"role": "user", "content": "Missed submit_turn(). No orders played this slice."})
+        if self.consecutive_malformed >= self.max_consecutive_malformed:
+            raise MalformedTurnForfeit(f"forfeit: {self.consecutive_malformed} consecutive missed submissions")

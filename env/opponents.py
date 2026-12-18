@@ -231,6 +231,7 @@ POLICIES.update({
 def make_opponent(spec, player=2, **kwargs):
     if spec == "cpu": return None
     if spec.startswith("llm:"): return LLMOpponent(spec[4:], player=player, **kwargs)
+    if spec.startswith("repl:"): from .repl_opponent import REPLOpponent; return REPLOpponent(spec[5:], player=player, **kwargs)
     try: return POLICIES[spec](player=player)
     except KeyError: raise ValueError(f"unknown opponent: {spec}") from None
 
