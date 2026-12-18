@@ -1,11 +1,13 @@
 """Analyze an eval.dataset export with a persistent Python REPL."""
 import argparse
 from collections import Counter, defaultdict
+import fcntl
 from itertools import islice
 import json
 import os
 from pathlib import Path
 import stat
+import tempfile
 
 from pydantic_core import SchemaError, SchemaValidator, ValidationError, core_schema
 
@@ -271,15 +273,19 @@ def main(argv=None, *, client=None):
     parser.add_argument("--budget", type=float, required=True)
     parser.add_argument("--prices", type=json.loads, required=True, help="JSON model -> [input, output] USD/M tokens")
     parser.add_argument("--sandbox", choices=("docker", "subprocess"), default="docker",
-                        help="subprocess is for trusted offline development only; no filesystem/network isolation")
+                        help="live analysis requires Docker; subprocess is only for injected trusted offline mocks")
     parser.add_argument("--max-turns", type=int, default=20)
     parser.add_argument("--max-sub-llm-calls", type=int, default=32)
     args = parser.parse_args(argv)
+    if args.sandbox == "subprocess" and getattr(client, "trusted_offline_mock", False) is not True:
+        parser.error("live analysis requires Docker; subprocess requires a trusted offline mock")
     if args.max_turns < 1 or args.max_sub_llm_calls < 0:
         parser.error("invalid turn or sub-call limit")
     if not isinstance(args.prices, dict) or any(not isinstance(v, list) for v in args.prices.values()):
         parser.error("expected --prices mapping models to rate arrays")
-    for model in (args.model, args.sub_model if args.sub_model is not None else args.model):
+    for model in dict.fromkeys((args.model, args.sub_model)):
+        if model is None:
+            continue
         if not model or model not in args.prices:
             parser.error(f"missing explicit pricing for {model}")
     out = args.output
@@ -298,13 +304,24 @@ def main(argv=None, *, client=None):
             parser.error("unsafe ledger or transcript path")
         path.touch(mode=0o600, exist_ok=True)
         path.chmod(0o600)
-    if client is None:
-        from openai import OpenAI
-        client = OpenAI(max_retries=0, timeout=50)
     with trace_path.open("a", encoding="utf-8") as trace:
+        # Hold the per-report lock through publication. A previous owner may
+        # have finished between the initial path check and this lock.
+        try:
+            fcntl.flock(trace, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            parser.error("analysis already in progress for this report")
+        if out.exists() or out.is_symlink():
+            parser.error("report already exists")
+        if client is None:
+            from openai import OpenAI
+            client = OpenAI(max_retries=0, timeout=50)
         report = analyze(args, data, client, meter, trace)
-    with out.open("x", encoding="utf-8") as stream:
-        stream.write(report.model_dump_json(indent=2) + "\n")
+        # Same-directory link publishes complete bytes without replacing an existing file.
+        with tempfile.NamedTemporaryFile(dir=out.parent, mode="w", encoding="utf-8") as stream:
+            stream.write(report.model_dump_json(indent=2) + "\n")
+            stream.flush()
+            os.link(stream.name, out)
 
 
 if __name__ == "__main__":

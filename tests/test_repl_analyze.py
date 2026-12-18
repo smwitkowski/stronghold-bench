@@ -87,7 +87,7 @@ def test_required(tmp_path, flag):
     args = arguments(tmp_path / "out.json")
     i = args.index(flag)
     with pytest.raises(SystemExit):
-        main(args[:i] + args[i+2:], client=object())
+        main(args[:i] + args[i+2:], client=Obj(trusted_offline_mock=True))
     assert not list(tmp_path.iterdir())
 
 
@@ -96,14 +96,14 @@ def test_prices_cover_both(tmp_path, missing):
     args = arguments(tmp_path / "out.json")
     args[args.index("--prices")+1] = json.dumps({missing: [1, 2]})
     with pytest.raises(SystemExit):
-        main(args, client=object())
+        main(args, client=Obj(trusted_offline_mock=True))
 
 
 def test_prior_spend_stops_dispatch(workers, tmp_path):
     ledger = tmp_path / "spend.jsonl"
     ledger.write_text('{"charge":"1"}\n')
     with pytest.raises(ValueError, match="budget exceeded"):
-        main(arguments(tmp_path / "out.json"), client=object())
+        main(arguments(tmp_path / "out.json"), client=Obj(trusted_offline_mock=True))
     assert ledger.read_text() == '{"charge":"1"}\n'
 
 
@@ -130,6 +130,8 @@ report = dict(target_track="mixed", summary="Time management", skills=[dict(name
 
 
 class Scripted:
+    trusted_offline_mock = True
+
     def __init__(self, task, absent="run-999999"):
         self.absent = absent
         self.chat = Obj(completions=self)
@@ -221,6 +223,8 @@ def test_replaced_input_directory(tmp_path):
 
 
 class Parent:
+    trusted_offline_mock = True
+
     def __init__(self, result):
         self.chat = Obj(completions=self)
         self.result = result
@@ -364,3 +368,51 @@ def test_disjoint_session_citations(tmp_path, tables):
         out = tmp_path / f"{known}.json"
         main(arguments(out, directory=root), client=Scripted("diagnostics", absent))
         assert json.loads(out.read_text())["findings"][0]["evidence_runs"] == [known]
+
+
+@pytest.mark.parametrize("client", [None, object()])
+def test_live_subprocess_rejected(tmp_path, capsys, client):
+    with pytest.raises(SystemExit):
+        main(arguments(tmp_path / "report.json"), client=client)
+    assert "requires Docker" in capsys.readouterr().err
+    assert not list(tmp_path.iterdir())
+
+
+def test_exclusive_report_before_dispatch(tmp_path, capsys, monkeypatch):
+    out = tmp_path / "report.json"
+    args = arguments(out)
+    owner = Scripted("diagnostics")
+    create = owner.create
+
+    def overlapping_request(**kwargs):
+        assert not out.exists()
+        if not owner.rounds:
+            contender = Parent(AssertionError("second dispatch"))
+            with pytest.raises(SystemExit):
+                main(args, client=contender)
+            assert "already in progress" in capsys.readouterr().err
+            assert contender.calls == 0
+        return create(**kwargs)
+
+    monkeypatch.setattr(owner, "create", overlapping_request)
+    main(args, client=owner)
+    assert json.loads(out.read_text())["summary"] == "Wall time limits"
+    assert len(out.with_suffix(".messages.jsonl").read_text().splitlines()) == 3
+    assert len((tmp_path / "usage.jsonl").read_text().splitlines()) == 3
+
+
+def test_publication_preserves_competing_file(tmp_path, monkeypatch):
+    out = tmp_path / "report.json"
+    link = os.link
+
+    def publish(src, dest):
+        assert json.loads(Path(src).read_text())["summary"] == "Wall time limits"
+        out.write_text("other report")
+        link(src, dest)
+
+    monkeypatch.setattr(os, "link", publish)
+    with pytest.raises(FileExistsError):
+        main(arguments(out), client=Scripted("diagnostics"))
+    assert out.read_text() == "other report"
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "report.json", "report.messages.jsonl", "spend.jsonl", "usage.jsonl"]
