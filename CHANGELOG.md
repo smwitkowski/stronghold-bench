@@ -44,6 +44,8 @@ are grouped by date, newest first. Results live in [docs/mvm-ratings.md](docs/mv
   and event codes only from this repository. Export never deletes a file. Match IDs ending in `.replay` are refused.
 
 ### Fixed
+- `eval.repl_analyze` states the round budget in its prompt and reminds the model to call `FINAL` in the last three
+  rounds. Before this, a model could explore until `--max-turns` ran out and never submit a report.
 - Which orders a seat may queue in a slice no longer depends on which seat's submit reached the referee first, in the
   two known cases. New start records stamp `admission: "by-slice"`. The order cap is fixed at slice open
   (`match_order_cap(slice_ticks)`), so an early `end_turn` with a small `max_ticks` hint shortens the slice but no

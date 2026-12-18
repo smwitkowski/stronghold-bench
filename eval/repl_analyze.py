@@ -17,6 +17,7 @@ from .league import BudgetMeter
 from .repl_schemas import DistilledPlaybook, FailureDiagnosticsReport
 
 TASKS = {"diagnostics": FailureDiagnosticsReport, "playbook": DistilledPlaybook}
+TURN_WARNING = 3  # rounds before the limit at which tool output reminds the model to call FINAL
 RUN_PYTHON = {"type": "function", "function": {
     "name": "run_python", "description": "Execute Python in your persistent analysis session.",
     "parameters": {"type": "object", "properties": {"code": {"type": "string"}},
@@ -227,6 +228,7 @@ matches a regex against cmd or another order field. grep_refusals(pattern='', li
 or failed commands. slice_summary(run_id, start=0, end=None) uses [start,end). cohort_stats() aggregates.
 Orders are accepted submissions. exec_ok=None means unknown. Submission refusals are only per run and seat.
 Compare within cohorts. llm_query(prompt, max_output_tokens=1024) gives a text-only second opinion.
+You have {args.max_turns} rounds in all; call FINAL before they run out, and the run fails without it.
 Call FINAL(payload) with a Python dict matching this schema. Correct validation errors and retry:
 {json.dumps(schema.model_json_schema())}"""
     messages = [dict(role="user", content=prompt)]
@@ -234,7 +236,7 @@ Call FINAL(payload) with a Python dict matching this schema. Correct validation 
         # Verify sandbox availability before the first billable request.
         if not session.exec("pass").ok:
             raise RuntimeError("REPL startup failed")
-        for _ in range(args.max_turns):
+        for turn in range(args.max_turns):
             message = _request(client, args.model, messages, meter)
             calls = getattr(message, "tool_calls", None)
             call = calls[0] if isinstance(calls, list) and len(calls) == 1 else None
@@ -260,6 +262,9 @@ Call FINAL(payload) with a Python dict matching this schema. Correct validation 
                 record(code=code, stdout=result.stdout, stderr=result.stderr, submitted=result.submitted)
                 if result.submitted:
                     return result.submission
+            left = args.max_turns - turn - 1
+            if 0 < left <= TURN_WARNING:
+                output += f"\n[{left} round(s) left: call FINAL(payload) now with what you have.]"
             messages.append(dict(role="tool", tool_call_id=call_id, content=output))
     raise RuntimeError("max turns reached without a valid FINAL")
 

@@ -128,7 +128,7 @@ python -m eval.repl_analyze --input DATASET --output logs/reports/diagnostics.js
   --task diagnostics --model MODEL --budget 5 --prices '{"MODEL": [1, 3]}'
 ```
 
-The read-only helpers are `list_runs`, `load_run`, `grep_orders`, `grep_refusals`, `slice_summary` and `cohort_stats`. The host checks `FINAL(payload)` against the task schema and validates the IDs in `evidence_runs` and `supporting_runs` against the input. It doesn't verify free-text citations or the model's claims. Choose a new `.json` file outside the dataset. The runner locks that report before model calls and holds the lock through atomic publication of the validated file. It never overwrites a report.
+The read-only helpers are `list_runs`, `load_run`, `grep_orders`, `grep_refusals`, `slice_summary` and `cohort_stats`. The host checks `FINAL(payload)` against the task schema and validates the IDs in `evidence_runs` and `supporting_runs` against the input. It doesn't verify free-text citations or the model's claims. Choose a new `.json` file outside the dataset. The runner locks that report before model calls and holds the lock through atomic publication of the validated file. It never overwrites a report. The opening prompt states the round budget (`--max-turns`, default 20), and the last three tool outputs remind the model to call `FINAL`; without that reminder `deepseek/deepseek-v4.1-flash-1214` explored for 60 rounds and never submitted.
 
 ### Skills track
 

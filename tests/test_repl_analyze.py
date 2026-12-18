@@ -432,3 +432,30 @@ def test_queries_use_validated_orders_snapshot(tmp_path, change):
     lines = orders.read_text().splitlines(keepends=True)
     orders.write_text("".join(lines + lines[:1] if change == "duplicate" else lines[:-1]))
     assert (data.load_run("run-1"), data.grep_orders(".*"), data.cohort_stats()) == before
+
+
+class Explorer:
+    """Never calls FINAL; records each tool output and the opening prompt."""
+    trusted_offline_mock = True
+
+    def __init__(self):
+        self.chat = Obj(completions=self)
+        self.seen = []
+
+    def create(self, *, model, messages, tools, **kwargs):
+        self.seen.append(messages[-1]["content"])
+        function = Obj(name="run_python", arguments=json.dumps({"code": "print(1)"}))
+        message = Obj(content=None, tool_calls=[Obj(id=str(len(self.seen)), function=function)])
+        return Obj(choices=[Obj(message=message)], usage=Obj(prompt_tokens=1, completion_tokens=1))
+
+
+def test_turn_budget_is_announced_and_reminded(workers, tmp_path):
+    args = arguments(tmp_path / "report.json")
+    args[-1] = "5"
+    client = Explorer()
+    with pytest.raises(RuntimeError, match="max turns"):
+        main(args, client=client)
+    assert "You have 5 rounds in all" in client.seen[0]
+    outputs = client.seen[1:]
+    assert outputs[0] == "1\n"
+    assert outputs[1:] == [f"1\n\n[{n} round(s) left: call FINAL(payload) now with what you have.]" for n in (3, 2, 1)]
