@@ -83,7 +83,33 @@ python -m eval.league --players rush nop --seeds 1 2 --output ./league-results -
 
 On the droplet, `scripts/on-droplet.sh` syncs the repo and activates `crusader-bench/.venv` when it exists. Create it once with `uv venv -p 3.12 .venv && uv pip install -p .venv/bin/python -e sdk pettingzoo gymnasium numpy verifiers`, then run for example `BENCH_HOST=your-bench-host sh scripts/on-droplet.sh "BENCH_IMAGE=crusader-base:rl-v2 python3 -m eval.live_smoke --mode cpu"`.
 
-The league schedules each seed twice with swapped seats. For LLM opponents use `llm:<model>` and provide `--prices` as JSON mapping each model to input and output USD per million tokens. The runner reserves a conservative charge before every request in `spend.jsonl`, including failed requests. Do not remove that ledger when resuming. The cap depends on accurate all-inclusive prices and a provider that respects the output-token limit and whose input tokenization and framing fit the documented byte-based bound in `env/opponents.py`; it is not a hard guarantee for arbitrary providers. `--budget` defaults to 25 USD. Standalone verifiers LLM opponents are not covered by this league budget. The audit and replay modules verify signed canonical logs and compare slice fingerprints, ticks and outcomes. Ratings use Bradley–Terry estimates and paired sign tests. Keep log keys private; a key is needed to verify its episode logs. Each match saves its key before play to `<output>/keys/<match_id>.key` (directory 0700, file 0600). A key is never replaced: a retry first moves the earlier attempt's log and key together to `<match_id>.attempt-<n>.jsonl` and `keys/<match_id>.attempt-<n>.key`. The container gets the key through docker's environment, never its command line, never in `results.jsonl`, so a later replay or film can authenticate the log (`eval.clips --key-file`). Keep `keys/` out of anything you publish.
+The league schedules each seed twice with swapped seats. For LLM opponents use `llm:<model>` and provide `--prices` as JSON mapping each model to input and output USD per million tokens. The runner reserves a conservative charge before every request in `spend.jsonl`, including failed requests. Do not remove that ledger when resuming. The cap depends on accurate all-inclusive prices and a provider that respects the output-token limit and whose input tokenization and framing fit the documented byte-based bound in `env/opponents.py`; it is not a hard guarantee for arbitrary providers. The league CLI defaults to a $0 budget for `llm:` seats. Paid `repl:` seats require an explicit budget. Standalone verifiers LLM opponents are not covered by this league budget. The audit and replay modules verify signed canonical logs and compare slice fingerprints, ticks and outcomes. Ratings use Bradley–Terry estimates and paired sign tests. Keep log keys private; a key is needed to verify its episode logs. Each match saves its key before play to `<output>/keys/<match_id>.key` (directory 0700, file 0600). A key is never replaced: a retry first moves the earlier attempt's log and key together to `<match_id>.attempt-<n>.jsonl` and `keys/<match_id>.attempt-<n>.key`. The container gets the key through docker's environment, never its command line, never in `results.jsonl`, so a later replay or film can authenticate the log (`eval.clips --key-file`). Keep `keys/` out of anything you publish.
+
+### REPL seats
+
+The default ReAct seat (`llm:<model>`) calls game tools directly. A `repl:<model>` seat gets one tool, `run_python(code)`, and a Python session whose variables persist across turns in that match unless the worker crashes or times out. A restart clears them and the host reports the reset. Use `state()`, `look(x, y)`, `find_sites(building, limit=5, near=None)` and `events()` to read the game. Check the previous orders with `last_turn_results()` or `LAST_TURN_RESULTS`.
+
+Call `submit_turn(orders, note="")` once per turn with a list of flat orders, for example `submit_turn([dict(cmd="set_tax", level=1)])`. The host checks the whole list against the scenario and order cap before dispatching in order. A schema error can be corrected within the turn (six rounds by default). A turn without a valid submission plays no orders. Three consecutive misses forfeit by default. An explicit pass, `submit_turn([])`, counts as a valid submission.
+
+A paid seat can ask the same model for text with `llm_query(prompt, max_output_tokens=1024)`. The call has no tools, so it can't recurse. The limits are 32 calls per seat per match by default, 32,000 characters per prompt, 1–4,096 output tokens and a timeout of at most 25 seconds. The [$0 examples](docs/REPRODUCE.md#repl-seats-0) use `repl:mock-scripted`, an offline client with no provider calls or `llm_query`.
+
+**Sandbox.** Build the worker image separately from the private game image:
+
+```sh
+docker build -f docker/Dockerfile.repl -t stronghold-repl:local .
+```
+
+The runner starts it automatically. `-i` keeps stdin open for host requests, `--name` lets the host stop a hung worker and `--rm` removes it on exit.
+
+- `--network=none` disables external networking. `--read-only` makes the root filesystem read-only. `--tmpfs /tmp:rw,noexec,nosuid,size=64m` gives the worker 64 MiB of writable scratch space with execution and set-ID bits disabled.
+- `--user 65534:65534` runs unprivileged, `--cap-drop=ALL` drops Linux capabilities and `--security-opt=no-new-privileges` prevents privilege gains on exec.
+- `--memory=512m`, `--cpus=1` and `--pids-limit=64` cap memory, CPU and process count.
+
+Missing Docker or a missing image is an error. There is no automatic fallback. `sandbox="subprocess"` offers **no isolation** and is only for trusted offline development and mocks. Live analysis requires Docker. The analyzer accepts `--sandbox subprocess` only with an injected trusted offline mock.
+
+**Budget.** Paid REPL runs require both `--budget` (USD) and `--prices` with an entry for every paid model, including a separate analysis `--sub-model` if used. Parent requests and subcalls share the cap. Each reserves a conservative charge in `spend.jsonl` before dispatch and settles against provider cost or priced usage. If the charge is unknown, the full reservation stands (`cost_basis` of `uncertain` in `usage.jsonl`). A confirmed rejection releases it (`rejected`). Ledger errors abort the affected match or analysis, including errors in subcalls. With `--continue-on-error`, the league can still run subsequent matches.
+
+**Ratings.** A persistent workspace and access to subcalls change what the model can do. Keep `scaffold` values `repl` and `react` in separate Arena cohorts. Both `eval.results` when reading manifest cohorts and `eval.ratings.rate()` reject a mixed cohort, including older rows identifiable by player prefix.
 
 ### Results
 
@@ -92,6 +118,17 @@ The league schedules each seed twice with swapped seats. For LLM opponents use `
 ### Dataset
 
 `python -m eval.dataset build MANIFEST --logs LOGS_DIR -o OUT_DIR [--replays PUBLIC_REPLAYS_DIR]` turns the same private manifest into a Hugging Face-ready directory: `matches.jsonl` (one row per started game, keyed by `run`, with its failure class, cached tokens, revision where known, pair within its cohort, cost basis and start pins), `orders.jsonl` (each order the referee accepted at submission, keyed by `run`, typed arguments only), `skills.jsonl`, public replay projections under `replays/`, a generated `README.md` card and `SHA256SUMS`. Each log must match the manifest's SHA-256 and pass the keyless checks. `python -m eval.dataset validate OUT_DIR` fails closed: every file must be listed with its hash; only the three tables, the card and `replays/<name>.replay.jsonl` may be present, all UTF-8 text; JSON is parsed strictly (duplicate keys, NaN and Infinity are errors); every row must match its file's schema (enums, in-range order arguments, player and id patterns, ids derived from players, scenario and seed); orders must join to their match and add up to its per-seat counts; pair flags must equal a cohort-local re-pairing; replays must already be public projections; the card must be byte-equal to the one the rows generate; and all text is checked for emails, long hex strings outside digest fields, paths and control characters. A replay page opens at a slice with `page.html#s=N` (decimal digits only; anything else leaves the page where it is), and every page states under its title whether its log was authenticated.
+
+### Analyze a dataset
+
+`python -m eval.repl_analyze` reads a snapshot of `matches.jsonl` and `orders.jsonl` from an `eval.dataset` export. Choose `diagnostics` for failure counts and examples or `playbook` for rules and when to apply them. The game isn't needed. **This costs money with a real model.** Replace the placeholder model and rates (input and output USD per million tokens) before running:
+
+```sh
+python -m eval.repl_analyze --input DATASET --output logs/reports/diagnostics.json \
+  --task diagnostics --model MODEL --budget 5 --prices '{"MODEL": [1, 3]}'
+```
+
+The read-only helpers are `list_runs`, `load_run`, `grep_orders`, `grep_refusals`, `slice_summary` and `cohort_stats`. The host checks `FINAL(payload)` against the task schema and validates the IDs in `evidence_runs` and `supporting_runs` against the input. It doesn't verify free-text citations or the model's claims. Choose a new `.json` file outside the dataset. The runner locks that report before model calls and holds the lock through atomic publication of the validated file. It never overwrites a report.
 
 ### Skills track
 
@@ -152,6 +189,7 @@ Policies:
 
 - `scripted:positive` and `scripted:negative`: the challenge's own scripted policies;
 - `scripted:<bot>`: any bot in `eval.skills.policies.POLICIES`;
+- `repl:<model>`: the [REPL seat](#repl-seats), including the offline `repl:mock-scripted` option.
 - `llm:<model>`: a paid run. It refuses to start without `--budget` and `--prices`. The model gets the unchanged default system prompt with the challenge brief appended, so the prompt hash used by the other tracks doesn't change.
 
 `--heldout FILE` runs or verifies a held-out variant. The file's raw bytes must hash to the spec's commitment before any variant is read from it, so a copy that differs only in whitespace or salt is refused. Every held-out row carries the commitment, and `verify` refuses one without it.

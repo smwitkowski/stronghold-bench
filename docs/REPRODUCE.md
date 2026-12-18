@@ -168,6 +168,21 @@ python -m eval.skills verify OUT --heldout HELDOUT_FILE
 
 **Limit:** a held-out variant that changes only the seed is the same game as the public one for a scripted economy player. It differs only in fights and where start gold changes.
 
+## REPL seats ($0)
+
+```sh
+python -m eval.league --players repl:mock-scripted nop --seeds 1 --scenario pvp-ltn-fast --output logs/repl-league
+python -m eval.verify logs/repl-league
+python -m eval.skills run --challenge econ-1 --policy repl:mock-scripted --output logs/repl-skills
+python -m eval.skills verify logs/repl-skills
+```
+
+**Inputs.** Use fresh output directories. The offline client deliberately submits an invalid order, then corrects it using a variable saved in the same session. It needs no provider credentials and makes no model calls.
+
+**Game:** yes for both runs. Build the [REPL worker image](../README.md#repl-seats) as well as the private game image. Neither verification command needs the game.
+
+**Compare against:** the league plays both seat orders against the scripted `nop` bot. Check both rows in `results.jsonl` for the `repl` seat and zero subcalls. `eval.verify` summarizes refusals and events without authenticating the logs. Skills `verify` checks the signed log and recomputes the result. The mock needn't pass the challenge.
+
 ## Arena and Campaign leagues (new games)
 
 These produce new games. They don't reproduce old numbers.
@@ -189,7 +204,7 @@ python -m eval.cpu_ladder --players llm:MODEL_A --lords rat snake pig --seeds 1 
 
 - **Seat swaps:** `eval.league` schedules each seed twice with seats swapped. `eval.cpu_ladder` plays fixed seats against each CPU lord, and prints its schedule without `--run`.
 - **Prices are mandatory:** an `llm:` player with no entry in `--prices` is refused before any game starts.
-- **Always pass `--budget`:** the CLI default is 0, which leaves no room for any paid request.
+- **Always pass `--budget`:** the CLI defaults to 0 for `llm:` seats. Paid `repl:` seats require an explicit budget and prices.
 - **Never delete `spend.jsonl`:** every request first reserves a conservative charge there, failed requests included, and the cap is checked against it before dispatch. Keep the ledger when resuming, or the cap stops being a cap.
 - **Keys:** each match saves its key before play to `OUT/keys/<match>.key` (0700/0600, never replaced), and the container gets it through its environment.
 

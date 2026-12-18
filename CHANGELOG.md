@@ -10,6 +10,10 @@ are grouped by date, newest first. Results live in [docs/mvm-ratings.md](docs/mv
 ## [Unreleased]
 
 ### Added
+- REPL seats (`repl:<model>`) with a persistent Docker sandbox, validated turn submissions, metered subcalls and
+  separate Arena ratings. `repl:mock-scripted` exercises the seat without a provider (#53).
+- `eval.repl_analyze` reads public match and order tables and writes a failure report or playbook with run ID
+  validation and atomic publication (#54).
 - Highlight clips (`eval/clips.py`): replay a signed log with every frame drawn, aim the game camera at each top
   highlight (lord kill, breach, lord damage, siege deploy), record the real game with the host's ffmpeg, and write 5 s
   MP4 clips, PNG posters and a clip manifest, only when the filmed replay is REPLAY-SAME. Outputs are named from a
