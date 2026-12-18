@@ -44,9 +44,11 @@ def _order_model(cmd, spec):
 
 
 def _schemas(scenario):
-    return {fn["name"]: fn["parameters"] for tool in openai_tools(scenario, llm=True)
-            if (fn := tool["function"])["name"] in ORDERS
-            and all(prop.get("enum") != [] for prop in fn["parameters"]["properties"].values())}
+    schemas = {tool["function"]["name"]: tool["function"]["parameters"]
+               for tool in openai_tools(scenario, llm=True)}
+    orders = {name: schema for name, schema in schemas.items() if name in ORDERS
+              and all(prop.get("enum") != [] for prop in schema["properties"].values())}
+    return orders, schemas["find_sites"]["properties"]["building"]["enum"]
 
 
 def _submission_model(schemas, cap):
@@ -57,7 +59,7 @@ def _submission_model(schemas, cap):
                         note=(str, Field(default="", max_length=1000)))
 
 
-TurnSubmission = _submission_model(_schemas(None), match_order_cap(200))
+TurnSubmission = _submission_model(_schemas(None)[0], match_order_cap(200))
 
 
 TOOLS = [{"type": "function", "function": {
@@ -93,7 +95,7 @@ class REPLOpponent(LLMOpponent):
             query = " llm_query(prompt, max_output_tokens=1024) returns text and shares your budget."
         scenario = self.scenario or {}
         cap = match_order_cap(scenario.get("mvm", scenario).get("slice_ticks", 200))
-        schemas = _schemas(scenario)
+        schemas, self.site_buildings = _schemas(scenario)
         self.session = REPLSession(tools, _submission_model(schemas, cap),
                                    submission_name="submit_turn", sandbox=sandbox)
         commands = []
@@ -138,6 +140,8 @@ misses forfeit. Order fields (? optional):
                 raise ValueError("near must be an (x, y) pair")
             args.update(near_x=near[0], near_y=near[1])
         validate("find_sites", args)
+        if building not in self.site_buildings:
+            raise ValueError("building unavailable in this scenario")
         return self.game.find_sites(**args)
 
     def _events(self):

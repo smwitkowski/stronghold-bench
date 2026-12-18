@@ -243,3 +243,17 @@ def test_scenario_bounds_and_rebinding_recovery():
              "assert LAST_TURN_RESULTS == []; submit_turn([])", scenario=scenario) as agent:
         agent.step(game)
         assert not game.orders and agent.request_count == 4 and agent.consecutive_malformed == 0
+
+
+def test_site_search_respects_cpu_rat_exclusions_and_siege():
+    from unittest.mock import Mock
+
+    scenario = json.loads((Path(__file__).parents[1] / "bridge/scenarios/cpu-rat.json").read_text())
+    scenario["allowed_buildings"] = ["hovel", "hunters_post"]
+    with bot(scenario=scenario) as agent:
+        agent.game = Mock()
+        with pytest.raises(ValueError, match="unavailable"):
+            agent._sites("hunters_post")
+        agent.game.find_sites.assert_not_called()
+        agent._sites("catapult")
+        agent.game.find_sites.assert_called_once_with(building="catapult", limit=5)
