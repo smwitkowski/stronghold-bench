@@ -259,7 +259,7 @@ def test_parent_settlement(tmp_path, workers, result, error, basis, cost):
         main(args, client=Parent(result))
     spend = [json.loads(line) for line in (tmp_path / "spend.jsonl").read_text().splitlines()]
     usage = json.loads((tmp_path / "usage.jsonl").read_text())
-    reserved = Decimal(spend[0]["input_tokens"] + 2 * 4096) / 1_000_000
+    reserved = Decimal(spend[0]["input_tokens"] + 2 * 16384) / 1_000_000
     expected = reserved if basis == "uncertain" else Decimal(cost or 0)
     assert Decimal(spend[0]["charge"]) == reserved
     assert sum(Decimal(row["charge"]) for row in spend) == Decimal(usage["charge"]) == expected
@@ -459,3 +459,48 @@ def test_turn_budget_is_announced_and_reminded(workers, tmp_path):
     outputs = client.seen[1:]
     assert outputs[0] == "1\n"
     assert outputs[1:] == [f"1\n\n[{n} round(s) left: call FINAL(payload) now with what you have.]" for n in (3, 2, 1)]
+
+
+def test_output_cap_and_rejected_rounds_are_traced(workers, tmp_path):
+    out = tmp_path / "report.json"
+    args = arguments(out) + ["--max-output-tokens", "777"]
+    sent = []
+
+    class Rejecting(Parent):
+        def create(self, **kwargs):
+            sent.append(kwargs["max_completion_tokens"])
+            call = Obj(id="1", function=Obj(name="run_python", arguments='{"code": "x", "extra": 1}'))
+            calls = [call] if len(sent) == 1 else [call, call]
+            return Obj(choices=[Obj(message=Obj(content="thinking", tool_calls=calls))])
+
+    with pytest.raises(RuntimeError, match="max turns"):
+        main(args, client=Rejecting(None))
+    assert sent == [777, 777]
+    spend = [json.loads(line) for line in (tmp_path / "spend.jsonl").read_text().splitlines()]
+    reservations = [row for row in spend if Decimal(row["charge"]) > 0]
+    assert len(reservations) == 2
+    assert all(Decimal(row["charge"]) == Decimal(row["input_tokens"] + 2 * 777) / 1_000_000 for row in reservations)
+    rows = [json.loads(line) for line in (tmp_path / "report.messages.jsonl").read_text().splitlines()]
+    assert rows == [
+        {"rejected": 'arguments are not {"code": str}', "arguments": '{"code": "x", "extra": 1}'},
+        {"rejected": "not one run_python call", "names": ["run_python", "run_python"], "content": "thinking"},
+    ]
+
+
+@pytest.mark.parametrize("limit", ["0", "-1"])
+def test_output_cap_must_be_positive(tmp_path, limit):
+    with pytest.raises(SystemExit):
+        main(arguments(tmp_path / "report.json") + ["--max-output-tokens", limit], client=Parent(None))
+
+
+def test_rejected_round_trace_keeps_only_plain_strings(workers, tmp_path):
+    from unittest.mock import Mock
+
+    odd = Mock(spec=str)
+    call = Obj(id="1", function=Obj(name=odd, arguments="{}"))
+    client = Parent(Obj(choices=[Obj(message=Obj(content=odd, tool_calls=[call, call]))]))
+    with pytest.raises(RuntimeError, match="max turns"):
+        main(arguments(tmp_path / "report.json"), client=client)
+    assert client.calls == 2
+    rows = [json.loads(line) for line in (tmp_path / "report.messages.jsonl").read_text().splitlines()]
+    assert rows == [{"rejected": "not one run_python call", "names": [None, None], "content": None}] * 2

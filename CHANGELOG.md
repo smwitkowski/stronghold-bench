@@ -46,6 +46,8 @@ are grouped by date, newest first. Results live in [docs/mvm-ratings.md](docs/mv
 ### Fixed
 - `eval.repl_analyze` states the round budget in its prompt and reminds the model to call `FINAL` in the last three
   rounds. Before this, a model could explore until `--max-turns` ran out and never submit a report.
+- `eval.repl_analyze` takes `--max-output-tokens` (default 16384, was a fixed 4096) so a reasoning model can finish its
+  `FINAL` round, and writes rejected rounds to the trace with the reason.
 - Which orders a seat may queue in a slice no longer depends on which seat's submit reached the referee first, in the
   two known cases. New start records stamp `admission: "by-slice"`. The order cap is fixed at slice open
   (`match_order_cap(slice_ticks)`), so an early `end_turn` with a small `max_ticks` hint shortens the slice but no
