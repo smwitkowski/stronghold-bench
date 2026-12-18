@@ -1,6 +1,6 @@
 """Lifecycle of one isolated bridge container."""
 import atexit
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import hashlib
 import hmac
 import os
@@ -25,7 +25,9 @@ _signal_scopes = 0
 def _reap_on_signal(signum, frame):
     previous = _previous_handlers.get(signum, signal.SIG_DFL)
     for container in list(_active):
-        container.close()
+        # A failed removal must leave the other cleanups and signal chain intact.
+        with suppress(Exception):
+            container.close()
     if callable(previous):
         previous(signum, frame)
     elif previous == signal.SIG_DFL:

@@ -92,20 +92,44 @@ def test_startup_failure_closes_worker(docker_image, monkeypatch):
         assert s.worker is None and _active == before
 
 
+def test_signal_continues_after_failed_removal(monkeypatch):
+    import signal
+    from unittest.mock import Mock
+    from env import container
+
+    events = []
+    def fail():
+        events.append("first")
+        raise subprocess.CalledProcessError(1, "docker")
+
+    first, second = Mock(), Mock()
+    first.close.side_effect = fail
+    second.close.side_effect = lambda: events.append("second")
+    previous = lambda sig, frame: events.append((sig, frame))
+    monkeypatch.setattr(container, "_active", [first, second])
+    monkeypatch.setattr(container, "_previous_handlers", {signal.SIGTERM: previous})
+    container._reap_on_signal(signal.SIGTERM, None)
+    assert events == ["first", "second", (signal.SIGTERM, None)]
+
+
 def test_failed_removal_is_retried(docker_image, monkeypatch):
     from env.container import _active
-    from repl.sandbox import Sandbox
 
-    worker = Sandbox("docker")
+    session = REPLSession({})
+    assert session.exec("pass").ok
+    worker = session.worker
     try:
         with monkeypatch.context() as patch:
             patch.setattr(subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, stderr="failed"))
             with pytest.raises(subprocess.CalledProcessError):
-                worker.close()
-            assert worker in _active
+                session.close()
+            assert session.worker is worker and worker in _active
     finally:
-        worker.close()
-    assert worker not in _active
+        session.close()
+        try:
+            assert session.worker is None and worker not in _active
+        finally:
+            worker.close()
 
 
 def test_verifiers_rejects_repl_before_backend_start():

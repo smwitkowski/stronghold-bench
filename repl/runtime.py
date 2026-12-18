@@ -103,8 +103,8 @@ class REPLSession:
     def close(self):
         with self._lock:
             if self.worker:
-                worker, self.worker = self.worker, None
-                worker.close()
+                self.worker.close()
+                self.worker = None
 
     def _validate(self, args, kwargs):
         if self.final == "FINAL":
