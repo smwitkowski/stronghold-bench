@@ -66,13 +66,13 @@ def test_link_escape(tmp_path, name):
 
 def test_private_field_not_echoed(tmp_path):
     root = shutil.copytree(FIXTURE, tmp_path / "input")
-    data = Dataset(root)
     orders = root / "orders.jsonl"
-    row = json.loads(orders.read_text().splitlines()[0])
+    lines = orders.read_text().splitlines(keepends=True)
+    row = json.loads(lines[0])
     row["args"]["private-sentinel"] = "private-sentinel"
-    orders.write_text(json.dumps(row))
+    orders.write_text("".join([json.dumps(row) + "\n", *lines[1:]]))
     with pytest.raises(ValueError, match="invalid public row") as exc:
-        data.grep_orders(".*")
+        Dataset(root)
     assert "private-sentinel" not in str(exc.value)
 
 
@@ -184,10 +184,12 @@ def test_submission_retry(workers, tmp_path, task):
         assert report["skills"][0]["supporting_runs"] == ["run-1"]
 
 
-def test_docker(workers, tmp_path):
+def test_docker(request, tmp_path):
     if not shutil.which("docker") or subprocess.run(
             ["docker", "image", "inspect", IMAGE], capture_output=True).returncode:
         pytest.skip("local Docker REPL image unavailable")
+    # Activate cleanup tracking only once a worker will start, so a skip has no teardown to fail.
+    request.getfixturevalue("workers")
     assert exercise(FIXTURE, tmp_path / "out.json", "diagnostics", docker=True)[0] == [2, 3, 1]
 
 
@@ -416,3 +418,15 @@ def test_publication_preserves_competing_file(tmp_path, monkeypatch):
     assert out.read_text() == "other report"
     assert sorted(p.name for p in tmp_path.iterdir()) == [
         "report.json", "report.messages.jsonl", "spend.jsonl", "usage.jsonl"]
+
+
+@pytest.mark.parametrize("change", ["duplicate", "truncate"])
+def test_orders_changed_after_validation_are_refused(tmp_path, change):
+    shutil.copytree(FIXTURE, tmp_path / "data")
+    orders = tmp_path / "data" / "orders.jsonl"
+    data = Dataset(tmp_path / "data")
+    assert data.load_run("run-1")["orders"]
+    lines = orders.read_text().splitlines(keepends=True)
+    orders.write_text("".join(lines + lines[:1] if change == "duplicate" else lines[:-1]))
+    with pytest.raises(ValueError, match="changed after validation"):
+        data.load_run("run-1")

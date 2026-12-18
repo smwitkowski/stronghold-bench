@@ -56,6 +56,7 @@ class Dataset:
         self.root = Path(directory).resolve(strict=True)
         self.root_stat = self.root.stat()
         self.index = {}
+        self.orders_identity = None
         for row in self._rows("matches.jsonl"):
             if row["run"] in self.index:
                 raise ValueError("duplicate run")
@@ -88,6 +89,14 @@ class Dataset:
         from .dataset import check_row, loads
 
         with self._open(name) as stream:
+            if name == "orders.jsonl":
+                # Queries reopen orders; serve only the exact file the join check validated.
+                info = os.fstat(stream.fileno())
+                identity = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+                if self.orders_identity is None:
+                    self.orders_identity = identity
+                elif identity != self.orders_identity:
+                    raise ValueError("orders.jsonl changed after validation")
             for number, line in enumerate(stream, 1):
                 try:
                     row = loads(line)
