@@ -5,6 +5,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 
 IMAGE = "stronghold-repl:local"
@@ -39,13 +40,36 @@ class Sandbox:
         self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=subprocess.DEVNULL, start_new_session=True, **options)
 
+        if self.name:
+            from env.container import _register_signals
+            try:
+                _register_signals(self)
+            except BaseException:
+                self.close()
+                raise
+
     def close(self):
+        if self.process is None:
+            return
         try:
-            os.killpg(self.process.pid, signal.SIGKILL)
+            if self.process.poll() is None:
+                os.killpg(self.process.pid, signal.SIGKILL)
         except (PermissionError, ProcessLookupError):
             self.process.kill()
         with self.process:
             if self.name:
-                subprocess.run(["docker", "rm", "-f", self.name], capture_output=True, timeout=10)
+                from env.container import _unregister_signals
+                # --rm may have started removing the container when the CLI died.
+                deadline = time.monotonic() + 10
+                while True:
+                    removal = subprocess.run(["docker", "rm", "-f", self.name], capture_output=True,
+                                             text=True, timeout=10)
+                    if not removal.returncode or "No such container" in removal.stderr:
+                        break
+                    if "already in progress" not in removal.stderr or time.monotonic() >= deadline:
+                        removal.check_returncode()
+                    time.sleep(.1)
+                _unregister_signals(self)
             if self.directory:
                 self.directory.cleanup()
+        self.process = None

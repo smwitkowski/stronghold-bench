@@ -228,7 +228,7 @@ misses forfeit. Order fields (? optional):
                                   "tool_calls": raw})
             self._queries = []
             with _trace_span(self, self._spans, origin, "tool", call_index=0):
-                result = self.session.exec("LAST_TURN_RESULTS = last_turn_results()\n" + args["code"])
+                result = self.session.exec(args["code"], bindings={"LAST_TURN_RESULTS": self.results})
             output = dict(stdout=result.stdout, stderr=result.stderr, submitted=result.submitted,
                           round=f"{index + 1}/{self.max_requests}")
             if self.session.restart:

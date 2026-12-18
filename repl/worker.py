@@ -50,14 +50,12 @@ def main():
     ids = itertools.count()
     ns = {"__name__": "__main__"}
     limit = 4000
-    submission = None
 
     def send(message):
         print(json.dumps(message, allow_nan=False), file=sink, flush=True)
 
-    def proxy(name, submits):
+    def proxy(name):
         def call(*args, **kwargs):
-            nonlocal submission
             ident = str(next(ids))
             send(dict(op="call", id=ident, tool=name, args=args, kwargs=kwargs))
             reply = json.loads(source.readline())
@@ -65,30 +63,28 @@ def main():
                 raise RuntimeError("unexpected RPC reply")
             if not reply["ok"]:
                 raise ValueError(reply["error"])
-            if submits:
-                submission = reply["value"]
             return reply["value"]
         return call
 
-    def configure(names, final, chars, dev):
+    def configure(names, chars, dev):
         nonlocal limit
         if dev:
             dev_limits()
         limit = chars
         del ns["_configure"]
         for name in names:
-            ns[name] = proxy(name, name == final)
+            ns[name] = proxy(name)
 
     ns["_configure"] = configure
     for line in source:
         request = json.loads(line)
         if request["op"] != "exec":
             raise RuntimeError("expected exec")
-        submission = None
         out, err = Output(limit), Output(limit)
         ok = True
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             try:
+                ns.update(request.get("bindings") or {})
                 exec(request["code"], ns)
             except MemoryError:
                 raise
@@ -96,7 +92,7 @@ def main():
                 ok = False
                 traceback.print_exc(limit=-4)
         send(dict(op="exec_result", id=request["id"], ok=ok, stdout=out.result(),
-                  stderr=err.result(), submitted=submission is not None, submission=submission))
+                  stderr=err.result()))
 
 
 if __name__ == "__main__":

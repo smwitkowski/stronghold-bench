@@ -2,7 +2,6 @@
 from dataclasses import dataclass
 import json
 import os
-import queue
 import select
 import threading
 from time import monotonic
@@ -55,6 +54,8 @@ def _receive(stream, deadline):
         if not chunk:
             raise EOFError
         line.extend(chunk)
+        if len(line) > MAX_FRAME:
+            break
         if b"\n" in chunk:
             msg = json.loads(line)
             if isinstance(msg, dict) and isinstance(msg.get("id"), str):
@@ -87,6 +88,7 @@ class REPLSession:
         self.worker = None
         self.restart = False
         self.serial = 0
+        self._lock = threading.RLock()
 
     def __enter__(self):
         return self
@@ -95,9 +97,10 @@ class REPLSession:
         self.close()
 
     def close(self):
-        if self.worker:
-            worker, self.worker = self.worker, None
-            worker.close()
+        with self._lock:
+            if self.worker:
+                worker, self.worker = self.worker, None
+                worker.close()
 
     def _validate(self, args, kwargs):
         if self.final == "FINAL":
@@ -119,47 +122,39 @@ class REPLSession:
         if not isinstance(name, str) or not isinstance(args, list) or not isinstance(kwargs, dict):
             raise ValueError("invalid call")
         reply = dict(op="call_result", id=msg["id"], ok=False)
-        done = queue.Queue()
+        # Callbacks own live game clients and reservations. Drain synchronously,
+        # then discard late replies. Never abandon a thread with match state.
         deadline = min(wall, monotonic() + self.rpc)
-
-        def invoke():
-            model = None
-            try:
-                if submitted:
-                    raise ValueError("already submitted")
-                if name == self.final:
-                    model = self._validate(args, kwargs)
-                    value = model.model_dump(mode="json")
-                elif name in self.tools:
-                    value = self.tools[name](*args, **kwargs)
-                else:
-                    raise ValueError("unknown tool")
-                json.dumps(value, allow_nan=False)
-                reply.update(ok=True, value=value)
-            except ValidationError as exc:
-                errors = exc.errors(include_input=False, include_url=False, include_context=False)
-                reply["error"] = "; ".join(
-                    f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in errors[:8])[:1000]
-            except (TypeError, ValueError) as exc:
-                reply["error"] = str(exc)[:1000]
-            except Exception:
-                reply["error"] = "host tool failed"
-            done.put(model if reply["ok"] else None)
-
-        threading.Thread(target=invoke, daemon=True).start()
+        model = None
         try:
-            model = done.get(timeout=_remaining(deadline))
-        except queue.Empty:
-            raise TimeoutError("REPL RPC timeout") from None
+            if submitted:
+                raise ValueError("already submitted")
+            if name == self.final:
+                model = self._validate(args, kwargs)
+                value = model.model_dump(mode="json")
+            elif name in self.tools:
+                value = self.tools[name](*args, **kwargs)
+            else:
+                raise ValueError("unknown tool")
+            json.dumps(value, allow_nan=False)
+            reply.update(ok=True, value=value)
+        except ValidationError as exc:
+            errors = exc.errors(include_input=False, include_url=False, include_context=False)
+            reply["error"] = "; ".join(
+                f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in errors[:8])[:1000]
+        except (TypeError, ValueError) as exc:
+            reply["error"] = str(exc)[:1000]
+        except Exception:
+            reply["error"] = "host tool failed"
         _remaining(deadline)
-        return reply, model
+        return reply, model if reply["ok"] else None
 
-    def _run(self, code, wall, boot=False):
+    def _run(self, code, wall, boot=False, bindings=None):
         self.serial += 1
         ident = str(self.serial)
         process = self.worker.process
         deadline = wall if boot else monotonic() + self.compute
-        _send(process.stdin, dict(op="exec", id=ident, code=code), min(deadline, wall))
+        _send(process.stdin, dict(op="exec", id=ident, code=code, bindings=bindings), min(deadline, wall))
         while True:
             msg = _receive(process.stdout, min(deadline, wall))
             _remaining(min(deadline, wall))
@@ -186,15 +181,19 @@ class REPLSession:
         marker = "...[truncated]"[:self.limit]
         return text[:self.limit - len(marker)] + marker
 
-    def exec(self, code):
+    def exec(self, code, *, bindings=None):
+        with self._lock:
+            return self._exec(code, bindings)
+
+    def _exec(self, code, bindings):
         wall = monotonic() + self.wall
         self.submission = None
         if self.worker is None:
             self.worker = Sandbox(self.backend)
-            os.set_blocking(self.worker.process.stdin.fileno(), False)
             names = list(self.tools) + ([self.final] if self.final else [])
-            config = (names, self.final, self.limit, self.backend == "subprocess")
+            config = (names, self.limit, self.backend == "subprocess")
             try:
+                os.set_blocking(self.worker.process.stdin.fileno(), False)
                 if not self._run(f"_configure{config!r}", wall, boot=True).ok:
                     raise ValueError("worker configuration failed")
             except (EOFError, OSError, ValueError, KeyError, RecursionError) as exc:
@@ -202,7 +201,7 @@ class REPLSession:
                 raise RuntimeError(f"could not start {self.backend} REPL worker") from exc
         notice = RESTART + "\n" if self.restart else ""
         try:
-            result = self._run(code, wall)
+            result = self._run(code, wall, bindings=bindings)
             self.restart = False
         except (EOFError, OSError, ValueError, KeyError, RecursionError) as exc:
             self.restart = True

@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 import subprocess
 
@@ -58,9 +59,57 @@ Path('/tmp/test').write_text('ok')
         assert result.ok, result.stderr
 
 
+def test_docker_limits(docker_image):
+    with REPLSession({}) as s:
+        assert s.exec("pass").ok
+        info = json.loads(subprocess.check_output(["docker", "inspect", s.worker.name]))[0]
+        host = info["HostConfig"]
+        assert host["NanoCpus"] == 10**9 and host["CapDrop"] == ["ALL"]
+        assert not host["Privileged"] and "no-new-privileges" in host["SecurityOpt"]
+        assert not host["Binds"] and all(m["Type"] != "bind" for m in info["Mounts"])
+        assert {"rw", "noexec", "nosuid", "size=64m"} <= set(host["Tmpfs"]["/tmp"].split(","))
+
+
 def test_docker_oom_recovery(docker_image):
     with REPLSession({}) as s:
         assert s.exec("x=3").ok
         failed = s.exec("a=bytearray(1200 << 20)")
         assert not failed.ok and "crashed" in failed.stderr
         assert s.exec("print('x' in globals())").stdout == RESTART + "\nFalse\n"
+
+
+def test_startup_failure_closes_worker(docker_image, monkeypatch):
+    from env.container import _active
+
+    with REPLSession({}) as s:
+        def fail(*args, **kwargs):
+            assert s.worker in _active
+            raise EOFError
+        monkeypatch.setattr(s, "_run", fail)
+        before = _active.copy()
+        with pytest.raises(RuntimeError, match="could not start"):
+            s.exec("pass")
+        assert s.worker is None and _active == before
+
+
+def test_failed_removal_is_retried(docker_image, monkeypatch):
+    from env.container import _active
+    from repl.sandbox import Sandbox
+
+    worker = Sandbox("docker")
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, stderr="failed"))
+            with pytest.raises(subprocess.CalledProcessError):
+                worker.close()
+            assert worker in _active
+    finally:
+        worker.close()
+    assert worker not in _active
+
+
+def test_verifiers_rejects_repl_before_backend_start():
+    from env.verifiers_env import CrusaderSingleEnvConfig
+
+    with pytest.raises(ValueError, match="does not support REPL"):
+        CrusaderSingleEnvConfig(opponent="repl:mock-scripted")

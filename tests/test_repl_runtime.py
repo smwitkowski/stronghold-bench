@@ -87,3 +87,27 @@ def test_rpc_and_wall_timeout(limits):
     with REPLSession({"slow": time.sleep}, sandbox="subprocess", **limits) as s:
         assert "timeout" in s.exec("slow(1)").stderr
         assert s.exec("pass").stdout.startswith(RESTART)
+
+
+def test_timeout_drains_before_reuse():
+    finished = []
+
+    def slow():
+        time.sleep(.05)
+        finished.append(True)
+
+    with REPLSession({"slow": slow}, sandbox="subprocess", rpc_timeout_s=.01) as s:
+        assert "timeout" in s.exec("slow()").stderr
+        assert finished == [True]
+        assert s.exec("pass").stdout.startswith(RESTART)
+
+
+@pytest.mark.parametrize("frame", [b"not-json\n", b'{"id":"2","op":"call"}\n',
+                                   b'{"id":"2","op":"call","args":', b'{"id":"2","pad":"xxxxxxxxxxxxxxxx"}\n'])
+def test_invalid_worker_frames(monkeypatch, frame):
+    with session() as s:
+        assert s.exec("pass").ok
+        if b"pad" in frame:
+            monkeypatch.setattr("repl.runtime.MAX_FRAME", 24)
+        result = s.exec(f"import os; os.write(1, {frame!r}); os._exit(1)")
+        assert not result.ok and s.worker is None
