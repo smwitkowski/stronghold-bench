@@ -5,9 +5,9 @@ from pathlib import Path
 import pytest
 
 from env import opponents
-from eval import dataset, league, results
+from eval import dataset, league, ratings, results
 from eval.skills import runner
-from test_dataset import built, _edit_row, _plant, signed
+from test_dataset import manifest, _edit_row, _plant, signed
 from test_repl_opponent import Client, Game
 from test_results import run
 from test_skills_runner import spec, StubContainer
@@ -18,6 +18,8 @@ def test_mixed_scaffolds_in_separate_pairs():
     rows = [run(1, a, b), run(2, b, a), run(3, c, d, unit="u2"), run(4, d, c, unit="u2")]
     with pytest.raises(ValueError, match="cannot pool react and repl"):
         results.build({"runs": rows})
+    with pytest.raises(ValueError, match="cannot pool"):
+        ratings.rate([dict(r["players"], unit_id=r["unit_id"], winner=1) for r in rows])
     for row in rows[2:]:
         row["cohort"] = "python"
     assert [c["pairs"]["rated"] for c in results.build({"runs": rows}, resamples=1000)["arena"]] == [1, 1]
@@ -33,8 +35,16 @@ def test_mixed_seats_and_mislabeled_manifest():
     ("code", "print(state())"), ("stdout", "hidden output"), ("stderr", "traceback"),
     ("sub_llm", [{"prompt": "private", "reply": "secret"}]),
 ])
-def test_dataset_rejects_rehashed_repl_leaks(built, tmp_path, field, value):
-    out, _ = built
+def test_dataset_rejects_rehashed_repl_leaks(tmp_path, field, value):
+    data, logs = manifest(tmp_path)
+    for run_row in data["runs"]:
+        run_row["players"] = {p: name.replace("llm:", "repl:") for p, name in run_row["players"].items()}
+        for key in ("unit_id", "match_id"):
+            run_row[key] = run_row[key].replace("llm%3A", "repl%3A")
+    out = tmp_path / "out"
+    dataset.build(data, logs, out)
+    assert dataset.validate(out)["matches.jsonl"] == 2
+    assert "repl:a/x" in (out / "matches.jsonl").read_text()
     for file in ("matches.jsonl", "orders.jsonl"):
         def plant(row):
             row.get("args", row)[field] = value

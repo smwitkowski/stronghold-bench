@@ -25,7 +25,7 @@ import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from .ratings import paired_sign_test, rate
+from .ratings import check_scaffolds, paired_sign_test, rate
 
 STATUSES = ("finished", "timeout", "stopped", "error")
 OUTCOMES = ("lord_dead", "lord_health", "draw", "other")
@@ -215,17 +215,7 @@ def arena(runs, resamples=2000):
         by_cohort[r["cohort"]].append(r)
     cohorts = []
     for cohort, games in sorted(by_cohort.items()):
-        # Legacy manifests lack scaffold. Always check seat prefixes as well so
-        # a mislabeled run or a mixed match cannot silently join a rating table.
-        scaffolds = {r["scaffold"] for r in games if r.get("scaffold")}
-        for game in games:
-            for player in game["players"].values():
-                if player.startswith("llm:"):
-                    scaffolds.add("react")
-                elif player.startswith("repl:"):
-                    scaffolds.add("repl")
-        if len(scaffolds) > 1:
-            raise ValueError(f"{cohort}: cannot pool react and repl scaffolds in one Arena cohort")
+        check_scaffolds(games)
         units = pairs(games)
         rated = [(u, legs) for u, legs, ok, _ in units if ok]
         rows = [{"match_id": r["match_id"], "p1": r["players"]["p1"], "p2": r["players"]["p2"], "winner": r.get("winner"),

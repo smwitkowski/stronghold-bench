@@ -49,6 +49,26 @@ def _latest_matches(rows):
     return list(latest.values())
 
 
+def check_scaffolds(rows):
+    """Accept manifest and league rows, including legacy rows without labels."""
+    scaffolds = set()
+    for row in rows:
+        if row.get("scaffold"):
+            scaffolds.add(row["scaffold"])
+        for seat in row.get("seats", {}).values():
+            if seat.get("scaffold"):
+                scaffolds.add(seat["scaffold"])
+        players = row.get("players", row)
+        for key in ("p1", "p2"):
+            player = players.get(key, "")
+            if player.startswith("llm:"):
+                scaffolds.add("react")
+            elif player.startswith("repl:"):
+                scaffolds.add("repl")
+    if len(scaffolds) > 1:
+        raise ValueError("cannot pool react and repl scaffolds in one Arena cohort")
+
+
 def rate(rows, anchor="lord:rat", resamples=2000, seed=1, unfinished_as_draws=False):
     """Fit ratings; bootstrap whole unit_id groups, preserving paired matches.
 
@@ -64,7 +84,9 @@ def rate(rows, anchor="lord:rat", resamples=2000, seed=1, unfinished_as_draws=Fa
     names = {anchor}
     errors = 0
     unfinished = 0
-    for row in _latest_matches(rows):
+    latest = _latest_matches(rows)
+    check_scaffolds(latest)
+    for row in latest:
         if "error" in row:
             errors += 1
             continue
