@@ -12,6 +12,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from eval.league import paid_policy, scaffold_fields
 from eval.verify import read_log, verify as verify_log
 
 from . import evaluate, heldout_commitment, scenario_bytes, scenario_name, scored_state, variant
@@ -28,7 +29,7 @@ def slug(policy):
 
 
 def resolve_policy(spec, policy):
-    """('scripted', bot name) or ('llm', model). scripted:positive / scripted:negative name the challenge's own."""
+    """('scripted', bot name) or ('llm' / 'repl', model). scripted:positive / scripted:negative name the challenge's own."""
     kind, _, name = policy.partition(":")
     if kind == "scripted":
         from .policies import POLICIES
@@ -36,9 +37,9 @@ def resolve_policy(spec, policy):
         if name not in POLICIES:
             raise RunError(f"unknown scripted policy {name!r}")
         return kind, name
-    if kind == "llm" and name:
+    if kind in ("llm", "repl") and name:
         return kind, name
-    raise RunError("policy must be scripted:<name> or llm:<model>")
+    raise RunError("policy must be scripted:<name>, llm:<model> or repl:<model>")
 
 
 def brief_prompt(spec, player=1):
@@ -54,10 +55,10 @@ def _agent(spec, kind, name, *, meter=None, transcript=None, match_id=None, llm_
     if kind == "scripted":
         from .policies import POLICIES
         return POLICIES[name](player=1)
-    from env.opponents import LLMOpponent
+    from env.opponents import make_opponent
     scenario = json.loads(scenario_bytes(spec, {"id": "public", "seed": spec["seed"]}))
-    return LLMOpponent(name, player=1, meter=meter, scenario=scenario, transcript_path=transcript, match_id=match_id,
-                       system_prompt=brief_prompt(spec), **(llm_options or {}))
+    return make_opponent(f"{kind}:{name}", player=1, meter=meter, scenario=scenario, transcript_path=transcript,
+                         match_id=match_id, system_prompt=brief_prompt(spec), **(llm_options or {}))
 
 
 def _policy_commands():
@@ -193,8 +194,8 @@ def run(spec, variant_id, policy, output, *, heldout=None, image=None, container
     The run name is reserved exclusively from before the output check until the row is appended. The row's result comes
     from the signed log alone (signed_result), so a cleanup failure is recorded beside it without changing it."""
     kind, name = resolve_policy(spec, policy)
-    if kind == "llm" and (budget is None or not prices):
-        raise RunError("llm: policies are paid runs and need --budget and --prices")
+    if paid_policy(policy) and (budget is None or not prices):
+        raise RunError(f"{kind}: policies are paid runs and need --budget and --prices")
     parsed = None if heldout is None else heldout_file(spec, heldout)
     var = variant(spec, variant_id, parsed)
     output = Path(output)
@@ -214,7 +215,7 @@ def _run(spec, var, kind, name, policy, output, run_id, image, container_factory
     if os.path.lexists(episode) or os.path.lexists(key):
         raise RunError(f"{run_id} already has output in {output}")
     meter = None
-    if kind == "llm":
+    if paid_policy(policy):
         from eval.league import BudgetMeter
         meter = BudgetMeter(output / "spend.jsonl", budget, prices)
     stressor_spec = spec["stressor"]
@@ -242,8 +243,9 @@ def _run(spec, var, kind, name, policy, output, run_id, image, container_factory
                                     (("failure", "technical"), ("acted", 0), ("error", None), ("agent", None)))
     row.update(wall_seconds=round(time.monotonic() - started, 1), agent_slices=acted, error=error,
                cleanup_error=played.get("cleanup_error"), agent_end_turns=played.get("end_turns", 0))
-    if meter is not None:
-        row["cost"] = float(meter.cost)
+    row.update(scaffold_fields(policy, agent))
+    if meter is not None or kind == "repl":
+        row["cost"] = float(meter.cost) if meter else 0.0
         row["requests"] = getattr(agent, "request_count", 0)
     if not episode.exists() or not key.exists():
         row.update(status="error", failure_class="technical", error=error or "no signed episode", value=None,
@@ -290,7 +292,11 @@ def _play_in(container, spec, kind, name, meter, output, run_id, stressor_spec, 
                 client.close()
         finally:
             try:
-                container.__exit__(None, None, None)
+                try:
+                    if kind == "repl" and "agent" in out:
+                        out["agent"].close()
+                finally:
+                    container.__exit__(None, None, None)
             except Exception as exc:
                 out["cleanup_error"] = type(exc).__name__
     if source is not None:

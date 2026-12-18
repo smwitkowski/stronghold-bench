@@ -91,7 +91,8 @@ def _project_run(run):
         raise ValueError(f"{where}: log sha256 must be 64 lowercase hex characters")
     if not (isinstance(run.get("id"), str) and _RUN_ID.fullmatch(run["id"])):
         raise ValueError(f"{where}: run id must look like run-<n>")
-    return {"id": run["id"], "cohort": _label(run.get("cohort"), where + " cohort"),
+    return {"scaffold": _one_of(run.get("scaffold"), (None, "react", "repl"), where + " scaffold"),
+            "id": run["id"], "cohort": _label(run.get("cohort"), where + " cohort"),
             "track": _one_of(run.get("track"), ("arena", "campaign"), where + " track"),
             "match_id": _label(run.get("match_id"), where + " match_id"),
             "players": {p: _label(players[p], f"{where} {p}") for p in ("p1", "p2")},
@@ -214,6 +215,17 @@ def arena(runs, resamples=2000):
         by_cohort[r["cohort"]].append(r)
     cohorts = []
     for cohort, games in sorted(by_cohort.items()):
+        # Legacy manifests lack scaffold. Always check seat prefixes as well so
+        # a mislabeled run or a mixed match cannot silently join a rating table.
+        scaffolds = {r["scaffold"] for r in games if r.get("scaffold")}
+        for game in games:
+            for player in game["players"].values():
+                if player.startswith("llm:"):
+                    scaffolds.add("react")
+                elif player.startswith("repl:"):
+                    scaffolds.add("repl")
+        if len(scaffolds) > 1:
+            raise ValueError(f"{cohort}: cannot pool react and repl scaffolds in one Arena cohort")
         units = pairs(games)
         rated = [(u, legs) for u, legs, ok, _ in units if ok]
         rows = [{"match_id": r["match_id"], "p1": r["players"]["p1"], "p2": r["players"]["p2"], "winner": r.get("winner"),
@@ -269,7 +281,7 @@ def campaign(runs):
     for cohort, games in sorted(by.items()):
         rows = defaultdict(list)
         for r in games:
-            llm = "p1" if str(r["players"]["p1"]).startswith("llm:") else "p2"
+            llm = "p1" if str(r["players"]["p1"]).startswith(("llm:", "repl:")) else "p2"
             lord = r["scenario"].split("-")[1] if r["scenario"].startswith("cpu-") else r["scenario"]
             rows[(r["players"][llm], lord)].append((r, 1 if llm == "p1" else 2))
         table = []

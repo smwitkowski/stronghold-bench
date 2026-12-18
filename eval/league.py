@@ -1,6 +1,7 @@
 """Side-swapped league scheduling and bounded concurrent match execution."""
 import argparse
 import builtins
+from contextlib import ExitStack
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import itertools
 import json
@@ -133,6 +134,24 @@ class BudgetMeter:
             self.actual_cost += charge
         return charge
 
+
+
+MODEL_PREFIXES = ("llm:", "repl:")
+
+
+def paid_policy(policy):
+    return policy.startswith(MODEL_PREFIXES) and policy != "repl:mock-scripted"
+
+
+def scaffold_fields(policy, bot):
+    if policy.startswith("llm:"):
+        return {"scaffold": "react"}
+    if policy.startswith("repl:"):
+        if bot is None:
+            return {"scaffold": "repl"}
+        return {"scaffold": "repl", "prompt_hash": bot.prompt_hash,
+                "sandbox": bot.sandbox, "sub_llm_calls": bot.sub_llm_calls}
+    return {}
 
 
 def schedule(players, seeds, scenario="pvp-ltn-fast"):
@@ -305,8 +324,9 @@ def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_s
         if runner is run_match:
             for row in pending:
                 for player in (row.get("p1", ""), row.get("p2", "")):
-                    if player.startswith("llm:") and player[4:] not in (prices or {}):
-                        raise ValueError(f"missing explicit pricing for {player[4:]}")
+                    model = player.partition(":")[2]
+                    if paid_policy(player) and model not in (prices or {}):
+                        raise ValueError(f"missing explicit pricing for {model}")
         # Require a declared upper bound for any paid work; zero is for scripted bots.
         reserved = 0.0
         selected = []
@@ -326,7 +346,7 @@ def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_s
                                      max_output_tokens=max_output_tokens,
                                      max_input_tokens=max_input_tokens, timeout=timeout)
             else:
-                if any(str(row.get(f"p{p}", "")).startswith("llm:") for p in (1, 2)):
+                if any(str(row.get(f"p{p}", "")).startswith(MODEL_PREFIXES) for p in (1, 2)):
                     raise ValueError("LLM matches require the metered built-in runner")
                 result, key = runner(row, path)
             try:
@@ -662,11 +682,11 @@ def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=
     """Play one match in an owned container and export its log."""
     from env.container import BridgeContainer
     from env.opponents import make_opponent, MalformedTurnForfeit
-    if any(row[f"p{p}"].startswith("llm:") for p in (1, 2)) and meter is None:
+    if any(paid_policy(row[f"p{p}"]) for p in (1, 2)) and meter is None:
         raise ValueError("LLM league matches require a meter")
     import tempfile
     import shutil
-    with BridgeContainer(scenario=row["scenario"], seed=row["seed"]) as container:
+    with BridgeContainer(scenario=row["scenario"], seed=row["seed"]) as container, ExitStack() as sessions:
         save_key(log_path, container.log_key)  # before any play, so an error log can be authenticated too
         clients = {}
         outcome = None
@@ -678,12 +698,19 @@ def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=
             for p in active:
                 clients[p] = container.client(p)
             scenario_path = Path(__file__).resolve().parent.parent / "bridge" / "scenarios" / f"{row['scenario']}.json"
-            scenario = json.loads(scenario_path.read_text()) if any(row[f"p{p}"].startswith("llm:") for p in active) else None
+            scenario = json.loads(scenario_path.read_text()) if any(row[f"p{p}"].startswith(MODEL_PREFIXES) for p in active) else None
             transcript_paths = {p: Path(log_path).with_suffix(f".p{p}.messages.jsonl") for p in active}
             for p in active:
-                if row[f"p{p}"].startswith("llm:"):
+                policy = row[f"p{p}"]
+                options = {}
+                if policy.startswith(MODEL_PREFIXES):
                     transcript_paths[p].write_text("")
-            bots = {p: make_opponent(row[f"p{p}"], player=p, **({"meter": meter, "max_output_tokens": max_output_tokens, "max_input_tokens": max_input_tokens, "timeout": timeout, "scenario": scenario, "transcript_path": transcript_paths[p], "match_id": row["match_id"]} if row[f"p{p}"].startswith("llm:") else {})) for p in active}
+                    options = dict(meter=meter, max_output_tokens=max_output_tokens, max_input_tokens=max_input_tokens,
+                                   timeout=timeout, scenario=scenario, transcript_path=transcript_paths[p],
+                                   match_id=row["match_id"])
+                bots[p] = make_opponent(policy, player=p, **options)
+                if policy.startswith("repl:"):
+                    sessions.callback(bots[p].close)
             start = time.monotonic()
             unfinished_reason = None
             forfeit_player = None
@@ -730,11 +757,21 @@ def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=
             actual_cost = float(meter.actual_cost) if meter else 0
             requests = sum(getattr(b, "request_count", 0) for b in bots.values())
             cached_tokens = sum(getattr(b, "actual_cached_tokens", 0) for b in bots.values())
-            seat_stats = {str(p): {"requests": getattr(b, "request_count", 0),
+            seat_stats = {str(p): {**scaffold_fields(row[f"p{p}"], b),
+                                   "requests": getattr(b, "request_count", 0),
                                    "prompt_tokens": getattr(b, "actual_prompt_tokens", 0),
                                    "completion_tokens": getattr(b, "actual_completion_tokens", 0),
                                    "cached_tokens": getattr(b, "actual_cached_tokens", 0),
                                    "actual_cost": getattr(b, "actual_cost", 0.0)} for p, b in bots.items()}
+            # Parent request counts are rounds. Account for depth-one usage separately
+            # in sub_llm_calls, and include its tokens and cost in the seat totals.
+            for p, bot in bots.items():
+                sub = getattr(bot, "sub", None)
+                if sub is not None:
+                    seat = seat_stats[str(p)]
+                    seat["prompt_tokens"] += sub.sub_llm_prompt_tokens
+                    seat["completion_tokens"] += sub.sub_llm_completion_tokens
+                    seat["actual_cost"] += sub.sub_llm_cost
             if forfeit_player is not None:
                 return {"status": "forfeit", "winner": 3 - forfeit_player,
                         "forfeit_player": forfeit_player, "cost": cost, "actual_cost": actual_cost,
