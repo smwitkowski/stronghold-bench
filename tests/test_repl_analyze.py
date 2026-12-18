@@ -220,7 +220,9 @@ def test_replaced_input_directory(tmp_path):
     data = Dataset(root)
     before = data.load_run("run-1")
     root.rename(tmp_path / "original")
-    root.symlink_to(FIXTURE)
+    swapped = shutil.copytree(FIXTURE, tmp_path / "swapped")
+    (swapped / "orders.jsonl").write_text((swapped / "orders.jsonl").read_text().splitlines(keepends=True)[0])
+    root.symlink_to(swapped)
     # Queries never reopen the input, so a swapped directory is never read.
     assert data.load_run("run-1") == before
 
