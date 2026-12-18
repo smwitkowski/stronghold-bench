@@ -136,6 +136,10 @@ def test_failed_removal_is_retried(docker_image, monkeypatch):
     session = REPLSession({})
     assert session.exec("pass").ok
     worker = session.worker
+    pid = worker.process.pid
+    kills = []
+    real_killpg = os.killpg
+    monkeypatch.setattr(os, "killpg", lambda pid, sig: (kills.append(pid), real_killpg(pid, sig)))
     try:
         with monkeypatch.context() as patch:
             patch.setattr(subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, stderr="failed"))
@@ -144,6 +148,8 @@ def test_failed_removal_is_retried(docker_image, monkeypatch):
             assert session.worker is worker and worker in _active
     finally:
         session.close()
+        # The retry removes the container by name; it never signals the reaped pid's group again.
+        assert kills == [pid]
         try:
             assert session.worker is None and worker not in _active
         finally:

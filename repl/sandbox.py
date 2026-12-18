@@ -20,6 +20,7 @@ FLAGS = [
 class Sandbox:
     def __init__(self, backend):
         self.name = self.directory = None
+        self._group_killed = False
         options = {}
         if backend == "docker":
             self.name = "stronghold-repl-" + uuid.uuid4().hex
@@ -51,13 +52,16 @@ class Sandbox:
     def close(self):
         if self.process is None:
             return
-        try:
-            # Descendants can outlive the process group leader.
-            os.killpg(self.process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        except PermissionError:
-            self.process.kill()
+        # Only on the first attempt: once reaped, the pid may belong to an unrelated group.
+        if not self._group_killed:
+            self._group_killed = True
+            try:
+                # Descendants can outlive the process group leader.
+                os.killpg(self.process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            except PermissionError:
+                self.process.kill()
         with self.process:
             if self.name:
                 from env.container import _unregister_signals
