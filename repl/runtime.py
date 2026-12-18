@@ -78,9 +78,10 @@ class REPLSession:
     """
     def __init__(self, tools, final_model=None, *, submission_name="FINAL", sandbox="docker",
                  max_stdout_chars=4000, compute_timeout_s=10.0, rpc_timeout_s=60.0,
-                 exec_wall_s=120.0):
+                 exec_wall_s=120.0, validation_context=None):
         self.tools = dict(tools)
         self.final_model = final_model
+        self.validation_context = validation_context
         self.final = submission_name if final_model is not None else None
         if self.final in self.tools:
             raise ValueError("submission name conflicts with a tool")
@@ -119,7 +120,7 @@ class REPLSession:
             if len(args) > len(fields) or kwargs.keys() & set(fields[:len(args)]):
                 raise ValueError("duplicate or excess submission arguments")
             payload = {**dict(zip(fields, args)), **kwargs}
-        return self.final_model.model_validate(payload)
+        return self.final_model.model_validate(payload, context=self.validation_context)
 
     def _callback(self, msg, submitted, wall):
         name, args, kwargs = msg["tool"], msg["args"], msg["kwargs"]
