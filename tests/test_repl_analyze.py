@@ -218,10 +218,11 @@ def test_turn_limit_keeps_ledger_without_report(workers, tmp_path):
 def test_replaced_input_directory(tmp_path):
     root = shutil.copytree(FIXTURE, tmp_path / "input")
     data = Dataset(root)
+    before = data.load_run("run-1")
     root.rename(tmp_path / "original")
     root.symlink_to(FIXTURE)
-    with pytest.raises(ValueError):
-        data.load_run("run-1")
+    # Queries never reopen the input, so a swapped directory is never read.
+    assert data.load_run("run-1") == before
 
 
 class Parent:
@@ -421,12 +422,11 @@ def test_publication_preserves_competing_file(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("change", ["duplicate", "truncate"])
-def test_orders_changed_after_validation_are_refused(tmp_path, change):
+def test_queries_use_validated_orders_snapshot(tmp_path, change):
     shutil.copytree(FIXTURE, tmp_path / "data")
     orders = tmp_path / "data" / "orders.jsonl"
     data = Dataset(tmp_path / "data")
-    assert data.load_run("run-1")["orders"]
+    before = data.load_run("run-1"), data.grep_orders(".*"), data.cohort_stats()
     lines = orders.read_text().splitlines(keepends=True)
     orders.write_text("".join(lines + lines[:1] if change == "duplicate" else lines[:-1]))
-    with pytest.raises(ValueError, match="changed after validation"):
-        data.load_run("run-1")
+    assert (data.load_run("run-1"), data.grep_orders(".*"), data.cohort_stats()) == before

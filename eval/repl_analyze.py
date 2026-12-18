@@ -56,15 +56,15 @@ class Dataset:
         self.root = Path(directory).resolve(strict=True)
         self.root_stat = self.root.stat()
         self.index = {}
-        self.orders_identity = None
         for row in self._rows("matches.jsonl"):
             if row["run"] in self.index:
                 raise ValueError("duplicate run")
             self.index[row["run"]] = row
         if not self.index:
             raise ValueError("empty dataset")
-        # Validate the complete stream before even a limited query can consume it.
-        _check_join(self.index.values(), self._rows("orders.jsonl"))
+        # Every query reads this validated snapshot, so later file changes cannot skew counts.
+        self.orders = tuple(self._rows("orders.jsonl"))
+        _check_join(self.index.values(), self.orders)
 
     def _open(self, name):
         if name not in ("matches.jsonl", "orders.jsonl"):
@@ -89,14 +89,6 @@ class Dataset:
         from .dataset import check_row, loads
 
         with self._open(name) as stream:
-            if name == "orders.jsonl":
-                # Queries reopen orders; serve only the exact file the join check validated.
-                info = os.fstat(stream.fileno())
-                identity = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-                if self.orders_identity is None:
-                    self.orders_identity = identity
-                elif identity != self.orders_identity:
-                    raise ValueError("orders.jsonl changed after validation")
             for number, line in enumerate(stream, 1):
                 try:
                     row = loads(line)
@@ -123,7 +115,7 @@ class Dataset:
 
     def load_run(self, run_id):
         match = self._match(run_id)
-        orders = [o for o in self._rows("orders.jsonl") if o["run"] == run_id]
+        orders = [o for o in self.orders if o["run"] == run_id]
         summary = dict(accepted=len(orders), execution_refused=sum(o["exec_ok"] is False for o in orders),
                        unknown=sum(o["exec_ok"] is None for o in orders),
                        submission_refused=sum(sum(match[f"orders_refused_p{i}"].values()) for i in (1, 2)))
@@ -136,14 +128,14 @@ class Dataset:
         if field not in ORDER_ROW and field != "args":
             raise ValueError("unknown order field")
         matches = _search(pattern)
-        return _take((o for o in self._rows("orders.jsonl") if matches(o[field])), limit)
+        return _take((o for o in self.orders if matches(o[field])), limit)
 
     def _refusals(self):
         for run, row in self.index.items():
             for player in (1, 2):
                 for reason, count in row[f"orders_refused_p{player}"].items():
                     yield dict(run=run, player=player, stage="submission", reason=reason, count=count)
-        for order in self._rows("orders.jsonl"):
+        for order in self.orders:
             if order["exec_ok"] is False:
                 yield dict(run=order["run"], player=order["player"], stage="execution",
                            reason="failed in game", count=1, example=order)
@@ -158,7 +150,7 @@ class Dataset:
         if type(start) is not int or start < 0 or (end is not None and (type(end) is not int or end < start)):
             raise ValueError("expected nonnegative [start, end) slice range")
         timeline = defaultdict(Counter)
-        for order in self._rows("orders.jsonl"):
+        for order in self.orders:
             i = order["slice"]
             if order["run"] == run_id and i >= start and (end is None or i < end):
                 timeline[i]["accepted"] += 1
