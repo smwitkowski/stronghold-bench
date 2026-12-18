@@ -1,3 +1,4 @@
+import json
 import time
 
 import pytest
@@ -103,11 +104,19 @@ def test_timeout_drains_before_reuse():
 
 
 @pytest.mark.parametrize("frame", [b"not-json\n", b'{"id":"2","op":"call"}\n',
-                                   b'{"id":"2","op":"call","args":', b'{"id":"2","pad":"xxxxxxxxxxxxxxxx"}\n'])
-def test_invalid_worker_frames(monkeypatch, frame):
+                                   b'{"id":"2","op":"call","args":'])
+def test_invalid_worker_frames(frame):
     with session() as s:
         assert s.exec("pass").ok
-        if b"pad" in frame:
-            monkeypatch.setattr("repl.runtime.MAX_FRAME", 24)
+        result = s.exec(f"import os; os.write(1, {frame!r}); os._exit(1)")
+        assert not result.ok and s.worker is None
+
+
+def test_oversized_exec_result(monkeypatch):
+    with session() as s:
+        assert s.exec("pass").ok
+        message = dict(op="exec_result", id=str(s.serial + 1), ok=True, stdout="x" * 256, stderr="")
+        frame = (json.dumps(message) + "\n").encode()
+        monkeypatch.setattr("repl.runtime.MAX_FRAME", len(frame) - 1)
         result = s.exec(f"import os; os.write(1, {frame!r}); os._exit(1)")
         assert not result.ok and s.worker is None
