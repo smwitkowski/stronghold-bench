@@ -113,7 +113,6 @@ stats = cohort_stats()
 timeouts = [r['run'] for r in runs if r['status']=='timeout']
 assert llm_query('private-sentinel') == 'ok'
 print(len(runs), stats['accepted'], len(timeouts))
-ids = ['run-9999999']
 """
 SCRIPTS = {
     "diagnostics": """
@@ -131,7 +130,8 @@ report = dict(target_track="mixed", summary="Time management", skills=[dict(name
 
 
 class Scripted:
-    def __init__(self, task):
+    def __init__(self, task, absent="run-999999"):
+        self.absent = absent
         self.chat = Obj(completions=self)
         self.task = task
         self.rounds = 0
@@ -144,7 +144,7 @@ class Scripted:
             assert tools[0]["function"]["name"] == "run_python"
             self.rounds += 1
             if self.rounds == 1:
-                code = COMMON + SCRIPTS[self.task] + "\nFINAL(report)"
+                code = COMMON + f"ids = [{self.absent!r}]\n" + SCRIPTS[self.task] + "\nFINAL(report)"
             else:
                 output = messages[-1]["content"]
                 assert "unknown run_id" in output
@@ -293,3 +293,74 @@ def test_malformed_call_uses_turn(tmp_path, call):
     with pytest.raises(RuntimeError, match="max turns"):
         main(arguments(tmp_path / "report.json"), client=client)
     assert client.calls == 2
+
+
+@pytest.mark.parametrize("pattern", ["[", "(?=build)", r"(b)\1", "x" * 1025])
+def test_invalid_search(pattern):
+    data = Dataset(FIXTURE)
+    for search in (data.grep_orders, data.grep_refusals):
+        with pytest.raises(ValueError, match="regex"):
+            search(pattern)
+
+
+def write_tables(root, matches, orders):
+    root.mkdir()
+    for name, rows in (("matches", matches), ("orders", orders)):
+        (root / f"{name}.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+
+@pytest.fixture
+def tables():
+    return [[json.loads(line) for line in (FIXTURE / f"{name}.jsonl").read_text().splitlines()]
+            for name in ("matches", "orders")]
+
+
+@pytest.mark.parametrize("case", ["truncated", "wrong seat", "duplicate"])
+def test_inconsistent_orders(tmp_path, tables, case):
+    matches, orders = tables
+    if case == "truncated":
+        orders.pop()
+    elif case == "wrong seat":
+        orders[0]["player"] = 2
+    else:
+        orders[1]["seq"] = orders[0]["seq"]
+    root = tmp_path / "data"
+    write_tables(root, matches, orders)
+    with pytest.raises(ValueError, match="duplicate" if case == "duplicate" else "counts differ"):
+        Dataset(root)
+
+
+def test_model_order_and_deduplication(tmp_path, tables):
+    matches, orders = tables
+    for i, (p1, p2) in enumerate([("red", "blue"), ("blue", "blue")]):
+        match_id = f"llm%3Atoy%2F{p1}-vs-llm%3Atoy%2F{p2}-s7"
+        matches[i].update(track="arena", p1=f"llm:toy/{p1}", p2=f"llm:toy/{p2}", match_id=match_id)
+        for order in orders:
+            if order["run"] == matches[i]["run"]:
+                order["match_id"] = match_id
+    root = tmp_path / "data"
+    write_tables(root, matches, orders)
+    models = Dataset(root).cohort_stats()["counts"]["model"]
+    assert list(models.items()) == [("llm:toy/red", 1), ("llm:toy/blue", 2)]
+
+
+def test_unfinished_slice_counts_toward_limit(tmp_path, tables):
+    matches, orders = tables
+    matches[0]["slices"] = 10000
+    orders[1]["slice"] = 10000
+    root = tmp_path / "data"
+    write_tables(root, matches, orders)
+    data = Dataset(root)
+    with pytest.raises(ValueError, match="10000"):
+        data.slice_summary("run-1")
+    assert len(data.slice_summary("run-1", end=10000)) == 10000
+
+
+def test_disjoint_session_citations(tmp_path, tables):
+    matches, orders = tables
+    for known, absent in [("run-1", "run-3"), ("run-3", "run-1")]:
+        root = tmp_path / known
+        write_tables(root, [dict(matches[0], run=known)], [dict(o, run=known) for o in orders[:2]])
+        out = tmp_path / f"{known}.json"
+        main(arguments(out, directory=root), client=Scripted("diagnostics", absent))
+        assert json.loads(out.read_text())["findings"][0]["evidence_runs"] == [known]

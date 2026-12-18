@@ -49,6 +49,8 @@ class Dataset:
     """Only the two fixed public tables are opened. Run identifiers are never paths."""
 
     def __init__(self, directory):
+        from .dataset import _check_join
+
         self.root = Path(directory).resolve(strict=True)
         self.root_stat = self.root.stat()
         self.index = {}
@@ -58,9 +60,8 @@ class Dataset:
             self.index[row["run"]] = row
         if not self.index:
             raise ValueError("empty dataset")
-        # Fail before dispatch on missing or linked tables, without loading the stream.
-        with self._open("orders.jsonl"):
-            pass
+        # Validate the complete stream before even a limited query can consume it.
+        _check_join(self.index.values(), self._rows("orders.jsonl"))
 
     def _open(self, name):
         if name not in ("matches.jsonl", "orders.jsonl"):
@@ -154,9 +155,12 @@ class Dataset:
         stop = min(match["slices"], end) if end is not None else match["slices"]
         if stop - start > 10000:
             raise ValueError("request at most 10000 slices")
+        indices = set(range(start, stop)) | timeline.keys()
+        if len(indices) > 10000:
+            raise ValueError("request at most 10000 slices")
         result = []
         previous = 0
-        for i in sorted(set(range(start, stop)) | timeline.keys()):
+        for i in sorted(indices):
             c = timeline[i]
             result.append(dict(slice=i, accepted=c["accepted"], execution_refused=c["execution_refused"],
                                executed=c["executed"], unknown=c["unknown"], submission_refused=None,
@@ -167,7 +171,7 @@ class Dataset:
     def cohort_stats(self):
         rows = self.index.values()
         counts = {key: Counter(r[key] for r in rows) for key in ("track", "cohort", "scenario", "status")}
-        counts["model"] = Counter(m for r in rows for m in {r["p1"], r["p2"]} if m != "cpu")
+        counts["model"] = Counter(m for r in rows for m in dict.fromkeys((r["p1"], r["p2"])) if m != "cpu")
         rates = {s: counts["status"][s] / len(rows) for s in ("finished", "timeout", "error", "stopped")}
         refusals = {"submission": Counter(), "execution": Counter()}
         for r in self._refusals():
