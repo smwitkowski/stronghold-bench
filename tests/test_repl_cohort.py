@@ -67,8 +67,12 @@ def test_repl_pricing_gate(spec, tmp_path):
         league.run_league(league.schedule(["repl:test", "nop"], [1]), tmp_path, league.run_match)
 
 
-@pytest.mark.parametrize("opponent", ["cpu", "nop", "llm:test"])
+@pytest.mark.parametrize("opponent", ["cpu", "nop", "llm:test", "provider", "cleanup", "interrupt"])
 def test_league_seat_fields(monkeypatch, tmp_path, opponent):
+    failure = opponent if opponent in ("provider", "cleanup", "interrupt") else None
+    if failure:
+        opponent = "nop"
+
     class Seat(Game):
         def close(self):
             pass
@@ -101,12 +105,40 @@ def test_league_seat_fields(monkeypatch, tmp_path, opponent):
         if policy.startswith("repl:"):
             kwargs["sandbox"] = "subprocess"
             if policy == "repl:test":
-                kwargs["client"] = Client("llm_query('private'); submit_turn([])")
+                client = Client("llm_query('private'); submit_turn([])")
+                original = client.create
+
+                def request(**kw):
+                    if failure == "provider" and len(client.requests) == 2:
+                        raise ConnectionError("private")
+                    response = original(**kw)
+                    if kw["tools"] is None:
+                        response.usage.prompt_tokens_details = {"cached_tokens": 4}
+                    return response
+                client.create = request
+                kwargs["client"] = client
         elif policy.startswith("llm:"):
             kwargs["client"] = Client()
         agent = make(policy, **kwargs)
         if policy.startswith("llm:"):
             agent.step = lambda game: None
+        if policy == "repl:test" and failure:
+            if failure == "cleanup":
+                close = agent.close
+
+                def fail_close():
+                    close()
+                    raise RuntimeError("private")
+                agent.close = fail_close
+            else:
+                step = agent.step
+
+                def fail_step(game):
+                    step(game)
+                    if failure == "interrupt":
+                        raise KeyboardInterrupt
+                    step(game)
+                agent.step = fail_step
         agents.append(agent)
         return agent
 
@@ -115,14 +147,27 @@ def test_league_seat_fields(monkeypatch, tmp_path, opponent):
     policy = "repl:test" if opponent == "nop" else "repl:mock-scripted"
     row = dict(match_id="match", p1=policy, p2=opponent, seed=1,
                scenario="cpu-rat" if opponent == "cpu" else "pvp-ltn-fast")
-    league.run_league([row], tmp_path, league.run_match, budget=0, prices={"test": [0, 0]})
+    if failure == "interrupt":
+        with pytest.raises(KeyboardInterrupt):
+            league.run_match(row, tmp_path / "match.jsonl",
+                             meter=league.BudgetMeter(tmp_path / "spend.jsonl", 1, {"test": [1, 1]}))
+        assert agents[0].session.worker is None
+        return
+    league.run_league([row], tmp_path, league.run_match, budget=1, prices={"test": [1, 1] if failure else [0, 0]},
+                      continue_on_error=bool(failure))
     result = json.loads((tmp_path / "results.jsonl").read_text())
     seat = result["seats"]["1"]
     assert seat["scaffold"] == "repl" and seat["sub_llm_calls"] == int(policy == "repl:test")
     assert seat["sandbox"] == "subprocess" and seat["prompt_hash"] == agents[0].prompt_hash
-    assert agents[0].session.worker is None and result["cost"] == 0
+    assert agents[0].session.worker is None
+    if failure:
+        assert result["status"] == "error" and "private" not in json.dumps(result)
+        assert result["cost"] == result["actual_cost"] > 0 and result["requests"] == 1
+        return
+    assert result["cost"] == 0
     assert "run_python" in (tmp_path / "match.p1.messages.jsonl").read_text()
     if opponent == "nop":
+        assert seat["cached_tokens"] == result["cached_tokens"] == 4
         assert seat["prompt_tokens"] == 20 and seat["completion_tokens"] == 10
         assert "scaffold" not in result["seats"]["2"]
     if opponent == "llm:test":

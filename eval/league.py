@@ -1,11 +1,12 @@
 """Side-swapped league scheduling and bounded concurrent match execution."""
 import argparse
 import builtins
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import itertools
 import json
 import math
+import re
 from pathlib import Path
 
 from .verify import verify, read_log
@@ -179,13 +180,29 @@ def _error_result(row, exc):
           and exc.args[0] == "match exceeded reserved budget"):
         error += ": match exceeded reserved budget"
     result = {**row, "status": "error", "error": error, "winner": None, "outcome": None}
+    seats = {p: scaffold_fields(row.get("p" + p, ""), None) for p in ("1", "2")}
+    if any(seats.values()):
+        result["seats"] = {p: seat for p, seat in seats.items() if seat}
     try:
         usage = getattr(exc, "match_usage", None)
         if isinstance(usage, dict):
-            for field in ("cost", "actual_cost", "requests"):
+            for field in ("cost", "actual_cost", "requests", "cached_tokens"):
                 value = usage.get(field)
                 if type(value) is int or (type(value) is float and math.isfinite(value)):
                     result[field] = value
+            # Never copy arbitrary exception fields or provider text into results.
+            for p, seat in result.get("seats", {}).items():
+                stats = usage.get("seats", {}).get(p, {})
+                for key in ("requests", "prompt_tokens", "completion_tokens", "cached_tokens", "sub_llm_calls"):
+                    if type(stats.get(key)) is int and stats[key] >= 0:
+                        seat[key] = stats[key]
+                if type(stats.get("actual_cost")) in (int, float) and math.isfinite(stats["actual_cost"]):
+                    seat["actual_cost"] = stats["actual_cost"]
+                digest = stats.get("prompt_hash")
+                if isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest):
+                    seat["prompt_hash"] = digest
+                if stats.get("sandbox") in ("docker", "subprocess"):
+                    seat["sandbox"] = stats["sandbox"]
     except Exception:
         pass
     return result
@@ -384,7 +401,7 @@ def run_league(rows, directory, runner, *, jobs=1, budget=None, prices=None, max
                     raise ValueError("match exceeded reserved budget")
                 return {**row, **result, "outcome": audit["outcome"]}
             except Exception as exc:
-                exc.match_usage = {k: result[k] for k in ("cost", "actual_cost", "requests") if k in result}
+                exc.match_usage = {k: result[k] for k in ("cost", "actual_cost", "requests", "cached_tokens", "seats") if k in result}
                 raise
         from env.container import container_signal_scope
         with container_signal_scope():
@@ -689,6 +706,32 @@ def _publish(source, destination):
         raise
 
 
+def _match_usage(row, bots, meter):
+    seats = {}
+    for p, bot in bots.items():
+        sub = getattr(bot, "sub", None)
+        seat = scaffold_fields(row[f"p{p}"], bot)
+        seat["requests"] = getattr(bot, "request_count", 0)
+        for key in ("prompt_tokens", "completion_tokens", "cached_tokens", "cost"):
+            # Requests count parent rounds only. Include depth-one usage in totals.
+            seat["actual_cost" if key == "cost" else key] = (
+                getattr(bot, "actual_" + key, 0) + getattr(sub, "sub_llm_" + key, 0))
+        seats[str(p)] = seat
+    return dict(cost=float(meter.cost) if meter else 0, actual_cost=float(meter.actual_cost) if meter else 0,
+                requests=sum(s["requests"] for s in seats.values()),
+                cached_tokens=sum(s["cached_tokens"] for s in seats.values()), seats=seats)
+
+
+@contextmanager
+def _capture_usage(row, bots, meter):
+    # Outermost scope so even cleanup and episode export failures retain usage.
+    try:
+        yield
+    except Exception as exc:
+        exc.match_usage = _match_usage(row, bots, meter)
+        raise
+
+
 def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=12288, max_input_tokens=114688, timeout=180.0):
     """Play one match in an owned container and export its log."""
     from env.container import BridgeContainer
@@ -700,13 +743,15 @@ def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=
             raise ValueError(f"missing explicit pricing for {policy[5:]}")
     import tempfile
     import shutil
-    with BridgeContainer(scenario=row["scenario"], seed=row["seed"]) as container, ExitStack() as sessions:
+    bots = {}
+    with (_capture_usage(row, bots, meter),
+          BridgeContainer(scenario=row["scenario"], seed=row["seed"]) as container,
+          ExitStack() as sessions):
         save_key(log_path, container.log_key)  # before any play, so an error log can be authenticated too
         clients = {}
         outcome = None
         forfeit_player = None
         failed = True
-        bots = {}
         try:
             active = (1,) if row.get("p2") == "cpu" else (1, 2)
             for p in active:
@@ -767,56 +812,16 @@ def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=
                 if outcome:
                     break
             failed = False
-            cost = float(meter.cost) if meter else 0
-            actual_cost = float(meter.actual_cost) if meter else 0
-            requests = sum(getattr(b, "request_count", 0) for b in bots.values())
-            cached_tokens = sum(getattr(b, "actual_cached_tokens", 0) for b in bots.values())
-            seat_stats = {str(p): {**scaffold_fields(row[f"p{p}"], b),
-                                   "requests": getattr(b, "request_count", 0),
-                                   "prompt_tokens": getattr(b, "actual_prompt_tokens", 0),
-                                   "completion_tokens": getattr(b, "actual_completion_tokens", 0),
-                                   "cached_tokens": getattr(b, "actual_cached_tokens", 0),
-                                   "actual_cost": getattr(b, "actual_cost", 0.0)} for p, b in bots.items()}
-            # Parent request counts are rounds. Account for depth-one usage separately
-            # in sub_llm_calls, and include its tokens and cost in the seat totals.
-            for p, bot in bots.items():
-                sub = getattr(bot, "sub", None)
-                if sub is not None:
-                    seat = seat_stats[str(p)]
-                    seat["prompt_tokens"] += sub.sub_llm_prompt_tokens
-                    seat["completion_tokens"] += sub.sub_llm_completion_tokens
-                    seat["actual_cost"] += sub.sub_llm_cost
+            sessions.close()
+            usage = _match_usage(row, bots, meter)
             if forfeit_player is not None:
                 return {"status": "forfeit", "winner": 3 - forfeit_player,
-                        "forfeit_player": forfeit_player, "cost": cost, "actual_cost": actual_cost,
-                        "requests": requests, "cached_tokens": cached_tokens, "seats": seat_stats}, container.log_key
+                        "forfeit_player": forfeit_player, **usage}, container.log_key
             if outcome is None:
-                return {
-                    "status": "unfinished",
-                    "unfinished_reason": unfinished_reason,
-                    "winner": None,
-                    "outcome": None,
-                    "cost": cost,
-                    "actual_cost": actual_cost,
-                    "requests": requests,
-                    "cached_tokens": cached_tokens,
-                    "seats": seat_stats,
-                }, container.log_key
-            return {
-                "status": "finished",
-                "winner": outcome.get("winner"),
-                "outcome": outcome,
-                "cost": cost,
-                "actual_cost": actual_cost,
-                "requests": requests,
-                "cached_tokens": cached_tokens,
-                "seats": seat_stats,
-            }, container.log_key
-        except Exception as exc:
-            exc.match_usage = {"cost": float(meter.cost) if meter else 0,
-                               "actual_cost": float(meter.actual_cost) if meter else 0,
-                               "requests": sum(getattr(b, "request_count", 0) for b in bots.values())}
-            raise
+                return {"status": "unfinished", "unfinished_reason": unfinished_reason,
+                        "winner": None, "outcome": None, **usage}, container.log_key
+            return {"status": "finished", "winner": outcome.get("winner"),
+                    "outcome": outcome, **usage}, container.log_key
         finally:
             episode_name = last_slice = None
             try:
