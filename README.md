@@ -87,7 +87,7 @@ The league schedules each seed twice with swapped seats. For LLM opponents use `
 
 ### REPL seats
 
-The default ReAct seat (`llm:<model>`) calls game tools directly. A `repl:<model>` seat gets one tool, `run_python(code)`, and a Python session whose variables persist across turns in that match. Use `state()`, `look(x, y)`, `find_sites(building, limit=5, near=None)` and `events()` to read the game. Check the previous orders with `last_turn_results()` or `LAST_TURN_RESULTS`.
+The default ReAct seat (`llm:<model>`) calls game tools directly. A `repl:<model>` seat gets one tool, `run_python(code)`, and a Python session whose variables persist across turns in that match unless the worker crashes or times out. A restart clears them and the host reports the reset. Use `state()`, `look(x, y)`, `find_sites(building, limit=5, near=None)` and `events()` to read the game. Check the previous orders with `last_turn_results()` or `LAST_TURN_RESULTS`.
 
 Call `submit_turn(orders, note="")` once per turn with a list of flat orders, for example `submit_turn([dict(cmd="set_tax", level=1)])`. The host checks the whole list against the scenario and order cap before dispatching in order. A schema error can be corrected within the turn (six rounds by default). A turn without a valid submission plays no orders. Three consecutive misses forfeit by default. An explicit pass, `submit_turn([])`, counts as a valid submission.
 
@@ -107,7 +107,7 @@ The runner starts it automatically. `-i` keeps stdin open for host requests, `--
 
 Missing Docker or a missing image is an error. There is no automatic fallback. `sandbox="subprocess"` offers **no isolation** and is only for trusted offline development and mocks. Live analysis requires Docker. The analyzer accepts `--sandbox subprocess` only with an injected trusted offline mock.
 
-**Budget.** Paid REPL runs require both `--budget` (USD) and `--prices` with an entry for every paid model, including a separate analysis `--sub-model` if used. Parent requests and subcalls share the cap. Each reserves a conservative charge in `spend.jsonl` before dispatch and settles against provider cost or priced usage. If the charge is unknown, the full reservation stands (`cost_basis` of `uncertain` in `usage.jsonl`). A confirmed rejection releases it (`rejected`). Ledger errors are fatal, including in subcalls.
+**Budget.** Paid REPL runs require both `--budget` (USD) and `--prices` with an entry for every paid model, including a separate analysis `--sub-model` if used. Parent requests and subcalls share the cap. Each reserves a conservative charge in `spend.jsonl` before dispatch and settles against provider cost or priced usage. If the charge is unknown, the full reservation stands (`cost_basis` of `uncertain` in `usage.jsonl`). A confirmed rejection releases it (`rejected`). Ledger errors abort the affected match or analysis, including errors in subcalls. With `--continue-on-error`, the league can still run subsequent matches.
 
 **Ratings.** A persistent workspace and access to subcalls change what the model can do. Keep `scaffold` values `repl` and `react` in separate Arena cohorts. Both `eval.results` when reading manifest cohorts and `eval.ratings.rate()` reject a mixed cohort, including older rows identifiable by player prefix.
 
@@ -124,11 +124,11 @@ Missing Docker or a missing image is an error. There is no automatic fallback. `
 `python -m eval.repl_analyze` reads a snapshot of `matches.jsonl` and `orders.jsonl` from an `eval.dataset` export. Choose `diagnostics` for failure counts and examples or `playbook` for rules and when to apply them. The game isn't needed. **This costs money with a real model.** Replace the placeholder model and rates (input and output USD per million tokens) before running:
 
 ```sh
-python -m eval.repl_analyze --input DATASET --output reports/diagnostics.json \
+python -m eval.repl_analyze --input DATASET --output logs/reports/diagnostics.json \
   --task diagnostics --model MODEL --budget 5 --prices '{"MODEL": [1, 3]}'
 ```
 
-The read-only helpers are `list_runs`, `load_run`, `grep_orders`, `grep_refusals`, `slice_summary` and `cohort_stats`. The host checks `FINAL(payload)` against the task schema and every cited run ID against the input. It doesn't verify the model's claims. Choose a new `.json` file outside the dataset. The runner locks that report before model calls and holds the lock through atomic publication of the validated file. It never overwrites a report.
+The read-only helpers are `list_runs`, `load_run`, `grep_orders`, `grep_refusals`, `slice_summary` and `cohort_stats`. The host checks `FINAL(payload)` against the task schema and validates the IDs in `evidence_runs` and `supporting_runs` against the input. It doesn't verify free-text citations or the model's claims. Choose a new `.json` file outside the dataset. The runner locks that report before model calls and holds the lock through atomic publication of the validated file. It never overwrites a report.
 
 ### Skills track
 

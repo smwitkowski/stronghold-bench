@@ -171,10 +171,10 @@ python -m eval.skills verify OUT --heldout HELDOUT_FILE
 ## REPL seats ($0)
 
 ```sh
-python -m eval.league --players repl:mock-scripted nop --seeds 1 --scenario pvp-ltn-fast --output runs/repl-league
-python -m eval.verify runs/repl-league
-python -m eval.skills run --challenge econ-1 --policy repl:mock-scripted --output runs/repl-skills
-python -m eval.skills verify runs/repl-skills
+python -m eval.league --players repl:mock-scripted nop --seeds 1 --scenario pvp-ltn-fast --output logs/repl-league
+python -m eval.verify logs/repl-league
+python -m eval.skills run --challenge econ-1 --policy repl:mock-scripted --output logs/repl-skills
+python -m eval.skills verify logs/repl-skills
 ```
 
 **Inputs.** Use fresh output directories. The offline client deliberately submits an invalid order, then corrects it using a variable saved in the same session. It needs no provider credentials and makes no model calls.
@@ -182,8 +182,6 @@ python -m eval.skills verify runs/repl-skills
 **Game:** yes for both runs. Build the [REPL worker image](../README.md#repl-seats) as well as the private game image. Neither verification command needs the game.
 
 **Compare against:** the league plays both seat orders against the scripted `nop` bot. Check both rows in `results.jsonl` for the `repl` seat and zero subcalls. `eval.verify` summarizes refusals and events without authenticating the logs. Skills `verify` checks the signed log and recomputes the result. The mock needn't pass the challenge.
-
-One live run measured about 12.6 ms of REPL overhead per turn. That's a single noisy measurement.
 
 ## Arena and Campaign leagues (new games)
 

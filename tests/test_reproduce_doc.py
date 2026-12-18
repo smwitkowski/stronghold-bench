@@ -88,8 +88,16 @@ def test_every_command_on_the_page_parses_with_the_real_cli(capsys):
     problems, parsers = check(DOC.read_text())
     assert problems == []
     assert {"eval.results", "eval.dataset", "eval.replay_viewer", "eval.clips", "eval.skills", "eval.league",
-            "eval.cpu_ladder"} <= set(parsers)
+            "eval.cpu_ladder", "eval.verify"} <= set(parsers)
     assert len(lines(DOC.read_text())) >= 20
+
+
+def test_readme_analyzer_example_parses_with_the_real_cli():
+    readme = (DOC.parent.parent / "README.md").read_text()
+    [line] = [line for line in lines(readme) if line.startswith("python -m eval.repl_analyze ")]
+    argv = [STANDINS.get(word, word) for word in shlex.split(line)[3:]]
+    known = options(parse("eval.repl_analyze", argv))
+    assert [w for w in argv if w.startswith("-") and w not in known] == []
 
 
 @pytest.mark.parametrize("old,new,why", [
