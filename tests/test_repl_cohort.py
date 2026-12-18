@@ -140,3 +140,18 @@ def test_mock_skills_without_keys_or_pricing(spec, tmp_path, monkeypatch):
                      llm_options={"sandbox": "subprocess"})
     assert row["status"] == "finished" and row["cost"] == 0 and row["requests"] == 4
     assert runner.verify_dir(out, {spec["id"]: spec}) == [(row, [])]
+
+
+def test_paid_repl_requires_explicit_budget(tmp_path):
+    from eval import cpu_ladder
+
+    players = ["repl:test", "nop"]
+    prices = {"test": [0, 0]}
+    with pytest.raises(ValueError, match="budget"):
+        league.run_league(league.schedule(players, [1]), tmp_path, league.run_match, prices=prices)
+    for cli, extra in ((league, []), (cpu_ladder, ["--run"])):
+        with pytest.raises(ValueError, match="budget"):
+            cli.main(["--players", *players, "--output", str(tmp_path), "--prices", json.dumps(prices), *extra])
+        with pytest.raises(ValueError, match="pricing"):
+            cli.main(["--players", *players, "--output", str(tmp_path), "--budget", "1", *extra])
+    assert not (tmp_path / "results.jsonl").exists()

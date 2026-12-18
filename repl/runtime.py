@@ -64,6 +64,10 @@ def _receive(stream, deadline):
     raise ValueError("invalid worker frame")
 
 
+class MeterError(ValueError):
+    """A fatal host accounting error, never a recoverable worker reply."""
+
+
 class REPLSession:
     """Use as a context manager. Each exec can return one validated submission.
 
@@ -138,6 +142,8 @@ class REPLSession:
                 raise ValueError("unknown tool")
             json.dumps(value, allow_nan=False)
             reply.update(ok=True, value=value)
+        except MeterError:
+            raise
         except ValidationError as exc:
             errors = exc.errors(include_input=False, include_url=False, include_context=False)
             reply["error"] = "; ".join(
@@ -203,6 +209,9 @@ class REPLSession:
         try:
             result = self._run(code, wall, bindings=bindings)
             self.restart = False
+        except MeterError:
+            self.close()
+            raise
         except (EOFError, OSError, ValueError, KeyError, RecursionError) as exc:
             self.restart = True
             self.close()

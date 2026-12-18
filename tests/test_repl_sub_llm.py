@@ -97,3 +97,72 @@ def test_reserve_before_dispatch_and_keep_unknown_charge(meter, failure):
     assert tool.sub_llm_calls == 1
     assert meter.cost == meter.actual_cost > 0
     assert tool.sub_llm_cost == float(meter.cost)
+
+
+@pytest.mark.parametrize("status,released", [(400, True), (429, True), (408, False), (503, False)])
+def test_failed_request_settlement(meter, status, released):
+    client = Client()
+
+    def reject(**kwargs):
+        exc = RuntimeError()
+        exc.status_code = status
+        raise exc
+
+    client.create = reject
+    with pytest.raises(RuntimeError):
+        SubLLM(client, "seat", meter=meter).llm_query("hello")
+    assert meter.cost == meter.actual_cost
+    assert (meter.cost == 0) == released
+
+
+def test_reported_cost_without_counts(meter):
+    client = Client()
+    client.usage = Obj(cost="0.012")
+    SubLLM(client, "seat", meter=meter).llm_query("hello")
+    assert meter.cost == meter.actual_cost == Decimal("0.012")
+
+
+@pytest.mark.parametrize("operation", ["reserve", "record_actual"])
+def test_ledger_errors_escape_worker(meter, monkeypatch, operation):
+    from repl.runtime import MeterError
+
+    def fail(*args, **kwargs):
+        raise OSError("ledger failed")
+
+    monkeypatch.setattr(meter, operation, fail)
+    tool = SubLLM(Client(), "seat", meter=meter)
+    with REPLSession({"query": tool.llm_query}, sandbox="subprocess") as s:
+        with pytest.raises(MeterError) as exc:
+            s.exec("query('hello')")
+        assert isinstance(exc.value.__cause__, OSError)
+        assert s.worker is None
+
+
+def test_shutdown_waits_for_subcall_settlement(meter):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    entered, release = Event(), Event()
+    client = Client()
+    create = client.create
+
+    def block(**kwargs):
+        entered.set()
+        assert release.wait(5)
+        return create(**kwargs)
+
+    client.create = block
+    tool = SubLLM(client, "seat", meter=meter)
+    with REPLSession({"query": tool.llm_query}, sandbox="subprocess", rpc_timeout_s=.01) as s:
+        with ThreadPoolExecutor(2) as pool:
+            run = pool.submit(s.exec, "query('hello')")
+            assert entered.wait(5)
+            close = pool.submit(s.close)
+            try:
+                with pytest.raises(TimeoutError):
+                    close.result(timeout=.1)
+            finally:
+                release.set()
+            close.result(timeout=5)
+            assert "timeout" in run.result().stderr
+            assert meter.cost == meter.actual_cost == Decimal("0.00002")

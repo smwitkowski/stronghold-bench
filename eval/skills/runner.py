@@ -196,6 +196,8 @@ def run(spec, variant_id, policy, output, *, heldout=None, image=None, container
     kind, name = resolve_policy(spec, policy)
     if paid_policy(policy) and (budget is None or not prices):
         raise RunError(f"{kind}: policies are paid runs and need --budget and --prices")
+    if kind == "repl" and paid_policy(policy) and name not in prices:
+        raise RunError(f"missing explicit pricing for {name}")
     parsed = None if heldout is None else heldout_file(spec, heldout)
     var = variant(spec, variant_id, parsed)
     output = Path(output)

@@ -286,7 +286,13 @@ def _pending_matches(rows, results, metered=False):
     return pending
 
 
-def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_seconds=None, continue_on_error=False, max_output_tokens=12288, max_input_tokens=114688, timeout=180.0):
+def cli_budget(players, budget):
+    if budget is None and any(p.startswith("repl:") and paid_policy(p) for p in players):
+        raise ValueError("paid REPL seats require an explicit --budget")
+    return 0 if budget is None else budget
+
+
+def run_league(rows, directory, runner, *, jobs=1, budget=None, prices=None, max_seconds=None, continue_on_error=False, max_output_tokens=12288, max_input_tokens=114688, timeout=180.0):
     """Run matches via runner(row, log_path) -> (result, HMAC key).
 
     Runner owns its container and must close it before returning or raising.
@@ -294,6 +300,9 @@ def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_s
     On a match exception, record the failure and drain already submitted matches
     before raising. With continue_on_error, also dispatch the remaining matches.
     """
+    implicit_budget = budget is None
+    if implicit_budget:
+        budget = 25
     if jobs < 1 or budget < 0:
         raise ValueError("invalid jobs or budget")
     directory = Path(directory)
@@ -327,6 +336,8 @@ def run_league(rows, directory, runner, *, jobs=1, budget=25, prices=None, max_s
                     model = player.partition(":")[2]
                     if paid_policy(player) and model not in (prices or {}):
                         raise ValueError(f"missing explicit pricing for {model}")
+                    if implicit_budget and player.startswith("repl:") and paid_policy(player):
+                        raise ValueError("paid REPL seats require an explicit budget")
         # Require a declared upper bound for any paid work; zero is for scripted bots.
         reserved = 0.0
         selected = []
@@ -450,7 +461,7 @@ def main(argv=None):
     parser.add_argument("--scenario", default="pvp-ltn-fast")
     parser.add_argument("--output", required=True)
     parser.add_argument("--jobs", type=int, default=1)
-    parser.add_argument("--budget", type=float, default=0)
+    parser.add_argument("--budget", type=float)
     parser.add_argument("--max-seconds", type=float, default=None)
     parser.add_argument("--max-output-tokens", type=int, default=12288)
     parser.add_argument("--max-input-tokens", type=int, default=114688)
@@ -459,7 +470,7 @@ def main(argv=None):
     parser.add_argument("--continue-on-error", action="store_true", help="Keep scheduling matches after recording a match error")
     args = parser.parse_args(argv)
     run_league(schedule(args.players, args.seeds, args.scenario), args.output, run_match,
-               jobs=args.jobs, budget=args.budget, prices=json.loads(args.prices), max_seconds=args.max_seconds,
+               jobs=args.jobs, budget=cli_budget(args.players, args.budget), prices=json.loads(args.prices), max_seconds=args.max_seconds,
                continue_on_error=args.continue_on_error, max_output_tokens=args.max_output_tokens,
                max_input_tokens=args.max_input_tokens, timeout=args.timeout)
 
@@ -684,6 +695,9 @@ def run_match(row, log_path, *, meter=None, max_seconds=None, max_output_tokens=
     from env.opponents import make_opponent, MalformedTurnForfeit
     if any(paid_policy(row[f"p{p}"]) for p in (1, 2)) and meter is None:
         raise ValueError("LLM league matches require a meter")
+    for policy in (row["p1"], row["p2"]):
+        if policy.startswith("repl:") and paid_policy(policy) and policy[5:] not in meter.prices:
+            raise ValueError(f"missing explicit pricing for {policy[5:]}")
     import tempfile
     import shutil
     with BridgeContainer(scenario=row["scenario"], seed=row["seed"]) as container, ExitStack() as sessions:

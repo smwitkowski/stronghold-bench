@@ -27,7 +27,7 @@ def main(argv=None):
     parser.add_argument('--run', action='store_true')
     parser.add_argument('--output')
     parser.add_argument('--jobs', type=int, default=1)
-    parser.add_argument('--budget', type=float, default=0)
+    parser.add_argument('--budget', type=float)
     parser.add_argument('--prices', default='{}',
                         help='JSON mapping model to [input, output] USD per million tokens')
     parser.add_argument('--max-seconds', type=float, default=None)
@@ -44,12 +44,12 @@ def main(argv=None):
         return
     if not args.output:
         parser.error('--run requires --output')
-    from .league import run_league, run_match
+    from .league import cli_budget, run_league, run_match
     extra = {'continue_on_error': True} if args.continue_on_error else {}
     if args.max_seconds is not None:
         extra['max_seconds'] = args.max_seconds
     run_league(rows, args.output, run_match, jobs=args.jobs,
-               budget=args.budget, prices=json.loads(args.prices),
+               budget=cli_budget(args.players, args.budget), prices=json.loads(args.prices),
                max_output_tokens=args.max_output_tokens,
                max_input_tokens=args.max_input_tokens,
                timeout=args.timeout, **extra)

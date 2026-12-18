@@ -1,6 +1,8 @@
 import hashlib
 import json
-from contextlib import closing
+from contextlib import closing, contextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace as NS
 
 import pytest
@@ -60,8 +62,12 @@ class Game:
         raise CrusaderError("insufficient gold", status=400)
 
 
+@contextmanager
 def bot(*code, **kwargs):
-    return closing(make_opponent("repl:test", client=Client(*code), sandbox="subprocess", **kwargs))
+    with TemporaryDirectory() as directory:
+        kwargs.setdefault("meter", BudgetMeter(Path(directory) / "spend.jsonl", 1, {"test": [1, 1]}))
+        with closing(make_opponent("repl:test", client=Client(*code), sandbox="subprocess", **kwargs)) as agent:
+            yield agent
 
 
 @pytest.mark.parametrize("player,digest", [
@@ -141,16 +147,20 @@ def test_query_meter_and_privacy(tmp_path):
     path = tmp_path / "seat.messages.jsonl"
     meter = BudgetMeter(tmp_path / "spend.jsonl", 1, {"test": [1, 1]})
     with bot("print('private output'); reply = llm_query('private question'); submit_turn([])",
-             meter=meter, transcript_path=path, timing_clock=None) as agent:
+             meter=meter, match_id="match", transcript_path=path, timing_clock=None) as agent:
         agent.step(Game())
         assert agent.sub_llm_calls == 1 and agent.client.requests[1]["tools"] is None
         assert agent.client.requests[1]["model"] == "test"
+        assert all(0 < req["timeout"] < agent.session.rpc for req in agent.client.requests)
         assert "private answer" not in str(agent.messages)
     assert float(meter.cost) == 0.000030
     assert "timing_spans" not in path.read_text()
     assert all(s in path.read_text() for s in ("private question", "private answer", "private output"))
     for file in ("spend.jsonl", "usage.jsonl"):
         assert "private" not in (tmp_path / file).read_text()
+        sub = [row for row in map(json.loads, (tmp_path / file).read_text().splitlines()) if row.get("subcall")]
+        assert sub and all((r["match_id"], r["player"], r["slice"], r["round"]) == ("match", 2, 0, 1)
+                           for r in sub)
 
 
 def test_parent_budget_denied_before_dispatch(tmp_path):
@@ -193,3 +203,31 @@ def test_skills_client_rebound_each_slice():
                 close()
             assert game.reads == 1 and agent.consecutive_malformed == 0
             agent.resolved({"results": []})
+
+
+def test_injected_client_requires_meter():
+    with pytest.raises(ValueError, match="meter"):
+        make_opponent("repl:test", client=Client())
+
+
+@pytest.mark.parametrize("choices", [[], [NS(message=None)]])
+def test_empty_message_is_technical_and_preserves_cost(choices):
+    with bot() as agent:
+        agent.client.create = lambda **kw: NS(choices=choices, usage=NS(prompt_tokens=-1, completion_tokens="bad",
+                                                                      cost="0.003"))
+        with pytest.raises(ValueError, match="no choice message"):
+            agent.step(Game())
+        assert agent.actual_prompt_tokens == agent.actual_completion_tokens == agent.consecutive_malformed == 0
+        assert agent.actual_cost == .003
+
+
+def test_parent_rejection_refunded():
+    with bot() as agent:
+        def reject(**kwargs):
+            exc = RuntimeError()
+            exc.status_code = 401
+            raise exc
+        agent.client.create = reject
+        with pytest.raises(RuntimeError):
+            agent.step(Game())
+        assert agent.meter.cost == agent.meter.actual_cost == 0

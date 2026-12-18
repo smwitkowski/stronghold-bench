@@ -8,9 +8,9 @@ from typing import Annotated, Literal, Union
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
 from bridge.commands import SPECS, openai_tools, validate
-from crusader import CrusaderError
+from crusader import CrusaderError, request_timeout
 from repl.runtime import REPLSession, RESTART
-from repl.sub_llm import SubLLM
+from repl.sub_llm import IO_TIMEOUT, SubLLM, billing_usage
 from .opponents import LLMOpponent, MalformedTurnForfeit, _trace_span
 
 # Selection is SDK state, not a queued order. Every order names its units explicitly.
@@ -60,15 +60,21 @@ TOOLS = [{"type": "function", "function": {
 
 class REPLOpponent(LLMOpponent):
     def __init__(self, model, player=2, *, sandbox="docker", allow_sub_llm=True, max_sub_llm_calls=32,
-                 client=None, meter=None, budget=None, system_prompt=None, **kwargs):
+                 client=None, meter=None, timeout=IO_TIMEOUT, system_prompt=None, **kwargs):
         if model == "mock-scripted":
             from .repl_mock import ScriptedClient
             client, meter, allow_sub_llm = ScriptedClient(), None, False
-        elif meter is None and client is None:
+        elif meter is None:
             raise ValueError("REPL model requires a budget meter")
-        super().__init__(model, player, client=client, meter=meter, system_prompt=system_prompt, **kwargs)
-        self.sandbox, self.budget = sandbox, budget
-        self.sub = (SubLLM(self.client, model, meter=meter, max_sub_llm_calls=max_sub_llm_calls)
+        elif model not in meter.prices:
+            raise ValueError(f"missing explicit pricing for {model}")
+        timeout = min(timeout, IO_TIMEOUT)
+        if client is not None and hasattr(client, "with_options"):
+            client = client.with_options(timeout=timeout, max_retries=0)
+        super().__init__(model, player, client=client, meter=meter, timeout=timeout,
+                         system_prompt=system_prompt, **kwargs)
+        self.sandbox = sandbox
+        self.sub = (SubLLM(self.client, model, meter=meter, timeout=timeout, max_sub_llm_calls=max_sub_llm_calls)
                     if allow_sub_llm and meter is not None else None)
         self.results = []
         tools = dict(state=self._state, look=self._look, find_sites=self._sites,
@@ -131,7 +137,7 @@ misses forfeit. Order fields (? optional):
 
     def _query(self, prompt, max_output_tokens=1024):
         trace = self._queries
-        reply = self.sub.llm_query(prompt, max_output_tokens=max_output_tokens)
+        reply = self.sub.llm_query(prompt, max_output_tokens=max_output_tokens, context=self._sub_context)
         trace.append({"prompt": prompt, "reply": reply})
         return reply
 
@@ -164,39 +170,34 @@ misses forfeit. Order fields (? optional):
         messages, tools = self._prepare_request(TOOLS)
         context = dict(match_id=self.match_id, player=self.player, slice=self._turn - 1,
                        round=index + 1, tick=self._tick, ts=datetime.now(timezone.utc).isoformat())
+        self._sub_context = {**context, "subcall": True}
+        reserved = None
         if self.meter is not None:
             reserved = self.meter.reserve(self.model, self._reservation_bound(TOOLS), self.max_output_tokens, **context)
         start = time.monotonic()
-        response = None
+        response = failure = None
         try:
             with _trace_span(self, self._spans, origin, "model"):
                 response = self.client.chat.completions.create(model=self.model, messages=messages, tools=tools,
-                                                               max_completion_tokens=self.max_output_tokens)
+                                                               max_completion_tokens=self.max_output_tokens, timeout=self.timeout)
             self.request_count += 1
+        except Exception as exc:
+            failure = exc
+            raise
         finally:
-            usage = getattr(response, "usage", None)
-            prompt = getattr(usage, "prompt_tokens", None)
-            completion = getattr(usage, "completion_tokens", None)
-            extra = getattr(usage, "model_extra", None) or {}
-            details = getattr(usage, "prompt_tokens_details", None) or extra.get("prompt_tokens_details")
-            cached = details.get("cached_tokens") if isinstance(details, dict) else getattr(details, "cached_tokens", 0)
-            cost = getattr(usage, "cost", None)
-            if cost is None:
-                cost = extra.get("cost")
-            self.actual_prompt_tokens += prompt or 0
-            self.actual_completion_tokens += completion or 0
-            self.actual_cached_tokens += cached or 0
-            generation = getattr(response, "id", None)
+            prompt, completion, billing = billing_usage(response, reserved, failure)
+            self.actual_prompt_tokens += prompt
+            self.actual_completion_tokens += completion
+            self.actual_cached_tokens += billing["cached_tokens"]
             if self.meter is not None:
-                if not prompt or completion is None:
-                    cost = reserved
-                charge = self.meter.record_actual(self.model, prompt or 0, completion or 0, cost=cost,
-                    reserved_charge=reserved, generation_id=generation, cached_tokens=cached,
-                    is_byok=extra.get("is_byok"), **context)
+                charge = self.meter.record_actual(self.model, prompt, completion, **billing, **context)
                 self.actual_cost += float(charge or 0)
         self._request_context = dict(context, elapsed_ms=round((time.monotonic() - start)*1000),
-                                     generation_id=generation, cost=cost)
-        return next(iter(getattr(response, "choices", None) or []), None), usage
+                                     generation_id=billing["generation_id"], cost=billing["cost"])
+        choices = getattr(response, "choices", None)
+        if not choices or getattr(choices[0], "message", None) is None:
+            raise ValueError("LLM response contains no choice message")
+        return choices[0], getattr(response, "usage", None)
 
     def step(self, game):
         self.game, self._tick = game, None
@@ -227,7 +228,7 @@ misses forfeit. Order fields (? optional):
             self.messages.append({"role": "assistant", "content": getattr(message, "content", None) or "",
                                   "tool_calls": raw})
             self._queries = []
-            with _trace_span(self, self._spans, origin, "tool", call_index=0):
+            with request_timeout(IO_TIMEOUT), _trace_span(self, self._spans, origin, "tool", call_index=0):
                 result = self.session.exec(args["code"], bindings={"LAST_TURN_RESULTS": self.results})
             output = dict(stdout=result.stdout, stderr=result.stderr, submitted=result.submitted,
                           round=f"{index + 1}/{self.max_requests}")
