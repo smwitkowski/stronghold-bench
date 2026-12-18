@@ -184,8 +184,7 @@ class Dataset:
                     accepted=sum(r["orders_accepted_p1"] + r["orders_accepted_p2"] for r in rows))
 
 
-def _request(client, model, messages, meter):
-    tokens = 4096
+def _request(client, model, messages, meter, tokens):
     size = len(json.dumps([messages, RUN_PYTHON], ensure_ascii=False).encode())
     reserved = meter.reserve(model, size + 4096 + 24 * len(messages), tokens)
     response = failure = None
@@ -237,7 +236,7 @@ Call FINAL(payload) with a Python dict matching this schema. Correct validation 
         if not session.exec("pass").ok:
             raise RuntimeError("REPL startup failed")
         for turn in range(args.max_turns):
-            message = _request(client, args.model, messages, meter)
+            message = _request(client, args.model, messages, meter, args.max_output_tokens)
             calls = getattr(message, "tool_calls", None)
             call = calls[0] if isinstance(calls, list) and len(calls) == 1 else None
             fn = getattr(call, "function", None)
@@ -245,6 +244,11 @@ Call FINAL(payload) with a Python dict matching this schema. Correct validation 
             call_id = getattr(call, "id", None)
             if (getattr(fn, "name", None) != "run_python" or not isinstance(arguments, str)
                     or not isinstance(call_id, str) or not call_id):
+                names = [getattr(getattr(c, "function", None), "name", None) for c in calls] \
+                    if isinstance(calls, list) else []
+                content = getattr(message, "content", None)
+                record(rejected="not one run_python call", names=[n if isinstance(n, str) else None for n in names],
+                       content=content if isinstance(content, str) else None)
                 messages.append(dict(role="user", content="Call run_python exactly once."))
                 continue
             messages.append(dict(role="assistant", content=getattr(message, "content", None), tool_calls=[
@@ -255,6 +259,7 @@ Call FINAL(payload) with a Python dict matching this schema. Correct validation 
                     raise ValueError
                 code = payload["code"]
             except (ValueError, TypeError, RecursionError):
+                record(rejected="arguments are not {\"code\": str}", arguments=arguments)
                 output = "Expected a JSON object with a code string."
             else:
                 result = session.exec(code)
@@ -281,12 +286,14 @@ def main(argv=None, *, client=None):
     parser.add_argument("--sandbox", choices=("docker", "subprocess"), default="docker",
                         help="live analysis requires Docker; subprocess is only for injected trusted offline mocks")
     parser.add_argument("--max-turns", type=int, default=20)
+    parser.add_argument("--max-output-tokens", type=int, default=16384,
+                        help="completion cap per parent round, reasoning tokens included")
     parser.add_argument("--max-sub-llm-calls", type=int, default=32)
     args = parser.parse_args(argv)
     if args.sandbox == "subprocess" and getattr(client, "trusted_offline_mock", False) is not True:
         parser.error("live analysis requires Docker; subprocess requires a trusted offline mock")
-    if args.max_turns < 1 or args.max_sub_llm_calls < 0:
-        parser.error("invalid turn or sub-call limit")
+    if args.max_turns < 1 or args.max_sub_llm_calls < 0 or args.max_output_tokens < 1:
+        parser.error("invalid turn, sub-call or output-token limit")
     if not isinstance(args.prices, dict) or any(not isinstance(v, list) for v in args.prices.values()):
         parser.error("expected --prices mapping models to rate arrays")
     for model in dict.fromkeys((args.model, args.sub_model)):
