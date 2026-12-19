@@ -21,20 +21,28 @@ def sign_test(p1, p2):
 def verified_winners(games, results):
     pending = {game["match_id"]: game for game in games}
     winners = {}
+    terminal_macs = set()
     for row in read_log(results):
         match = row["match_id"]
         game = pending.pop(match, None)
         if not game or any(row.get(k) != v for k, v in game.items()) or row["status"] != "finished":
             raise ValueError(f"unexpected or unfinished match {match}")
-        key = (results.parent / "keys" / f"{match}.key").read_text().strip()
-        audit = verify(results.parent / f"{match}.jsonl", key)
+        key = (results.parent / "keys" / f"{match}.key").read_bytes()
+        entries = read_log(results.parent / f"{match}.jsonl")
+        audit = verify(entries, key)
         outcome = audit["outcome"]
         if (not audit["valid"] or not outcome or outcome.get("error")
+                or not audit["slices"] or audit["slices"][-1]["match_over"] != outcome
                 or audit["start"]["seed"] != game["seed"]
                 or audit["start"]["scenario_name"] != game["scenario"]
                 or outcome != row["outcome"] or outcome["winner"] != row["winner"]
                 or outcome["winner"] not in (1, 2, None)):
             raise ValueError(f"invalid or mismatched episode {match}")
+        # The verified terminal MAC commits to the entire chain, even if JSON is reformatted.
+        terminal = entries[-1]["mac"]
+        if terminal in terminal_macs:
+            raise ValueError(f"duplicate episode evidence for {match}")
+        terminal_macs.add(terminal)
         winners.setdefault(game["p1"], []).append(outcome["winner"])
     if pending:
         raise ValueError(f"missing results for {', '.join(pending)}")

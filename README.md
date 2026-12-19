@@ -100,7 +100,7 @@ print(trace.rewards)
 
 ```sh
 PYTHONPATH=.:bridge:sdk python -m eval.seat_balance --scenario pvp-ltn-fast \
-  --image "$BENCH_IMAGE" --output ./seat-results \
+  --image "$BENCH_IMAGE" --output ./logs/seat-results \
   --policies rush economy ranged_rush --seeds 1 2 3 4 5 6
 ```
 
