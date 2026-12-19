@@ -98,7 +98,7 @@ print(trace.rewards)
 
 Use `pvp-ltn-fast` for historical replays and paired stress tests. The western keep (P2) won all six rush and all six economy mirrors there.
 
-`pvp-oasis-balanced-v1` passed a seat-balance screen on the opposed west/east start of *Centre of the Oasis*. At 20,200 ticks, rush and economy each finished 5–1 for the western keep (P1). In both policies P2 won only seed 2. All six ranged rush mirrors drew. Swapping rush and economy between seats on those same seeds gave P1 seven wins in twelve games. This screen leaves a possible western advantage. Keep pairing seats in comparisons. See the [private save instructions](bridge/saves/README.md#centre-of-the-oasis) before building an image.
+`pvp-oasis-balanced-v1` (the opposed west/east start of *Centre of the Oasis*, 20,200 ticks) is **not seat-balanced**. It passed the six-seed screen narrowly (rush and economy 5–1 for the western keep, P1), but the 18-seed screen fails: rush 15–3 (p 0.0075) and economy 14–4 (p 0.031) for the western keep, ranged rush 18 draws. The two sword policies agreed on 17 of 18 seeds, and counting one vote per agreeing seed gives 14–3 (p 0.013). Seeds 1–6 replayed identically. The name is kept so existing logs stay traceable. Like `pvp-ltn-fast`, use it only with paired seat swaps, and don't read a single-seat result as skill. No stock map tested so far passes the screen. See the [private save instructions](bridge/saves/README.md#centre-of-the-oasis) before building an image.
 
 **Before rating any Arena scenario**, screen the exact game image and save with scripted mirrors. Use a fresh private output directory on the game host under the bench lock.
 

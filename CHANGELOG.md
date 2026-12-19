@@ -9,6 +9,9 @@ are grouped by date, newest first. Results live in [docs/mvm-ratings.md](docs/mv
 
 ## [Unreleased]
 
+### Changed
+- `pvp-oasis-balanced-v1` is no longer described as seat-balanced: an 18-seed `eval.seat_balance` screen fails (western keep wins rush 15–3, p 0.0075; economy 14–4, p 0.031). Use it only with paired seat swaps.
+
 ### Added
 - The PvP seat audit exposed mixed selections, unnoticed attack conversions and asymmetric refusals at a common rally point.
   Both camera reads now label the caller, armies and visible lord IDs across legacy grouping. Converted attacks report
