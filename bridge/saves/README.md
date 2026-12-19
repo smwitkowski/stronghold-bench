@@ -34,4 +34,4 @@ Use the private `bench-mvm-centre-v1.sav` from the screening run if you have acc
 
 To author a candidate with your licensed game, choose Centre of the Oasis in skirmish mode. Leave the default two occupied slots on the four-player map, with P1 west near (59, 202) and the Rat east near (339, 200). At the first pause, disable the Rat using the bridge’s PvP AI-off setup. Advance 450 ticks, save as `bench-mvm-centre-v1` using the game’s Save command and advance one tick to finish the write. Follow steps 3 and 4 above to copy and check the file. A different hash needs its own screen.
 
-This start was screened with `pvp-oasis-balanced-v1`. Keep `pvp-ltn-fast` for historical replay and paired stress tests.
+This start was screened with `pvp-oasis-balanced-v1` and fails the 18-seed screen (the western keep wins rush 15–3 and economy 14–4), so use it, like `pvp-ltn-fast`, only with paired seat swaps.
