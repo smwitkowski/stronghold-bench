@@ -30,6 +30,8 @@ def test_droplet_preserves_remote_results_and_rejects_locked_run(tmp_path):
     options = args.read_text().splitlines()
     for pattern in ("*results*", "runs/", "spend.jsonl", "usage.jsonl"):
         assert ["--exclude", pattern] == options[options.index(pattern) - 1:options.index(pattern) + 1]
+    # Protect private saves already on the droplet from --delete when syncing a clean clone.
+    assert "--delete" in options and "--filter=P /bridge/saves/*.sav" in options
 
 
 def test_droplet_requires_host_before_sync(tmp_path):
