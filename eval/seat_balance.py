@@ -59,9 +59,11 @@ def main(argv=None):
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("--alpha", type=float, default=0.05)
+    parser.add_argument("--max-seconds", type=int, default=600,
+                        help="wall-clock play limit per match; raise it for long tick budgets")
     args = parser.parse_args(argv)
-    if not 0 < args.alpha <= 1 or args.jobs < 1:
-        parser.error("require 0 < alpha <= 1 and jobs >= 1")
+    if not 0 < args.alpha <= 1 or args.jobs < 1 or args.max_seconds < 1:
+        parser.error("require 0 < alpha <= 1, jobs >= 1 and max-seconds >= 1")
     if not args.image.strip() or any(not 0 < seed < 2**31 for seed in args.seeds):
         parser.error("require an image and positive signed 32-bit seeds")
     if len(set(args.seeds)) != len(args.seeds) or len(set(args.policies)) != len(args.policies):
@@ -74,7 +76,7 @@ def main(argv=None):
     previous = os.environ.get("BENCH_IMAGE")
     os.environ["BENCH_IMAGE"] = args.image
     try:
-        results = run_league(games, args.output, run_match, jobs=args.jobs, budget=0, max_seconds=600)
+        results = run_league(games, args.output, run_match, jobs=args.jobs, budget=0, max_seconds=args.max_seconds)
     finally:
         if previous is None:
             del os.environ["BENCH_IMAGE"]

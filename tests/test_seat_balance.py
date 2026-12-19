@@ -30,11 +30,12 @@ def write_results(directory, rows):
     return results
 
 
-def stub_panel(monkeypatch, votes):
+def stub_panel(monkeypatch, votes, expected_seconds=600):
     monkeypatch.setenv("BENCH_IMAGE", "old")
 
     def run(games, directory, runner, **options):
         assert runner is gate.run_match and options["budget"] == 0
+        assert options["max_seconds"] == expected_seconds
         assert os.environ["BENCH_IMAGE"] == "private"
         assert len(games) == len(votes)
         assert all(g["p1"] == g["p2"] and g["match_id"].endswith("-1") for g in games)
@@ -67,7 +68,12 @@ def test_threshold(monkeypatch, tmp_path, votes, alpha, code):
     assert gate.main(args(tmp_path) + ["--policies", "rush", "--alpha", alpha, "--seeds", *seeds]) == code
 
 
-@pytest.mark.parametrize("extra", [["--policies", "llm:paid"], ["--policies", "repl:paid"],
+def test_max_seconds_reaches_the_runner(monkeypatch, tmp_path):
+    stub_panel(monkeypatch, [1, 2], expected_seconds=1800)
+    assert gate.main(args(tmp_path) + ["--policies", "rush", "--seeds", "1", "2", "--max-seconds", "1800"]) == 0
+
+
+@pytest.mark.parametrize("extra", [["--max-seconds", "0"], ["--policies", "llm:paid"], ["--policies", "repl:paid"],
                                    ["--seeds", "1", "1"], ["--seeds", "0"], ["--alpha", "nan"]])
 def test_invalid_panel(tmp_path, extra):
     with pytest.raises(SystemExit, match="2"):
