@@ -73,6 +73,16 @@ print(trace.rewards)
 
 ## Evaluation
 
+**Before rating any Arena scenario**, screen the exact game image and save with scripted mirrors. Use a fresh private output directory on the game host under the bench lock.
+
+```sh
+PYTHONPATH=.:bridge:sdk python -m eval.seat_balance --scenario pvp-ltn-fast \
+  --image "$BENCH_IMAGE" --output ./seat-results \
+  --policies rush economy ranged_rush --seeds 1 2 3 4 5 6
+```
+
+The policies and seeds shown are the defaults. The gate runs one league leg per policy and seed with a $0 budget, one worker (`--jobs`) and a 600-second play limit per match. It checks each signed episode against its result. Missing, unfinished or invalid evidence stops the run. Each policy gets a two-sided exact sign test over decisive seeds. Exit 1 with FAIL means a seat won every scheduled seed for a policy or its p-value was below `--alpha` (default 0.05). Investigate before rating. All draws give NO DECISIONS and do not fail this screen. A clean screen alone cannot establish balance. Keep the logs and keys private.
+
 Live checks require the private image and Docker. They use scripted policies, not paid model calls:
 
 ```sh
