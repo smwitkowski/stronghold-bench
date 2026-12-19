@@ -1,6 +1,6 @@
 # Private scenario saves
 
-We no longer distribute Stronghold Crusader saves. Earlier commits contained the nine saves listed below and remain in Git history. The repository's MIT license covers the code and grants no rights to the game, maps or saves. Offline tests need none of these files.
+We no longer distribute Stronghold Crusader saves. Earlier commits contained the first nine saves in the table and remain in Git history. The repository's MIT license covers the code and grants no rights to the game, maps or saves. Offline tests need none of these files.
 
 **Before updating an older checkout**, back up your private saves outside the repository. Git can remove previously tracked files when you pull the change. Restore your copies to `bridge/saves/` afterward. Git now ignores `*.sav`. The sync script still transfers local saves to the private host.
 
@@ -26,3 +26,12 @@ The original menu choices and exact save timing weren't fully recorded. Recreati
 | `bench-skirmish-wolf-v1` | Inches Apart | `cpu-wolf` |
 | `bench-skirmish-wolf-height-v1` | Height Advantage | `cpu-wolf-height` |
 | `bench-mvm-ltn-v1` | Love Thy Neighbour | `pvp-ltn-lord-death`, `pvp-ltn-fast`, `pvp-ltn-std` |
+| `bench-mvm-centre-v1` | Centre of the Oasis | `pvp-oasis-balanced-v1` |
+
+## Centre of the Oasis
+
+Use the private `bench-mvm-centre-v1.sav` from the screening run if you have access to the maintainers’ licensed backup. It has never been distributed in this repository. The image build checks this save along with all other required starts.
+
+To author a candidate with your licensed game, choose Centre of the Oasis in skirmish mode. Leave the default two occupied slots on the four-player map, with P1 west near (59, 202) and the Rat east near (339, 200). At the first pause, disable the Rat using the bridge’s PvP AI-off setup. Advance 450 ticks, save as `bench-mvm-centre-v1` using the game’s Save command and advance one tick to finish the write. Follow steps 3 and 4 above to copy and check the file. A different hash needs its own screen.
+
+This start was screened with `pvp-oasis-balanced-v1`. Keep `pvp-ltn-fast` for historical replay and paired stress tests.
