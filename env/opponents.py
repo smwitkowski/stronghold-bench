@@ -291,6 +291,16 @@ def _trace_span(owner, spans, origin, phase, **fields):
                 spans.append({"phase": phase, "offset_ms": offset, "duration_ms": duration, **fields})
 
 
+def _react_view(state):
+    """Present each unit once without changing SDK state or older bridge responses."""
+    if not isinstance(state, dict) or "own_units" not in state or "enemy_units" not in state:
+        return state
+    view = {k: v for k, v in state.items() if k not in ("units", "unit_groups", "unit_summary")}
+    if "enemy" in view:
+        view["enemy"] = {k: v for k, v in view["enemy"].items() if k not in ("units", "unit_groups")}
+    return view
+
+
 class LLMOpponent:
     def __init__(self, model, player=2, client=None, max_messages=48, meter=None,
                  max_input_tokens=114688, max_output_tokens=12288, max_consecutive_malformed=3,
@@ -467,7 +477,7 @@ class LLMOpponent:
     def step(self, game):
         import json
         from bridge.commands import coerce_tool_call, openai_tools
-        obs = {"state": game.state()}
+        obs = {"state": _react_view(game.state())}
         self._tick = obs["state"].get("tick") if isinstance(obs["state"], dict) else None
         recent_events = self._fetch_recent_events(game)
         if recent_events is not None:
@@ -682,6 +692,8 @@ class LLMOpponent:
                                 else:
                                     with _trace_span(self, spans, origin, "tool", call_index=i):
                                         result = game._call(name, **args)
+                                    if name in ("state", "look"):
+                                        result = _react_view(result)
                             except CrusaderError as exc:
                                 result = {"error": str(exc), "status": exc.status}
                     if not isinstance(result, dict):

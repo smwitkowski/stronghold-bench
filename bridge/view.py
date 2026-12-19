@@ -117,6 +117,7 @@ def redact_state(state, player, camera, live_units, live_buildings, unit_names, 
     full_hp = full_hp if full_hp is not None else {}
     out = {k: state[k] for k in OWN_STATE_FIELDS if k in state}
     shown = [dict(u) for u in state.get("units", []) if u.get("owner") == player]
+    own = shown.copy()
     lord_type = next((kind for kind, name in unit_names.items() if name == "lord"), None)
     own_lord_full_hp = full_hp.get(lord_type)
     dots = set()
@@ -129,7 +130,14 @@ def redact_state(state, player, camera, live_units, live_buildings, unit_names, 
                           "x": u["x"], "y": u["y"], "health": bar(u["hp"], full)})
         else:
             dots.add((u["x"] // DOT * DOT, u["y"] // DOT * DOT, u["owner"]))
-    own_lord = next((u for u in shown if u.get("owner") == player and u.get("type") == "lord"), None)
+    # Keep these aliases out of Game.state(), the canonical signed replay snapshot.
+    enemies = [u for u in shown[len(own):] if u["owner"] == 3 - player]
+    own_lord = next((u for u in own if u.get("type") == "lord"), None)
+    out.update(self_player=player, own_units=own, enemy_units=enemies,
+               own_lord_id=own_lord.get("id") if own_lord else None)
+    enemy_lord = next((u for u in enemies if u["type"] == "lord"), None)
+    if enemy_lord is not None:
+        out["enemy_lord_id"] = enemy_lord["id"]
     if own_lord is not None and own_lord.get("hp") is not None:
         maximum = own_lord.get("max_hp", own_lord_full_hp)
         if maximum is not None:
