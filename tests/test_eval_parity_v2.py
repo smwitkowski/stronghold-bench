@@ -13,8 +13,9 @@ def test_prompt_and_resolved():
     assert "Player 2" in prompt and "4 tool-call rounds" in prompt
     assert all(term not in prompt.lower() for term in ("fastest", "best", "recommended", "always call find_sites"))
     bot = LLMOpponent("test", client=object())
-    bot.resolved({"results": [1], "alert": "danger", "ticks_run": 5})
-    assert (bot._last_results, bot._last_alert, bot._last_ticks_run) == ([1], "danger", 5)
+    results = [{"cmd": "attack", "converted_to_move": True, "result": {"queued": "move"}}]
+    bot.resolved({"results": results, "alert": "danger", "ticks_run": 5})
+    assert (bot._last_results, bot._last_alert, bot._last_ticks_run) == (results, "danger", 5)
     class Completions:
         def create(self, **kwargs):
             self.kwargs = kwargs
@@ -23,6 +24,8 @@ def test_prompt_and_resolved():
     bot.client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
     bot.step(SimpleNamespace(state=lambda: {}))
     observation = json.loads(next(m["content"] for m in completions.kwargs["messages"] if m["role"] == "user"))
+    assert observation["last_turn_results"] == results
+    assert "nearest_legal_point" in {t["function"]["name"] for t in completions.kwargs["tools"]}
     assert observation["last_turn_alert"] == "danger"
 
 

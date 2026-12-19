@@ -177,7 +177,7 @@ def _episode(original, key):
     return entries, start, slices
 
 
-_READ_ONLY_CMDS = frozenset({"state", "events", "report", "building_info", "ascii_map", "find_sites", "look", "commands", "health"})
+_READ_ONLY_CMDS = frozenset({"state", "events", "report", "building_info", "ascii_map", "find_sites", "nearest_legal_point", "look", "commands", "health"})
 
 
 def _play_slices(entries, start, slices, container, callback):

@@ -113,6 +113,18 @@ OWN_STATE_FIELDS = frozenset(("tick", "month", "ticks_per_month", "ticks_left", 
                               "order_cap", "orders_remaining"))
 
 
+def unit_fields(shown, player):
+    """Partition only the records disclosed by this view, before legacy grouping."""
+    own = [u for u in shown if u.get("owner") == player]
+    enemies = [u for u in shown if u.get("owner") == 3 - player]
+    fields = {"self_player": player, "own_units": own, "enemy_units": enemies,
+              "own_lord_id": next((u.get("id") for u in own if u.get("type") == "lord"), None)}
+    lord = next((u for u in enemies if u.get("type") == "lord"), None)
+    if lord is not None:
+        fields["enemy_lord_id"] = lord["id"]
+    return fields
+
+
 def redact_state(state, player, camera, live_units, live_buildings, unit_names, seen_buildings, full_hp=None, walls=None):
     full_hp = full_hp if full_hp is not None else {}
     out = {k: state[k] for k in OWN_STATE_FIELDS if k in state}
@@ -129,6 +141,7 @@ def redact_state(state, player, camera, live_units, live_buildings, unit_names, 
                           "x": u["x"], "y": u["y"], "health": bar(u["hp"], full)})
         else:
             dots.add((u["x"] // DOT * DOT, u["y"] // DOT * DOT, u["owner"]))
+    out.update(unit_fields(shown, player))
     own_lord = next((u for u in shown if u.get("owner") == player and u.get("type") == "lord"), None)
     if own_lord is not None and own_lord.get("hp") is not None:
         maximum = own_lord.get("max_hp", own_lord_full_hp)

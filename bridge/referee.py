@@ -91,6 +91,15 @@ def match_own_half(keeps, player, x, y):
     return (x-a[0])**2 + (y-a[1])**2 <= (x-b[0])**2 + (y-b[1])**2
 
 
+def nearest_legal_point(keeps, player, x, y):
+    """Closest own-half coordinate by squared distance, then x, then y. Ignores terrain."""
+    if set(keeps) != {1, 2}:
+        raise GameError("nearest_legal_point requires two keeps")
+    rows = _site_region(keeps, player)
+    candidates = ((max(lo, min(x, hi)), row) for row, (lo, hi) in rows.items())
+    return min(candidates, key=lambda p: ((p[0] - x)**2 + (p[1] - y)**2, *p))
+
+
 def _site_region(keeps, player):
     """Inclusive row bounds for match_own_half, including ties for both seats."""
     ax, ay = keeps[player]
@@ -128,7 +137,7 @@ def disable_pvp_ai(game, scenario):
 
 class MatchReferee:
     """Serialize both players' submissions and advance only once both are ready."""
-    READS = frozenset({"state", "events", "look", "ascii_map", "find_sites", "report", "building_info", "commands"})
+    READS = frozenset({"state", "events", "look", "ascii_map", "find_sites", "nearest_legal_point", "report", "building_info", "commands"})
     PEACE_REFUSED = frozenset({"attack", "attack_building", "attack_ground", "attack_wall", "dig_tunnel", "throw_cow", "set_ladder", "fill_moat"})
 
     def __init__(self, game, scenario, seed, key, data_dir, *, timeout=180, game_factory=None, scenario_loader=None, replay_dir=None, flush_order=FLUSH_ORDER, admission=ADMISSION):
@@ -378,6 +387,13 @@ class MatchReferee:
                         seen.add(terrain.building[tile])
         return seen
 
+    def _check_half(self, player, points, message):
+        if self.keeps:
+            for x, y in points:
+                if not match_own_half(self.keeps, player, x, y):
+                    point = nearest_legal_point(self.keeps, player, x, y)
+                    raise GameError(f"{message}; nearest legal point on your side: {point}")
+
     def _validate_order(self, player, cmd, args):
         try:
             from . import memory
@@ -397,14 +413,12 @@ class MatchReferee:
             size = memory.footprint(args["engine"])[1]
             x, y = args["x"], args["y"]
             points = [(x, y), (x + size - 1, y), (x, y + size - 1), (x + size - 1, y + size - 1)]
-        if points and self.keeps and any(not match_own_half(self.keeps, player, x, y) for x, y in points):
-            raise GameError("building or works must stay entirely in your own half")
+        self._check_half(player, points, "building or works must stay entirely in your own half")
         if self.game.tick < self.peace:
             if cmd in self.PEACE_REFUSED:
                 raise GameError("peace time: attacks are not allowed")
             points = ([(args["x"], args["y"])] + [tuple(p) for p in args.get("waypoints", [])]) if cmd == "move" else ([tuple(p) for p in args.get("points", [])] if cmd == "patrol" else [])
-            if points and self.keeps and any(not match_own_half(self.keeps, player, x, y) for x, y in points):
-                raise GameError("peace time: movement must stay in your own half")
+            self._check_half(player, points, "peace time: movement must stay in your own half")
         if self.cameras and cmd in ("attack", "attack_building"):
             target, building = args.get("target_id"), args.get("building_id")
             if (target is None) == (building is None):
@@ -503,6 +517,14 @@ class MatchReferee:
             x, y = item[1:3] if len(item) == 4 else item[1][0]
             self._contest_events.append(self.log.write("event", type="build_refused", tick=self.game.tick, player=owner,
                                                        building=item[0], x=x, y=y, reason=reason))
+
+    @staticmethod
+    def _public_result(result):
+        # Use the final receipt, including any re-run after a contested placement.
+        item = {k: v for k, v in result.items() if k != "input_seq"}
+        if isinstance(item["result"], dict) and item["result"].get("converted_to_move"):
+            item["converted_to_move"] = True
+        return item
 
     def _resolve(self):
         current, before = self.slice, self.game.tick
@@ -610,7 +632,7 @@ class MatchReferee:
                         pass
             for p in (1, 2):
                 if p != self.ai_seat:
-                    self.results[current, p] = {"slice": current, "ticks_run": self.game.tick - before, "early_stop": self.game.tick - before < requested and not self.over, "alert": alerts[p], "results": [{k: v for k, v in q[2].items() if k != "input_seq"} for q in self.queues[p]], "events": [redacted for e in events if (redacted := view.redact_event(e, p)) is not None], "match_over": self.over}
+                    self.results[current, p] = {"slice": current, "ticks_run": self.game.tick - before, "early_stop": self.game.tick - before < requested and not self.over, "alert": alerts[p], "results": [self._public_result(q[2]) for q in self.queues[p]], "events": [redacted for e in events if (redacted := view.redact_event(e, p)) is not None], "match_over": self.over}
             self.log.write("slice", slice=current, tick=self.game.tick, ticks_run=self.game.tick-before, fingerprint=fingerprint, match_over=self.over)
             if self.over:
                 self.log.write("match_end", tick=self.game.tick, outcome=self.over,
@@ -704,6 +726,9 @@ class MatchReferee:
             except (ValueError, TypeError, GameError) as exc:
                 self.log.write("submission", player=player, slice=self.slice, cmd=cmd, input_seq=input_seq, queue_order=None, stage="parse", ok=False, error=str(exc))
                 raise GameError(str(exc)) from exc
+            if cmd == "nearest_legal_point":
+                x, y = nearest_legal_point(self.keeps, player, **args)
+                return {"x": x, "y": y}
             if cmd == "report" and args.get("page") == "merit":
                 raise GameError("merit report is unavailable in matches")
             if cmd == "select":
@@ -804,7 +829,10 @@ class MatchReferee:
             self.log.write("submission", player=player, slice=self.slice, cmd=cmd, input_seq=input_seq, queue_order=queue_order, stage="submit", ok=True, error=None)
             self.queues[player].append((cmd, 1, {"ok": True, "result": value, "cmd": cmd, "queue_order": queue_order, "input_seq": input_seq}))
             self._calls[player, queue_order] = (method, args)
-            return {"queued": True, "queue_order": len(self.queues[player])-1}
+            reply = {"queued": True, "queue_order": queue_order}
+            if isinstance(value, dict) and value.get("converted_to_move"):
+                reply.update(converted_to_move=True, result=value)
+            return reply
 
     def reset(self, scenario=None, seed=None):
         with self.condition:

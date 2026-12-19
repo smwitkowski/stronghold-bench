@@ -11,7 +11,7 @@ from bridge.game import Game as BridgeGame
 from bridge.memory import BUILDINGS, MOUNTS
 
 # The referee handles these itself, or adapts their arguments before dispatch.
-REFEREE_HANDLED = {"health", "commands", "events", "end_turn", "select", "ascii_map", "look"}
+REFEREE_HANDLED = {"health", "commands", "events", "end_turn", "select", "ascii_map", "look", "nearest_legal_point"}
 
 
 @pytest.mark.parametrize("name", sorted(SPECS))

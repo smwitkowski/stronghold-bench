@@ -1,15 +1,16 @@
 """Paused lockstep game commands and their deterministic turn state."""
 import copy
+import math
 from dataclasses import dataclass, field
 from types import MappingProxyType
 
 try:
-    from . import rpc_timing
+    from . import rpc_timing, view
     from .memory import *
     from .world import Terrain, buildings, units, idle_peasants, read_state, skirmish_score, lord_alive, lord
     from .loader import load_save
 except ImportError:
-    import rpc_timing
+    import rpc_timing, view
     from memory import *
     from world import Terrain, buildings, units, idle_peasants, read_state, skirmish_score, lord_alive, lord
     from loader import load_save
@@ -1467,8 +1468,10 @@ class Game:
                                         pid=self.pid, player=player)
                     self._note_order("move", {"x": t["x"], "y": t["y"]}, unit_ids)
                     return {"queued": "move", "units": len(unit_ids), "x": t["x"], "y": t["y"],
-                            "note": "target is beyond the UI distance threshold for the selected reference unit; they move toward it, "
-                                    "then you must order an attack again when closer"}
+                            "converted_to_move": True, "reference_id": reference["id"],
+                            "reference_type": self.unit_names[reference["type"]],
+                            "distance": math.sqrt(d2), "threshold": math.isqrt(thresholds[reference["type"]]),
+                            "note": "Attack became a move. Split ranged and melee or re-issue attack when closer."}
         self._order(unit_ids, 4, target_id, t["uid"], player=player)
         self._note_order("attack", {"target_id": target_id}, unit_ids, target_hp=t["hp"])
         return {"queued": "attack", "units": len(unit_ids), "target_id": target_id,
@@ -2101,7 +2104,7 @@ class Game:
         st = read_state(self.pid, player=player)
         t = Terrain(self.pid)
         live = units(self.pid)
-        return {
+        state = {
             "tick": self.tick, "month": self._months_done, "ticks_per_month": TICKS_PER_MONTH,
             "ticks_left": None if self.budget is None else self.budget - self.tick, "game_over": self.game_over,
             "gold": st["stock"]["gold"], "popularity": st["popularity"], "population": st["population"],
@@ -2121,6 +2124,10 @@ class Game:
             **({"allies": {"players": sorted(self.allies), "lords": self._lords(self.ally_lords, live),
                            **({"panel": self._allies_panel()} if self.level >= 6 else {})}} if self.allies else {}),
         }
+
+        if getattr(self, "_mvm_paused", False):
+            state.update(view.unit_fields(state["units"], player))
+        return state
 
     def _lords(self, lords, live):
         out = []
