@@ -5,12 +5,12 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 
 try:
-    from . import rpc_timing, view
+    from . import rpc_timing
     from .memory import *
     from .world import Terrain, buildings, units, idle_peasants, read_state, skirmish_score, lord_alive, lord
     from .loader import load_save
 except ImportError:
-    import rpc_timing, view
+    import rpc_timing
     from memory import *
     from world import Terrain, buildings, units, idle_peasants, read_state, skirmish_score, lord_alive, lord
     from loader import load_save
@@ -2104,7 +2104,7 @@ class Game:
         st = read_state(self.pid, player=player)
         t = Terrain(self.pid)
         live = units(self.pid)
-        state = {
+        return {
             "tick": self.tick, "month": self._months_done, "ticks_per_month": TICKS_PER_MONTH,
             "ticks_left": None if self.budget is None else self.budget - self.tick, "game_over": self.game_over,
             "gold": st["stock"]["gold"], "popularity": st["popularity"], "population": st["population"],
@@ -2124,10 +2124,6 @@ class Game:
             **({"allies": {"players": sorted(self.allies), "lords": self._lords(self.ally_lords, live),
                            **({"panel": self._allies_panel()} if self.level >= 6 else {})}} if self.allies else {}),
         }
-
-        if getattr(self, "_mvm_paused", False):
-            state.update(view.unit_fields(state["units"], player))
-        return state
 
     def _lords(self, lords, live):
         out = []

@@ -141,6 +141,7 @@ def redact_state(state, player, camera, live_units, live_buildings, unit_names, 
                           "x": u["x"], "y": u["y"], "health": bar(u["hp"], full)})
         else:
             dots.add((u["x"] // DOT * DOT, u["y"] // DOT * DOT, u["owner"]))
+    # Keep these aliases out of Game.state(), the canonical signed replay snapshot.
     out.update(unit_fields(shown, player))
     own_lord = next((u for u in shown if u.get("owner") == player and u.get("type") == "lord"), None)
     if own_lord is not None and own_lord.get("hp") is not None:

@@ -55,3 +55,25 @@ def test_mirrored_unit_lists_across_grouping_and_fog():
             else:
                 assert "enemy_lord_id" not in state and state["minimap"] == [[200, 4, enemy]]
                 assert state["units"] == own + state["enemy_units"]
+
+
+def test_player_aliases_stay_out_of_signed_snapshot(monkeypatch):
+    from bridge import game
+
+    from types import SimpleNamespace
+
+    raw = SimpleNamespace()
+    raw._mvm_paused = True
+    raw.pid, raw.tick, raw._months_done, raw.budget = 1, 0, 0, 12000
+    raw.game_over = raw.lord_died = raw.vs_ai = raw.mission = False
+    raw.allies, raw.bt_names = set(), {}
+    monkeypatch.setattr(game, "read_state", lambda pid, player: dict(
+        stock={"gold": 3000}, popularity=80, population=10, housing=12, tax=3,
+        rations=2, month=1, year=1100))
+    monkeypatch.setattr(game, "Terrain", lambda pid: None)
+    monkeypatch.setattr(game, "units", lambda pid: [])
+    monkeypatch.setattr(game, "buildings", lambda *args: [])
+    monkeypatch.setattr(game, "idle_peasants", lambda pid, player: 0)
+    snapshot = game.Game.state(raw, player=1)
+    assert snapshot["units"] == []
+    assert {"self_player", "own_units", "enemy_units", "own_lord_id", "enemy_lord_id"}.isdisjoint(snapshot)
