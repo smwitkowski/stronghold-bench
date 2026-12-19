@@ -37,3 +37,16 @@ def test_image_requires_matching_private_save(tmp_path):
     assert mismatch.returncode and "SHA-256 mismatch for bridge/saves/demo.sav" in mismatch.stderr
     save.write_bytes(b"fixture")
     check().check_returncode()
+
+
+def test_oasis_screened_start():
+    scenarios = ROOT / "bridge/scenarios"
+    historical = json.loads((scenarios / "pvp-ltn-fast.json").read_text())
+    oasis = json.loads((scenarios / "pvp-oasis-balanced-v1.json").read_text())
+    assert historical["tick_budget"] == 12000
+    assert oasis == {**historical, "save": "bench-mvm-centre-v1", "tick_budget": 20200}
+    pin = ROOT / "bridge/saves/bench-mvm-centre-v1.sav.sha256"
+    assert pin.read_text().split() == [
+        "8a81b27e9ca8cffef7673dae69a8f6bb1d5b481b7e302a7dc0a8a150ee3c0266",
+        "bridge/saves/bench-mvm-centre-v1.sav",
+    ]

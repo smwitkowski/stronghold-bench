@@ -96,6 +96,10 @@ print(trace.rewards)
 
 ## Evaluation
 
+Use `pvp-ltn-fast` for historical replays and paired stress tests. The western keep (P2) won all six rush and all six economy mirrors there.
+
+`pvp-oasis-balanced-v1` passed a seat-balance screen on the opposed west/east start of *Centre of the Oasis*. At 20,200 ticks, rush and economy each finished 5–1 for the western keep (P1). In both policies P2 won only seed 2. All six ranged rush mirrors drew. Swapping rush and economy between seats on those same seeds gave P1 seven wins in twelve games. This screen leaves a possible western advantage. Keep pairing seats in comparisons. See the [private save instructions](bridge/saves/README.md#centre-of-the-oasis) before building an image.
+
 **Before rating any Arena scenario**, screen the exact game image and save with scripted mirrors. Use a fresh private output directory on the game host under the bench lock.
 
 ```sh
@@ -103,6 +107,8 @@ PYTHONPATH=.:bridge:sdk python -m eval.seat_balance --scenario pvp-ltn-fast \
   --image "$BENCH_IMAGE" --output ./logs/seat-results \
   --policies rush economy ranged_rush --seeds 1 2 3 4 5 6
 ```
+
+The Oasis screen used six workers and a private runner with a 1,800-second play limit to allow the longer games to finish.
 
 The policies and seeds shown are the defaults. The gate runs one league leg per policy and seed with a $0 budget, one worker (`--jobs`) and a 600-second play limit per match. It checks each signed episode against its result. Missing, unfinished or invalid evidence stops the run. Each policy gets a two-sided exact sign test over decisive seeds. Exit 1 with FAIL means a seat won every scheduled seed for a policy or its p-value was below `--alpha` (default 0.05). Investigate before rating. All draws give NO DECISIONS and do not fail this screen. A clean screen alone cannot establish balance. Keep the logs and keys private.
 
