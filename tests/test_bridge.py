@@ -906,6 +906,8 @@ def test_peace_line_read_and_refusals(match, player, expected):
 @pytest.mark.parametrize("distance", [54, 55])
 def test_attack_receipts_match_buffered_instruction(tmp_path, distance):
     from bridge.game import ATTACK, MOVE
+    from crusader import Game as SDKGame
+    from unittest.mock import patch
 
     game = Game.__new__(Game)
     game.finished = game.game_over = game.rt_runout = False
@@ -925,8 +927,19 @@ def test_attack_receipts_match_buffered_instruction(tmp_path, distance):
     fake.attack = game.attack
     ref = MatchReferee(fake, {"ai_seat": 2}, 1, b"test", tmp_path)
     try:
-        reply = ref.call(1, "attack", {"unit_ids": [2, 1], "target_id": 3})
-        result, = ref.call(1, "end_turn", {"max_ticks": 1})["results"]
+        # Replace only the socket transport. Exercise the real ASGI routes and SDK decoder.
+        with TestClient(create_app(ref, b"test")) as http, patch("http.client.HTTPConnection") as conn:
+            def request(method, path, body, headers):
+                response = http.request(method, path, content=body, headers=headers)
+                conn.return_value.getresponse.return_value.status = response.status_code
+                conn.return_value.getresponse.return_value.read.return_value = response.content
+
+            conn.return_value.request.side_effect = request
+            sdk = SDKGame("http://testserver", ref.tokens[1])
+            reply = sdk.attack([2, 1], 3)
+            assert reply["queued"] is True and reply["queue_order"] == 0
+            result, = sdk.end_turn(max_ticks=1)["results"]
+            assert result["queue_order"] == reply["queue_order"]
         assert result["cmd"] == "attack" and result["ok"]
         receipt = result["result"]
         if distance == 54:
@@ -935,7 +948,7 @@ def test_attack_receipts_match_buffered_instruction(tmp_path, distance):
             instruction = (ATTACK, (2, 1), 4, 3, 33)
         else:
             assert reply["converted_to_move"] is result["converted_to_move"] is True
-            assert reply["result"] == receipt and receipt["converted_to_move"]
+            assert reply["conversion"] == receipt and receipt["converted_to_move"]
             assert receipt["queued"] == "move" and "re-issue" in receipt["note"]
             assert (receipt["reference_type"], receipt["reference_id"]) == ("archer", 1)
             assert (receipt["distance"], receipt["threshold"]) == (55, 54)
@@ -943,3 +956,13 @@ def test_attack_receipts_match_buffered_instruction(tmp_path, distance):
         assert queued == [(instruction, {"pid": 123, "player": 1})]
     finally:
         ref.log.close()
+
+
+@pytest.mark.parametrize("seat,request_xy,expected", [(1, (11, 10), (10, 10)), (2, (9, 10), (9, 11))])
+def test_nearest_point_bisector_and_equal_distance(seat, request_xy, expected):
+    from bridge.referee import nearest_legal_point
+
+    keeps = {1: (5, 5), 2: (15, 15)}  # x+y == 20 belongs to both.
+    assert nearest_legal_point(keeps, seat, 12, 8) == (12, 8)
+    # Both one-tile corrections have the same distance. Lower x wins.
+    assert nearest_legal_point(keeps, seat, *request_xy) == expected

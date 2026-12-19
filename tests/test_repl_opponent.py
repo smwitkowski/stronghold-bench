@@ -71,8 +71,8 @@ def bot(*code, **kwargs):
 
 
 @pytest.mark.parametrize("player,digest", [
-    (1, "5be70961fc9d20eb063684d196cdf8243bb48fc6723c2f165ddbed775d139fae"),
-    (2, "a77b2342105cc1135200090d9850b491b6c61f9bc82f80d485597b7c4e73c410"),
+    (1, "8e7e96789bbecbf592b3398044824775d367f50169e557e596c535e7817baed7"),
+    (2, "cd7e4bd5c38d7c715b4b7f18c9f52a191cac09fcf6fd102bccaf683618d3241a"),
 ])
 def test_main_prompt(player, digest):
     agent = make_opponent("llm:test", player=player, client=Client())
@@ -260,8 +260,8 @@ def test_site_search_respects_cpu_rat_exclusions_and_siege():
 
 
 @pytest.mark.parametrize("player,digest", [
-    (1, "7a2cea6e19bf014ccbc3ced61531fcc9308f6ba507f29e74a7b9993d6f6eecb4"),
-    (2, "b2ab862f1b24483bc70854ebc311fbeffbb8542fbd2198fc9872410aa96b80ff"),
+    (1, "89e5f9921643623fa222c9f068c10c7c6f1ddc2caceae8d8fc1a508a51e4cb4f"),
+    (2, "6e9533b26506b8db4e24698c1ecd6830f14208df352cc907f970837a08aa7aaf"),
 ])
 def test_pvp_repl_reads_and_conversion(player, digest):
     scenario = json.loads((Path(__file__).parents[1] / "bridge/scenarios/pvp-ltn-fast.json").read_text())

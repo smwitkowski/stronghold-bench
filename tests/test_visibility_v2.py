@@ -17,6 +17,9 @@ def test_large_army_keeps_visible_enemy_ids_and_groups_overflow():
     state = redact_state({"units": own}, 1, Camera(), enemies, [], {1: "archer", 2: "lord"}, set(), walls=walls)
     assert state["units"] == []
     assert state["unit_count"] == 147
+    assert state["own_lord_id"] is None
+    assert state["enemy_lord_id"] == 999
+    assert [u["id"] for u in state["enemy_units"]] == [*range(200, 245), 999]
     assert state["enemy"]["units"][0]["id"] == 999
     assert len(state["enemy"]["units"]) == 40
     groups = state["enemy"]["unit_groups"]

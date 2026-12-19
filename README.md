@@ -46,7 +46,7 @@ A seat audit found agents mixing enemy IDs into selections, targeting their own 
 
 - `self_player` is your seat. Select IDs from `own_units`. Your `own_lord_id` is null if absent.
 - `enemy_units` contains only opponents in the current camera, with rounded health bars. `enemy_lord_id` appears only while the enemy lord is in view. Off-camera minimap dots exclude your units and carry no unit IDs. Use `look` to inspect a dot.
-- The lists stay flat above 100 shown units. Legacy `units` still mixes both armies through 100 and becomes empty above 100. Existing `unit_groups`, `enemy.units` and `enemy.unit_groups` still work.
+- The lists stay flat above 100 shown units. Legacy `units` still mixes both armies through 100 and becomes empty above 100. Existing `unit_groups`, `enemy.units` and `enemy.unit_groups` still work in the SDK and REPL. ReAct shows the split lists once in automatic observations and in `state` and `look` replies, omitting the redundant legacy lists, groups and summary.
 
 For example, a REPL turn can select only your spearmen and target a visible enemy lord after peace.
 
@@ -59,7 +59,7 @@ if ids and not s["peace_ticks_left"] and "enemy_lord_id" in s:
 submit_turn(orders)
 ```
 
-Moving next to a lord doesn't target it. In paused PvP, a ranged reference unit beyond its UI threshold can turn the whole attack into a move. An archer at 54 tiles gets an attack instruction, at 55 it gets a move. The immediate SDK or ReAct reply still has `queued: true` and now flags `converted_to_move: true`. Check the final order in ReAct's `last_turn_results` or REPL's `LAST_TURN_RESULTS`. Check `ok` first. For a conversion, `cmd` stays `attack`, the flag appears on the order, and `result` gives `queued: "move"`, `reference_id`, `reference_type`, `distance` and `threshold` in tiles, destination and a note. Split ranged and melee or issue another attack closer. Even a direct attack instruction doesn't prove a hit.
+Moving next to a lord doesn't target it. In paused PvP, a ranged reference unit beyond its UI threshold can turn the whole attack into a move. An archer at 54 tiles gets an attack instruction, at 55 it gets a move. The immediate SDK or ReAct reply keeps `queued: true` and `queue_order`. A converted attack adds `converted_to_move: true` and a provisional `conversion` receipt. Check the final order in ReAct's `last_turn_results` or REPL's `LAST_TURN_RESULTS`. Check `ok` first. For a conversion, `cmd` stays `attack`, the flag appears on the order, and `result` gives `queued: "move"`, `reference_id`, `reference_type`, `distance` and `threshold` in tiles, destination and a note. Split ranged and melee or issue another attack closer. Even a direct attack instruction doesn't prove a hit.
 
 During peace, move destinations, waypoints and patrol points must be at least as close to your keep as to the other keep. Both seats may use ties. The read-only SDK method, ReAct tool and REPL function `nearest_legal_point(x, y)` return an `{x, y}` object for the closest own-half coordinate, breaking equal distances by lower x then lower y. It costs zero orders and never changes an order. On `pvp-ltn-fast`, requesting (200, 205) returns (200, 205) for P1 and (198, 207) for P2. Boundary refusals suggest a correction for the first offending point, which can be a footprint corner. The helper ignores terrain, paths and building size. Use `find_sites` for placements. Ordinary buildings must fit in your half even after peace.
 

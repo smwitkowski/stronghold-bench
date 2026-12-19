@@ -831,7 +831,7 @@ class MatchReferee:
             self._calls[player, queue_order] = (method, args)
             reply = {"queued": True, "queue_order": queue_order}
             if isinstance(value, dict) and value.get("converted_to_move"):
-                reply.update(converted_to_move=True, result=value)
+                reply.update(converted_to_move=True, conversion=value)
             return reply
 
     def reset(self, scenario=None, seed=None):

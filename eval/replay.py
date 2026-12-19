@@ -83,6 +83,12 @@ def compare(original, replayed, key, replay_key=None):
     return "REPLAY-SAME" if key is not None else UNAUTHENTICATED
 
 
+def _legacy_point_refusal(cmd, submission):
+    # Before this read existed, the parser rejected it. Its new success has no game effects.
+    return (cmd == "nearest_legal_point" and submission.get("stage") == "parse"
+            and submission.get("error") == "unknown command: nearest_legal_point")
+
+
 def replay(original, players, key):
     """Submit logged inputs to fresh players, resolving each end-turn concurrently."""
     if isinstance(original, (str, Path)):
@@ -119,7 +125,7 @@ def replay(original, players, key):
                     if not refused:
                         raise
                 else:
-                    if refused:
+                    if refused and not _legacy_point_refusal(cmd, following):
                         raise ValueError("REPLAY-DIFF: expected refusal")
         if set(ends) != active:
             raise ValueError("missing end_turn")
@@ -209,7 +215,7 @@ def _play_slices(entries, start, slices, container, callback):
                     if not refused and cmd not in _READ_ONLY_CMDS:
                         raise
                 else:
-                    if refused:
+                    if refused and not _legacy_point_refusal(cmd, following):
                         raise ValueError("REPLAY-DIFF: expected refusal")
             if set(ends) != set(active):
                 raise ValueError("missing end_turn")

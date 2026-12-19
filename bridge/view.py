@@ -113,22 +113,11 @@ OWN_STATE_FIELDS = frozenset(("tick", "month", "ticks_per_month", "ticks_left", 
                               "order_cap", "orders_remaining"))
 
 
-def unit_fields(shown, player):
-    """Partition only the records disclosed by this view, before legacy grouping."""
-    own = [u for u in shown if u.get("owner") == player]
-    enemies = [u for u in shown if u.get("owner") == 3 - player]
-    fields = {"self_player": player, "own_units": own, "enemy_units": enemies,
-              "own_lord_id": next((u.get("id") for u in own if u.get("type") == "lord"), None)}
-    lord = next((u for u in enemies if u.get("type") == "lord"), None)
-    if lord is not None:
-        fields["enemy_lord_id"] = lord["id"]
-    return fields
-
-
 def redact_state(state, player, camera, live_units, live_buildings, unit_names, seen_buildings, full_hp=None, walls=None):
     full_hp = full_hp if full_hp is not None else {}
     out = {k: state[k] for k in OWN_STATE_FIELDS if k in state}
     shown = [dict(u) for u in state.get("units", []) if u.get("owner") == player]
+    own = shown.copy()
     lord_type = next((kind for kind, name in unit_names.items() if name == "lord"), None)
     own_lord_full_hp = full_hp.get(lord_type)
     dots = set()
@@ -142,8 +131,13 @@ def redact_state(state, player, camera, live_units, live_buildings, unit_names, 
         else:
             dots.add((u["x"] // DOT * DOT, u["y"] // DOT * DOT, u["owner"]))
     # Keep these aliases out of Game.state(), the canonical signed replay snapshot.
-    out.update(unit_fields(shown, player))
-    own_lord = next((u for u in shown if u.get("owner") == player and u.get("type") == "lord"), None)
+    enemies = [u for u in shown[len(own):] if u["owner"] == 3 - player]
+    own_lord = next((u for u in own if u.get("type") == "lord"), None)
+    out.update(self_player=player, own_units=own, enemy_units=enemies,
+               own_lord_id=own_lord.get("id") if own_lord else None)
+    enemy_lord = next((u for u in enemies if u["type"] == "lord"), None)
+    if enemy_lord is not None:
+        out["enemy_lord_id"] = enemy_lord["id"]
     if own_lord is not None and own_lord.get("hp") is not None:
         maximum = own_lord.get("max_hp", own_lord_full_hp)
         if maximum is not None:

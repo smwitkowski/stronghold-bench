@@ -583,3 +583,39 @@ def test_health_reports_the_effective_rule(tmp_path):
         assert TestClient(create_app(ref, b"k")).get("/health").json()["admission"] == "arrival"
     finally:
         ref.log.close()
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+@pytest.mark.parametrize("capture", [True, False])
+def test_replay_point_read_before_and_after_introduction(tmp_path, monkeypatch, legacy, capture):
+    from types import SimpleNamespace
+    from bridge.commands import SPECS
+    from eval.replay import _play_slices, compare, replay
+
+    def referee(name):
+        game = OrderGame()
+        game.keeps = KEEPS
+        return MatchReferee(game, {"ai_seat": 2}, 1, b"k", tmp_path / name)
+
+    original = referee("original")
+    fresh = referee("fresh")
+    with closing(original.log), closing(fresh.log):
+        with monkeypatch.context() as m:
+            if legacy:
+                m.delitem(SPECS, "nearest_legal_point")
+            result = submit(original, 1, "nearest_legal_point", {"x": 201, "y": 200})
+            assert result == ("unknown command: nearest_legal_point" if legacy else {"x": 200, "y": 200})
+        original.call(1, "end_turn", {})
+        rows = read(original)
+        player = Seat(fresh, 1)
+        if capture:
+            player.close = lambda: None
+            player.state = lambda: fresh.game.state(player=1)
+            _play_slices(rows, rows[0], [r for r in rows if r["kind"] == "slice"],
+                         SimpleNamespace(client=lambda seat: player), lambda entry, states: None)
+        else:
+            replay(rows, {1: player}, b"k")
+        current = read(fresh)
+        assert any(r["kind"] == "input" and r["cmd"] == "nearest_legal_point" for r in current)
+        assert not any(r["kind"] in ("submission", "command") for r in current)
+        assert compare(rows, current, b"k") == "REPLAY-SAME"
