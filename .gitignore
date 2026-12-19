@@ -5,6 +5,7 @@ jobs/
 games/
 /ucp3/
 *.exe
+*.sav
 /.ultragoal/
 log.key
 .claude/settings.local.json

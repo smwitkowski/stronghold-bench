@@ -1,6 +1,6 @@
 # Private image: Crusader 1.41 under 32-bit Wine on a virtual display. Never push it publicly.
 #   docker build --build-context game=/root/games/crusader --build-context ucp3=/root/ucp3/x \
-#     -t crusader-base:1.41 -f docker/crusader-base.Dockerfile .
+#     --build-context bridge=bridge -t crusader-base:1.41 -f docker/crusader-base.Dockerfile .
 # ucp3 is UCP3-3.0.7-77c6accf14.zip (sha256 a979816e...c105) from the UnofficialCrusaderPatch3 releases, unzipped.
 FROM debian:bookworm-slim
 RUN dpkg --add-architecture i386 && apt-get update && apt-get install -y --no-install-recommends \
@@ -19,7 +19,8 @@ RUN cd /opt/crusader && mv binkw32.dll binkw32_real.dll && cp binkw32_ucp.dll bi
 COPY --from=bridge ucp3/ucp-config.yml /opt/crusader/
 COPY --from=bridge ucp3/bench-bridge-0.1.0 /opt/crusader/ucp/modules/bench-bridge-0.1.0/
 COPY --from=bridge . /opt/bench/bridge/
-# Our authored start states (bridge/saves), where the game's Load dialog looks (Wine's Documents is /root).
+RUN --mount=type=bind,source=scripts/check-saves.py,target=/check-saves.py cd /opt/bench && python3 /check-saves.py
+# Wine's Documents directory is /root.
 COPY --from=bridge ["saves/", "/root/Stronghold Crusader/Saves/"]
 RUN chmod 600 /opt/bench/bridge/log.key
 ENV DATA_DIR=/var/lib/bench
