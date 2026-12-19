@@ -966,3 +966,20 @@ def test_nearest_point_bisector_and_equal_distance(seat, request_xy, expected):
     assert nearest_legal_point(keeps, seat, 12, 8) == (12, 8)
     # Both one-tile corrections have the same distance. Lower x wins.
     assert nearest_legal_point(keeps, seat, *request_xy) == expected
+
+
+def test_unit_refusals_point_at_fields_the_react_view_keeps():
+    """ReAct drops state()['units'], so recovery hints must name own_units / enemy_units."""
+    from bridge.game import RealGameError
+
+    game = Game.__new__(Game)
+    game.finished = game.rt_runout = game.game_over = False
+    game.mission = False
+    game.unit_names = {22: "archer"}
+    game._check_units = lambda: [dict(id=7, owner=2, type=22, hp=100, x=1, y=1)]
+    with pytest.raises(RealGameError) as exc:
+        game._own_army([7], player=1)
+    assert "state()['own_units']" in str(exc.value) and "state()['units']" not in str(exc.value)
+    source = open("bridge/game.py").read()
+    assert "state()['units']" not in source
+    assert "see state()['enemy_units']" in source

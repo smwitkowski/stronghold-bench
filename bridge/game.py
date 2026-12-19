@@ -1276,7 +1276,7 @@ class Game:
         for i in unit_ids:
             u = live.get(i)
             self._check(u is not None and u["owner"] == player and u["type"] in self.unit_names and (u["hp"] > 0 or not self.mission),
-                        f"unit {i} is not one of your live soldiers; see state()['units'] (owner {player})")
+                        f"unit {i} is not one of your live soldiers; see state()['own_units'] (owner {player})")
         return live
 
     def _order(self, unit_ids, instruction, *params, player=1):
@@ -1447,7 +1447,7 @@ class Game:
                     "note": "they attack when game time next moves"}
         t = live.get(target_id) if type(target_id) is int else None
         self._check(t is not None and t["owner"] not in (0, player) and t["type"] in self.unit_names and (t["hp"] > 0 or not self.mission),
-                    f"unit {target_id} is not a live enemy soldier; see state()['units']")
+                    f"unit {target_id} is not a live enemy soldier; see state()['enemy_units']")
         self._check(t["owner"] not in self.allies, f"unit {target_id} belongs to your ally (player {t['owner']})")
         self._slice_attacks.append({"player": player, "target_id": target_id, "target_hp": t["hp"],
                                     "positions": {i: (live[i]["x"], live[i]["y"]) for i in unit_ids}})
@@ -1482,7 +1482,7 @@ class Game:
         """One of your siege engines (a unit), or a refusal."""
         u = next((u for u in self._check_units() if u["id"] == engine_id), None) if type(engine_id) is int else None
         self._check(u is not None and u["owner"] == player and u["type"] in self.engine_names,
-                    f"unit {engine_id} is not one of your siege engines; see state()['units']")
+                    f"unit {engine_id} is not one of your siege engines; see state()['own_units']")
         return u
 
     def _unit_short(self, unit_id, off):
@@ -1527,7 +1527,7 @@ class Game:
         self._pending.append((engine, x, y, player))
         return {"queued": "build_siege", "engine": engine, "x": x, "y": y, "gold": gold,
                 "note": f"the engineers walk to the tent and build it; it needs a crew of {CREW_SIZE[SIEGE_ENGINES[engine][2]]} "
-                        "engineers and appears in state()['units']"}
+                        "engineers and appears in state()['own_units']"}
 
     def man(self, engineer_ids, engine_id, player=1):
         """Engineers selected, a click on one of your engines that is short of crew (the UI's man cursor): instruction 16.
