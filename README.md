@@ -108,7 +108,7 @@ PYTHONPATH=.:bridge:sdk python -m eval.seat_balance --scenario pvp-ltn-fast \
   --policies rush economy ranged_rush --seeds 1 2 3 4 5 6
 ```
 
-The Oasis screen used `--jobs 6 --max-seconds 1800`: its 20,200-tick games outlast the default 600-second play limit per match.
+The Oasis screen used `--jobs 6 --max-seconds 1800`: its 20,200-tick games outlast the default 600-second play limit per match. Its tick budget is 101 slices of 200 ticks, so verifiers rollouts on it need `max_slices=101` (the default 100 stops one slice before the cap is adjudicated).
 
 The policies and seeds shown are the defaults. The gate runs one league leg per policy and seed with a $0 budget, one worker (`--jobs`) and a 600-second play limit per match (`--max-seconds`). It checks each signed episode against its result. Missing, unfinished or invalid evidence stops the run. Each policy gets a two-sided exact sign test over decisive seeds. Exit 1 with FAIL means a seat won every scheduled seed for a policy or its p-value was below `--alpha` (default 0.05). Investigate before rating. All draws give NO DECISIONS and do not fail this screen. A clean screen alone cannot establish balance. Keep the logs and keys private.
 
