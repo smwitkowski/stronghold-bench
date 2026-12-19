@@ -4,7 +4,7 @@ For every number Stronghold Bench publishes, this page gives four things: the co
 
 Commands run from the repository root with `PYTHONPATH=.:bridge:sdk` (pytest sets this itself). Upper-case words are placeholders. `tests/test_reproduce_doc.py` runs every command in this page's `sh` blocks through its module's real argument parser, with typed stand-ins for the placeholders, and stops right after parsing, so nothing runs. Each flag must be spelled exactly as the parser defines it (no abbreviations). The one non-Python line, the `cmp` check under Results, is matched as written. Flags named only in the prose, such as `--resamples`, must exist on one of these parsers.
 
-**What "needs the game" means.** The engine only runs inside the private bridge image. You build that image from your own licensed copy of Stronghold Crusader and UCP3 with `scripts/build-real-image.sh`, which tags it `crusader-base:rl-v2` by default. You also need Docker on a Linux host. Nothing in this repository contains game files, and nothing here can replace them. A step marked **game: no** runs anywhere Python 3.12 does.
+**What "needs the game" means.** The engine only runs inside the private bridge image. You build that image from your own licensed copy of Stronghold Crusader and UCP3 plus the [private scenario saves](../bridge/saves/README.md) with `scripts/build-real-image.sh`, which tags it `crusader-base:rl-v2` by default. You also need Docker on a Linux host. The current checkout contains no game files (earlier commits held the scenario saves; see the saves README), and nothing here can replace them. A step marked **game: no** runs anywhere Python 3.12 does.
 
 | published output | command | inputs | game | compare against |
 |---|---|---|---|---|
@@ -212,7 +212,7 @@ python -m eval.cpu_ladder --players llm:MODEL_A --lords rat snake pig --seeds 1 
 
 ## What can't be reproduced without the licensed game
 
-- **Any game:** every live game, replay capture, clip film and Skills `run` needs the private bridge image built from your own licensed game files. The repository has the code, scenario definitions and save fixtures (see `bridge/saves/README.md` for their status). It doesn't have the game, and nothing here substitutes for it.
+- **Any game:** every live game, replay capture, clip film and Skills `run` needs the private bridge image built from your own licensed game files. The repository has the code, scenario definitions and [save checksums](../bridge/saves/README.md). It doesn't have the game, and nothing here substitutes for it.
 - **The pilot's keys were never kept.** The four-model pilot (`site/data/pilot.json`, cohort `pvp-4model-bench-v2`) ran with throwaway log keys. Its logs can only be checked unauthenticated: the best possible engine check is `REPLAY-SAME (unauthenticated original)`, on an image that still matches the one it was recorded on. Its numbers are shown unchanged, labelled as the legacy pilot.
 - **Paid-model games can't be replayed as fresh model calls.** A replay re-submits the logged orders; it doesn't call the model again. A model's choices reproduce only as recorded.
 - **Images change.** A log replays only on the image it was recorded on. A later image can refuse an order the original accepted, which gives `REPLAY-DIFF`.

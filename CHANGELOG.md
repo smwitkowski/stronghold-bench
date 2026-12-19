@@ -114,6 +114,7 @@ six rounds and the default metered REPL with `llm_query` enabled. Mock or custom
   to a block stays visible. This works on existing captures, and capture stays faithful to the fort scan.
 
 ### Changed
+- Removed nine private game saves from the current tree. The [save guide](bridge/saves/README.md) explains setup and checksum verification. The image build now checks every scenario save, and syncing a clean clone preserves remote saves.
 - Siege bot (`siege`), described under "Siege bot" in the README:
   - On a map with an enemy gatehouse, the ram attacks the gatehouse nearest to it.
   - The assault wave waits for that gate to fall. It leaves early only on the current target's fall, a targeted wall tile seen gone, or 4 usable gate readings after the last drop with none lower. A 48-turn cap applies. Missing, boolean, non-numeric, NaN, infinite or negative health data never counts. It used to leave 6-16 turns after the first engine attack.

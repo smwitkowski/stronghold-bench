@@ -1,28 +1,28 @@
-# Scenario save fixtures
+# Private scenario saves
 
-The `.sav` files in this directory are Stronghold Crusader save games. The bench loads them at the start of every match so each scenario begins from an identical, known state.
+We no longer distribute Stronghold Crusader saves. Earlier commits contained the nine saves listed below and remain in Git history. The repository's MIT license covers the code and grants no rights to the game, maps or saves. Offline tests need none of these files.
 
-## Where they come from
+**Before updating an older checkout**, back up your private saves outside the repository. Git can remove previously tracked files when you pull the change. Restore your copies to `bridge/saves/` afterward. Git now ignores `*.sav`. The sync script still transfers local saves to the private host.
 
-- The maintainers made them with a licensed copy of Stronghold Crusader 1.41 (the build whose executable sha256 begins `3bb0a8c1`), by setting up a skirmish or map in the game's own menus and saving with the game's own save command.
-- Each file is game state: map terrain, starting buildings, lords, units, stockpiles and AI settings, as written by the game. The maps are the game's built-in skirmish maps (for example *Inches Apart*, *Arnon River*, *Height Advantage* and *Love Thy Neighbour*).
-- They contain no game executables, libraries, art, audio or other installation files, and they are useless without your own licensed copy of the game.
-- Each `.sav` has a matching `.sav.sha256`. Every match's start record also logs the sha256 of the save it loaded (`save_sha256`), so a result can be traced to the exact file.
+## Recreate and verify a start
 
-## Licensing
+1. Use a licensed copy of Stronghold Crusader HD 1.41. The SHA-256 of `Stronghold Crusader.exe` must be `3bb0a8c1e72331b3a30a5aa93ed94beca0081b476b04c1960e26d5b45387ac5a`. On Linux, run `sh scripts/check-game-files.sh "/path/to/game"` from the repository root.
+2. In the skirmish menu, choose the built-in map below. For CPU scenarios, play seat 1 and put the named AI in seat 2. The Inches Apart PvP scenario reuses the Rat save. For Love Thy Neighbour, set up a two-player start. The PvP scenarios apply their own equal-start and peace rules after loading.
+3. At the start of play, use the game's Save command with the name below. Copy the resulting `.sav` from the game's Saves folder into `bridge/saves/`. Keep the extension.
+4. From the repository root, run `python3 scripts/check-saves.py` to check every required file against its tracked `.sav.sha256`. To check one on Linux, run `sha256sum -c bridge/saves/bench-skirmish-v1.sav.sha256` with the appropriate filename.
 
-The MIT license in this repository covers the code. It does not cover these saves. Stronghold Crusader and its maps belong to FireFly Studios. The saves are included only so that results can be reproduced, and they are not covered by any grant beyond what the game's own license allows. If you are a rights holder and want them removed, open an issue.
+The original menu choices and exact save timing weren't fully recorded. Recreating the setup may produce different bytes. The private image build requires an exact match. If verification fails, check your private backup. Changing a checksum would change the benchmark start. Each match's start record logs `save_sha256` so you can trace it to the exact file.
 
 ## Which scenario uses which save
 
-| Save | Scenarios (`bridge/scenarios/`) |
-|---|---|
-| `bench-skirmish-v1` | `cpu-rat`, `pvp-inches-apart` |
-| `bench-skirmish-caliph-v1` | `cpu-caliph` |
-| `bench-skirmish-pig-v1` | `cpu-pig` |
-| `bench-skirmish-saladin-v1` | `cpu-saladin` |
-| `bench-skirmish-saladin-arnon-v1` | `cpu-saladin-arnon` |
-| `bench-skirmish-snake-v1` | `cpu-snake` |
-| `bench-skirmish-wolf-v1` | `cpu-wolf` |
-| `bench-skirmish-wolf-height-v1` | `cpu-wolf-height` |
-| `bench-mvm-ltn-v1` | `pvp-ltn-lord-death`, `pvp-ltn-fast`, `pvp-ltn-std` |
+| Save | Map | Scenarios (`bridge/scenarios/`) |
+|---|---|---|
+| `bench-skirmish-v1` | Inches Apart | `cpu-rat`, `pvp-inches-apart` |
+| `bench-skirmish-caliph-v1` | Inches Apart | `cpu-caliph` |
+| `bench-skirmish-pig-v1` | Inches Apart | `cpu-pig` |
+| `bench-skirmish-saladin-v1` | Inches Apart | `cpu-saladin` |
+| `bench-skirmish-saladin-arnon-v1` | Arnon River | `cpu-saladin-arnon` |
+| `bench-skirmish-snake-v1` | Inches Apart | `cpu-snake` |
+| `bench-skirmish-wolf-v1` | Inches Apart | `cpu-wolf` |
+| `bench-skirmish-wolf-height-v1` | Height Advantage | `cpu-wolf-height` |
+| `bench-mvm-ltn-v1` | Love Thy Neighbour | `pvp-ltn-lord-death`, `pvp-ltn-fast`, `pvp-ltn-std` |

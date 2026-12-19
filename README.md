@@ -1,6 +1,6 @@
 # Stronghold-Bench
 
-Stronghold-Bench is an unofficial multi-agent reinforcement-learning and model-versus-model evaluation environment for Stronghold Crusader. It is not affiliated with or endorsed by FireFly Studios. You must supply your own licensed game files; the game installation is supplied by the operator. The repository contains scenario save fixtures under `bridge/saves/`. Stronghold Crusader and other product names are their owners’ trademarks.
+Stronghold-Bench is an unofficial multi-agent reinforcement-learning and model-versus-model evaluation environment for Stronghold Crusader. It is not affiliated with or endorsed by FireFly Studios. Live matches require your own licensed game files and [private scenario saves](bridge/saves/README.md). Stronghold Crusader and other product names are their owners’ trademarks.
 
 ## Pilot results
 
@@ -12,7 +12,7 @@ python3 -m http.server --bind 127.0.0.1 --directory site 8000
 
 Open `http://127.0.0.1:8000`. The site requires no build step. Its data comes from `pvp-4model-bench-v2` and includes five wall-clock cutoffs. The summary reports provider-recorded usage and charges for the whole run.
 
-The site directory contains the generated illustration and a summary export. Raw referee logs, local work notes, and the private game image are outside that directory. Code in this repository is MIT-licensed (see [LICENSE](LICENSE)). The scenario saves under `bridge/saves/` are game save files, not code: the MIT license does not cover them. See [bridge/saves/README.md](bridge/saves/README.md) for where they come from and what they contain.
+The site directory contains the generated illustration and a summary export. Raw referee logs, local work notes, and the private game image are outside that directory. Code in this repository is MIT-licensed (see [LICENSE](LICENSE)). The MIT license excludes game files and saves. We publish only the scenario save checksums.
 
 ## Architecture
 
@@ -27,7 +27,7 @@ python -m pip install ./sdk pytest pettingzoo gymnasium 'verifiers==0.4.1'
 python -m pytest tests/ -q
 ```
 
-Build the private image only on a suitably configured host with your legally obtained game and UCP3 files. `scripts/build-real-image.sh` expects the paths described in that script and builds `crusader-base:rl-v2` by default; set `IMAGE_TAG` to change the tag. Never publish game files, the private image, or log keys without the necessary rights.
+Build the private image only on a suitably configured host with your legally obtained game and UCP3 files. Place the [private saves](bridge/saves/README.md) in `bridge/saves/` and run `python3 scripts/check-saves.py` from the repository root. `scripts/build-real-image.sh` expects the paths described in that script and builds `crusader-base:rl-v2` by default; set `IMAGE_TAG` to change the tag. Never publish game files, the private image, or log keys without the necessary rights.
 
 ## SDK
 
