@@ -15,7 +15,7 @@ from repl.sub_llm import IO_TIMEOUT, SubLLM, billing_usage
 from .opponents import LLMOpponent, MalformedTurnForfeit, _trace_span
 
 # Selection is SDK state, not a queued order. Every order names its units explicitly.
-ORDERS = SPECS.keys() - {"state", "look", "events", "find_sites", "report", "building_info",
+ORDERS = SPECS.keys() - {"state", "look", "events", "find_sites", "nearest_legal_point", "report", "building_info",
                          "commands", "health", "ascii_map", "select", "end_turn"}
 STRICT = ConfigDict(extra="forbid", strict=True)
 
@@ -87,7 +87,7 @@ class REPLOpponent(LLMOpponent):
         self.sub = (SubLLM(self.client, model, meter=meter, timeout=timeout, max_sub_llm_calls=max_sub_llm_calls)
                     if allow_sub_llm and meter is not None else None)
         self.results = []
-        tools = dict(state=self._state, look=self._look, find_sites=self._sites,
+        tools = dict(nearest_legal_point=self._nearest_legal_point, state=self._state, look=self._look, find_sites=self._sites,
                      events=self._events, last_turn_results=lambda: self.results)
         query = ""
         if self.sub:
@@ -108,7 +108,7 @@ class REPLOpponent(LLMOpponent):
 
 Use exactly one run_python(code) per response. Variables persist across slices. Only printed output
 and errors (limited to 4000 characters each) reach you. Live reads: state(), look(x,y),
-find_sites(building,limit=5,near=None), events(), last_turn_results() or LAST_TURN_RESULTS.{query}
+nearest_legal_point(x,y), find_sites(building,limit=5,near=None), events(), last_turn_results() or LAST_TURN_RESULTS.{query}
 Within {self.max_requests} rounds call submit_turn(orders, note="") once. At most {cap} orders. Use flat dicts, e.g.
 submit_turn([dict(cmd="set_tax", level=1)], note="plan"). Use [] to pass. Note limit 1000.
 Schema errors allow retry. Check resources yourself. See results next slice. {self.max_consecutive_malformed} consecutive
@@ -132,6 +132,10 @@ misses forfeit. Order fields (? optional):
     def _look(self, x, y):
         validate("look", dict(x=x, y=y))
         return self.game.look(x=x, y=y)
+
+    def _nearest_legal_point(self, x, y):
+        validate("nearest_legal_point", {"x": x, "y": y})
+        return self.game.nearest_legal_point(x, y)
 
     def _sites(self, building, limit=5, near=None):
         args = dict(building=building, limit=limit)

@@ -10,6 +10,25 @@ are grouped by date, newest first. Results live in [docs/mvm-ratings.md](docs/mv
 ## [Unreleased]
 
 ### Added
+- The PvP seat audit exposed mixed selections, unnoticed attack conversions and asymmetric refusals at a common rally point.
+  Both camera reads now label the caller, armies and visible lord IDs across legacy grouping. Converted attacks report
+  the actual instruction immediately and next turn. Own-half refusals suggest the closest point, also available via
+  `nearest_legal_point(x, y)` as a free read. See [PvP observations and orders](README.md#pvp-observations-and-orders).
+  ReAct renders each unit once in automatic and tool observations. The SDK keeps the full view and immediate
+  queue envelope, with provisional move details under `conversion`. Both replay paths accept a successful read
+  in place of a historical unknown-command refusal for this helper. Signed event schemas, admission, flush
+  order and scoring are unchanged.
+
+Rated cohorts must pin the new system prompt SHA-256 by scaffold and seat. These hashes use `pvp-ltn-fast`,
+six rounds and the default metered REPL with `llm_query` enabled. Mock or custom configurations can differ.
+
+| Scaffold | Seat | SHA-256 |
+| --- | --- | --- |
+| ReAct | P1 | `8e7e96789bbecbf592b3398044824775d367f50169e557e596c535e7817baed7` |
+| ReAct | P2 | `cd7e4bd5c38d7c715b4b7f18c9f52a191cac09fcf6fd102bccaf683618d3241a` |
+| REPL | P1 | `89e5f9921643623fa222c9f068c10c7c6f1ddc2caceae8d8fc1a508a51e4cb4f` |
+| REPL | P2 | `6e9533b26506b8db4e24698c1ecd6830f14208df352cc907f970837a08aa7aaf` |
+
 - REPL seats (`repl:<model>`) with a persistent Docker sandbox, validated turn submissions, metered subcalls and
   separate Arena ratings. `repl:mock-scripted` exercises the seat without a provider (#53).
 - `eval.repl_analyze` reads public match and order tables and writes a failure report or playbook with run ID

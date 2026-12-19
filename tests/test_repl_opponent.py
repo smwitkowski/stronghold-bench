@@ -71,8 +71,8 @@ def bot(*code, **kwargs):
 
 
 @pytest.mark.parametrize("player,digest", [
-    (1, "22563053e722e3131910ab1c5eac3e3300fabfcafe55521000727bf88bc5c95e"),
-    (2, "344d25145111b416db205da1b58b602ab15a2c13c45c53b0cc722147205545e0"),
+    (1, "8e7e96789bbecbf592b3398044824775d367f50169e557e596c535e7817baed7"),
+    (2, "cd7e4bd5c38d7c715b4b7f18c9f52a191cac09fcf6fd102bccaf683618d3241a"),
 ])
 def test_main_prompt(player, digest):
     agent = make_opponent("llm:test", player=player, client=Client())
@@ -257,3 +257,25 @@ def test_site_search_respects_cpu_rat_exclusions_and_siege():
         agent.game.find_sites.assert_not_called()
         agent._sites("catapult")
         agent.game.find_sites.assert_called_once_with(building="catapult", limit=5)
+
+
+@pytest.mark.parametrize("player,digest", [
+    (1, "89e5f9921643623fa222c9f068c10c7c6f1ddc2caceae8d8fc1a508a51e4cb4f"),
+    (2, "6e9533b26506b8db4e24698c1ecd6830f14208df352cc907f970837a08aa7aaf"),
+])
+def test_pvp_repl_reads_and_conversion(player, digest):
+    scenario = json.loads((Path(__file__).parents[1] / "bridge/scenarios/pvp-ltn-fast.json").read_text())
+    game = Game()
+    game.nearest_legal_point = lambda x, y: {"x": x - 2, "y": y + 2}
+    game.attack = lambda **args: {"queued": True, "queue_order": 0}
+    with bot("""assert nearest_legal_point(200,205) == {'x':198,'y':207}
+submit_turn([dict(cmd='attack', unit_ids=[1], target_id=3)])""",
+             """item, = LAST_TURN_RESULTS
+assert item['converted_to_move'] and item['result']['queued'] == 'move'
+submit_turn([])""", player=player, scenario=scenario) as agent:
+        assert agent.prompt_hash == digest
+        agent.step(game)
+        agent.resolved({"results": [{"cmd": "attack", "ok": True, "converted_to_move": True,
+                                     "result": {"queued": "move", "converted_to_move": True}}]})
+        agent.step(game)
+        assert agent.request_count == 2 and agent.consecutive_malformed == 0

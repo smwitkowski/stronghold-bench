@@ -496,6 +496,7 @@ for command in ("build", "find_sites"):
 SPECS["find_sites"]["properties"]["building"]["enum"].extend(SPECS["build_siege"]["properties"]["engine"]["enum"])
 for command in ("build", "find_sites"):
     SPECS[command]["properties"]["building"]["enum"].remove("keep")
+SPECS["nearest_legal_point"] = deepcopy(SPECS["look"])
 SPECS["find_sites"]["properties"]["limit"]["maximum"] = 50
 SPECS["recruit"]["properties"]["count"]["maximum"] = 50
 SPECS["trade"]["properties"]["qty"].update(minimum=-500, maximum=500)
@@ -508,6 +509,7 @@ SPECS["move"]["properties"]["waypoints"]["description"] = "Intermediate coordina
 DESCRIPTIONS = {
     "state": "Read the current player state and visible map information.",
     "find_sites": "Find available sites for a building or mobile siege engine, optionally near a coordinate.",
+    "nearest_legal_point": "Closest coordinate on your side of the peace line. Ignores terrain and footprints.",
     "look": "Move the camera to reveal the region around a coordinate.",
     "events": "Read recent events, optionally starting after a sequence number.",
     "report": "Read an economy or military report page.",
@@ -561,7 +563,7 @@ def openai_tools(scenario=None, *, llm=False):
     allowed = cfg.get("allowed_commands")
     allowed_buildings = cfg.get("allowed_buildings")
     excluded_buildings = set(cfg.get("excluded_buildings") or ())
-    reads = {"state", "find_sites", "look", "events", "report", "building_info", "ascii_map", "commands", "health", "end_turn"}
+    reads = {"state", "nearest_legal_point", "find_sites", "look", "events", "report", "building_info", "ascii_map", "commands", "health", "end_turn"}
     tools = []
     for name, original in SPECS.items():
         if allowed is not None and name not in reads and name not in allowed:
@@ -696,9 +698,9 @@ def coerce_tool_call(name, args):
     return name, {key: normalize(value, schema[key]) if key in schema else value for key, value in args.items()}
 
 
-GAME_REFERENCE = """Time and victory: Each month is 800 ticks; each lockstep slice is 200 ticks. Each slice allows 12 orders; reads use zero orders. In a two-seat match, a queued reply to build, build_siege or build_wall is provisional: if both seats claim a tile in the same slice, the seat with priority that slice (seat 1 on even slices, seat 2 on odd) keeps it, and the other seat's whole order (every segment of a partial wall) comes back in the next turn's results as refused with an error starting "contested", and it still used one of the 12 orders. Check each result's ok before trusting its costs or notes. With more than 100 units, state.units is empty and own units are in unit_groups; visible enemies appear in enemy.units or enemy.unit_groups. Keeps are indestructible and have no enemy health bar. Kill the enemy lord to win; at the time cap, lord_health compares remaining health fractions: a difference greater than 5 percentage points wins; otherwise it is a draw.
+GAME_REFERENCE = """Time and victory: Each month is 800 ticks; each lockstep slice is 200 ticks. Each slice allows 12 orders; reads use zero orders. In a two-seat match, a queued reply to build, build_siege or build_wall is provisional: if both seats claim a tile in the same slice, the seat with priority that slice (seat 1 on even slices, seat 2 on odd) keeps it, and the other seat's whole order (every segment of a partial wall) comes back in the next turn's results as refused with an error starting "contested", and it still used one of the 12 orders. Check each result's ok before trusting its costs or notes. Select from own_units (self_player, own_lord_id). Target enemy_units or visible enemy_lord_id. Use these split lists at any army size. Moving next to a lord does not attack it. If converted_to_move, split ranged and melee or attack again closer. Keeps are indestructible and have no enemy health bar. Kill the enemy lord to win; at the time cap, lord_health compares remaining health fractions: a difference greater than 5 percentage points wins; otherwise it is a draw.
 
-Map and observation: Own units and buildings report exact hp (and max_hp where available), while visible enemy units and buildings report health as a percentage bar rounded to multiples of 10 from 10 to 100, with a minimum of 10 while alive. Coordinates range from 0 to 399, though not every coordinate is on the map. The minimap shows unit dots; look moves the camera and reveals enemy buildings, walls, and units in view. The ASCII map uses # for wall, . for open terrain, , for farmable grass, f for farmland, T for trees, ~ for water, and ^ for blocked terrain. Buildings overlay terrain: h hovel, w woodcutter, m market, c chapel or church, a apple orchard, d dairy farm, p hunters post, W wheat farm, n mill, k bakery, g granary, s stockpile, q quarry, b brewery, i inn, o well, j hops farm, K keep, and B other buildings. Build within your own half; find_sites searches valid sites. Movement can report unreachable_target when a wall blocks the path. Ranged attacks depend on range.
+Map and observation: Own units and buildings report exact hp (and max_hp where available), while visible enemy units and buildings report health as a percentage bar rounded to multiples of 10 from 10 to 100, with a minimum of 10 while alive. Coordinates range from 0 to 399, though not every coordinate is on the map. Minimap dots exclude your units; look moves the camera and reveals enemy buildings, walls, and units in view. The ASCII map uses # for wall, . for open terrain, , for farmable grass, f for farmland, T for trees, ~ for water, and ^ for blocked terrain. Buildings overlay terrain: h hovel, w woodcutter, m market, c chapel or church, a apple orchard, d dairy farm, p hunters post, W wheat farm, n mill, k bakery, g granary, s stockpile, q quarry, b brewery, i inn, o well, j hops farm, K keep, and B other buildings. Use nearest_legal_point(x,y) for your half during peace; find_sites searches valid sites. Movement can report unreachable_target when a wall blocks the path. Ranged attacks depend on range.
 
 Economy: Woodcutters gather wood; a quarry requires an ox_tether to haul stone to the stockpile; farms produce food or crops; mills and bakeries turn wheat into bread. Granaries store food, stockpiles store materials, and armories store weapons. Hovels increase housing; workers and recruits use idle peasants. Tax and rations affect popularity, and food is consumed by the population. Trade uses a market: positive quantities buy and negative quantities sell, normally in multiples of five; a sale may liquidate an exact remaining stock of 1–4 units. Purchased goods need the appropriate store already built at the start of the turn.
 

@@ -72,7 +72,7 @@ class CrusaderParallelEnv(ParallelEnv):
         if set(orders_by_agent) != set(agents): raise ValueError('orders must cover active agents')
         refusals = {a: [] for a in agents}
         read_results = {a: [] for a in agents}
-        read_commands = {"find_sites", "look", "ascii_map", "report", "building_info", "events"}
+        read_commands = {"find_sites", "nearest_legal_point", "look", "ascii_map", "report", "building_info", "events"}
         for a in agents:
             for order in orders_by_agent[a]:
                 name = order.get('name', order.get('cmd')) if isinstance(order, dict) else None

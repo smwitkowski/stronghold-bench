@@ -775,3 +775,29 @@ def test_ratings_unfinished_as_draws_option():
     assert opt["unfinished"] == 2
     assert opt["players"]["a"]["draws"] == 2
     assert opt["players"]["a"]["wins"] == 2
+
+
+@pytest.mark.parametrize("count", [100, 101])
+def test_react_renders_each_unit_once_for_auto_state_and_camera_reads(count):
+    from bridge.view import redact_state
+
+    own = [dict(id=i, type="archer", owner=1, x=1, y=1) for i in range(50)]
+    live = [dict(id=i, type=22, owner=2, x=5, y=5, hp=100) for i in range(50, count)]
+    camera = SimpleNamespace(contains=lambda x, y: True, info=lambda: {})
+    state = redact_state({"units": own}, 1, camera, live, [], {22: "archer"}, set())
+    original = json.dumps(state)
+    client, requests = _scripted_client([
+        [_make_call("s", "state", {}), _make_call("l", "look", {"x": 5, "y": 5})],
+        [_make_call("e", "end_turn", {})],
+    ])
+    game = SimpleNamespace(state=lambda: state, _call=lambda cmd, **kw: [] if cmd == "events" else state)
+    LLMOpponent("test", player=1, client=client).step(game)
+    messages = requests[-1]["messages"]
+    auto = json.loads(next(m["content"] for m in messages if m["role"] == "user"))["state"]
+    reads = [json.loads(m["content"]) for m in messages if m["role"] == "tool"]
+    assert len(reads) == 2
+    for view in [auto, *reads]:
+        assert "units" not in view and "unit_groups" not in view
+        assert view["enemy"] == {"buildings": []}
+        assert [u["id"] for u in view["own_units"] + view["enemy_units"]] == list(range(count))
+    assert json.dumps(state) == original

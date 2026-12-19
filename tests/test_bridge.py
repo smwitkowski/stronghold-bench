@@ -874,3 +874,112 @@ def test_match_end_health_reaches_cap_score(tmp_path):
         assert score["vector"]["lord_health_margin"] == pytest.approx(.4)
     finally:
         ref.log.close()
+
+
+@pytest.mark.parametrize("player,expected", [(1, (200, 205)), (2, (198, 207))])
+def test_peace_line_read_and_refusals(match, player, expected):
+    from bridge.referee import match_own_half
+
+    match.keeps = {1: (261, 195), 2: (134, 204)}
+    match.peace = 2400
+    point = match.call(player, "nearest_legal_point", {"x": 200, "y": 205})
+    assert (point["x"], point["y"]) == expected
+    assert match_own_half(match.keeps, player, *expected)
+    assert not match.queues[player]
+    assert match.admission == "by-slice"
+    match._validate_order(player, "move", point)
+    if player == 1:
+        return
+    for cmd, args in [
+        ("move", {"x": 200, "y": 205}),
+        ("move", {**point, "waypoints": [[200, 205]]}),
+        ("patrol", {"points": [[134, 204], [200, 205]]}),
+        ("build", {"building": "hovel", "x": 200, "y": 205}),
+        ("build_wall", {"x1": 134, "y1": 204, "x2": 200, "y2": 205}),
+    ]:
+        with pytest.raises(GameError, match=r"nearest legal point on your side: \(198, 207\)"):
+            match._validate_order(player, cmd, args)
+    match.game.tick = match.peace
+    match._validate_order(player, "move", {"x": 200, "y": 205})
+
+
+@pytest.mark.parametrize("distance", [54, 55])
+def test_attack_receipts_match_buffered_instruction(tmp_path, distance):
+    from bridge.game import ATTACK, MOVE
+    from crusader import Game as SDKGame
+    from unittest.mock import patch
+
+    game = Game.__new__(Game)
+    game.finished = game.game_over = game.rt_runout = False
+    game.budget, game.pid, game._mvm_paused = None, 123, True
+    game.allies, game._slice_attacks = set(), []
+    game.unit_names = {22: "archer", 25: "spearman", 55: "lord"}
+    game._units_snapshot = [
+        dict(id=1, owner=1, type=22, x=0, y=10, hp=100),
+        dict(id=2, owner=1, type=25, x=5, y=10, hp=100),
+        dict(id=3, uid=33, owner=2, type=55, x=distance, y=10, hp=100),
+    ]
+    queued = []
+    game._select = lambda ids, player: tuple(ids)
+    game._queue_command = lambda *args, **kw: queued.append((args, kw))
+    game._note_order = lambda *args, **kw: None
+    fake = FakeGame()
+    fake.attack = game.attack
+    ref = MatchReferee(fake, {"ai_seat": 2}, 1, b"test", tmp_path)
+    try:
+        # Replace only the socket transport. Exercise the real ASGI routes and SDK decoder.
+        with TestClient(create_app(ref, b"test")) as http, patch("http.client.HTTPConnection") as conn:
+            def request(method, path, body, headers):
+                response = http.request(method, path, content=body, headers=headers)
+                conn.return_value.getresponse.return_value.status = response.status_code
+                conn.return_value.getresponse.return_value.read.return_value = response.content
+
+            conn.return_value.request.side_effect = request
+            sdk = SDKGame("http://testserver", ref.tokens[1])
+            reply = sdk.attack([2, 1], 3)
+            assert reply["queued"] is True and reply["queue_order"] == 0
+            result, = sdk.end_turn(max_ticks=1)["results"]
+            assert result["queue_order"] == reply["queue_order"]
+        assert result["cmd"] == "attack" and result["ok"]
+        receipt = result["result"]
+        if distance == 54:
+            assert reply == {"queued": True, "queue_order": 0}
+            assert receipt["queued"] == "attack" and "converted_to_move" not in result
+            instruction = (ATTACK, (2, 1), 4, 3, 33)
+        else:
+            assert reply["converted_to_move"] is result["converted_to_move"] is True
+            assert reply["conversion"] == receipt and receipt["converted_to_move"]
+            assert receipt["queued"] == "move" and "re-issue" in receipt["note"]
+            assert (receipt["reference_type"], receipt["reference_id"]) == ("archer", 1)
+            assert (receipt["distance"], receipt["threshold"]) == (55, 54)
+            instruction = (MOVE, (2, 1), 55, 10, 0, 1)
+        assert queued == [(instruction, {"pid": 123, "player": 1})]
+    finally:
+        ref.log.close()
+
+
+@pytest.mark.parametrize("seat,request_xy,expected", [(1, (11, 10), (10, 10)), (2, (9, 10), (9, 11))])
+def test_nearest_point_bisector_and_equal_distance(seat, request_xy, expected):
+    from bridge.referee import nearest_legal_point
+
+    keeps = {1: (5, 5), 2: (15, 15)}  # x+y == 20 belongs to both.
+    assert nearest_legal_point(keeps, seat, 12, 8) == (12, 8)
+    # Both one-tile corrections have the same distance. Lower x wins.
+    assert nearest_legal_point(keeps, seat, *request_xy) == expected
+
+
+def test_unit_refusals_point_at_fields_the_react_view_keeps():
+    """ReAct drops state()['units'], so recovery hints must name own_units / enemy_units."""
+    from bridge.game import RealGameError
+
+    game = Game.__new__(Game)
+    game.finished = game.rt_runout = game.game_over = False
+    game.mission = False
+    game.unit_names = {22: "archer"}
+    game._check_units = lambda: [dict(id=7, owner=2, type=22, hp=100, x=1, y=1)]
+    with pytest.raises(RealGameError) as exc:
+        game._own_army([7], player=1)
+    assert "state()['own_units']" in str(exc.value) and "state()['units']" not in str(exc.value)
+    source = open("bridge/game.py").read()
+    assert "state()['units']" not in source
+    assert "see state()['enemy_units']" in source

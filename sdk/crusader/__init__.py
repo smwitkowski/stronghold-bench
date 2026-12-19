@@ -126,7 +126,9 @@ class Game:
         Returns:
             A dict with at least tick, month, ticks_left, gold, popularity, population, housing, tax, rations,
             stock, buildings and units; tasks add more keys (enemy, allies, lord_alive, game_over, ...) as their
-            reference describes.
+            reference describes. In PvP, select from own_units and target enemy_units.
+            self_player and own_lord_id identify your side. Only a visible enemy lord has
+            an enemy_lord_id. These fields also appear in look() views.
         """
         return self._call("state")
 
@@ -144,6 +146,10 @@ class Game:
                 raise ValueError("use near or near_x/near_y, not both")
             near_x, near_y = near
         return self._call("find_sites", building=building, limit=limit, near_x=near_x, near_y=near_y)
+
+    def nearest_legal_point(self, x: int, y: int) -> dict:
+        """Closest PvP own-half coordinate as {x, y}. Ignores terrain and footprints."""
+        return self._call("nearest_legal_point", x=x, y=y)
 
     def look(self, x: int, y: int) -> Any:
         """Centres the camera on a tile (parity tasks).
@@ -370,10 +376,11 @@ class Game:
 
         Args:
             unit_ids: Your soldiers' ids, or None for the on-screen selection.
-            target_id: Enemy unit id from `state()["units"]`.
+            target_id: In PvP use enemy_lord_id or an id from enemy_units.
 
         Returns:
-            The bridge's result.
+            Check converted_to_move in PvP. If true, the group only moves toward
+            the target. Split melee from ranged or order another attack closer.
         """
         return self._call("attack", unit_ids=None if unit_ids is None else list(unit_ids), target_id=target_id)
 
