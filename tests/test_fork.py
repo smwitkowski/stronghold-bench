@@ -6,7 +6,7 @@ import pytest
 
 from bridge.errors import GameError
 from bridge.game import EffectBuffer
-from bridge.referee import MatchReferee
+from bridge.referee import Log, MatchReferee
 from eval import fork as F
 from eval.verify import read_log
 
@@ -60,6 +60,10 @@ class Client:
 
     def _call(self, cmd, **args):
         self.box.calls.append((self.seat, cmd))
+        if cmd == "look":
+            if self.box.blind:
+                raise GameError("camera")
+            return {"units": []}
         return self.box.referee.call(self.seat, cmd, args)
 
     def attack(self):
@@ -77,12 +81,13 @@ class Client:
 
 class Container:
     """BridgeContainer over the real referee and a fake game."""
-    def __init__(self, directory, drift=None):
-        self.directory, self.drift, self.calls = Path(directory), drift, []
+    def __init__(self, directory, drift=None, blind=False, budget=CAP):
+        self.directory, self.drift, self.calls, self.blind, self.budget = Path(directory), drift, [], blind, budget
 
     def __call__(self, scenario, seed, image=None, **rules):
         self.log_key = KEY
         self.referee = MatchReferee(Game(self.drift), {"scenario_name": scenario}, seed, KEY.encode(), self.directory, **rules)
+        self.referee.game.budget = self.budget * 200  # after the start record, which pins the usual one
         return self
 
     def __enter__(self):
@@ -165,8 +170,57 @@ def test_unkeyed_logs_are_marked_and_bad_requests_refused(tmp_path, original):
             F.fork(original, at, key=KEY.encode(), container_factory=Container(tmp_path / "b"))
     with pytest.raises(ValueError):
         F.fork(original, 1, key=b"wrong", container_factory=Container(tmp_path / "c"))
-    with pytest.raises(ValueError, match="finished"):
+    with pytest.raises(ValueError, match="match_end"):
         F.fork(original[:-1], 1, container_factory=Container(tmp_path / "d"))
+
+
+def resigned(tmp_path, rows, change):
+    """The rows after `change` edits each one, chained and signed again."""
+    log = Log(tmp_path / "edited.jsonl", KEY.encode())
+    for row in rows:
+        row = {k: v for k, v in change(dict(row)).items() if k not in ("seq", "prev", "mac")}
+        log.write(row.pop("kind"), **row)
+    log.close()
+    return read_log(log.path)
+
+
+def test_a_control_with_another_ending_fails_even_when_every_slice_matches(tmp_path, original, monkeypatch, capsys):
+    late = resigned(tmp_path, original, lambda e: {**e, "tick": e["tick"] + 1} if e["kind"] == "match_end" else e)
+    row = F.fork(late, 3, key=KEY.encode(), container_factory=Container(tmp_path / "fork"))
+    assert row["difference"] == "ending" and not row["same_ending"]
+    for log, code in ((late, 1), (original, 0)):
+        path = tmp_path / f"log{code}.jsonl"
+        path.write_text("".join(json.dumps(e) + "\n" for e in log))
+        real, box = F.fork, Container(tmp_path / f"cli{code}")
+        with monkeypatch.context() as patch:
+            patch.setattr(F, "fork", lambda *a, **k: real(*a, **k, container_factory=box))
+            assert F.main([str(path), "--at", "3"]) == code
+        assert json.loads(capsys.readouterr().out)["difference"] == ("ending" if code else None)
+
+
+def test_renumbered_slices_are_refused_without_a_key(tmp_path, original):
+    odd = resigned(tmp_path, original, lambda e: {**e, "slice": e["slice"] + 1} if "slice" in e else e)
+    with pytest.raises(ValueError, match="invalid slice 0"):
+        F.fork(odd, 3, container_factory=Container(tmp_path / "fork"))
+
+
+def test_a_look_that_fails_only_in_the_replay_is_fatal(tmp_path):
+    box = Container(tmp_path / "original")("duel", 1, flush_order="alternate-by-slice", admission="by-slice")
+    with box:
+        seats = {1: box.client(1), 2: box.client(2)}
+        for _ in range(CAP):
+            box.referee.log.write("input", player=1, slice=box.referee.slice, cmd="look", args={"x": 1, "y": 1})
+            F.end_turns(seats, {1: {}, 2: {}})
+    log = read_log(box.referee.log.path)
+    assert F.fork(log, 2, key=KEY.encode(), container_factory=Container(tmp_path / "a"))["difference"] is None
+    with pytest.raises(GameError, match="camera"):
+        F.fork(log, 2, key=KEY.encode(), container_factory=Container(tmp_path / "b", blind=True))
+
+
+@pytest.mark.parametrize("policies", [None, lambda seat: Bot(seat, ())])
+def test_a_replay_that_ends_early_reports_where_it_left_the_log(tmp_path, original, policies):
+    row = F.fork(original, 4, policies, key=KEY.encode(), container_factory=Container(tmp_path / "a", budget=2))
+    assert row["difference"] == "slice 1 match_over" and row["position"] is None and not row["same_ending"]
 
 
 def test_end_turns_keep_the_logged_order_when_staggered():
@@ -206,6 +260,14 @@ def test_press_bot_splits_ranged_from_melee_and_leaves_workers_and_guards():
     assert field.orders == [("attack", [5, 6], 99)]
 
 
+def test_press_bot_attacks_a_lord_already_in_view_when_no_enemy_is_outside_it():
+    field = Field([{"id": 3, "type": "spearman", "owner": 1}], dots=())
+    state = field.state()
+    field.state = lambda: {**state, "enemy_units": [{"id": 99, "type": "lord", "owner": 2, "x": 1, "y": 1}]}
+    F.PressBot(1).step(field)
+    assert field.orders == [("attack", [3], 99)]
+
+
 def test_press_bot_waits_out_its_delay_and_moves_when_no_lord_is_seen():
     field = Field([{"id": 3, "type": "spearman", "owner": 1}], lord_at=None)
     bot = F.PressBot(1, delay=2)
@@ -216,6 +278,6 @@ def test_press_bot_waits_out_its_delay_and_moves_when_no_lord_is_seen():
 
 
 def test_margin_reads_either_end_record():
-    summary = {"1": {"lord_hp": 50, "lord_max_hp": 100}, "2": {"lord_hp": 0, "lord_max_hp": 100}}
-    assert F.margin({"summary": summary}) == 0.5
-    assert F.margin({"outcome": {"health": {"1": 0, "2": 25}, "full_health": {"1": 100, "2": 100}}}) == -0.25
+    summary = {"1": {"lord_hp": 50, "lord_max_hp": 100}, "2": {"lord_hp": 50, "lord_max_hp": 200}}
+    assert F.margin({"summary": summary}) == 0.25
+    assert F.margin({"outcome": {"health": {"1": 10, "2": 25}, "full_health": {"1": 100, "2": 50}}}) == -0.4

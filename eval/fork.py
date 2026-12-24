@@ -18,13 +18,12 @@ from pathlib import Path
 from env.container import BridgeContainer
 from env.opponents import RushBot
 
-from .replay import _episode, _submit_slice, check_bridge_protocol, protocol
+from .replay import _READ_ONLY_CMDS, _episode, _submit_slice, check_bridge_protocol, protocol, unauthenticated
 from .verify import read_log, verify
 
-# Reads that leave the camera alone. Skipping them on replay saves most of its time; a skipped `look` could change
-# which enemies the next order may target, so looks are replayed.
-SKIP = frozenset({"state", "events", "report", "building_info", "ascii_map", "find_sites", "nearest_legal_point",
-                  "commands", "health"})
+# Reads are skipped on replay, except `look`: it moves the camera, which decides what the next order may target.
+SKIP = _READ_ONLY_CMDS - {"look"}
+MAX_SLICES = 400  # of continuation; only a scenario without a tick budget could get there
 PINS = ("scenario", "seed", "scenario_sha256", "tick", "tick_budget", "exe_sha256", "ucp3_version", "module_sha256",
         "save_sha256")
 FIGHTERS = frozenset("archer crossbowman spearman pikeman maceman swordsman knight arabian_archer slave slinger assassin "
@@ -48,11 +47,12 @@ class PressBot(RushBot):
     def attack(self, game, state):
         kinds = {u["id"]: u["type"] for u in state["own_units"]}  # complete even when a large army empties `units`
         units = sorted(i for i in kinds if kinds[i] in FIGHTERS)[self.guard:]
-        dots = [d for d in state.get("minimap", []) if d[2] not in (0, self.player)]
-        if not units or not dots:
-            return
+        dots = [d for d in state.get("minimap", []) if d[2] not in (0, self.player)]  # enemies outside the view only
         lord = self._lord(state)
-        for x, y, _ in ([] if lord else ([self.keep] if self.keep else []) + dots[self.turn % len(dots):][:3]):
+        if not units or not (lord or dots or self.keep):
+            return
+        start = self.turn % len(dots) if dots else 0
+        for x, y, _ in ([] if lord else ([self.keep] if self.keep else []) + dots[start:][:3]):
             lord = self._lord(game.look(x, y))
             if lord:
                 self.keep = (lord["x"], lord["y"], 0)
@@ -64,7 +64,7 @@ class PressBot(RushBot):
                 if group:
                     self.order(game, "attack", group, lord["id"])
         else:
-            x, y, _ = self.keep or dots[self.turn % len(dots)]
+            x, y, _ = self.keep or dots[start]
             self.order(game, "move", units, x, y)
 
     def _lord(self, view):
@@ -86,8 +86,9 @@ def end_turns(players, ends, stagger=0.0):
     with ThreadPoolExecutor(max_workers=len(ends)) as pool:
         futures = {}
         for seat, args in ends.items():
+            if futures:
+                time.sleep(stagger)
             futures[seat] = pool.submit(players[seat]._call, "end_turn", **args)
-            time.sleep(stagger)
         return {seat: future.result() for seat, future in futures.items()}
 
 
@@ -118,7 +119,7 @@ def first_difference(entries, replayed, upto):
             return f"start {field}"
     a, b = ([e for e in log if e.get("kind") == "slice"][:upto] for log in (entries, replayed))
     for x, y in zip(a, b):
-        for field in ("fingerprint", "tick", "ticks_run", "match_over"):
+        for field in ("slice", "fingerprint", "tick", "ticks_run", "match_over"):
             if x.get(field) != y.get(field):
                 return f"slice {x['slice']} {field}"
     return None if len(b) == upto else f"slice count {len(b)}"
@@ -129,8 +130,12 @@ def fork(original, at, policies=None, *, key=None, image=None, container_factory
 
     policies: None for the log's own orders, or a function seat -> policy with step(game) and resolved(result).
     Returns {"at", "difference", "same_ending", "outcome", "end_tick", "margin", ...}; difference is None only when
-    the rewound position (for the control: the whole match) matches the log's fingerprints."""
+    the rewound position (for the control: the whole match and its ending) matches the log."""
     entries, start, slices = _episode(original, key)
+    if key is None:
+        audit = unauthenticated(entries)
+        if not audit["valid"]:
+            raise ValueError("invalid log: " + "; ".join(audit["errors"][:3]))
     if not 0 < at < len(slices):
         raise ValueError(f"at must be 1..{len(slices) - 1}")
     ends_logged = [e for e in entries if e.get("kind") == "match_end"]
@@ -146,16 +151,19 @@ def fork(original, at, policies=None, *, key=None, image=None, container_factory
                 players[seat] = container.client(seat)
             check_bridge_protocol(players[1], start)
             for entry in slices if policies is None else slices[:at]:
-                reply = end_turns(players, _submit_slice(entries, entry["slice"], players, skip), stagger)
-            held = None if policies is None else {seat: position(players[seat].state()) for seat in players}
-            bots = {} if policies is None else {seat: policies(seat) for seat in players}
+                reply = end_turns(players, _submit_slice(entries, entry["slice"], players, skip, frozenset()), stagger)
+                if reply[1].get("match_over"):  # in a fork, or early in a control, a mismatch reported below
+                    break
+            forked = policies is not None and not reply[1].get("match_over")
+            held = {seat: position(players[seat].state()) for seat in players} if forked else None
+            bots = {seat: policies(seat) for seat in players} if forked else {}
             for seat, bot in bots.items():
                 bot.player = seat
-            limit = 400  # slices; every scenario ends far below it
+            limit = MAX_SLICES
             while bots and not reply[1].get("match_over"):
-                limit -= 1
                 if not limit:
-                    raise ValueError("the continuation did not end")
+                    raise ValueError(f"the continuation did not end within {MAX_SLICES} slices")
+                limit -= 1
                 with ThreadPoolExecutor(max_workers=2) as pool:
                     list(pool.map(lambda seat: bots[seat].step(players[seat]), bots))
                 reply = end_turns(players, {seat: {} for seat in players})
@@ -177,9 +185,12 @@ def fork(original, at, policies=None, *, key=None, image=None, container_factory
     if end is None or "error" in (end.get("outcome") or {}):
         raise ValueError("the fork has no result")
     logged = ends_logged[0]
+    difference = first_difference(entries, replayed, len(slices) if policies is None else at)
+    same_ending = end["outcome"] == logged["outcome"] and end["tick"] == logged["tick"]
+    if policies is None and difference is None and not same_ending:
+        difference = "ending"
     return {"at": at, "control": policies is None,
-            "difference": first_difference(entries, replayed, len(slices) if policies is None else at),
-            "same_ending": end["outcome"] == logged["outcome"] and end["tick"] == logged["tick"],
+            "difference": difference, "same_ending": same_ending,
             "outcome": end["outcome"], "end_tick": end["tick"], "margin": round(margin(end), 6),
             "position": held,
             "logged_winner": logged["outcome"].get("winner"), "logged_slices": len(slices),

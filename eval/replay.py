@@ -186,9 +186,9 @@ def _episode(original, key):
 _READ_ONLY_CMDS = frozenset({"state", "events", "report", "building_info", "ascii_map", "find_sites", "nearest_legal_point", "look", "commands", "health"})
 
 
-def _submit_slice(entries, number, players, skip=frozenset()):
+def _submit_slice(entries, number, players, skip=frozenset(), tolerated=_READ_ONLY_CMDS):
     """Replay one logged slice's inputs (all but the commands in skip) and return {seat: end_turn args} in the order
-    the log has them. Refusals must match the log."""
+    the log has them. Refusals must match the log, except that a tolerated command may fail where the log shows none."""
     ends = {}
     for index, entry in enumerate(entries):
         if entry.get("kind") != "input" or entry.get("slice") != number:
@@ -206,7 +206,7 @@ def _submit_slice(entries, number, players, skip=frozenset()):
         try:
             players[player]._call(cmd, **args)
         except Exception:
-            if not refused and cmd not in _READ_ONLY_CMDS:
+            if not refused and cmd not in tolerated:
                 raise
         else:
             if refused and not _legacy_point_refusal(cmd, following):
