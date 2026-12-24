@@ -123,6 +123,13 @@ def _belongs(what, found, expected):
         raise RunError(f"{what} is not from this practice: {', '.join(wrong)}")
 
 
+def _content(path):
+    """A file's text; for an attempt's directory, the digest of every record in it: result row, signed log, transcript."""
+    if not path.is_dir():
+        return path.read_text(encoding="utf-8")
+    return json.dumps({p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(path.glob("*.jsonl"))})
+
+
 class _Journal:
     """practice.json: digests of every attempt and notebook this practice made, and of the ledger as it stood after the
     last of them. Files copied in from elsewhere, and a ledger that lost anything, do not match it."""
@@ -142,7 +149,7 @@ class _Journal:
         _write(self.path, json.dumps(self.seen, indent=1, sort_keys=True) + "\n")
 
     def check(self, name, path):
-        if self.seen["files"].get(name) != digest(path.read_text(encoding="utf-8")):
+        if self.seen["files"].get(name) != digest(_content(path)):
             raise RunError(f"{path} is not in {self.path}: it was made elsewhere or changed since")
 
 
@@ -205,20 +212,20 @@ def _practice(spec, policy, output, ledger, *, attempts=5, budget=None, prices=N
             _belongs(saved, note, {**identity, "sha256": digest(note["notebook"])})
             journal.check(saved.name, saved)
             _attempt(directory, identity)
-            journal.check(directory.name, played)
+            journal.check(directory.name, directory)
             notebook = note["notebook"]
             continue
         if any((output / f"notebook-{later}.json").exists() for later in range(number + 1, attempts + 1)):
             raise RunError(f"{saved} is missing but a later notebook exists")
         if played.exists():  # stopped between the attempt and its notebook update
             row = _attempt(directory, identity)
-            journal.check(directory.name, played)
+            journal.check(directory.name, directory)
         elif directory.exists() and any(directory.iterdir()):  # its transcript would run into the new one
             raise RunError(f"{directory} holds an attempt that never finished; move it away to play it again")
         else:
             run(spec, variant_id, policy, directory, notebook=notebook, ledger=ledger,
                 budget=budget, prices=prices, **options)
-            journal.add(directory.name, played.read_text(encoding="utf-8"))
+            journal.add(directory.name, _content(directory))
             row = _attempt(directory, identity)
         note = {**identity, "run": row["run"], "episode_sha256": row.get("episode_sha256"), "score": row["score"], "status": row["status"],
                 "failure_class": row["failure_class"], "update": "skipped: no game result"}

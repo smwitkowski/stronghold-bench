@@ -211,6 +211,21 @@ def test_checkpoints_without_their_mark_or_from_another_ledger_are_refused(spec,
     assert cut_off > 0 and sum(Decimal(row["charge"]) for row in spend) == Decimal("0.09") + cut_off  # 3 games, 3 updates
 
 
+def test_the_transcript_of_another_attempt_under_the_same_run_name_is_refused(spec, tmp_path):
+    stop(spec, tmp_path, Client(reply("one"), reply("two")), [], attempts=3)
+    name = "econ-1.public.llm-m.p1.messages.jsonl"
+    first, third = tmp_path / "attempt-1" / name, tmp_path / "attempt-3" / name
+    first.write_text(first.read_text().replace("no site", "no wood"))
+    third.write_bytes(first.read_bytes())
+    with pytest.raises(runner.RunError, match="made elsewhere"):  # the finished attempt 1 was changed
+        go(spec, tmp_path, Client(), [], attempts=3)
+    first.write_text(first.read_text().replace("no wood", "no site"))
+    client = Client()
+    with pytest.raises(runner.RunError, match="attempt-3.*made elsewhere"):
+        go(spec, tmp_path, client, [], attempts=3)
+    assert client.sent == []
+
+
 def test_a_notebook_from_another_practice_of_the_same_skill_is_refused(spec, tmp_path):
     go(spec, tmp_path / "a", Client(reply("one")), [], attempts=1)
     stop(spec, tmp_path / "b", Client(), [None], attempts=1)
