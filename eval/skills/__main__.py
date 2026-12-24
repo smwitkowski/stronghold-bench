@@ -2,6 +2,7 @@
 import argparse
 import json
 import sys
+from pathlib import Path
 
 from . import SpecError, commitments, heldout_commitment, load, status
 from .runner import RunError, load_heldout, run, verify_dir
@@ -21,6 +22,8 @@ def main(argv=None):
     p.add_argument("--max-seconds", type=float, default=3600)
     p.add_argument("--budget", type=float, help="USD cap for paid llm: and repl: policies")
     p.add_argument("--prices", help="JSON {model: [input, output] USD per million tokens} (required for paid policies)")
+    p.add_argument("--notebook", help="text file carried into an llm: policy's prompt (see eval.skills.practice)")
+    p.add_argument("--ledger", help="spend file shared with other runs under one --budget (default OUTPUT/spend.jsonl)")
     v = sub.add_parser("verify", help="re-check every run in a directory from its signed logs")
     v.add_argument("directory")
     v.add_argument("--heldout", help="the private held-out variant file, to verify held-out runs")
@@ -47,7 +50,8 @@ def main(argv=None):
         try:
             row = run(spec, args.variant, args.policy, args.output, heldout=heldout, image=args.image,
                       max_seconds=args.max_seconds, budget=args.budget,
-                      prices=json.loads(args.prices) if args.prices else None)
+                      prices=json.loads(args.prices) if args.prices else None, ledger=args.ledger,
+                      notebook=Path(args.notebook).read_text(encoding="utf-8") if args.notebook else None)
         except (RunError, SpecError) as exc:
             parser.error(str(exc))
         print(json.dumps({k: row.get(k) for k in ("run", "status", "failure_class", "value", "passed", "score", "scored_tick")}))

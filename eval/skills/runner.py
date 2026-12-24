@@ -42,23 +42,25 @@ def resolve_policy(spec, policy):
     raise RunError("policy must be scripted:<name>, llm:<model> or repl:<model>")
 
 
-def brief_prompt(spec, player=1):
+def brief_prompt(spec, player=1, notebook=None):
     """The LLM seat's system prompt: the unchanged default prompt plus the challenge brief (Arena and Campaign prompts,
-    and their hash, are untouched)."""
+    and their hash, are untouched). notebook (eval.skills.practice): text carried in from earlier attempts, "" for an
+    empty one; None, the default, leaves the prompt as it was before notebooks existed."""
     from env.opponents import default_system_prompt
     return (default_system_prompt(player) + "\n\nSkills challenge " + spec["id"] + ": " + spec["brief"]
             + (f" After tick {spec['handoff_tick']} you can no longer give orders; the game runs on to tick {spec['end_tick']}."
-               if spec.get("handoff_tick") else ""))
+               if spec.get("handoff_tick") else "")
+            + ("" if notebook is None else "\n\nYour notebook, written after earlier attempts:\n" + (notebook or "(empty)")))
 
 
-def _agent(spec, kind, name, *, meter=None, transcript=None, match_id=None, llm_options=None):
+def _agent(spec, kind, name, *, meter=None, transcript=None, match_id=None, llm_options=None, notebook=None):
     if kind == "scripted":
         from .policies import POLICIES
         return POLICIES[name](player=1)
     from env.opponents import make_opponent
     scenario = json.loads(scenario_bytes(spec, {"id": "public", "seed": spec["seed"]}))
     return make_opponent(f"{kind}:{name}", player=1, meter=meter, scenario=scenario, transcript_path=transcript,
-                         match_id=match_id, system_prompt=brief_prompt(spec), **(llm_options or {}))
+                         match_id=match_id, system_prompt=brief_prompt(spec, notebook=notebook), **(llm_options or {}))
 
 
 def _policy_commands():
@@ -187,40 +189,52 @@ def _reserve(output, run_id):
     return lock
 
 
+def check_ledger(output, ledger):
+    """A shared ledger may not be one of the files a run writes or deletes in its output directory."""
+    output, ledger = Path(output).resolve(), Path(ledger).resolve()
+    if output in ledger.parents and ledger != output / "spend.jsonl":
+        raise RunError("a ledger inside the output directory must be its spend.jsonl")
+
+
 def run(spec, variant_id, policy, output, *, heldout=None, image=None, container_factory=None, max_seconds=3600,
-        budget=None, prices=None, llm_options=None):
+        budget=None, prices=None, llm_options=None, notebook=None, ledger=None):
     """Play one challenge variant with one policy; write <run>.jsonl (signed episode), keys/<run>.key (eval.league's
     save_key: directory 0700, file 0600, never replaced), <run>.replay.jsonl (best effort) and append a row to
     results.jsonl. Returns the row. heldout is the private file's raw bytes; they must match the spec's commitment.
     The run name is reserved exclusively from before the output check until the row is appended. The row's result comes
-    from the signed log alone (signed_result), so a cleanup failure is recorded beside it without changing it."""
+    from the signed log alone (signed_result), so a cleanup failure is recorded beside it without changing it.
+    notebook: see brief_prompt; the row carries its SHA-256. ledger: a spend file shared by several runs under one
+    budget (default: the output directory's own spend.jsonl)."""
     kind, name = resolve_policy(spec, policy)
     if paid_policy(policy) and (budget is None or not prices):
         raise RunError(f"{kind}: policies are paid runs and need --budget and --prices")
+    if notebook is not None and kind != "llm":
+        raise RunError("only llm: policies take a notebook")
     if kind == "repl" and paid_policy(policy) and name not in prices:
         raise RunError(f"missing explicit pricing for {name}")
     parsed = None if heldout is None else heldout_file(spec, heldout)
     var = variant(spec, variant_id, parsed)
     output = Path(output)
+    check_ledger(output, ledger or output / "spend.jsonl")
     output.mkdir(parents=True, exist_ok=True)
     run_id = f"{spec['id']}.{var['id']}.{slug(policy)}"
     lock = _reserve(output, run_id)
     try:
         return _run(spec, var, kind, name, policy, output, run_id, image, container_factory, max_seconds, budget, prices,
-                    llm_options)
+                    llm_options, notebook, ledger)
     finally:
         lock.unlink(missing_ok=True)
 
 
 def _run(spec, var, kind, name, policy, output, run_id, image, container_factory, max_seconds, budget, prices,
-         llm_options):
+         llm_options, notebook=None, ledger=None):
     episode, key = output / f"{run_id}.jsonl", output / "keys" / f"{run_id}.key"
     if os.path.lexists(episode) or os.path.lexists(key):
         raise RunError(f"{run_id} already has output in {output}")
     meter = None
     if paid_policy(policy):
         from eval.league import BudgetMeter
-        meter = BudgetMeter(output / "spend.jsonl", budget, prices)
+        meter = BudgetMeter(ledger or output / "spend.jsonl", budget, prices)
     spec = effective_spec(spec, var)
     stressor_spec = spec["stressor"]
     if container_factory is None:
@@ -229,6 +243,8 @@ def _run(spec, var, kind, name, policy, output, run_id, image, container_factory
            "policy": policy, "resolved_policy": f"{kind}:{name}", "stressor": stressor_spec, "run": run_id,
            "handoff_tick": spec.get("handoff_tick"), "end_tick": spec["end_tick"], "image": image,
            "heldout": None if var["id"] in public_ids(spec) else spec["variants"]["heldout_commitment"]}
+    if notebook is not None:
+        row["notebook_sha256"] = hashlib.sha256(notebook.encode()).hexdigest()
     started = time.monotonic()
     played = {}
     with tempfile.TemporaryDirectory() as scen:
@@ -240,7 +256,7 @@ def _run(spec, var, kind, name, policy, output, run_id, image, container_factory
             from eval.league import save_key
             save_key(episode, container.log_key)  # before play, so an error log can be authenticated too
             _play_in(container, spec, kind, name, meter, output, run_id, stressor_spec, max_seconds, episode, played,
-                     llm_options)
+                     llm_options, notebook)
         except Exception as exc:  # the container would not start: no game result
             played.setdefault("error", type(exc).__name__)
     failure, acted, error, agent = (played.get(k, d) for k, d in
@@ -269,7 +285,7 @@ def _run(spec, var, kind, name, policy, output, run_id, image, container_factory
 
 
 def _play_in(container, spec, kind, name, meter, output, run_id, stressor_spec, max_seconds, episode, out,
-             llm_options=None):
+             llm_options=None, notebook=None):
     """Play the match inside the started container, then save its episode; results go into out (error: play failed;
     cleanup_error: stopping the container failed after the episode was saved)."""
     container.__enter__()
@@ -284,7 +300,7 @@ def _play_in(container, spec, kind, name, meter, output, run_id, stressor_spec, 
             from .policies import POLICIES
             stressor = POLICIES[stressor_spec[4:]](player=2)
         out["agent"] = _agent(spec, kind, name, meter=meter, transcript=output / f"{run_id}.p1.messages.jsonl",
-                              match_id=run_id, llm_options=llm_options)
+                              match_id=run_id, llm_options=llm_options, notebook=notebook)
         _, out["failure"], out["acted"] = play(spec, out["agent"], clients, stressor, max_seconds=max_seconds,
                                                progress=out)
     except Exception as exc:

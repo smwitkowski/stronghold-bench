@@ -15,6 +15,8 @@ are grouped by date, newest first. Results live in [docs/mvm-ratings.md](docs/mv
 - `pvp-oasis-balanced-v1` is no longer described as seat-balanced: an 18-seed `eval.seat_balance` screen fails (western keep wins rush 15–3, p 0.0075; economy 14–4, p 0.031). Use it only with paired seat swaps.
 
 ### Added
+
+- `eval.skills.practice`: a model practises a challenge's public variants and carries one small notebook between attempts. `eval.skills run` takes `--notebook` and a shared `--ledger`.
 - `eval.fork`: rewind a finished two-seat log to a slice and play on, with its own orders (the exactness control) or with a scripted player in both seats. See [Determinism and replay](README.md#determinism-and-replay).
 - The PvP seat audit exposed mixed selections, unnoticed attack conversions and asymmetric refusals at a common rally point.
   Both camera reads now label the caller, armies and visible lord IDs across legacy grouping. Converted attacks report
