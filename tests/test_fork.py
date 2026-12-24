@@ -1,0 +1,215 @@
+"""eval.fork: rewind a signed log to a slice, then continue with its own orders or with scripted ones."""
+import json
+from pathlib import Path
+
+import pytest
+
+from bridge.errors import GameError
+from bridge.game import EffectBuffer
+from bridge.referee import MatchReferee
+from eval import fork as F
+from eval.verify import read_log
+
+KEY = "fork-key"
+FULL, CAP = 60, 6
+
+
+class Game:
+    """Each landed attack takes 10 from the other lord. drift: the slice from which attacks take 5 instead."""
+    def __init__(self, drift=None):
+        self.tick, self.budget, self.events, self.drift = 0, CAP * 200, [], drift
+        self.hp = {1: FULL, 2: FULL}
+        self.effect_buffer = EffectBuffer()
+
+    def state(self, *, player):
+        return {"player": player, "tick": self.tick, "hp": dict(self.hp)}
+
+    def pins(self):
+        return {"exe_sha256": "e", "ucp3_version": "3", "module_sha256": "m", "save_sha256": "v"}
+
+    def match_result(self):
+        dead = [p for p in (1, 2) if self.hp[p] <= 0]
+        if not dead and self.tick < self.budget:
+            return None
+        winner = None if len(dead) == 2 or self.hp[1] == self.hp[2] else 1 if self.hp[1] > self.hp[2] else 2
+        return {"winner": winner, "reason": "lord" if dead else "cap", "health": {str(p): max(0, self.hp[p]) for p in (1, 2)},
+                "full_health": {"1": FULL, "2": FULL}}
+
+    def flush_deferred_effects(self):
+        self.effect_buffer.flush()
+
+    def advance_observed(self, ticks, observe):
+        self.tick += ticks
+        observe()
+
+    def hit(self, player):
+        self.hp[3 - player] -= 5 if self.drift is not None and self.tick >= self.drift * 200 else 10
+
+    def attack(self, unit_ids, target_id, *, player):
+        if target_id == 0:
+            raise GameError("no such target")
+        self.effect_buffer.append(self.hit, player)
+        return {"accepted": True}
+
+
+class Client:
+    def __init__(self, box, seat):
+        self.box, self.seat = box, seat
+
+    def _call(self, cmd, **args):
+        self.box.calls.append((self.seat, cmd))
+        return self.box.referee.call(self.seat, cmd, args)
+
+    def attack(self):
+        return self._call("attack", unit_ids=[1], target_id=9)
+
+    def health(self):
+        return {"ok": True, "flush_order": self.box.referee.flush_order, "admission": self.box.referee.admission}
+
+    def close(self):
+        pass
+
+
+class Container:
+    """BridgeContainer over the real referee and a fake game."""
+    def __init__(self, directory, drift=None):
+        self.directory, self.drift, self.calls = Path(directory), drift, []
+
+    def __call__(self, scenario, seed, image=None, **rules):
+        self.log_key = KEY
+        self.referee = MatchReferee(Game(self.drift), {"scenario_name": scenario}, seed, KEY.encode(), self.directory, **rules)
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.referee.log.close()
+
+    def client(self, seat):
+        return Client(self, seat)
+
+    def logs(self, directory):
+        source = self.referee.log.path
+        (Path(directory) / source.name).write_bytes(source.read_bytes())
+
+
+class Bot:
+    """Attacks every slice when its seat is in `seats`."""
+    def __init__(self, seat, seats):
+        self.player, self.hits, self.seen = seat, seat in seats, 0
+
+    def step(self, game):
+        if self.hits:
+            game.attack()
+
+    def resolved(self, result):
+        self.seen += 1
+
+
+@pytest.fixture
+def original(tmp_path):
+    """Seat 1 hits in slices 0 and 1 and once is refused; seat 2 reads. Ends at the cap, 60-40 for seat 1."""
+    box = Container(tmp_path / "original")("duel", 1, flush_order="alternate-by-slice", admission="by-slice")
+    with box:
+        one, two = box.client(1), box.client(2)
+        for number in range(CAP):
+            two._call("state")
+            if number < 2:
+                one.attack()
+            if number == 2:
+                with pytest.raises(GameError):
+                    one._call("attack", unit_ids=[1], target_id=0)
+            F.end_turns({1: one, 2: two}, {1: {}, 2: {}})
+    log = read_log(box.referee.log.path)
+    assert log[-1]["kind"] == "match_end" and log[-1]["outcome"]["winner"] == 1
+    return log
+
+
+def test_control_reaches_the_logged_ending_without_the_reads(tmp_path, original):
+    box = Container(tmp_path / "fork")
+    row = F.fork(original, 3, key=KEY.encode(), container_factory=box)
+    assert row["difference"] is None and row["same_ending"] and row["control"] and row["authenticated"]
+    assert row["margin"] == pytest.approx(1 - 40 / 60, abs=1e-6)
+    assert (2, "state") not in box.calls
+
+
+def test_policies_take_over_at_the_fork_and_both_seats_are_theirs(tmp_path, original):
+    bots = []
+    def make(seat):
+        bots.append(Bot(seat, {2}))
+        return bots[-1]
+    row = F.fork(original, 2, make, key=KEY.encode(), container_factory=Container(tmp_path / "fork"))
+    assert row["difference"] is None and not row["control"] and not row["same_ending"]
+    assert row["margin"] == pytest.approx((60 - 40 - 40) / 60, abs=1e-6)  # seat 2's four hits after seat 1's two
+    assert [b.player for b in bots] == [1, 2] and all(b.seen == CAP - 2 for b in bots)
+
+
+def test_a_drifted_prefix_is_reported_not_scored_as_exact(tmp_path, original):
+    row = F.fork(original, 3, lambda seat: Bot(seat, ()), key=KEY.encode(), container_factory=Container(tmp_path / "a", drift=1))
+    assert row["difference"] == "slice 1 fingerprint"
+    control = F.fork(original, 3, key=KEY.encode(), container_factory=Container(tmp_path / "b", drift=1))
+    assert control["difference"] == "slice 1 fingerprint" and not control["same_ending"]
+
+
+def test_unkeyed_logs_are_marked_and_bad_requests_refused(tmp_path, original):
+    assert F.fork(original, 1, container_factory=Container(tmp_path / "a"))["authenticated"] is False
+    for at in (0, CAP):
+        with pytest.raises(ValueError, match="at must be"):
+            F.fork(original, at, key=KEY.encode(), container_factory=Container(tmp_path / "b"))
+    with pytest.raises(ValueError):
+        F.fork(original, 1, key=b"wrong", container_factory=Container(tmp_path / "c"))
+    with pytest.raises(ValueError, match="finished"):
+        F.fork(original[:-1], 1, container_factory=Container(tmp_path / "d"))
+
+
+def test_end_turns_keep_the_logged_order_when_staggered():
+    seen = []
+    class Seat:
+        def __init__(self, n): self.n = n
+        def _call(self, cmd, **args): seen.append(self.n); return {}
+    F.end_turns({1: Seat(1), 2: Seat(2)}, {2: {}, 1: {}}, stagger=0.02)
+    assert seen == [2, 1]
+
+
+class Field:
+    """What PressBot sees: its army, and the enemy lord once the camera looks at the right dot."""
+    def __init__(self, own, lord_at=(80, 80), dots=((40, 40, 2), (80, 80, 2))):
+        self.own, self.lord_at, self.dots, self.orders = own, lord_at, dots, []
+
+    def state(self):
+        return {"own_units": self.own, "units": self.own, "minimap": [list(d) for d in self.dots], "gold": 0,
+                "buildings": [{"type": "mercenary_post"}]}
+
+    def look(self, x, y):
+        lord = {"id": 99, "type": "lord", "owner": 2, "x": x, "y": y}
+        return {"units": [lord] if (x, y) == self.lord_at else []}
+
+    def attack(self, ids, target): self.orders.append(("attack", ids, target))
+    def move(self, ids, x, y): self.orders.append(("move", ids, x, y))
+
+
+def test_press_bot_splits_ranged_from_melee_and_leaves_workers_and_guards():
+    own = [{"id": i, "type": t, "owner": 1} for i, t in enumerate(
+        ["lord", "peasant", "arabian_swordsman", "spearman", "archer", "slinger", "engineer"], 1)]
+    field = Field(own)
+    F.PressBot(1).step(field)
+    assert field.orders == [("attack", [5, 6], 99), ("attack", [3, 4], 99)]
+    field = Field(own)
+    F.PressBot(1, guard=2).step(field)
+    assert field.orders == [("attack", [5, 6], 99)]
+
+
+def test_press_bot_waits_out_its_delay_and_moves_when_no_lord_is_seen():
+    field = Field([{"id": 3, "type": "spearman", "owner": 1}], lord_at=None)
+    bot = F.PressBot(1, delay=2)
+    bot.step(field); bot.step(field)
+    assert field.orders == []
+    bot.step(field)
+    assert [o[0] for o in field.orders] == ["move"]
+
+
+def test_margin_reads_either_end_record():
+    summary = {"1": {"lord_hp": 50, "lord_max_hp": 100}, "2": {"lord_hp": 0, "lord_max_hp": 100}}
+    assert F.margin({"summary": summary}) == 0.5
+    assert F.margin({"outcome": {"health": {"1": 0, "2": 25}, "full_health": {"1": 100, "2": 100}}}) == -0.25
