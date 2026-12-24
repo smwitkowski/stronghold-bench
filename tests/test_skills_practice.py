@@ -234,6 +234,13 @@ def test_a_notebook_from_another_practice_of_the_same_skill_is_refused(spec, tmp
         go(spec, tmp_path / "b", Client(), [], attempts=2)
 
 
+def test_a_changed_text_copy_is_restored_from_its_record(spec, tmp_path):
+    go(spec, tmp_path, Client(reply("one")), [], attempts=1)
+    (tmp_path / "notebook-1.txt").write_text("from another practice")
+    go(spec, tmp_path, Client(), [], attempts=1)
+    assert (tmp_path / "notebook-1.txt").read_text() == "one"
+
+
 def test_attempt_without_a_result_asks_nothing(spec, tmp_path):
     client = Client()
     assert go(spec, tmp_path, client, [], attempts=2, status="error") == ""

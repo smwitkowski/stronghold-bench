@@ -214,6 +214,7 @@ def _practice(spec, policy, output, ledger, *, attempts=5, budget=None, prices=N
             _attempt(directory, identity)
             journal.check(directory.name, directory)
             notebook = note["notebook"]
+            _write(saved.with_suffix(".txt"), notebook)  # the copy --notebook reads always matches the record
             continue
         if any((output / f"notebook-{later}.json").exists() for later in range(number + 1, attempts + 1)):
             raise RunError(f"{saved} is missing but a later notebook exists")
