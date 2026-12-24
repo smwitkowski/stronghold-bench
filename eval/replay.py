@@ -186,6 +186,36 @@ def _episode(original, key):
 _READ_ONLY_CMDS = frozenset({"state", "events", "report", "building_info", "ascii_map", "find_sites", "nearest_legal_point", "look", "commands", "health"})
 
 
+def _submit_slice(entries, number, players, skip=frozenset(), tolerated=_READ_ONLY_CMDS):
+    """Replay one logged slice's inputs (all but the commands in skip) and return {seat: end_turn args} in the order
+    the log has them. Refusals must match the log, except that a tolerated command may fail where the log shows none."""
+    ends = {}
+    for index, entry in enumerate(entries):
+        if entry.get("kind") != "input" or entry.get("slice") != number:
+            continue
+        player, cmd, args = entry.get("player"), entry.get("cmd"), entry.get("args")
+        if player not in players or not isinstance(cmd, str) or not isinstance(args, dict) or player in ends:
+            raise ValueError("malformed or out-of-order input")
+        if cmd == "end_turn":
+            ends[player] = args
+            continue
+        if cmd in skip:
+            continue
+        following = entries[index + 1] if index + 1 < len(entries) else {}
+        refused = following.get("kind") == "submission" and following.get("player") == player and following.get("cmd") == cmd and following.get("ok") is False
+        try:
+            players[player]._call(cmd, **args)
+        except Exception:
+            if not refused and cmd not in tolerated:
+                raise
+        else:
+            if refused and not _legacy_point_refusal(cmd, following):
+                raise ValueError("REPLAY-DIFF: expected refusal")
+    if set(ends) != set(players):
+        raise ValueError("missing end_turn")
+    return ends
+
+
 def _play_slices(entries, start, slices, container, callback):
     scenario = start["scenario"]
     ai = scenario.get("mvm", scenario).get("ai_seat")
@@ -196,29 +226,7 @@ def _play_slices(entries, start, slices, container, callback):
             players[seat] = container.client(seat)
         check_bridge_protocol(players[active[0]], start)
         for slice_entry in slices:
-            number = slice_entry["slice"]
-            ends = {}
-            for index, entry in enumerate(entries):
-                if entry.get("kind") != "input" or entry.get("slice") != number:
-                    continue
-                player, cmd, args = entry.get("player"), entry.get("cmd"), entry.get("args")
-                if player not in players or not isinstance(cmd, str) or not isinstance(args, dict) or player in ends:
-                    raise ValueError("malformed or out-of-order input")
-                if cmd == "end_turn":
-                    ends[player] = args
-                    continue
-                following = entries[index + 1] if index + 1 < len(entries) else {}
-                refused = following.get("kind") == "submission" and following.get("player") == player and following.get("cmd") == cmd and following.get("ok") is False
-                try:
-                    players[player]._call(cmd, **args)
-                except Exception:
-                    if not refused and cmd not in _READ_ONLY_CMDS:
-                        raise
-                else:
-                    if refused and not _legacy_point_refusal(cmd, following):
-                        raise ValueError("REPLAY-DIFF: expected refusal")
-            if set(ends) != set(active):
-                raise ValueError("missing end_turn")
+            ends = _submit_slice(entries, slice_entry["slice"], players)
             with ThreadPoolExecutor(max_workers=len(active)) as pool:
                 futures = {p: pool.submit(players[p]._call, "end_turn", **ends[p]) for p in active}
                 responses = {p: future.result() for p, future in futures.items()}
