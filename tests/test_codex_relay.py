@@ -424,9 +424,10 @@ def test_nothing_is_asked_of_the_model_after_the_client_has_left(start, tmp_path
     (tmp_path / "asked").unlink()
     with pytest.raises(Final, match="stopped waiting"):
         relay.complete({"model": "codex/m", "messages": messages, "tools": tools("build", "look")}, 0.6)
-    until(lambda: "thread/unsubscribe" in (tmp_path / "asked").read_text())
+    until(lambda: step == "account/rateLimits/read" or "thread/unsubscribe" in (tmp_path / "asked").read_text())
     asked = (tmp_path / "asked").read_text().split()
     assert "result" not in asked
+    assert ("thread/start" in asked) == (step in ("thread/start", "thread/inject_items", "turn/start"))
     assert ("turn/start" in asked) == (step == "turn/start")  # a turn that starts late is broken off
     assert ("turn/interrupt" in asked) == (step in ("turn/start", "turn/steer"))
 

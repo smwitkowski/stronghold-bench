@@ -399,6 +399,7 @@ class Relay:
                 try:
                     left()
                     self.check()
+                    left()
                     if talk is None:
                         self.trim()
                         self.count(threads=1)
