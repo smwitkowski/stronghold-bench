@@ -233,6 +233,8 @@ Policies:
 
 `--heldout FILE` supplies the private file. New runs require its raw SHA-256 to match `variants.heldout_commitment`. Verification also accepts `variants.previous_commitments` for archived runs. The row must carry the exact digest of the supplied file, including whitespace and salt.
 
+**Practice.** `python -m eval.skills.practice --challenge econ-1 --policy llm:MODEL --output DIR --budget USD --prices JSON` lets a model play the public variants several times (`--attempts`, default 5) and rewrite one notebook of at most 4,000 characters after each finished attempt. The notebook is the only thing carried forward; it is appended to the next attempt's prompt, and an attempt without a game result leaves it unchanged. Each attempt is an ordinary run directory, `DIR/attempt-N/`, beside `DIR/notebook-N.json`, and rerunning the command continues after the last notebook. To measure what practice was worth, play held-out variants with `eval.skills run --notebook FILE`: with an empty file, with the model's own notebook, and with one from another challenge as the placebo. The row records the notebook's SHA-256. `--ledger FILE` lets several runs share one spend file and one budget.
+
 ### Determinism and replay
 
 Two stamped rules keep a match from depending on which seat's submit reached the referee first: `flush_order` fixes the order in which *accepted* orders reach the game, and `admission` fixes which orders are accepted in the two cases below. Some event-row orders still follow arrival; they are listed at the end.
