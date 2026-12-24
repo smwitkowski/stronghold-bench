@@ -9,6 +9,10 @@ are grouped by date, newest first. Results live in [docs/mvm-ratings.md](docs/mv
 
 ## [Unreleased]
 
+### Fixed
+
+- `eval.fork` no longer aborts on a logged `look` at a point off the map. The match refused it as well but did not log the refusal; any other `look` failure is still fatal.
+
 ### Changed
 
 - Skills variants can change the base scenario, stressor, starting conditions and brief. A different base can also supply a validated objective. The new private set replaces seed-only tests, and archived rows still verify against their original commitments.

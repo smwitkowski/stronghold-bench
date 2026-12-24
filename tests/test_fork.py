@@ -1,5 +1,6 @@
 """eval.fork: rewind a signed log to a slice, then continue with its own orders or with scripted ones."""
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -62,7 +63,7 @@ class Client:
         self.box.calls.append((self.seat, cmd))
         if cmd == "look":
             if self.box.blind:
-                raise GameError("camera")
+                raise GameError(self.box.blind)
             return {"units": []}
         return self.box.referee.call(self.seat, cmd, args)
 
@@ -223,8 +224,12 @@ def test_a_look_that_fails_only_in_the_replay_is_fatal(tmp_path):
             F.end_turns(seats, {1: {}, 2: {}})
     log = read_log(box.referee.log.path)
     assert F.fork(log, 2, key=KEY.encode(), container_factory=Container(tmp_path / "a"))["difference"] is None
-    with pytest.raises(GameError, match="camera"):
-        F.fork(log, 2, key=KEY.encode(), container_factory=Container(tmp_path / "b", blind=True))
+    # The match refused a look off the map too, without logging it; any other failure leaves the camera elsewhere.
+    off_map = Container(tmp_path / "b", blind="(1,1) is off the map")
+    assert F.fork(log, 2, key=KEY.encode(), container_factory=off_map)["difference"] is None
+    for number, message in enumerate(("camera", "(2,1) is off the map")):
+        with pytest.raises(GameError, match=re.escape(message)):
+            F.fork(log, 2, key=KEY.encode(), container_factory=Container(tmp_path / f"c{number}", blind=message))
 
 
 @pytest.mark.parametrize("policies", [None, lambda seat: Bot(seat, ())])

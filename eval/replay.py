@@ -186,9 +186,15 @@ def _episode(original, key):
 _READ_ONLY_CMDS = frozenset({"state", "events", "report", "building_info", "ascii_map", "find_sites", "nearest_legal_point", "look", "commands", "health"})
 
 
+def _off_map_look(cmd, args, error):
+    # Decided by the coordinates and the map alone, before the camera moves: the match refused it too, unlogged.
+    return cmd == "look" and str(error) == f"({args.get('x')},{args.get('y')}) is off the map"
+
+
 def _submit_slice(entries, number, players, skip=frozenset(), tolerated=_READ_ONLY_CMDS):
     """Replay one logged slice's inputs (all but the commands in skip) and return {seat: end_turn args} in the order
-    the log has them. Refusals must match the log, except that a tolerated command may fail where the log shows none."""
+    the log has them. Refusals must match the log, except that a tolerated command, or a look at a point off the map,
+    may fail where the log shows none."""
     ends = {}
     for index, entry in enumerate(entries):
         if entry.get("kind") != "input" or entry.get("slice") != number:
@@ -205,8 +211,8 @@ def _submit_slice(entries, number, players, skip=frozenset(), tolerated=_READ_ON
         refused = following.get("kind") == "submission" and following.get("player") == player and following.get("cmd") == cmd and following.get("ok") is False
         try:
             players[player]._call(cmd, **args)
-        except Exception:
-            if not refused and cmd not in tolerated:
+        except Exception as error:
+            if not refused and cmd not in tolerated and not _off_map_look(cmd, args, error):
                 raise
         else:
             if refused and not _legacy_point_refusal(cmd, following):
