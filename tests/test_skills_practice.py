@@ -1,6 +1,8 @@
 """eval.skills.practice: one notebook carried between public attempts, every request billed to one ledger."""
 import hashlib
 import json
+import shutil
+from decimal import Decimal
 from types import SimpleNamespace as NS
 
 import pytest
@@ -52,8 +54,8 @@ def fake_run(calls, status="finished"):
         runner._append(output / "results.jsonl", row)
         if kwargs.get("prices"):  # charged as env.opponents does, under the same run name for every such attempt
             meter = BudgetMeter(kwargs["ledger"], kwargs["budget"], kwargs["prices"])
-            meter.reserve("m", 100, 100, match_id=row["run"])
-            meter.record_actual("m", 100, 10, cost=0.02, match_id=row["run"])
+            held = meter.reserve("m", 100, 100, match_id=row["run"])
+            meter.record_actual("m", 100, 10, cost=0.02, reserved_charge=held, match_id=row["run"])
         return row
     return run
 
@@ -118,7 +120,7 @@ def test_a_resumed_attempt_from_elsewhere_never_reaches_the_notebook(spec, tmp_p
     stop(spec, tmp_path, Client(), [], attempts=1)
     edit_row(tmp_path / "attempt-1", **change)
     client = Client()
-    with pytest.raises(runner.RunError, match="not from this practice|not the log|not charged for"):
+    with pytest.raises(runner.RunError, match="not from this practice|not the log|made elsewhere"):
         go(spec, tmp_path, client, [], attempts=1)
     assert client.sent == []
 
@@ -132,7 +134,7 @@ def test_a_broken_notebook_chain_is_refused(spec, tmp_path):
     first, second = tmp_path / "notebook-1.json", tmp_path / "notebook-2.json"
     kept = first.read_text()
     first.write_text(json.dumps({**json.loads(kept), "notebook": "edited", "sha256": P.digest("edited")}))
-    with pytest.raises(runner.RunError, match="notebook-2.json is not from this practice: before"):
+    with pytest.raises(runner.RunError, match="notebook-1.json is not in"):
         go(spec, tmp_path, Client(), [], attempts=2)
     first.unlink()
     with pytest.raises(runner.RunError, match="later notebook exists"):
@@ -187,22 +189,33 @@ def test_checkpoints_without_their_mark_or_from_another_ledger_are_refused(spec,
     stop(spec, b, Client(reply("one"), reply("two")), [None], attempts=3)
     kept = (a / "attempt-3").rename(tmp_path / "kept")
     (b / "attempt-3").rename(a / "attempt-3")
-    with pytest.raises(runner.RunError, match="was not charged for"):
+    with pytest.raises(runner.RunError, match="made elsewhere"):
         go(spec, a, Client(), [], attempts=3)
     (a / "attempt-3").rename(b / "attempt-3")
     kept.rename(a / "attempt-3")
-    (a / "ledger-mark.json").rename(tmp_path / "mark")
-    with pytest.raises(runner.RunError, match="is missing"):
+    for name in ("attempt-2", "notebook-2.json"):  # a finished attempt together with its own notebook
+        (a / name).rename(tmp_path / name)
+        shutil.copytree(b / name, a / name) if (b / name).is_dir() else shutil.copy(b / name, a / name)
+    with pytest.raises(runner.RunError, match="made elsewhere"):
+        go(spec, a, Client(), [], attempts=3)
+    for name in ("attempt-2", "notebook-2.json"):
+        (a / name).rename(tmp_path / f"b-{name}")
+        (tmp_path / name).rename(a / name)
+    (a / "practice.json").rename(tmp_path / "mark")
+    with pytest.raises(runner.RunError, match="made elsewhere"):
         go(spec, a, Client(), [], ledger=tmp_path / "fresh.jsonl")
-    (tmp_path / "mark").rename(a / "ledger-mark.json")
+    (tmp_path / "mark").rename(a / "practice.json")
     assert go(spec, a, Client(reply("three")), [], attempts=3) == "three"
+    spend, usage = ([json.loads(line) for line in (a / name).read_text().splitlines()] for name in ("spend.jsonl", "usage.jsonl"))
+    cut_off = sum(Decimal(row["charge"]) for row in usage if row.get("cost_basis") == "uncertain")  # keeps its reservation
+    assert cut_off > 0 and sum(Decimal(row["charge"]) for row in spend) == Decimal("0.09") + cut_off  # 3 games, 3 updates
 
 
 def test_a_notebook_from_another_practice_of_the_same_skill_is_refused(spec, tmp_path):
     go(spec, tmp_path / "a", Client(reply("one")), [], attempts=1)
     stop(spec, tmp_path / "b", Client(), [None], attempts=1)
     (tmp_path / "b" / "notebook-1.json").write_bytes((tmp_path / "a" / "notebook-1.json").read_bytes())
-    with pytest.raises(runner.RunError, match="was not written from"):
+    with pytest.raises(runner.RunError, match="made elsewhere"):
         go(spec, tmp_path / "b", Client(), [], attempts=2)
 
 
