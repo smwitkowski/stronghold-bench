@@ -10,6 +10,8 @@ are grouped by date, newest first. Results live in [docs/mvm-ratings.md](docs/mv
 ## [Unreleased]
 
 ### Changed
+
+- Skills variants can change the base scenario, stressor, starting conditions and brief. A different base can also supply a validated objective. The new private set replaces seed-only tests, and archived rows still verify against their original commitments.
 - `pvp-oasis-balanced-v1` is no longer described as seat-balanced: an 18-seed `eval.seat_balance` screen fails (western keep wins rush 15–3, p 0.0075; economy 14–4, p 0.031). Use it only with paired seat swaps.
 
 ### Added

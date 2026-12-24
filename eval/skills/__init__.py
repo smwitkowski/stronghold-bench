@@ -166,38 +166,74 @@ def scenario_name(spec, variant_id):
     return f"skills-{spec['id']}-{variant_id}"
 
 
+def _check_scenario(spec):
+    cid = spec["id"]
+    base = base_scenario(spec["scenario"]["base"])
+    _check(base.get("cap_rule") != "lord_death", f"{cid}: a lord_death scenario never ends at end_tick")
+    slice_ticks = base.get("slice_ticks", 200)
+    _check(_int(spec["end_tick"], slice_ticks, 40000), f"{cid}: end_tick")
+    stressor = spec["stressor"]
+    _check(stressor in ("none", "cpu") or (isinstance(stressor, str) and stressor.startswith("bot:")), f"{cid}: stressor")
+    _check((stressor == "cpu") == (base.get("ai_seat") == 2), f"{cid}: stressor cpu needs a CPU scenario and only that")
+    if stressor.startswith("bot:"):
+        from .policies import POLICIES
+        _check(stressor[4:] in POLICIES, f"{cid}: unknown stressor bot {stressor[4:]!r}")
+        _check(stressor != "bot:nop", f"{cid}: bot:nop never sends an order, which fails every run; use 'none'")
+
+
+def effective_spec(spec, var):
+    """Apply only the permitted variant fields, preserving the public spec."""
+    scenario = {**spec["scenario"], **{k: var[k] for k in ("base", *OVERRIDES) if k in var}}
+    return {**spec, "scenario": scenario, **{k: var[k] for k in ("brief", "objective", "stressor") if k in var}}
+
+
+def commitments(spec):
+    variants = spec["variants"]
+    return (variants["heldout_commitment"], *variants.get("previous_commitments", []))
+
+
 def variant(spec, variant_id="public", heldout=None):
-    """{"id", "seed", "start_gold"?, "peace_ticks"?} for the public default, a listed public variant, or a held-out one
+    """Resolve overrides for the public default, a listed public variant, or a held-out one
     (heldout: the parsed private file)."""
     if variant_id == "public":
         return {"id": "public", "seed": spec["seed"]}
+    if heldout is not None:
+        private = heldout.get("challenges", {}).get(spec["id"], [])
+        ids = [v.get("id") for v in private]
+        _check(len(ids) == len(set(ids)) and not {"public", *(v["id"] for v in spec["variants"]["public"])} & set(ids),
+               f"heldout {spec['id']}: ids must differ from each other and from the public ones")
+        for v in private:
+            if v["id"] == variant_id:
+                _check_variant(spec, v, f"heldout {spec['id']}")
+                return dict(v)
     for v in spec["variants"]["public"]:
         if v["id"] == variant_id:
             return dict(v)
-    if heldout is not None:
-        for v in heldout.get("challenges", {}).get(spec["id"], []):
-            if v["id"] == variant_id:
-                _check_variant(v, f"heldout {spec['id']}")
-                return dict(v)
     raise SpecError(f"{spec['id']}: unknown variant {variant_id!r}")
 
 
 def scenario_bytes(spec, var):
     """The effective scenario file for a run: the base scenario, the spec's and the variant's overrides, and
     tick_budget = end_tick. Deterministic, so verify recomputes its SHA-256 (the start record's scenario_sha256)."""
+    spec = effective_spec(spec, var)
     scenario = base_scenario(spec["scenario"]["base"])
     scenario.update({k: v for k, v in spec["scenario"].items() if k != "base"})
-    scenario.update({k: var[k] for k in OVERRIDES if k in var})
     scenario["tick_budget"] = spec["end_tick"]
     return (json.dumps(scenario, indent=2, sort_keys=True) + "\n").encode()
 
 
-def _check_variant(v, where):
-    _keys(v, {"id", "seed", *OVERRIDES}, where, {"id", "seed"})
+def _check_variant(spec, v, where):
+    _keys(v, {"id", "seed", "base", "stressor", "brief", "objective", *OVERRIDES}, where, {"id", "seed"})
     _check(isinstance(v["id"], str) and re.fullmatch(r"[a-z0-9]+", v["id"]) is not None and v["id"] != "public",
            f"{where}: id must be lowercase letters and digits, not 'public'")
     _check(_int(v["seed"], 1, MAX_SEED), f"{where}: seed")
     _check(_int(v.get("start_gold", 0), 0, 100000) and _int(v.get("peace_ticks", 0), 0), f"{where}: overrides")
+    _check_scenario(effective_spec(spec, v))
+    if "brief" in v:
+        _check(isinstance(v["brief"], str) and v["brief"].strip(), f"{where}: brief must be text")
+    if "objective" in v:
+        _check(v.get("base", spec["scenario"]["base"]) != spec["scenario"]["base"], f"{where}: objective needs a different base")
+        _check_objective(v["objective"])
 
 
 def heldout_commitment(data: bytes):
@@ -219,35 +255,27 @@ def validate(spec, filename=None):
     _check(isinstance(spec["limits"], list) and spec["limits"] and all(isinstance(x, str) and x for x in spec["limits"]),
            f"{cid}: limits must be a non-empty list of text")
     _keys(spec["scenario"], {"base", *OVERRIDES}, f"{cid}.scenario", {"base"})
-    base = base_scenario(spec["scenario"]["base"])
-    _check(base.get("cap_rule") != "lord_death", f"{cid}: a lord_death scenario never ends at end_tick")
+    _check_scenario(spec)
     _check(_int(spec["scenario"].get("start_gold", 0), 0, 100000) and _int(spec["scenario"].get("peace_ticks", 0), 0),
            f"{cid}: scenario overrides")
     _check(_int(spec["seed"], 1, MAX_SEED), f"{cid}: seed")
-    slice_ticks = base.get("slice_ticks", 200)
-    _check(_int(spec["end_tick"], slice_ticks, 40000), f"{cid}: end_tick")
     if spec.get("handoff_tick") is not None:
         _check(_int(spec["handoff_tick"], 1) and spec["handoff_tick"] < spec["end_tick"], f"{cid}: handoff_tick")
-    stressor = spec["stressor"]
-    _check(stressor in ("none", "cpu") or (isinstance(stressor, str) and stressor.startswith("bot:")), f"{cid}: stressor")
-    _check((stressor == "cpu") == (base.get("ai_seat") == 2), f"{cid}: stressor cpu needs a CPU scenario and only that")
-    if stressor.startswith("bot:"):
-        from .policies import POLICIES
-        _check(stressor[4:] in POLICIES, f"{cid}: unknown stressor bot {stressor[4:]!r}")
     _check_objective(spec["objective"])
     _keys(spec["examples"], {"positive", "negative"}, f"{cid}.examples", {"positive", "negative"})
     for kind in ("positive", "negative"):
         _check_state(spec["examples"][kind], f"{cid}.examples.{kind}")
-    _keys(spec["variants"], {"public", "heldout_commitment"}, f"{cid}.variants", {"public", "heldout_commitment"})
+    _keys(spec["variants"], {"public", "heldout_commitment", "previous_commitments"}, f"{cid}.variants", {"public", "heldout_commitment"})
     _check(isinstance(spec["variants"]["public"], list), f"{cid}.variants.public must be a list")
     ids = set()
     for i, v in enumerate(spec["variants"]["public"]):
-        _check_variant(v, f"{cid}.variants.public[{i}]")
+        _check_variant(spec, v, f"{cid}.variants.public[{i}]")
         _check(v["id"] not in ids, f"{cid}: duplicate variant {v['id']}")
         ids.add(v["id"])
-    _check(isinstance(spec["variants"]["heldout_commitment"], str)
-           and re.fullmatch(r"[0-9a-f]{64}", spec["variants"]["heldout_commitment"]) is not None,
-           f"{cid}: heldout_commitment must be a SHA-256 hex digest")
+    _check(isinstance(spec["variants"].get("previous_commitments", []), list), f"{cid}: previous_commitments must be a list")
+    for digest in commitments(spec):
+        _check(isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest),
+               f"{cid}: heldout_commitment must be a SHA-256 hex digest")
     _keys(spec["policies"], {"positive", "negative"}, f"{cid}.policies", {"positive", "negative"})
     from .policies import POLICIES
     for kind in ("positive", "negative"):

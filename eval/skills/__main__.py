@@ -3,7 +3,7 @@ import argparse
 import json
 import sys
 
-from . import heldout_commitment, load, status
+from . import SpecError, commitments, heldout_commitment, load, status
 from .runner import RunError, load_heldout, run, verify_dir
 
 
@@ -34,7 +34,8 @@ def main(argv=None):
             print(f"{cid:9} {status(spec):15} {spec['category']:12} {spec['title']}")
         return 0
     heldout = load_heldout(args.heldout) if args.heldout else None  # raw bytes: run and verify check their SHA-256
-    if heldout is not None and heldout_commitment(heldout) not in {s["variants"]["heldout_commitment"] for s in specs.values()}:
+    allowed = {digest for spec in specs.values() for digest in commitments(spec)}
+    if heldout is not None and heldout_commitment(heldout) not in allowed:
         parser.error("held-out file does not match any challenge's commitment")
     if args.command == "run":
         spec = specs.get(args.challenge)
@@ -47,7 +48,7 @@ def main(argv=None):
             row = run(spec, args.variant, args.policy, args.output, heldout=heldout, image=args.image,
                       max_seconds=args.max_seconds, budget=args.budget,
                       prices=json.loads(args.prices) if args.prices else None)
-        except RunError as exc:
+        except (RunError, SpecError) as exc:
             parser.error(str(exc))
         print(json.dumps({k: row.get(k) for k in ("run", "status", "failure_class", "value", "passed", "score", "scored_tick")}))
         return 0 if row["status"] == "finished" else 1

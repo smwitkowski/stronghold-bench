@@ -15,7 +15,7 @@ from pathlib import Path
 from eval.league import paid_policy, scaffold_fields
 from eval.verify import read_log, verify as verify_log
 
-from . import evaluate, heldout_commitment, scenario_bytes, scenario_name, scored_state, variant
+from . import commitments, effective_spec, evaluate, heldout_commitment, scenario_bytes, scenario_name, scored_state, variant
 
 FAILURES = ("none", "wall_clock", "budget", "forfeit", "no_summary", "technical", "integrity")
 
@@ -167,11 +167,12 @@ def public_ids(spec):
     return {"public"} | {v["id"] for v in spec["variants"]["public"]}
 
 
-def heldout_file(spec, data):
+def heldout_file(spec, data, *, verifying=False):
     """The parsed held-out file, after its raw bytes' SHA-256 matched the spec's commitment (RunError otherwise)."""
     if not isinstance(data, (bytes, bytearray)):
         raise RunError("the held-out file is passed as its raw bytes")
-    if heldout_commitment(bytes(data)) != spec["variants"]["heldout_commitment"]:
+    allowed = commitments(spec) if verifying else (spec["variants"]["heldout_commitment"],)
+    if heldout_commitment(data) not in allowed:
         raise RunError("held-out file does not match the challenge's commitment")
     return json.loads(data)
 
@@ -220,6 +221,7 @@ def _run(spec, var, kind, name, policy, output, run_id, image, container_factory
     if paid_policy(policy):
         from eval.league import BudgetMeter
         meter = BudgetMeter(output / "spend.jsonl", budget, prices)
+    spec = effective_spec(spec, var)
     stressor_spec = spec["stressor"]
     if container_factory is None:
         from env.container import BridgeContainer as container_factory
@@ -465,10 +467,10 @@ def verify_run(spec, row, directory, heldout=None, allow_legacy_count=False):
         if heldout is None:
             return ["held-out row: the held-out file is needed to verify it"]
         try:
-            parsed = heldout_file(spec, heldout)
+            parsed = heldout_file(spec, heldout, verifying=True)
         except RunError as exc:
             return [str(exc)]
-        if row.get("heldout") != spec["variants"]["heldout_commitment"]:
+        if row.get("heldout") != heldout_commitment(heldout):
             problems.append("held-out row does not carry the spec's commitment")
     elif row.get("heldout") is not None:
         problems.append("public row carries a held-out commitment")
@@ -476,6 +478,7 @@ def verify_run(spec, row, directory, heldout=None, allow_legacy_count=False):
         var = variant(spec, row["variant"], parsed)
     except ValueError as exc:
         return problems + [str(exc)]
+    spec = effective_spec(spec, var)
     for field, value in (("stressor", spec["stressor"]), ("handoff_tick", spec.get("handoff_tick")),
                          ("end_tick", spec["end_tick"]), ("category", spec["category"])):
         if row.get(field) != value:
