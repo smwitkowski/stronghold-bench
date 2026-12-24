@@ -6,10 +6,13 @@ notebook from another challenge, then show what the practice was worth (python -
 
     python -m eval.skills.practice --challenge econ-1 --policy llm:MODEL --output DIR --budget USD --prices JSON
 
-Writes DIR/attempt-N/ (an eval.skills run directory) and DIR/notebook-N.json for N = 1..attempts. Rerunning continues
-after the last notebook written. The notebook is updated from public attempts only, never from a held-out run.
+Writes DIR/attempt-N/ (an eval.skills run directory), DIR/notebook-N.txt (the text to pass to --notebook) and
+DIR/notebook-N.json (how it was made) for N = 1..attempts. Rerunning continues after the last notebook written, and
+refuses files that do not belong to this practice. The notebook is updated from public attempts only, never from a
+held-out run.
 """
 import argparse
+import fcntl
 import hashlib
 import json
 import sys
@@ -18,7 +21,7 @@ from pathlib import Path
 
 from eval.verify import read_log
 
-from . import evaluate, load, scored_state
+from . import effective_spec, evaluate, load, scored_state, variant
 from .runner import RunError, public_ids, resolve_policy, run
 
 NOTEBOOK_CHARS = 4000
@@ -41,7 +44,7 @@ def _short(value, size):
 def attempt_record(transcript, limit=RECORD_CHARS):
     """What the model did, turn by turn, from its transcript: each call and the start of its result. Over the limit,
     results are shortened further, then the middle of the match is left out."""
-    rows = [json.loads(line) for line in Path(transcript).read_text(encoding="utf-8").splitlines()]
+    rows = read_log(transcript)
     for size in (300, 120, 40):
         lines, turn = [], None
         for row in rows:
@@ -110,7 +113,42 @@ def ask(client, model, messages, meter, *, context, sleep=time.sleep):
     return None, reason
 
 
-def practice(spec, policy, output, *, attempts=5, ledger=None, budget=None, prices=None, client=None, run=run, **options):
+def digest(text):
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _belongs(what, found, expected):
+    wrong = [k for k, v in expected.items() if found.get(k) != v]
+    if wrong:
+        raise RunError(f"{what} is not from this practice: {', '.join(wrong)}")
+
+
+def _billed(ledger, run_id):
+    return ledger.exists() and any(row.get("match_id") == run_id for row in read_log(ledger))
+
+
+def _write(path, text):
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(text, encoding="utf-8")
+    temporary.replace(path)
+
+
+def practice(spec, policy, output, *, ledger=None, **options):
+    """Hold DIR for this process, then practise (see _practice)."""
+    output = Path(output)
+    ledger = Path(ledger or output / "spend.jsonl")
+    if output.resolve() in ledger.resolve().parents and ledger.resolve() != output.resolve() / "spend.jsonl":
+        raise RunError("a ledger inside the output directory must be its spend.jsonl")
+    output.mkdir(parents=True, exist_ok=True)
+    with (output / ".practice.lock").open("w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RunError(f"another process is practising in {output}") from None
+        return _practice(spec, policy, output, ledger, **options)
+
+
+def _practice(spec, policy, output, ledger, *, attempts=5, budget=None, prices=None, client=None, run=run, **options):
     """Play `attempts` public attempts, updating the notebook after each. Returns the final notebook. An attempt with no
     game result (a technical fault) leaves the notebook as it was, and so does an update the model failed to write."""
     kind, model = resolve_policy(spec, policy)
@@ -119,39 +157,46 @@ def practice(spec, policy, output, *, attempts=5, ledger=None, budget=None, pric
     if budget is None or not prices:
         raise RunError("practice is paid and needs a budget and prices")
     from eval.league import BudgetMeter
-    output = Path(output)
-    output.mkdir(parents=True, exist_ok=True)
-    ledger = Path(ledger or output / "spend.jsonl")
     variants, notebook = sorted(public_ids(spec), key=lambda v: (v != "public", v)), ""
     for number in range(1, attempts + 1):
-        saved = output / f"notebook-{number}.json"
+        saved, directory, before = output / f"notebook-{number}.json", output / f"attempt-{number}", notebook
+        variant_id = variants[(number - 1) % len(variants)]
+        identity = {"attempt": number, "challenge": spec["id"], "policy": policy, "variant": variant_id, "before": digest(before)}
         if saved.exists():
-            notebook = json.loads(saved.read_text())["notebook"]
+            note = json.loads(saved.read_text(encoding="utf-8"))
+            _belongs(saved, note, {**identity, "sha256": digest(note["notebook"])})
+            if note["billed"] and not _billed(ledger, note["run"]):
+                raise RunError(f"{ledger} does not hold the spend of {directory}")
+            notebook = note["notebook"]
             continue
-        directory, before = output / f"attempt-{number}", notebook
+        if any((output / f"notebook-{later}.json").exists() for later in range(number + 1, attempts + 1)):
+            raise RunError(f"{saved} is missing but a later notebook exists")
         played = directory / "results.jsonl"
         if played.exists():  # stopped between the attempt and its notebook update
-            row = json.loads(played.read_text(encoding="utf-8").splitlines()[-1])
+            row = read_log(played)[-1]
+            if row.get("requests") and not _billed(ledger, row["run"]):
+                raise RunError(f"{ledger} does not hold the spend of {directory}")
         else:
-            row = run(spec, variants[(number - 1) % len(variants)], policy, directory, notebook=notebook, ledger=ledger,
+            row = run(spec, variant_id, policy, directory, notebook=notebook, ledger=ledger,
                       budget=budget, prices=prices, **options)
-        note = {"attempt": number, "run": row["run"], "score": row["score"], "status": row["status"],
+        _belongs(directory, row, {"challenge": spec["id"], "policy": policy, "variant": variant_id, "heldout": None,
+                                  "notebook_sha256": digest(before)})
+        note = {**identity, "run": row["run"], "billed": bool(row.get("requests")), "score": row["score"], "status": row["status"],
                 "failure_class": row["failure_class"], "update": "skipped: no game result"}
         episode, transcript = directory / f"{row['run']}.jsonl", directory / f"{row['run']}.p1.messages.jsonl"
         if row["status"] == "finished" and transcript.exists():
             if client is None:
                 from openai import OpenAI
                 client = OpenAI(max_retries=0, timeout=180.0)
-            messages = update_messages(spec, notebook, row, attempt_record(transcript), read_log(episode))
+            messages = update_messages(effective_spec(spec, variant(spec, variant_id)), notebook, row, attempt_record(transcript), read_log(episode))
             text, note["update"] = ask(client, model, messages, BudgetMeter(ledger, budget, prices),
                                        context={"match_id": f"{row['run']}.notebook-{number}"})
             if text is not None:
                 note["cut"] = max(0, len(text) - NOTEBOOK_CHARS)
                 notebook = text[:NOTEBOOK_CHARS]
-        note.update(notebook=notebook, changed=notebook != before, sha256=hashlib.sha256(notebook.encode()).hexdigest())
-        temporary = saved.with_suffix(".tmp")
-        temporary.write_text(json.dumps(note, indent=1, sort_keys=True) + "\n", encoding="utf-8")
-        temporary.replace(saved)
+        note.update(notebook=notebook, changed=notebook != before, sha256=digest(notebook))
+        _write(saved.with_suffix(".txt"), notebook)
+        _write(saved, json.dumps(note, indent=1, sort_keys=True) + "\n")
     return notebook
 
 

@@ -36,7 +36,8 @@ def fake_run(calls, status="finished"):
         calls.append((variant, kwargs["notebook"], output.name))
         output.mkdir(parents=True)
         row = {"run": f"{spec['id']}.{variant}.llm-m", "status": status, "failure_class": "none" if status == "finished" else "technical",
-               "score": 0.25, "value": 77, "passed": False}
+               "score": 0.25, "value": 77, "passed": False, "challenge": spec["id"], "variant": variant, "policy": policy,
+               "heldout": None, "notebook_sha256": P.digest(kwargs["notebook"]), "requests": 0}
         (output / f"{row['run']}.p1.messages.jsonl").write_text(json.dumps({"turn": 1, "round": 1, "tick": 0, "tool_calls": [
             {"id": "a", "function": {"name": "set_tax", "arguments": "{\"level\": 3}"}},
             {"id": "b", "function": {"name": "build", "arguments": "{}"}}], "tool_results": [
@@ -83,12 +84,59 @@ def test_rerun_continues_after_the_last_notebook(spec, tmp_path):
     ([reply(""), reply("cut", finish="length"), reply("")], "empty reply"),
     ([TimeoutError(), TimeoutError(), TimeoutError()], "TimeoutError")])
 def test_failed_update_keeps_the_notebook_and_settles_each_request(spec, tmp_path, monkeypatch, replies, why):
-    monkeypatch.setattr(P.time, "sleep", lambda s: None)
     monkeypatch.setattr(P.ask, "__kwdefaults__", {"sleep": lambda s: None})
     assert go(spec, tmp_path, Client(reply("one"), *replies), [], attempts=2) == "one"
     note = json.loads((tmp_path / "notebook-2.json").read_text())
     assert note["update"] == why and note["changed"] is False
     assert len((tmp_path / "usage.jsonl").read_text().splitlines()) == 4
+
+
+def edit_row(directory, **change):
+    row = json.loads((directory / "results.jsonl").read_text())
+    (directory / "results.jsonl").write_text(json.dumps({**row, **change}) + "\n")
+
+
+@pytest.mark.parametrize("change", [{"variant": "t1", "heldout": "f" * 64}, {"heldout": "f" * 64}, {"policy": "llm:other"},
+                                    {"challenge": "econ-2"}, {"notebook_sha256": P.digest("other")}, {"requests": 3}])
+def test_a_resumed_attempt_from_elsewhere_never_reaches_the_notebook(spec, tmp_path, change):
+    fake_run([])(spec, "public", "llm:m", tmp_path / "attempt-1", notebook="")
+    edit_row(tmp_path / "attempt-1", **change)
+    client = Client()
+    with pytest.raises(runner.RunError, match="not from this practice|does not hold the spend"):
+        go(spec, tmp_path, client, [], attempts=1)
+    assert client.sent == []
+
+
+def test_a_broken_notebook_chain_is_refused(spec, tmp_path):
+    go(spec, tmp_path, Client(reply("one"), reply("two")), [], attempts=2)
+    with pytest.raises(runner.RunError, match="challenge"):
+        go(load()["econ-2"], tmp_path, Client(), [], attempts=2)
+    with pytest.raises(runner.RunError, match="policy"):
+        P.practice(spec, "llm:n", tmp_path, budget=5, prices={"n": [1, 2]}, run=fake_run([]), attempts=2)
+    first, second = tmp_path / "notebook-1.json", tmp_path / "notebook-2.json"
+    kept = first.read_text()
+    first.write_text(json.dumps({**json.loads(kept), "notebook": "edited", "sha256": P.digest("edited")}))
+    with pytest.raises(runner.RunError, match="notebook-2.json is not from this practice: before"):
+        go(spec, tmp_path, Client(), [], attempts=2)
+    first.unlink()
+    with pytest.raises(runner.RunError, match="later notebook exists"):
+        go(spec, tmp_path, Client(), [], attempts=2)
+    assert second.exists() and (tmp_path / "notebook-2.txt").read_text() == "two"
+
+
+def test_lost_or_colliding_ledgers_and_a_second_process_are_refused(spec, tmp_path):
+    out = tmp_path / "out"
+    go(spec, out, Client(reply("one")), [], attempts=1)
+    note = json.loads((out / "notebook-1.json").read_text())
+    (out / "notebook-1.json").write_text(json.dumps({**note, "billed": True}))
+    with pytest.raises(runner.RunError, match="does not hold the spend"):
+        go(spec, out, Client(), [], attempts=2)
+    with pytest.raises(runner.RunError, match="must be its spend.jsonl"):
+        go(spec, out, Client(), [], ledger=out / "notebook-1.json.tmp")
+    with (out / ".practice.lock").open("w") as lock:
+        P.fcntl.flock(lock, P.fcntl.LOCK_EX)
+        with pytest.raises(runner.RunError, match="another process"):
+            go(spec, out, Client(), [])
 
 
 def test_attempt_without_a_result_asks_nothing(spec, tmp_path):
