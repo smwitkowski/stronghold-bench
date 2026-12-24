@@ -254,17 +254,49 @@ def test_the_model_shortens_a_long_notebook_itself(spec, tmp_path):
     assert (note["too_long"], note["shortened"], note["cut"], note["update"]) == (5000, "ok", 0, "ok")
     first, second = (sent["messages"] for sent in client.sent)
     assert second[:len(first)] == first and second[-2]["content"] == "x" * 5000 and "5000 characters" in second[-1]["content"]
-    held = [row for row in P.read_log(tmp_path / "spend.jsonl") if row["match_id"].endswith(".notebook-1") and "kind" not in row]
-    assert len(held) == 2  # each request is reserved and settled on its own
+    spend, used = (P.read_log(tmp_path / name) for name in ("spend.jsonl", "usage.jsonl"))
+    held = [row for row in spend if row["match_id"].endswith(".notebook-1") and "kind" not in row]
+    settled = [row["charge"] for row in used if row["match_id"].endswith(".notebook-1")]
+    assert len(held) == 2 and settled == ["0.01", "0.01"]  # each request is reserved and settled on its own
+    assert sum(Decimal(row["charge"]) for row in spend) == Decimal("0.04")  # and 0.02 for the game
 
 
-@pytest.mark.parametrize("second", [[reply("line\n" * 1000)], [reply(""), reply(""), reply("")]])
-def test_a_notebook_that_stays_too_long_loses_whole_lines_and_says_so(spec, tmp_path, monkeypatch, second):
-    monkeypatch.setattr(P.time, "sleep", lambda _: None)
-    notebook = go(spec, tmp_path, Client(reply("line\n" * 1000), *second), [], attempts=1)
-    assert notebook == ("line\n" * 800).rstrip() and len(notebook) <= P.NOTEBOOK_CHARS
-    assert json.loads((tmp_path / "notebook-1.json").read_text())["cut"] == 1000 * 5 - 1 - len(notebook)
-    assert len(P.fit("title\n" + "x" * 5000)) == P.NOTEBOOK_CHARS and P.fit("a\nb") == "a\nb"
+@pytest.mark.parametrize("second, why", [(reply("line\n" * 1000), "ok"), (reply(""), "empty reply"), (TimeoutError(), "TimeoutError")])
+def test_a_notebook_that_stays_too_long_is_asked_about_once_then_loses_whole_lines(spec, tmp_path, second, why):
+    client = Client(reply("line\n" * 1000), second)
+    notebook = go(spec, tmp_path, client, [], attempts=1)
+    assert notebook == ("line\n" * 800).rstrip() and len(client.sent) == 2
+    note = json.loads((tmp_path / "notebook-1.json").read_text())
+    assert (note["cut"], note["shortened"], note["update"]) == (1000 * 5 - 1 - len(notebook), why, "ok")
+
+
+def test_a_paid_notebook_survives_a_budget_that_ends_before_it_is_shortened(spec, tmp_path):
+    client = Client(reply("line\n" * 1000, cost=4.97))
+    notebook = go(spec, tmp_path, client, [], attempts=1)
+    assert notebook == ("line\n" * 800).rstrip() and len(client.sent) == 1
+    assert json.loads((tmp_path / "notebook-1.json").read_text())["shortened"] == "budget spent"
+    again = Client()
+    assert go(spec, tmp_path, again, [], attempts=1) == notebook and again.sent == []
+
+
+def test_other_ledger_errors_while_shortening_are_not_swallowed(spec, tmp_path, monkeypatch):
+    real, seen = BudgetMeter.reserve, []
+
+    def reserve(self, *args, **context):
+        seen.append(context["match_id"])
+        if sum(run.endswith(".notebook-1") for run in seen) == 2:
+            raise ValueError("ledger is broken")
+        return real(self, *args, **context)
+    monkeypatch.setattr(BudgetMeter, "reserve", reserve)
+    with pytest.raises(ValueError, match="ledger is broken"):
+        go(spec, tmp_path, Client(reply("x" * 5000)), [], attempts=1)
+
+
+@pytest.mark.parametrize("text, kept", [
+    ("a" * 4000, 4000), ("a" * 4000 + "\nb", 4000), ("a" * 4001, 4000),
+    ("a" * 2000 + "\n" + "b" * 3000, 2000), ("a" * 1999 + "\n" + "b" * 3000, 4000), ("a\nb", 3)])
+def test_fit_cuts_after_a_whole_line_unless_that_leaves_under_half(text, kept):
+    assert P.fit(text) == text[:kept]
 
 
 def test_the_writer_is_told_whose_numbers_are_whose(spec):

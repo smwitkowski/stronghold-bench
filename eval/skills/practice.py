@@ -85,13 +85,13 @@ def update_messages(spec, notebook, row, record, entries):
                 "What you did:\n" + record])}]
 
 
-def ask(client, model, messages, meter, *, context, sleep=time.sleep):
-    """One billed completion with up to two retries of passing faults, each reserved and settled on its own. Returns
-    (text or None, reason)."""
+def ask(client, model, messages, meter, tries=3, *, context, sleep=time.sleep):
+    """One billed completion; passing faults are asked again, up to `tries` requests in all, each reserved and settled on
+    its own. Returns (text or None, reason)."""
     from repl.sub_llm import billing_usage
     size = len(json.dumps(messages, ensure_ascii=False).encode("utf-8"))
     reason = "no reply"
-    for attempt in range(3):
+    for attempt in range(tries):
         reserved = meter.reserve(model, size + 4096, OUTPUT_TOKENS, **context)
         response = failure = None
         try:
@@ -111,13 +111,25 @@ def ask(client, model, messages, meter, *, context, sleep=time.sleep):
             reason = type(failure).__name__
             if getattr(failure, "status_code", None) in (400, 401, 402, 403, 404):
                 break
-        if attempt < 2:
+        if attempt < tries - 1:
             sleep(2 ** attempt)
     return None, reason
 
 
+def shorten(client, model, messages, text, meter, *, context):
+    """One request, never repeated, for the same notebook within the limit. Returns (text or None, reason)."""
+    try:
+        return ask(client, model, messages + [
+            {"role": "assistant", "content": text},
+            {"role": "user", "content": SHORTEN.format(size=len(text), limit=NOTEBOOK_CHARS)}], meter, 1, context=context)
+    except ValueError as exc:  # the long text is already paid for, so it is kept
+        if not str(exc).startswith("league budget exceeded"):
+            raise
+        return None, "budget spent"
+
+
 def fit(text):
-    """The text within the limit, without the line the limit falls in. If that would lose over half, the line is cut."""
+    """The text within the limit, without the line the limit falls in. If that would leave under half, the line is cut."""
     if len(text) <= NOTEBOOK_CHARS:
         return text
     whole = text[:max(0, text.rfind("\n", 0, NOTEBOOK_CHARS + 1))].rstrip()
@@ -251,9 +263,7 @@ def _practice(spec, policy, output, ledger, *, attempts=5, budget=None, prices=N
             text, note["update"] = ask(client, model, messages, meter, context=context)
             if text is not None and len(text) > NOTEBOOK_CHARS:  # a cut drops the end, usually the plan for the next attempt
                 note["too_long"] = len(text)
-                shorter, note["shortened"] = ask(client, model, messages + [
-                    {"role": "assistant", "content": text},
-                    {"role": "user", "content": SHORTEN.format(size=len(text), limit=NOTEBOOK_CHARS)}], meter, context=context)
+                shorter, note["shortened"] = shorten(client, model, messages, text, meter, context=context)
                 text = shorter or text
             if text is not None:
                 notebook = fit(text)
