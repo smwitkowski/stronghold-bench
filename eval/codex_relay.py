@@ -1,168 +1,462 @@
-"""A Chat Completions endpoint backed by the Codex CLI and the user's ChatGPT subscription (Mac only).
+"""A Chat Completions endpoint backed by `codex app-server` and the user's ChatGPT subscription.
 
-  python3 tools/codex_relay.py [--port 18080] [--jobs 2]          serve http://127.0.0.1:PORT/chat/completions
-  ssh -N -R 18080:127.0.0.1:18080 your-bench-host                 let the droplet reach it (its own 127.0.0.1:18080)
-  MVM_MODEL_API_URL=http://127.0.0.1:18080/chat/completions OPENROUTER_API_KEY=<relay token> \\
-      python3 tools/mvm_league.py play ... with policy llm:codex/<model>   (on the droplet; <model> e.g. gpt-6.1-sol)
+  CODEX_RELAY_TOKEN=<token> python3 eval/codex_relay.py [--port 18080] [--jobs 8] [--stop-at 75] [--log calls.jsonl]
+  ssh -N -R 18080:127.0.0.1:18080 your-bench-host        the host then reaches it at its own 127.0.0.1:18080
+  OPENAI_BASE_URL=http://127.0.0.1:18080 OPENAI_API_KEY=<token> python3 -m eval.skills run ... llm:codex/gpt-6.3-astra
 
-Each request becomes one `codex exec --output-schema` run in an empty folder with a read-only sandbox: the
-conversation and the tool list go in the prompt, and Codex returns the tool calls to make as JSON, which come back
-as an OpenAI-style assistant message with tool_calls. The subscription is not metered per call, so usage.cost is 0;
-usage.prompt_tokens carries Codex's own "tokens used" figure. For testing the LLM seat while the OpenRouter key is at
-its monthly limit, not for rated runs: Codex adds its own agent prompt (~25k tokens per call) and its own reasoning.
+Run it on the machine that is signed in to Codex; the sign-in never leaves it. Each game is one isolated Codex thread,
+so the model sees the game's own system prompt, messages and tools and nothing else: no Codex prompt, no shell, no files
+and none of the user's Codex settings (the relay makes its own CODEX_HOME, which only links to the sign-in file). The
+thread stays open for the whole game, which keeps the prompt cache warm. When the client drops old messages, or a thread
+is lost, the relay starts a new thread from the messages in the request.
+
+A subscription is not billed per call, so usage.cost is 0 and the token counts are the real ones; give the run's price
+file zero prices for the model. `--stop-at` is the share of the weekly allowance (in percent, everything on the account
+counted) after which the relay answers 403 instead of calling the model, so a run can neither use up the week nor reach
+the account's credits. GET /status reports the allowance and the counts so far.
+
+Known differences from a metered API call: there is no output cap (max_completion_tokens is ignored), and the model's
+own reasoning stays in its thread between requests.
+
 Every request must carry `Authorization: Bearer <token>`, the token in CODEX_RELAY_TOKEN (a random one is made and
-printed at start when it is unset); the seat sends its OPENROUTER_API_KEY as that bearer. Without it any local process
-(or any process on the droplet while the tunnel is up) could ask Codex to read the Mac's files and return them.
-`python3 tools/codex_relay.py --self-test` checks the request/response translation offline.
+printed at start when it is unset): while the tunnel is up any process on the other host can reach the port.
 """
 import argparse
+import hashlib
 import json
 import os
-import re
+import queue
 import secrets
 import subprocess
 import tempfile
 import threading
-import tomllib
+import time
+from collections import OrderedDict
+from concurrent.futures import Future
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
-SCHEMA = {"type": "object", "additionalProperties": False, "required": ["calls"], "properties": {"calls": {
-    "type": "array", "items": {"type": "object", "additionalProperties": False, "required": ["name", "arguments"],
-                               "properties": {"name": {"type": "string"}, "arguments": {"type": "string"}}}}}}
-MAX_BODY = 2_000_000
-TIMEOUT = float(os.environ.get("CODEX_RELAY_TIMEOUT", "85"))  # keep below the seat's MVM_LLM_HTTP_TIMEOUT (default 90)
-
-
-def prompt(payload):
-    """The whole request as one Codex prompt."""
-    tools = []
-    for t in payload.get("tools") or []:
-        f = t.get("function", t)
-        tools.append(f"- {f['name']}: {f.get('description', '')} parameters: "
-                     f"{json.dumps(f.get('parameters', {}), separators=(',', ':'))}")
-    lines = []
-    for m in payload.get("messages", []):
-        role = m.get("role")
-        if role == "tool":
-            lines.append(f"[tool result {m.get('tool_call_id')}] {m.get('content')}")
-        elif role == "assistant" and m.get("tool_calls"):
-            calls = "; ".join(f"{c['id']}: {c['function']['name']}({c['function']['arguments']})" for c in m["tool_calls"])
-            lines.append(f"[assistant called] {calls}")
-        else:
-            lines.append(f"[{role}] {m.get('content')}")
-    return ("You are the decision model for one seat in a game, reached through a tool-calling API. Do not run shell "
-            "commands or read files: answer only from the conversation below. Return the tool calls to make next, in "
-            "order, as JSON {\"calls\": [{\"name\": ..., \"arguments\": \"<JSON-encoded object>\"}]}. Call several tools "
-            "at once when you can. Return an empty list only if you need nothing more.\n\n## Tools\n" + "\n".join(tools)
-            + "\n\n## Conversation\n" + "\n".join(lines))
+MAX_BODY = 4_000_000
+PAUSES = (5, 15, 30, 60, 120, 240)  # seconds before each new try after a passing fault: about 8 minutes in all
+IDLE = 7200  # a conversation nobody has continued for this long belongs to a finished game
+LIMITS = {"usageLimitExceeded", "sessionBudgetExceeded", "apiKeySpendLimitExceeded", "projectSpendLimitExceeded",
+          "organizationSpendLimitExceeded", "gatewaySpendLimitExceeded"}
+REFUSALS = {"contextWindowExceeded", "modelNotFound", "inferenceHookDenied", "cyberPolicy", "bioPolicy",
+            "misalignmentPolicyViolation", "badRequest", "unauthorized"}
 
 
-def message(calls):
-    """Codex's {"calls": [...]} as an OpenAI assistant message."""
-    if not calls:
-        return {"role": "assistant", "content": "(no tool calls)"}
-    return {"role": "assistant", "content": None, "tool_calls": [
-        {"id": f"call_{i}", "type": "function", "function": {"name": c["name"], "arguments": c["arguments"] or "{}"}}
-        for i, c in enumerate(calls)]}
+class Lost(Exception):
+    """The thread cannot go on, but a new one may: a dropped connection, a busy server, a dead process."""
 
 
-def codex_startup_metadata():
-    """Read local CLI and config metadata once when the relay starts."""
-    try:
-        result = subprocess.run(["codex", "--version"], capture_output=True, text=True, timeout=10)
-        version = result.stdout.strip() if result.returncode == 0 else None
-    except (OSError, subprocess.SubprocessError):
-        version = None
-    try:
-        with open(os.path.expanduser("~/.codex/config.toml"), "rb") as source:
-            config = tomllib.load(source)
-        reasoning = config.get("model_reasoning_effort")
-        if not isinstance(reasoning, str):
-            reasoning = None
-    except (OSError, tomllib.TOMLDecodeError):
-        reasoning = None
-    return version or None, reasoning
+class Final(Exception):
+    """Trying again will not help. `status` is what the client gets."""
 
-
-def codex_metadata(requested_model, output, cli_version, config_reasoning):
-    """Extract only the served model and reasoning from the CLI header."""
-    served = re.search(r"^model:[ \t]*(\S+)", output, re.M)
-    reasoning = re.search(r"^reasoning effort:[ \t]*(\S+)", output, re.M)
-    return {"cli_version": cli_version, "requested_model": requested_model, "requested_reasoning": None,
-            "config_reasoning": config_reasoning, "served_model": served.group(1) if served else None,
-            "served_reasoning": reasoning.group(1) if reasoning else None}
-
-
-CLI_VERSION, CONFIG_REASONING = None, None
-
-
-def run_codex(payload):
-    model = payload.get("model", "codex")
-    model = model.split("/", 1)[1] if "/" in model else None  # "codex/<model>"; bare "codex" = Codex's default
-    with tempfile.TemporaryDirectory(prefix="codex-relay-") as d:
-        schema, out = os.path.join(d, "schema.json"), os.path.join(d, "out.json")
-        with open(schema, "w") as f:
-            json.dump(SCHEMA, f)
-        cmd = ["codex", "exec", "--ephemeral", "--skip-git-repo-check", "-s", "read-only", "--output-schema", schema,
-               "-o", out] + (["-m", model] if model else []) + [prompt(payload)]
-        r = subprocess.run(cmd, cwd=d, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=TIMEOUT)
-        if r.returncode != 0 or not os.path.exists(out):
-            output = r.stderr or r.stdout
-            # Codex reports upstream HTTP failures in its diagnostic output.
-            status = re.search(r"\b(?:HTTP(?: status)?|status(?: code)?)[:= ]+(401|403|429)\b|\b(401|403|429)\s+(?:Unauthorized|Forbidden|Too Many Requests)\b", output, re.I)
-            if status:
-                raise UpstreamError(int(status.group(1) or status.group(2)), output.strip())
-            raise RuntimeError(f"codex exit {r.returncode}: {output[-300:]}")
-        calls = json.load(open(out)).get("calls", [])
-        used = re.search(r"tokens used\s*\n\s*([\d,]+)", r.stdout + r.stderr)
-        codex = codex_metadata(model, r.stdout + r.stderr, CLI_VERSION, CONFIG_REASONING)
-    return {"choices": [{"message": message(calls)}], "provider": "codex-subscription", "codex": codex,
-            "model": codex["served_model"] or model,
-            "usage": {"cost": 0, "prompt_tokens": int(used.group(1).replace(",", "")) if used else None,
-                      "completion_tokens": None}}
-
-
-class UpstreamError(Exception):
     def __init__(self, status, message):
         super().__init__(message)
         self.status = status
 
 
+def make_home(home, source, effort):
+    """A CODEX_HOME with the user's sign-in (linked, not copied) and none of their settings."""
+    home, source = Path(home), Path(source)
+    home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    link = home / "auth.json"
+    if not link.is_symlink():
+        link.symlink_to(source / "auth.json")
+    models = json.loads((source / "models_cache.json").read_text(encoding="utf-8"))["models"]
+    for model in models:
+        # Codex's light request format allows one tool call per reply. The full format allows several, as the API does.
+        model["use_responses_lite"] = False
+        model["truncation_policy"] = {"mode": "tokens", "limit": 1_000_000}  # never shorten a tool result
+    (home / "catalog.json").write_text(json.dumps({"models": models}), encoding="utf-8")
+    settings = {"model_catalog_json": str(home / "catalog.json"), "approval_policy": "never",
+                "sandbox_mode": "read-only", "web_search": "disabled", "model_verbosity": "medium",
+                "model_reasoning_effort": effort}
+    (home / "config.toml").write_text("".join(f"{k} = {json.dumps(v)}\n" for k, v in settings.items()), encoding="utf-8")
+    return home
+
+
+class Codex:
+    """One `codex app-server` process: JSON-RPC over its stdin and stdout, many threads at once."""
+
+    def __init__(self, command, home):
+        self.lock, self.last, self.alive = threading.Lock(), 0, True
+        self.waiting, self.inbox, self.limits = {}, {}, {}
+        folder = Path(home) / "empty"
+        folder.mkdir(exist_ok=True)
+        env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "USER", "TMPDIR", "LANG", "SSL_CERT_FILE")}
+        with (Path(home) / "app-server.log").open("ab") as errors:
+            self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
+                                            text=True, encoding="utf-8", cwd=folder, env={**env, "CODEX_HOME": str(home)})
+        threading.Thread(target=self._read, daemon=True).start()
+        self.call("initialize", {"clientInfo": {"name": "stronghold_bench", "title": None, "version": "1"},
+                                 "capabilities": {"experimentalApi": True, "requestAttestation": False}})
+        self.send({"method": "initialized"})
+        self.read_limits()
+
+    def read_limits(self):
+        """Ask for the account's allowance. Every reply updates it too."""
+        self.limits = self.call("account/rateLimits/read", {"excludeResetCreditDetails": True})["rateLimits"]
+        return self.limits
+
+    def _read(self):
+        try:
+            for line in self.process.stdout:
+                self._route(json.loads(line))
+        finally:
+            with self.lock:
+                self.alive = False
+                boxes = [*self.waiting.values(), *self.inbox.values()]
+            for box in boxes:
+                box.put(None)
+
+    def _route(self, message):
+        params = message.get("params") or {}
+        if "method" not in message:
+            box = self.waiting.pop(message.get("id"), None)
+        elif message["method"] == "account/rateLimits/updated":
+            box, new = None, params["rateLimits"]
+            if new.get("primary") and new.get("limitId") == self.limits.get("limitId"):
+                self.limits = new
+        else:
+            box = self.inbox.get(params.get("threadId"))
+        if box is not None:
+            box.put(message)
+
+    def send(self, message):
+        with self.lock:
+            if not self.alive:
+                raise Lost("codex app-server stopped")
+            try:
+                self.process.stdin.write(json.dumps(message) + "\n")
+                self.process.stdin.flush()
+            except OSError as exc:
+                raise Lost(f"codex app-server stopped: {exc}") from exc
+
+    def call(self, method, params, timeout=60):
+        box = queue.Queue()
+        with self.lock:
+            self.last += 1
+            number = self.last
+            self.waiting[number] = box
+        self.send({"id": number, "method": method, "params": params})
+        try:
+            answer = box.get(timeout=timeout)
+        except queue.Empty:
+            self.waiting.pop(number, None)
+            raise Lost(f"{method}: no answer in {timeout} s") from None
+        if answer is None:
+            raise Lost("codex app-server stopped")
+        if "error" in answer:
+            raise Lost(f"{method}: {json.dumps(answer['error'])[:400]}")
+        return answer["result"]
+
+
+def plain(message):
+    """The parts of a chat message the model sees, in one fixed form."""
+    content = message.get("content")
+    if isinstance(content, list):
+        content = "".join(part.get("text", "") for part in content)
+    out = {"role": message["role"], "content": content or ""}
+    if message.get("tool_calls"):
+        out["tool_calls"] = [[c["id"], c["function"]["name"], c["function"]["arguments"]] for c in message["tool_calls"]]
+    if message["role"] == "tool":
+        out["tool_call_id"] = message["tool_call_id"]
+    return out
+
+
+def items(messages):
+    """Chat messages as the Responses items a new thread starts from."""
+    out = []
+    for m in messages:
+        if m["role"] == "tool":
+            out.append({"type": "function_call_output", "call_id": m["tool_call_id"], "output": m["content"]})
+            continue
+        if m["content"]:
+            kind = "output_text" if m["role"] == "assistant" else "input_text"
+            out.append({"type": "message", "role": m["role"], "content": [{"type": kind, "text": m["content"]}]})
+        out += [{"type": "function_call", "call_id": i, "name": n, "arguments": a} for i, n, a in m.get("tool_calls", [])]
+    return out
+
+
+def fault(error):
+    """A failed turn as the exception that says what to do next."""
+    info = (error or {}).get("codexErrorInfo")
+    name = info if isinstance(info, str) else next(iter(info or {}), "other")
+    text = f"{name}: {(error or {}).get('message', '')}"[:500]
+    return Final(403, text) if name in LIMITS else Final(400, text) if name in REFUSALS else Lost(text)
+
+
+class Talk:
+    """One game's conversation, held open as one Codex thread."""
+
+    def __init__(self, codex, model, tools, messages, effort):
+        self.codex, self.turn, self.pending, self.used = codex, None, {}, time.time()
+        self.asked, self.tools = model, {t["function"]["name"] for t in tools}
+        system = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
+        messages = [m for m in messages if m["role"] != "system"]
+        started = codex.call("thread/start", {
+            "model": model, "ephemeral": True, "isolatedDynamicTools": True, "environments": [],
+            "baseInstructions": system, "developerInstructions": "", "approvalPolicy": "never", "sandbox": "read-only",
+            "experimentalRawEvents": True, "dynamicTools": [
+                {"type": "function", "name": f["name"], "description": f.get("description", ""),
+                 "inputSchema": f.get("parameters") or {"type": "object", "properties": {}}}
+                for f in (t["function"] for t in tools)]})
+        if started.get("isolatedDynamicTools") is not True or started.get("instructionSources"):
+            raise Final(500, "this Codex version does not isolate threads")
+        self.thread, self.effort = started["thread"]["id"], effort
+        self.inbox = codex.inbox[self.thread] = queue.Queue()
+        self.start(messages)
+
+    def start(self, messages):
+        """Open a turn. A last message from the user is the turn's input; what comes before it is history."""
+        self.model = self.asked  # Codex reports a switch to another model once per turn
+        last = messages[-1:] if messages and messages[-1]["role"] == "user" else []
+        history = messages[:len(messages) - len(last)]
+        if history:
+            self.codex.call("thread/inject_items", {"threadId": self.thread, "items": items(history)})
+        self.turn = self.codex.call("turn/start", {"threadId": self.thread, "effort": self.effort,
+                                                   "input": [text_input(m) for m in last]})["turn"]["id"]
+
+    def add(self, messages):
+        """Give the model what happened since its last reply."""
+        if self.turn is None:
+            return self.start(messages)
+        # Codex puts steered text after the tool results of the reply it is waiting on, so steer first, then answer.
+        for m in messages:
+            if m["role"] == "user":
+                self.codex.call("turn/steer", {"threadId": self.thread, "expectedTurnId": self.turn, "input": [text_input(m)]})
+        results = {m["tool_call_id"]: m["content"] for m in messages if m["role"] == "tool"}
+        pending, self.pending = self.pending, {}
+        for call, request in pending.items():
+            self.codex.send({"id": request, "result": {"success": True, "contentItems": [
+                {"type": "inputText", "text": results.get(call, "")}]}})
+
+    def answerable(self, call):
+        """False for a call Codex answers itself with an error: an unknown tool or arguments that are not JSON."""
+        try:
+            json.loads(call[2])
+        except ValueError:
+            return False
+        return call[1] in self.tools
+
+    def read(self, timeout):
+        """The model's next reply: {text, calls, response, usage, model}."""
+        end, calls, done, reply = time.monotonic() + timeout, [], False, {"text": "", "response": None, "usage": None}
+        while True:
+            try:
+                message = self.inbox.get(timeout=max(0.0, end - time.monotonic()))
+            except queue.Empty:
+                raise Lost(f"no reply in {timeout:.0f} s") from None
+            if message is None:
+                raise Lost("codex app-server stopped")
+            method, params = message["method"], message.get("params") or {}
+            item = params.get("item") or {}
+            if method == "rawResponseItem/completed" and item.get("type") == "function_call":
+                calls.append([item["call_id"], item["name"], item["arguments"]])
+            elif method == "rawResponseItem/completed" and item.get("type") == "message" and item.get("role") == "assistant":
+                reply["text"] += "".join(part.get("text", "") for part in item["content"])
+            elif method == "item/tool/call":
+                self.pending[params["callId"]] = message["id"]
+            elif method == "rawResponse/completed":
+                done, reply["response"], reply["usage"] = True, params["responseId"], add_usage(reply["usage"], params["usage"])
+            elif method == "model/rerouted":
+                self.model = params["toModel"]
+            elif method == "turn/completed":
+                self.turn = None
+                if params["turn"]["status"] != "completed":
+                    raise fault(params["turn"].get("error"))
+                return {**reply, "calls": [], "model": self.model}
+            if done and calls:
+                wanted = [call for call in calls if self.answerable(call)]
+                if not wanted:
+                    calls, done = [], False  # Codex has answered them all, so the model is already on its next reply
+                elif all(call[0] in self.pending for call in wanted):
+                    return {**reply, "calls": calls, "model": self.model}
+
+    def close(self):
+        self.codex.inbox.pop(self.thread, None)
+        try:
+            if self.turn is not None:
+                self.codex.call("turn/interrupt", {"threadId": self.thread, "turnId": self.turn}, timeout=10)
+            self.codex.call("thread/unsubscribe", {"threadId": self.thread}, timeout=10)
+        except Lost:
+            pass
+
+
+def text_input(message):
+    return {"type": "text", "text": message["content"], "text_elements": []}
+
+
+def add_usage(before, new):
+    new = new or {}
+    return {k: (before or {}).get(k, 0) + (new.get(k) or 0)
+            for k in ("inputTokens", "cachedInputTokens", "outputTokens", "reasoningOutputTokens")}
+
+
+def digest(*parts):
+    return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
+
+
+class Relay:
+    def __init__(self, home, command=("codex", "app-server"), effort="medium", jobs=8, stop_at=75.0, timeout=900.0, log=None,
+                 pauses=PAUSES):
+        self.home, self.command, self.effort, self.stop_at = home, list(command), effort, stop_at
+        self.timeout, self.log, self.pauses = timeout, log, pauses
+        self.gate, self.lock, self.starting = threading.Semaphore(jobs), threading.Lock(), threading.Lock()
+        self.talks, self.answers, self.server = {}, OrderedDict(), None
+        self.counts = {"replies": 0, "failures": 0, "retries": 0, "rerouted": 0, "threads": 0, "input": 0, "cached": 0,
+                       "output": 0, "reasoning": 0}
+
+    def codex(self):
+        """The running app server; a new one if the last has died."""
+        with self.starting:
+            if self.server is None or not self.server.alive:
+                self.server = Codex(self.command, self.home)
+            return self.server
+
+    def status(self):
+        limits = self.codex().read_limits()
+        window = limits.get("primary") or {}
+        with self.lock:
+            return {"used_percent": window.get("usedPercent"), "stop_at": self.stop_at, "resets_at": window.get("resetsAt"),
+                    "limit_reached": limits.get("rateLimitReachedType"), "open_talks": len(self.talks), **self.counts}
+
+    def check(self):
+        used = (self.codex().limits.get("primary") or {}).get("usedPercent")
+        if used is None or used >= self.stop_at:
+            raise Final(403, f"weekly Codex allowance at {used}%, stop mark {self.stop_at}%")
+
+    def sweep(self):
+        """Close the threads of finished games."""
+        with self.lock:
+            old = [key for key, talk in self.talks.items() if time.time() - talk.used > IDLE]
+            talks = [self.talks.pop(key) for key in old]
+        for talk in talks:
+            talk.close()
+
+    def complete(self, payload):
+        """One chat completion."""
+        model = payload["model"].split("/", 1)[-1]  # "codex/<model>"
+        tools, messages = payload.get("tools") or [], [plain(m) for m in payload["messages"]]
+        cut = max((i + 1 for i, m in enumerate(messages) if m["role"] == "assistant"), default=0)
+        with self.lock:
+            talk = self.talks.pop(digest(model, tools, messages[:cut]), None) if cut else None
+        opened, started, tries = "goes on" if talk else "again" if cut else "new", time.time(), 0
+        with self.gate:
+            waited = time.time() - started
+            while True:
+                try:
+                    self.check()
+                    if talk is None:
+                        self.sweep()
+                        self.count(threads=1)
+                        talk = Talk(self.codex(), model, tools, messages, self.effort)
+                    else:
+                        talk.add(messages[cut:])
+                    reply = talk.read(self.timeout)
+                    break
+                except (Lost, Final) as exc:
+                    if talk is not None:
+                        talk.close()
+                    talk, final = None, isinstance(exc, Final) or tries == len(self.pauses)
+                    self.count(**{"failures" if final else "retries": 1})
+                    self.record({"error": str(exc), "final": final, "try": tries + 1})
+                    if final:
+                        raise
+                    opened = "again"
+                    time.sleep(self.pauses[tries])
+                    tries += 1
+        message = {"role": "assistant", "content": reply["text"] or None}
+        if reply["calls"]:
+            message["tool_calls"] = [{"id": i, "type": "function", "function": {"name": n, "arguments": a}}
+                                     for i, n, a in reply["calls"]]
+        talk.used, usage = time.time(), reply["usage"] or add_usage(None, None)
+        with self.lock:
+            self.talks[digest(model, tools, [*messages, plain(message)])] = talk
+        self.count(replies=1, rerouted=int(reply["model"] != model), input=usage["inputTokens"], cached=usage["cachedInputTokens"],
+                   output=usage["outputTokens"], reasoning=usage["reasoningOutputTokens"])
+        finish = "tool_calls" if reply["calls"] else "stop"
+        self.record({"thread": talk.thread, "opened": opened, "model": reply["model"], "effort": talk.effort,
+                     "response": reply["response"], "input": usage["inputTokens"], "cached": usage["cachedInputTokens"],
+                     "output": usage["outputTokens"], "reasoning": usage["reasoningOutputTokens"], "calls": len(reply["calls"]),
+                     "finish": finish, "seconds": round(time.time() - started, 2), "queued": round(waited, 2), "tries": tries + 1,
+                     "used_percent": (talk.codex.limits.get("primary") or {}).get("usedPercent")})
+        return {"id": reply["response"], "object": "chat.completion", "created": int(time.time()),
+                "model": reply["model"], "provider": "codex-subscription",
+                "choices": [{"index": 0, "finish_reason": finish, "message": message}],
+                "usage": {"prompt_tokens": usage["inputTokens"], "completion_tokens": usage["outputTokens"],
+                          "total_tokens": usage["inputTokens"] + usage["outputTokens"], "cost": 0,
+                          "prompt_tokens_details": {"cached_tokens": usage["cachedInputTokens"]},
+                          "completion_tokens_details": {"reasoning_tokens": usage["reasoningOutputTokens"]}}}
+
+    def once(self, key, payload):
+        """`complete`, but a request sent again with the same key gets the first one's answer."""
+        if not key:
+            return self.complete(payload)
+        with self.lock:
+            job, mine = self.answers.get(key), key not in self.answers
+            if mine:
+                job = self.answers[key] = Future()
+                while len(self.answers) > 2000:
+                    self.answers.popitem(last=False)
+        if mine:
+            try:
+                job.set_result(self.complete(payload))
+            except Exception as exc:
+                job.set_exception(exc)
+        return job.result()
+
+    def count(self, **more):
+        with self.lock:
+            for name, n in more.items():
+                self.counts[name] += n
+
+    def record(self, row):
+        if self.log:
+            with self.lock, open(self.log, "a", encoding="utf-8") as out:
+                out.write(json.dumps({"ts": round(time.time(), 2), **row}) + "\n")
+
+
 class Handler(BaseHTTPRequestHandler):
-    gate = threading.Semaphore(2)
-    token = ""
+    relay, token = None, ""
 
     def do_POST(self):
+        self.answer(lambda: self.relay.once(self.headers.get("Idempotency-Key"), self.payload()))
+
+    def do_GET(self):
+        self.answer(self.relay.status)
+
+    def payload(self):
+        size = int(self.headers.get("Content-Length", 0))
+        if size > MAX_BODY:
+            raise Final(413, "request too large")
+        return json.loads(self.rfile.read(size))
+
+    def answer(self, work):
         try:
             if not authorized(self.headers.get("Authorization", ""), self.token):
-                body, status = {"error": "unauthorized"}, 401
-                return
-            size = int(self.headers.get("Content-Length", 0))
-            if size > MAX_BODY:
-                body, status = {"error": "request too large"}, 413
-                return
-            payload = json.loads(self.rfile.read(size))
-            with self.gate:
-                body, status = run_codex(payload), 200
-        except UpstreamError as exc:
-            body, status = {"error": str(exc)}, exc.status
-        except subprocess.TimeoutExpired:
-            body, status = {"error": "codex timed out"}, 504
-        except Exception as exc:  # reported to the seat as a server error, which it treats as a skipped turn
-            body, status = {"error": f"{type(exc).__name__}: {exc}"[:500]}, 502
-        finally:
-            self.reply(body, status)
-
-    def reply(self, body, status):
+                raise Final(401, "unauthorized")
+            body, status = work(), 200
+        except Final as exc:
+            body, status = {"error": {"message": str(exc)}}, exc.status
+        except (KeyError, TypeError, ValueError) as exc:
+            body, status = {"error": {"message": f"{type(exc).__name__}: {exc}"[:500]}}, 400
+        except Exception as exc:
+            body, status = {"error": {"message": f"{type(exc).__name__}: {exc}"[:500]}}, 502
         data = json.dumps(body).encode()
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        except OSError:
+            pass  # the client went away; an answer with a key is kept for its next try
 
     def log_message(self, fmt, *args):
-        print("relay", fmt % args, flush=True)
+        pass
 
 
 def authorized(header, token):
@@ -170,38 +464,25 @@ def authorized(header, token):
     return bool(token) and secrets.compare_digest(header.encode(), f"Bearer {token}".encode())
 
 
-def self_test():
-    p = {"model": "codex/gpt-6.1-sol", "tools": [{"type": "function", "function": {"name": "build", "description": "Build",
-         "parameters": {"type": "object"}}}], "messages": [{"role": "system", "content": "rules"},
-         {"role": "assistant", "tool_calls": [{"id": "a", "function": {"name": "build", "arguments": "{}"}}]},
-         {"role": "tool", "tool_call_id": "a", "content": "{\"queued\": true}"}]}
-    text = prompt(p)
-    assert "- build: Build" in text and "[assistant called] a: build({})" in text and "[tool result a]" in text
-    m = message([{"name": "build", "arguments": "{\"x\": 1}"}])
-    assert m["tool_calls"][0]["function"] == {"name": "build", "arguments": "{\"x\": 1}"}
-    assert message([])["content"] and "tool_calls" not in message([])
-    assert authorized("Bearer t0k", "t0k") and not authorized("Bearer x", "t0k") and not authorized("", "")
-    assert not authorized("Bearer \u00e9", "t0k")
-    metadata = codex_metadata("requested", "model: served-model\nreasoning effort: high\n", "codex 1.0", "medium")
-    assert metadata == {"cli_version": "codex 1.0", "requested_model": "requested", "requested_reasoning": None,
-                        "config_reasoning": "medium", "served_model": "served-model", "served_reasoning": "high"}
-    assert codex_metadata(None, "", None, None)["served_reasoning"] is None
-    print("CODEX-RELAY-OFFLINE PASS")
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
+    ap.add_argument("--port", type=int, default=18080)
+    ap.add_argument("--jobs", type=int, default=8, help="replies at a time")
+    ap.add_argument("--effort", default="medium", help="reasoning effort")
+    ap.add_argument("--stop-at", type=float, default=75.0, help="percent of the weekly allowance that ends the run")
+    ap.add_argument("--timeout", type=float, default=900.0, help="seconds to wait for one reply before trying again")
+    ap.add_argument("--log", help="append one JSON line per reply here (token counts and times, no text)")
+    ap.add_argument("--codex-home", default=os.environ.get("CODEX_HOME") or "~/.codex", help="where the sign-in is")
+    a = ap.parse_args()
+    Handler.token = os.environ.get("CODEX_RELAY_TOKEN") or secrets.token_urlsafe(24)
+    with tempfile.TemporaryDirectory(prefix="codex-relay-") as home:
+        make_home(home, Path(a.codex_home).expanduser(), a.effort)
+        Handler.relay = Relay(home, effort=a.effort, jobs=a.jobs, stop_at=a.stop_at, timeout=a.timeout, log=a.log)
+        print(f"codex relay on http://127.0.0.1:{a.port}, {json.dumps(Handler.relay.status())}", flush=True)
+        if not os.environ.get("CODEX_RELAY_TOKEN"):
+            print(f"relay token (the client's API key): {Handler.token}", flush=True)
+        ThreadingHTTPServer(("127.0.0.1", a.port), Handler).serve_forever()
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--port", type=int, default=18080)
-    ap.add_argument("--jobs", type=int, default=2)
-    ap.add_argument("--self-test", action="store_true")
-    a = ap.parse_args()
-    if a.self_test:
-        self_test()
-    else:
-        CLI_VERSION, CONFIG_REASONING = codex_startup_metadata()
-        Handler.gate = threading.Semaphore(a.jobs)
-        Handler.token = os.environ.get("CODEX_RELAY_TOKEN") or secrets.token_urlsafe(24)
-        print(f"codex relay on http://127.0.0.1:{a.port}/chat/completions, {a.jobs} at a time", flush=True)
-        if not os.environ.get("CODEX_RELAY_TOKEN"):
-            print(f"relay token (pass as OPENROUTER_API_KEY): {Handler.token}", flush=True)
-        ThreadingHTTPServer(("127.0.0.1", a.port), Handler).serve_forever()
+    main()

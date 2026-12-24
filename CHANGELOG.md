@@ -16,6 +16,7 @@ are grouped by date, newest first. Results live in [docs/mvm-ratings.md](docs/mv
 
 ### Changed
 
+- `eval/codex_relay.py` now runs LLM seats on a ChatGPT subscription through `codex app-server`, one isolated thread per game, in place of one `codex exec` per request. The model gets only the game's prompt, messages and tools, can send several orders in one reply and can answer in plain text (the practice notebook needs that). Threads keep the prompt cache; a dropped connection is retried in a new thread. `--stop-at` ends the run at a share of the weekly allowance, and `GET /status` reports it. Give the model zero prices: `usage.cost` is 0 and the token counts are real. Runs made through the old relay used a different prompt and are not comparable.
 - Skills variants can change the base scenario, stressor, starting conditions and brief. A different base can also supply a validated objective. The new private set replaces seed-only tests, and archived rows still verify against their original commitments.
 - `pvp-oasis-balanced-v1` is no longer described as seat-balanced: an 18-seed `eval.seat_balance` screen fails (western keep wins rush 15–3, p 0.0075; economy 14–4, p 0.031). Use it only with paired seat swaps.
 
