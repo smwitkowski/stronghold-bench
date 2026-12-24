@@ -278,6 +278,17 @@ def test_press_bot_attacks_a_lord_already_in_view_when_no_enemy_is_outside_it():
     assert field.orders == [("attack", [3], 99)]
 
 
+@pytest.mark.parametrize("wood, buildings, bought", [(0, ["market"], True), (10, ["market"], False), (0, [], False),
+                                                      (0, ["market", "mercenary_post"], False)])
+def test_press_bot_buys_the_wood_its_recruiting_post_needs(wood, buildings, bought):
+    field = Field([])
+    state = {**field.state(), "gold": 100, "stock": {"wood": wood}, "buildings": [{"type": b} for b in buildings]}
+    field.state, field.find_sites = lambda: state, lambda *a, **k: []
+    field.trade = lambda good, qty: field.orders.append((good, qty))
+    F.PressBot(1).step(field)
+    assert field.orders == ([("wood", 10)] if bought else [])
+
+
 def test_press_bot_waits_out_its_delay_and_moves_when_no_lord_is_seen():
     field = Field([{"id": 3, "type": "spearman", "owner": 1}], lord_at=None)
     bot = F.PressBot(1, delay=2)
