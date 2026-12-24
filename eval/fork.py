@@ -101,6 +101,15 @@ def margin(end):
     return share[0] - share[1]
 
 
+def position(state):
+    """What one seat holds right now: the plain numbers a rewound value has to beat."""
+    own = state["own_units"]
+    army = [u for u in own if u["type"] in FIGHTERS]
+    return {"lord_hp": next((u["hp"] for u in own if u["id"] == state.get("own_lord_id")), None),
+            "army": len(army), "army_hp": sum(u["hp"] for u in army), "gold": state["gold"],
+            "buildings": len(state["buildings"]), "population": state["population"]}
+
+
 def first_difference(entries, replayed, upto):
     """None, or where the replayed log leaves the original within its first `upto` slices."""
     a, b = (next(e for e in log if e.get("kind") == "start") for log in (entries, replayed))
@@ -138,6 +147,7 @@ def fork(original, at, policies=None, *, key=None, image=None, container_factory
             check_bridge_protocol(players[1], start)
             for entry in slices if policies is None else slices[:at]:
                 reply = end_turns(players, _submit_slice(entries, entry["slice"], players, skip), stagger)
+            held = None if policies is None else {seat: position(players[seat].state()) for seat in players}
             bots = {} if policies is None else {seat: policies(seat) for seat in players}
             for seat, bot in bots.items():
                 bot.player = seat
@@ -171,6 +181,7 @@ def fork(original, at, policies=None, *, key=None, image=None, container_factory
             "difference": first_difference(entries, replayed, len(slices) if policies is None else at),
             "same_ending": end["outcome"] == logged["outcome"] and end["tick"] == logged["tick"],
             "outcome": end["outcome"], "end_tick": end["tick"], "margin": round(margin(end), 6),
+            "position": held,
             "logged_winner": logged["outcome"].get("winner"), "logged_slices": len(slices),
             "authenticated": key is not None, "seconds": round(time.monotonic() - began, 1)}
 

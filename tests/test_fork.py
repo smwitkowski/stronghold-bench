@@ -22,7 +22,9 @@ class Game:
         self.effect_buffer = EffectBuffer()
 
     def state(self, *, player):
-        return {"player": player, "tick": self.tick, "hp": dict(self.hp)}
+        return {"player": player, "tick": self.tick, "gold": 7, "population": 3, "buildings": [], "own_lord_id": player,
+                "own_units": [{"id": player, "type": "lord", "hp": self.hp[player]},
+                              {"id": 5, "type": "archer", "hp": 4}, {"id": 6, "type": "peasant", "hp": 9}]}
 
     def pins(self):
         return {"exe_sha256": "e", "ucp3_version": "3", "module_sha256": "m", "save_sha256": "v"}
@@ -62,6 +64,9 @@ class Client:
 
     def attack(self):
         return self._call("attack", unit_ids=[1], target_id=9)
+
+    def state(self):
+        return self._call("state")
 
     def health(self):
         return {"ok": True, "flush_order": self.box.referee.flush_order, "admission": self.box.referee.admission}
@@ -142,6 +147,7 @@ def test_policies_take_over_at_the_fork_and_both_seats_are_theirs(tmp_path, orig
     row = F.fork(original, 2, make, key=KEY.encode(), container_factory=Container(tmp_path / "fork"))
     assert row["difference"] is None and not row["control"] and not row["same_ending"]
     assert row["margin"] == pytest.approx((60 - 40 - 40) / 60, abs=1e-6)  # seat 2's four hits after seat 1's two
+    assert row["position"][2] == {"lord_hp": 40, "army": 1, "army_hp": 4, "gold": 7, "buildings": 0, "population": 3}
     assert [b.player for b in bots] == [1, 2] and all(b.seen == CAP - 2 for b in bots)
 
 
