@@ -5,6 +5,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
+from eval.league import BudgetMeter
 from eval.skills import load, practice as P, runner
 
 PRICES = {"m": [1, 2, 0.1]}
@@ -26,7 +27,7 @@ class Client:
     def create(self, **kwargs):
         self.sent.append(kwargs)
         value = self.replies.pop(0)
-        if isinstance(value, Exception):
+        if isinstance(value, BaseException):
             raise value
         return value
 
@@ -49,6 +50,10 @@ def fake_run(calls, status="finished"):
         log.write_text("".join(json.dumps({**e, "nonce": len(calls)}) + "\n" for e in (refused, end)))
         row["episode_sha256"] = hashlib.sha256(log.read_bytes()).hexdigest()
         runner._append(output / "results.jsonl", row)
+        if kwargs.get("prices"):  # charged as env.opponents does, under the same run name for every such attempt
+            meter = BudgetMeter(kwargs["ledger"], kwargs["budget"], kwargs["prices"])
+            meter.reserve("m", 100, 100, match_id=row["run"])
+            meter.record_actual("m", 100, 10, cost=0.02, match_id=row["run"])
         return row
     return run
 
@@ -61,6 +66,13 @@ def spec():
 def go(spec, out, client, calls, **kwargs):
     return P.practice(spec, "llm:m", out, client=client, budget=5, prices=PRICES,
                       run=fake_run(calls, kwargs.pop("status", "finished")), **kwargs)
+
+
+def stop(spec, out, client, calls, **kwargs):
+    """Play on until the process dies while the last attempt's notebook is being written."""
+    client.replies.append(KeyboardInterrupt())
+    with pytest.raises(KeyboardInterrupt):
+        go(spec, out, client, calls, **kwargs)
 
 
 def test_only_the_notebook_moves_between_attempts_and_public_variants_alternate(spec, tmp_path):
@@ -78,9 +90,9 @@ def test_only_the_notebook_moves_between_attempts_and_public_variants_alternate(
 def test_rerun_continues_after_the_last_notebook(spec, tmp_path):
     calls = []
     go(spec, tmp_path, Client(reply("one")), calls, attempts=1)
-    fake_run([])(spec, "p2", "llm:m", tmp_path / "attempt-2", notebook="one")  # played, but stopped before its update
+    stop(spec, tmp_path, Client(), calls, attempts=2)
     assert go(spec, tmp_path, Client(reply("two"), reply("three")), calls, attempts=3) == "three"
-    assert [c[2] for c in calls] == ["attempt-1", "attempt-3"] and calls[1][1] == "two"
+    assert [c[2] for c in calls] == ["attempt-1", "attempt-2", "attempt-3"] and calls[2][1] == "two"
 
 
 @pytest.mark.parametrize("replies, why", [
@@ -91,7 +103,7 @@ def test_failed_update_keeps_the_notebook_and_settles_each_request(spec, tmp_pat
     assert go(spec, tmp_path, Client(reply("one"), *replies), [], attempts=2) == "one"
     note = json.loads((tmp_path / "notebook-2.json").read_text())
     assert note["update"] == why and note["changed"] is False
-    assert len((tmp_path / "usage.jsonl").read_text().splitlines()) == 4
+    assert len((tmp_path / "usage.jsonl").read_text().splitlines()) == 6  # two games, one update, three failed asks
 
 
 def edit_row(directory, **change):
@@ -100,13 +112,13 @@ def edit_row(directory, **change):
 
 
 @pytest.mark.parametrize("change", [{"variant": "t1", "heldout": "f" * 64}, {"heldout": "f" * 64}, {"policy": "llm:other"},
-                                    {"challenge": "econ-2"}, {"notebook_sha256": P.digest("other")}, 
-                                    {"run": "econ-1.t1.llm-m"}, {"episode_sha256": "0" * 64}])
+                                    {"challenge": "econ-2"}, {"notebook_sha256": P.digest("other")},
+                                    {"requests": 3}, {"run": "econ-1.t1.llm-m"}, {"episode_sha256": "0" * 64}])
 def test_a_resumed_attempt_from_elsewhere_never_reaches_the_notebook(spec, tmp_path, change):
-    fake_run([])(spec, "public", "llm:m", tmp_path / "attempt-1", notebook="")
+    stop(spec, tmp_path, Client(), [], attempts=1)
     edit_row(tmp_path / "attempt-1", **change)
     client = Client()
-    with pytest.raises(runner.RunError, match="not from this practice|not the log"):
+    with pytest.raises(runner.RunError, match="not from this practice|not the log|not charged for"):
         go(spec, tmp_path, client, [], attempts=1)
     assert client.sent == []
 
@@ -147,8 +159,7 @@ def test_lost_or_colliding_ledgers_and_a_second_process_are_refused(spec, tmp_pa
 
 def test_a_ledger_of_the_same_length_is_not_the_same_ledger(spec, tmp_path):
     out = tmp_path / "out"
-    go(spec, out, Client(reply("one")), [], attempts=1)
-    fake_run([None])(spec, "p2", "llm:m", out / "attempt-2", notebook="one")  # interrupted before its update
+    stop(spec, out, Client(reply("one")), [], attempts=2)
     kept = (out / "spend.jsonl").read_text()
     (out / "spend.jsonl").write_text(kept.replace("0", "1", 1))
     with pytest.raises(runner.RunError, match="does not hold the spend"):
@@ -158,7 +169,7 @@ def test_a_ledger_of_the_same_length_is_not_the_same_ledger(spec, tmp_path):
 
 
 def test_turns_of_another_run_or_a_half_played_attempt_are_refused(spec, tmp_path):
-    fake_run([])(spec, "public", "llm:m", tmp_path / "attempt-1", notebook="")
+    stop(spec, tmp_path, Client(), [], attempts=1)
     transcript = tmp_path / "attempt-1" / "econ-1.public.llm-m.p1.messages.jsonl"
     transcript.write_text(json.dumps({"match_id": "econ-1.t1.llm-m", "turn": 1}) + "\n" + transcript.read_text())
     client = Client()
@@ -170,9 +181,26 @@ def test_turns_of_another_run_or_a_half_played_attempt_are_refused(spec, tmp_pat
     assert client.sent == []
 
 
+def test_checkpoints_without_their_mark_or_from_another_ledger_are_refused(spec, tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    stop(spec, a, Client(reply("one"), reply("two")), [], attempts=3)  # attempts 1 and 3 share a run name
+    stop(spec, b, Client(reply("one"), reply("two")), [None], attempts=3)
+    kept = (a / "attempt-3").rename(tmp_path / "kept")
+    (b / "attempt-3").rename(a / "attempt-3")
+    with pytest.raises(runner.RunError, match="was not charged for"):
+        go(spec, a, Client(), [], attempts=3)
+    (a / "attempt-3").rename(b / "attempt-3")
+    kept.rename(a / "attempt-3")
+    (a / "ledger-mark.json").rename(tmp_path / "mark")
+    with pytest.raises(runner.RunError, match="is missing"):
+        go(spec, a, Client(), [], ledger=tmp_path / "fresh.jsonl")
+    (tmp_path / "mark").rename(a / "ledger-mark.json")
+    assert go(spec, a, Client(reply("three")), [], attempts=3) == "three"
+
+
 def test_a_notebook_from_another_practice_of_the_same_skill_is_refused(spec, tmp_path):
     go(spec, tmp_path / "a", Client(reply("one")), [], attempts=1)
-    fake_run([None])(spec, "public", "llm:m", tmp_path / "b" / "attempt-1", notebook="")
+    stop(spec, tmp_path / "b", Client(), [None], attempts=1)
     (tmp_path / "b" / "notebook-1.json").write_bytes((tmp_path / "a" / "notebook-1.json").read_bytes())
     with pytest.raises(runner.RunError, match="was not written from"):
         go(spec, tmp_path / "b", Client(), [], attempts=2)

@@ -123,17 +123,25 @@ def _belongs(what, found, expected):
         raise RunError(f"{what} is not from this practice: {', '.join(wrong)}")
 
 
-def _mark_ledger(mark, ledger):
-    """Remember the ledger as it is now; _check_ledger then refuses one that has lost or changed any of it."""
+def _results_digest(directory):
+    return hashlib.sha256((directory / "results.jsonl").read_bytes()).hexdigest()
+
+
+def _mark_ledger(mark, ledger, directory):
+    """Remember the ledger as it is now, and the attempt it was last charged for."""
     data = ledger.read_bytes() if ledger.exists() else b""
-    _write(mark, json.dumps({"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}) + "\n")
+    _write(mark, json.dumps({"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+                             "attempt": _results_digest(directory)}) + "\n")
 
 
 def _check_ledger(mark, ledger):
-    if mark.exists():
-        seen, data = json.loads(mark.read_text(encoding="utf-8")), ledger.read_bytes() if ledger.exists() else b""
-        if len(data) < seen["bytes"] or hashlib.sha256(data[:seen["bytes"]]).hexdigest() != seen["sha256"]:
-            raise RunError(f"{ledger} does not hold the spend of this practice")
+    """The digest of the attempt last charged, after refusing a ledger that lost or changed anything it held then."""
+    if not mark.exists():
+        return None
+    seen, data = json.loads(mark.read_text(encoding="utf-8")), ledger.read_bytes() if ledger.exists() else b""
+    if len(data) < seen["bytes"] or hashlib.sha256(data[:seen["bytes"]]).hexdigest() != seen["sha256"]:
+        raise RunError(f"{ledger} does not hold the spend of this practice")
+    return seen["attempt"]
 
 
 def _attempt(directory, identity):
@@ -183,14 +191,16 @@ def _practice(spec, policy, output, ledger, *, attempts=5, budget=None, prices=N
     if budget is None or not prices:
         raise RunError("practice is paid and needs a budget and prices")
     from eval.league import BudgetMeter
-    mark = output / ".ledger-mark.json"
-    _check_ledger(mark, ledger)
+    mark = output / "ledger-mark.json"
+    charged = _check_ledger(mark, ledger)
     variants, notebook = sorted(public_ids(spec), key=lambda v: (v != "public", v)), ""
     for number in range(1, attempts + 1):
         saved, directory, before = output / f"notebook-{number}.json", output / f"attempt-{number}", notebook
         variant_id = variants[(number - 1) % len(variants)]
         identity = {"attempt": number, "challenge": spec["id"], "policy": policy, "variant": variant_id, "before": digest(before)}
         if saved.exists():
+            if charged is None:
+                raise RunError(f"{mark} is missing, so the spend of {directory} cannot be checked")
             note = json.loads(saved.read_text(encoding="utf-8"))
             _belongs(saved, note, {**identity, "sha256": digest(note["notebook"])})
             if _attempt(directory, identity).get("episode_sha256") != note["episode_sha256"]:
@@ -201,12 +211,14 @@ def _practice(spec, policy, output, ledger, *, attempts=5, budget=None, prices=N
             raise RunError(f"{saved} is missing but a later notebook exists")
         if (directory / "results.jsonl").exists():  # stopped between the attempt and its notebook update
             row = _attempt(directory, identity)
+            if _results_digest(directory) != charged:
+                raise RunError(f"{ledger} was not charged for {directory}; move it away to play it again")
         elif directory.exists() and any(directory.iterdir()):  # its transcript would run into the new one
             raise RunError(f"{directory} holds an attempt that never finished; move it away to play it again")
         else:
             run(spec, variant_id, policy, directory, notebook=notebook, ledger=ledger,
                 budget=budget, prices=prices, **options)
-            _mark_ledger(mark, ledger)
+            _mark_ledger(mark, ledger, directory)
             row = _attempt(directory, identity)
         note = {**identity, "run": row["run"], "episode_sha256": row.get("episode_sha256"), "score": row["score"], "status": row["status"],
                 "failure_class": row["failure_class"], "update": "skipped: no game result"}
@@ -222,7 +234,7 @@ def _practice(spec, policy, output, ledger, *, attempts=5, budget=None, prices=N
                 note["cut"] = max(0, len(text) - NOTEBOOK_CHARS)
                 notebook = text[:NOTEBOOK_CHARS]
         note.update(notebook=notebook, changed=notebook != before, sha256=digest(notebook))
-        _mark_ledger(mark, ledger)
+        _mark_ledger(mark, ledger, directory)
         _write(saved.with_suffix(".txt"), notebook)
         _write(saved, json.dumps(note, indent=1, sort_keys=True) + "\n")
     return notebook
