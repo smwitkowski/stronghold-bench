@@ -46,8 +46,9 @@ class PressBot(RushBot):
 
     def attack(self, game, state):
         buildings = {b.get("type") for b in state.get("buildings", [])}
-        if "mercenary_post" not in buildings and "market" in buildings and state.get("stock", {}).get("wood", 10) < 10:
-            self.order(game, "trade", "wood", 10)  # the post costs 10 wood; without it the gold buys nothing
+        short = 10 - state.get("stock", {}).get("wood", 10)  # the post costs 10 wood; without it the gold buys nothing
+        if "mercenary_post" not in buildings and "market" in buildings and short > 0:
+            self.order(game, "trade", "wood", 5 if short <= 5 else 10)  # wood is sold in fives
         kinds = {u["id"]: u["type"] for u in state["own_units"]}  # complete even when a large army empties `units`
         units = sorted(i for i in kinds if kinds[i] in FIGHTERS)[self.guard:]
         dots = [d for d in state.get("minimap", []) if d[2] not in (0, self.player)]  # enemies outside the view only
