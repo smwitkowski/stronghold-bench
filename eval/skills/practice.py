@@ -35,6 +35,9 @@ Rewrite the whole notebook. Keep what still holds, correct what this attempt dis
 
 Reply with the notebook text only, at most {NOTEBOOK_CHARS} characters. Anything longer is cut off."""
 
+SHORTEN = """That notebook has {size} characters and the limit is {limit}. Rewrite all of it within the limit: drop or merge the least useful lines and keep what to do next time.
+Reply with the notebook text only."""
+
 
 def _short(value, size):
     text = value if isinstance(value, str) else json.dumps(value, sort_keys=True, default=str)
@@ -72,12 +75,12 @@ def update_messages(spec, notebook, row, record, entries):
     state = scored_state(entries)
     result = {k: row.get(k) for k in ("status", "failure_class", "passed", "score", "value")}
     result.update(gates=evaluate(spec["objective"], state)["gates"], objective=spec["objective"],
-                  end_of_match=state["summary"]["1"] if state else None)
+                  end_of_match={"agent": state["summary"]["1"], "opponent": state["summary"]["2"]} if state else None)
     return [{"role": "system", "content": INSTRUCTIONS},
             {"role": "user", "content": "\n\n".join([
                 f"Challenge {spec['id']}: {spec['brief']}",
                 "Your notebook before this attempt:\n" + (notebook or "(empty)"),
-                "Result of this attempt (score runs from 0 to 1):\n" + json.dumps(result, sort_keys=True),
+                "Result of this attempt (score runs from 0 to 1; agent is you, opponent is the other side):\n" + json.dumps(result, sort_keys=True),
                 "Orders refused when the turn ran:\n" + ("\n".join(refusals(entries)) or "(none)"),
                 "What you did:\n" + record])}]
 
@@ -111,6 +114,14 @@ def ask(client, model, messages, meter, *, context, sleep=time.sleep):
         if attempt < 2:
             sleep(2 ** attempt)
     return None, reason
+
+
+def fit(text):
+    """The text within the limit, without the line the limit falls in. If that would lose over half, the line is cut."""
+    if len(text) <= NOTEBOOK_CHARS:
+        return text
+    whole = text[:max(0, text.rfind("\n", 0, NOTEBOOK_CHARS + 1))].rstrip()
+    return whole if len(whole) >= NOTEBOOK_CHARS // 2 else text[:NOTEBOOK_CHARS]
 
 
 def digest(text):
@@ -236,11 +247,17 @@ def _practice(spec, policy, output, ledger, *, attempts=5, budget=None, prices=N
                 from openai import OpenAI
                 client = OpenAI(max_retries=0, timeout=180.0)
             messages = update_messages(effective_spec(spec, variant(spec, variant_id)), notebook, row, attempt_record(transcript), read_log(episode))
-            text, note["update"] = ask(client, model, messages, BudgetMeter(ledger, budget, prices),
-                                       context={"match_id": f"{row['run']}.notebook-{number}"})
+            meter, context = BudgetMeter(ledger, budget, prices), {"match_id": f"{row['run']}.notebook-{number}"}
+            text, note["update"] = ask(client, model, messages, meter, context=context)
+            if text is not None and len(text) > NOTEBOOK_CHARS:  # a cut drops the end, usually the plan for the next attempt
+                note["too_long"] = len(text)
+                shorter, note["shortened"] = ask(client, model, messages + [
+                    {"role": "assistant", "content": text},
+                    {"role": "user", "content": SHORTEN.format(size=len(text), limit=NOTEBOOK_CHARS)}], meter, context=context)
+                text = shorter or text
             if text is not None:
-                note["cut"] = max(0, len(text) - NOTEBOOK_CHARS)
-                notebook = text[:NOTEBOOK_CHARS]
+                notebook = fit(text)
+                note["cut"] = len(text) - len(notebook)
         note.update(notebook=notebook, changed=notebook != before, sha256=digest(notebook))
         text = json.dumps(note, indent=1, sort_keys=True) + "\n"
         journal.add(saved.name, text)

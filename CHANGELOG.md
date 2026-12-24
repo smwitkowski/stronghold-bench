@@ -11,6 +11,7 @@ are grouped by date, newest first. Results live in [docs/mvm-ratings.md](docs/mv
 
 ### Fixed
 
+- `eval.skills.practice` names both sides in the end-of-match numbers it shows the notebook writer. It used to show only the player's own, unlabelled, and a model read its own lord's full health as the enemy's and wrote off three wins. A notebook over the limit goes back to the model once to be shortened (one more paid request) instead of being cut mid-sentence. Practice results from before this change used the old text.
 - `eval.fork` no longer aborts on a logged `look` at a point off the map. The match refused it as well but did not log the refusal; any other `look` failure is still fatal.
 
 ### Changed

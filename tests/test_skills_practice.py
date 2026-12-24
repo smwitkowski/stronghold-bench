@@ -247,9 +247,32 @@ def test_attempt_without_a_result_asks_nothing(spec, tmp_path):
     assert client.sent == [] and "skipped" in json.loads((tmp_path / "notebook-1.json").read_text())["update"]
 
 
-def test_long_notebook_is_cut_and_recorded(spec, tmp_path):
-    assert len(go(spec, tmp_path, Client(reply("x" * 5000)), [], attempts=1)) == P.NOTEBOOK_CHARS
-    assert json.loads((tmp_path / "notebook-1.json").read_text())["cut"] == 1000
+def test_the_model_shortens_a_long_notebook_itself(spec, tmp_path):
+    client = Client(reply("x" * 5000), reply("short"))
+    assert go(spec, tmp_path, client, [], attempts=1) == "short"
+    note = json.loads((tmp_path / "notebook-1.json").read_text())
+    assert (note["too_long"], note["shortened"], note["cut"], note["update"]) == (5000, "ok", 0, "ok")
+    first, second = (sent["messages"] for sent in client.sent)
+    assert second[:len(first)] == first and second[-2]["content"] == "x" * 5000 and "5000 characters" in second[-1]["content"]
+    held = [row for row in P.read_log(tmp_path / "spend.jsonl") if row["match_id"].endswith(".notebook-1") and "kind" not in row]
+    assert len(held) == 2  # each request is reserved and settled on its own
+
+
+@pytest.mark.parametrize("second", [[reply("line\n" * 1000)], [reply(""), reply(""), reply("")]])
+def test_a_notebook_that_stays_too_long_loses_whole_lines_and_says_so(spec, tmp_path, monkeypatch, second):
+    monkeypatch.setattr(P.time, "sleep", lambda _: None)
+    notebook = go(spec, tmp_path, Client(reply("line\n" * 1000), *second), [], attempts=1)
+    assert notebook == ("line\n" * 800).rstrip() and len(notebook) <= P.NOTEBOOK_CHARS
+    assert json.loads((tmp_path / "notebook-1.json").read_text())["cut"] == 1000 * 5 - 1 - len(notebook)
+    assert len(P.fit("title\n" + "x" * 5000)) == P.NOTEBOOK_CHARS and P.fit("a\nb") == "a\nb"
+
+
+def test_the_writer_is_told_whose_numbers_are_whose(spec):
+    end = {"kind": "match_end", "tick": 6000, "outcome": {"winner": 1}, "summary": {"1": {**SEAT, "lord_hp": 150000}, "2": {**SEAT, "lord_hp": 0}}}
+    text = P.update_messages(spec, "", {"score": 1.0}, "", [end])[1]["content"]
+    result = json.loads(next(line for line in text.splitlines() if line.startswith('{"')))
+    assert (result["end_of_match"]["agent"]["lord_hp"], result["end_of_match"]["opponent"]["lord_hp"]) == (150000, 0)
+    assert "agent is you" in text
 
 
 def test_budget_stops_before_the_request(spec, tmp_path):
