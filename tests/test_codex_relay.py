@@ -1,27 +1,35 @@
 import json
 import sys
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from http.server import ThreadingHTTPServer
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 import pytest
 
+from env.opponents import LLMOpponent
 from eval import codex_relay
 from eval.codex_relay import Final, Relay, make_home
 
 # A stand-in for `codex app-server`. The model in it calls the tools named after "call" ("look!" sends broken arguments)
-# and otherwise says what its thread contains. Events come in the order the real server sends them: the last call of a
-# reply is handed out after the reply is complete, and an error Codex gives itself waits until the other calls are answered.
+# and otherwise says what its thread contains. Events come as the real server sends them: the last call of a reply is handed
+# out after the reply is complete, every call's result comes back as an event once the calls before it have theirs, and the
+# history put into a thread comes back too, as events of another turn.
 FAKE = r'''
-import json, os, sys
+import json, os, sys, time
 home, threads, pending, count = os.environ["CODEX_HOME"], {}, {}, 0
 
 def out(**message):
     print(json.dumps(message), flush=True)
 
 def note(method, thread, **params):
-    out(method=method, params={"threadId": thread, "turnId": "u", **params})
+    out(method=method, params={"threadId": thread, "turnId": threads[thread]["turn"], **params})
+
+def limits():
+    used = [{"usedPercent": int(n), "resetsAt": 9} for n in open(os.path.join(home, "used")).read().split()]
+    return {"rateLimits": {"limitId": "codex", **dict(zip(("primary", "secondary"), used))}}
 
 def number():
     global count
@@ -35,9 +43,13 @@ def first(name):
 def complete(t):
     note("rawResponse/completed", t, responseId="r" + number(),
          usage={"inputTokens": 100, "cachedInputTokens": 80, "outputTokens": 7, "reasoningOutputTokens": 3})
+    out(method="account/rateLimits/updated", params=limits())
+
+def end(t, status, error=None):
+    out(method="turn/completed", params={"threadId": t, "turn": {"id": threads[t]["turn"], "status": status, "error": error}})
 
 def fail(t, info):
-    note("turn/completed", t, turn={"status": "failed", "error": {"message": "no", "codexErrorInfo": info}})
+    end(t, "failed", {"message": "no", "codexErrorInfo": info})
 
 def think(t):
     thread = threads[t]
@@ -45,23 +57,27 @@ def think(t):
     word, *names = last[1].split() if last[0] == "user" else [""]
     if word == "limit":
         return fail(t, "usageLimitExceeded")
+    if word == "full":
+        return fail(t, "contextWindowExceeded")
     if word == "drop" and first(word):
         return fail(t, {"responseStreamDisconnected": {"httpStatusCode": None}})
     if word == "die" and first(word):
         os._exit(1)
-    if word == "hang" and first(word):
+    if word == "stuck" and first(word):
+        time.sleep(1000)
+    if word == "hang" and first(word) or word == "silent":
         return
     if word == "other":
         note("model/rerouted", t, fromModel="m", toModel="n", reason="highRiskCyberActivity")
+        word, *names = names
     if word != "call":
-        text = json.dumps(thread)
+        text = "same" if word == "same" else json.dumps({**thread, "open": list(threads)})
         note("rawResponseItem/completed", t, item={"type": "reasoning"})
         note("rawResponseItem/completed", t, item={"type": "message", "role": "assistant",
                                                    "content": [{"type": "output_text", "text": text}]})
         thread["history"].append(["assistant", text])
         complete(t)
-        return note("turn/completed", t, turn={"status": "completed", "error": None})
-    thread["calls"] = {}
+        return end(t, "completed")
     for n, name in enumerate(names):
         call, broken = "c" + number(), name.endswith("!")
         name, arguments = name.rstrip("!"), "{bad" if broken else "{}"
@@ -74,15 +90,20 @@ def think(t):
         else:
             thread["calls"][call] = None
             pending["q" + call] = t, call
-            out(id="q" + call, method="item/tool/call", params={"threadId": t, "callId": call, "tool": name, "arguments": {}})
+            out(id="q" + call, method="item/tool/call", params={"threadId": t, "turnId": thread["turn"], "callId": call,
+                                                                "tool": name, "arguments": {}})
     answered(t)
 
 def answered(t):
     thread = threads[t]
-    if None in thread["calls"].values():
-        return
-    thread["history"] += [["output", call, text] for call, text in thread["calls"].items()] + thread["steered"]
-    thread["calls"], thread["steered"] = {}, []
+    for call, text in list(thread["calls"].items()):
+        if text is None:
+            return
+        del thread["calls"][call]
+        thread["history"].append(["output", call, text])
+        note("rawResponseItem/completed", t, item={"type": "function_call_output", "call_id": call, "output": text})
+    thread["history"] += thread["steered"]
+    thread["steered"] = []
     think(t)
 
 def item(x):
@@ -99,22 +120,28 @@ for line in sys.stdin:
         threads[t]["calls"][call] = m["result"]["contentItems"][0]["text"]
         answered(t)
     elif method == "account/rateLimits/read":
-        used = int(open(os.path.join(home, "used")).read())
-        out(id=m["id"], result={"rateLimits": {"limitId": "codex", "primary": {"usedPercent": used, "resetsAt": 9}}})
+        out(id=m["id"], result=limits())
     elif method == "thread/start":
         t = "t" + number()
         threads[t] = {"thread": t, "system": p["baseInstructions"], "tools": [x["name"] for x in p["dynamicTools"]],
-                      "history": [], "calls": {}, "steered": []}
+                      "history": [], "calls": {}, "steered": [], "turn": None}
         out(id=m["id"], result={"thread": {"id": t}, "isolatedDynamicTools": p["isolatedDynamicTools"],
                                 "instructionSources": []})
     elif method in ("turn/start", "turn/steer"):
         texts = [["user", x["text"]] for x in p["input"]]
         threads[t]["history" if method == "turn/start" else "steered"] += texts
-        out(id=m["id"], result={"turn": {"id": "u"}})
+        if method == "turn/start":
+            threads[t]["turn"] = "u" + number()
+        out(id=m["id"], result={"turn": {"id": threads[t]["turn"]}})
         if method == "turn/start":
             think(t)
     elif method == "thread/inject_items":
         threads[t]["history"] += [item(x) for x in p["items"]]
+        for x in p["items"]:
+            note("rawResponseItem/completed", t, turnId="auto-compact-0", item=x)
+        out(id=m["id"], result={})
+    elif method == "thread/unsubscribe":
+        del threads[t]
         out(id=m["id"], result={})
     elif "id" in m:
         out(id=m["id"], result={})
@@ -135,6 +162,29 @@ def start(tmp_path):
     for relay in made:
         if relay.server:
             relay.server.process.kill()
+
+
+@pytest.fixture
+def serve(start):
+    servers = []
+
+    def make(**options):
+        relay = start(**options)
+        handler = type("Handler", (codex_relay.Handler,), {"relay": relay, "token": "test-token"})
+        servers.append(ThreadingHTTPServer(("127.0.0.1", 0), handler))
+        threading.Thread(target=servers[-1].serve_forever, daemon=True).start()
+        return relay, f"http://127.0.0.1:{servers[-1].server_port}"
+    yield make
+    for server in servers:
+        server.shutdown()
+        server.server_close()
+
+
+def until(condition):
+    end = time.time() + 15
+    while not condition():
+        assert time.time() < end
+        time.sleep(0.02)
 
 
 def tools(*names):
@@ -202,6 +252,30 @@ def test_two_games_with_the_same_start_stay_apart(start):
     assert seen(games[0])["thread"] != seen(games[1])["thread"]
 
 
+def test_two_games_with_the_same_words_so_far_both_go_on(start, tmp_path):
+    relay = start()
+    games = [[user("same")], [user("same")]]
+    for game in games:
+        ask(relay, game)
+    for name, game in zip("ab", games):
+        game.append(user(name))
+        ask(relay, game)
+    assert [seen(game)["history"] for game in games] == [[["user", "same"], ["assistant", "same"], ["user", n]] for n in "ab"]
+    assert opened(tmp_path) == ["new", "new", "goes on", "goes on"]
+
+
+def test_the_threads_used_longest_ago_are_closed(start, tmp_path):
+    relay = start(keep=1)
+    games = [[user(name)] for name in "abc"]
+    for game in games:
+        ask(relay, game)
+    assert seen(games[2])["open"] == [seen(games[1])["thread"], seen(games[2])["thread"]]
+    games[0].append(user("more"))
+    ask(relay, games[0])
+    assert [h[0] for h in seen(games[0])["history"]] == ["user", "assistant", "user"]
+    assert opened(tmp_path) == ["new", "new", "new", "again"]
+
+
 @pytest.mark.parametrize("last", ["user", "tool"])
 def test_a_history_the_client_shortened_opens_a_new_thread(start, tmp_path, last):
     relay = start()
@@ -220,32 +294,60 @@ def test_a_history_the_client_shortened_opens_a_new_thread(start, tmp_path, last
     assert opened(tmp_path) == ["new", "goes on", "again"]
 
 
-def test_a_call_codex_answers_itself_does_not_block_the_reply(start):
+def test_history_that_comes_back_as_events_is_not_the_reply(start):
     relay = start()
-    messages = [user("call build look! fly")]
+    call = {"id": "c0", "type": "function", "function": {"name": "look", "arguments": "{}"}}
+    messages = [user("call look"), {"role": "assistant", "content": "old words", "tool_calls": [call]}, result(call, "one"),
+                user("call build")]
+    message = ask(relay, messages)["choices"][0]["message"]
+    assert message["content"] is None
+    assert [c["function"]["name"] for c in message["tool_calls"]] == ["build"]
+
+
+@pytest.mark.parametrize("names", ["build look! fly", "look! build", "fly"])
+def test_a_call_codex_answers_itself_gets_the_games_answer(start, tmp_path, monkeypatch, names):
+    monkeypatch.setattr(codex_relay, "GRACE", 0.2)
+    relay, messages = start(timeout=8), [user(f"call {names}")]
+    relay.codex()
+    started = time.time()
     ask(relay, messages)
+    assert time.time() - started < 5  # it does not wait for a call that Codex keeps to itself
+    assert messages[-1]["content"] == ""  # nor take what the model says next into this reply
     calls = messages[-1]["tool_calls"]
-    assert [c["function"]["name"] for c in calls] == ["build", "look", "fly"]  # the client counts the bad ones as refused
+    assert [c["function"]["name"] for c in calls] == [n.rstrip("!") for n in names.split()]  # the client counts bad ones too
     messages += [result(c, "from the game") for c in calls]
     ask(relay, messages)
-    assert [h[2] for h in seen(messages)["history"] if h[0] == "output"] == ["from the game", "codex: bad call", "codex: bad call"]
-    messages = [user("call fly")]
-    reply = ask(relay, messages)  # nothing for the client to answer, so it gets the reply after that one
-    assert reply["choices"][0]["finish_reason"] == "stop"
-    assert reply["usage"]["prompt_tokens"] == 200
+    thread = seen(messages)
+    assert [h[2] for h in thread["history"] if h[0] == "output"] == ["from the game"] * len(calls)
+    assert thread["open"] == [thread["thread"]]  # the thread with Codex's own words is closed
+    assert opened(tmp_path) == ["new", "again"]
 
 
-def test_the_stop_mark_and_the_usage_limit_end_the_run(start, tmp_path):
-    relay = start(stop_at=50)
+def test_the_usage_limit_ends_the_run_at_once(start):
+    relay = start()
     with pytest.raises(Final) as limit:
         ask(relay, [user("limit")])
     assert limit.value.status == 403
     assert relay.counts["retries"] == 0
-    (tmp_path / "used").write_text("50")
-    assert relay.status()["used_percent"] == 50
+
+
+def test_the_stop_mark_follows_the_account(start, tmp_path, monkeypatch):
+    def used(numbers):
+        (tmp_path / "used").write_text(numbers)
+    relay = start(stop_at=50)
+    ask(relay, [user("hello")])
+    used("10 50")  # the first window is nearly unused, the second is at the mark
+    ask(relay, [user("hello")])  # the last reading still counts, and this reply brings a new one
     with pytest.raises(Final, match="stop mark"):
         ask(relay, [user("hello")])
-    assert relay.counts["threads"] == 1
+    assert relay.counts["threads"] == 2
+    monkeypatch.setattr(codex_relay, "FRESH", 0)
+    used("1 2")  # a new week: nothing has come from Codex, so the relay has to ask
+    ask(relay, [user("hello")])
+    used("50")
+    with pytest.raises(Final, match="stop mark"):
+        ask(relay, [user("hello")])
+    assert relay.status()["used_percent"] == 50
 
 
 @pytest.mark.parametrize("trouble", ["drop", "die", "hang"])
@@ -262,35 +364,82 @@ def test_a_lost_thread_is_started_again(start, tmp_path, trouble):
     assert relay.counts["retries"] == 1
 
 
-def test_a_switch_to_another_model_is_reported_on_every_reply_of_that_turn(start):
+def test_a_server_that_stops_reading_is_replaced(start, tmp_path, monkeypatch):
     relay = start()
-    assert ask(relay, [user("other")])["model"] == "n"
-    assert relay.counts["rerouted"] == 1
+    relay.codex()
+    monkeypatch.setattr(codex_relay, "ANSWER", 2)
+    games = [[user("stuck")], [{"role": "system", "content": "x" * 300_000}, user("hello")]]  # more than a pipe holds
+    with ThreadPoolExecutor() as pool:
+        first = pool.submit(ask, relay, games[0])
+        until((tmp_path / "stuck.mark").exists)
+        ask(relay, games[1])
+        first.result()
+    assert [seen(game)["history"] for game in games] == [[["user", "stuck"]], [["user", "hello"]]]
 
 
-def test_http_needs_the_token_and_answers_a_repeated_key_once(start):
-    class Handler(codex_relay.Handler):
-        relay, token = start(), "test-token"
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+def test_a_switch_to_another_model_counts_for_the_whole_turn(start):
+    relay = start()
+    messages = [user("other call build")]
+    assert ask(relay, messages)["model"] == "n"
+    messages.append(result(messages[-1]["tool_calls"][0], "one"))
+    assert ask(relay, messages)["model"] == "n"  # Codex says it once per turn
+    messages.append(user("next turn"))
+    assert ask(relay, messages)["model"] == "m"
+    assert relay.counts["rerouted"] == 2
 
-    def post(token="test-token", key="k", data=None):
-        body = data or json.dumps({"model": "codex/m", "messages": [user("hello")]}).encode()
-        return json.load(urlopen(Request(f"http://127.0.0.1:{server.server_port}/v1/chat/completions", data=body,
+
+def test_a_broken_log_stops_the_start_but_not_a_reply(start, tmp_path, capsys):
+    with pytest.raises(OSError):
+        start(log=tmp_path / "missing" / "log.jsonl")
+    relay = start()
+    (tmp_path / "log.jsonl").unlink()
+    (tmp_path / "log.jsonl").mkdir()
+    assert ask(relay, [user("hello")])["choices"]
+    assert "cannot write the log" in capsys.readouterr().err
+
+
+def test_http_needs_the_token_and_answers_a_repeated_key_once(serve, tmp_path, monkeypatch):
+    relay, url = serve(stop_at=50)
+
+    def post(text="hello", token="test-token", key="k", data=None):
+        body = data or json.dumps({"model": "codex/m", "messages": [user(text)]}).encode()
+        return json.load(urlopen(Request(f"{url}/v1/chat/completions", data=body,
                                          headers={"Authorization": f"Bearer {token}", "Idempotency-Key": key})))
-    try:
-        for bad, status in (({"token": "wrong"}, 401), ({"data": b"{}", "key": "x"}, 400), ({"data": b"{", "key": "y"}, 400)):
-            with pytest.raises(HTTPError) as raised:
-                post(**bad)
-            assert raised.value.code == status
-            assert json.load(raised.value)["error"]["message"]
-        reply = post()
-        assert post() == reply
-        assert post(key="other")["id"] != reply["id"]
-        assert Handler.relay.counts["replies"] == 2
-    finally:
-        server.shutdown()
-        server.server_close()
+    for bad, status in (({"token": "wrong"}, 401), ({"data": b"{}", "key": "x"}, 400), ({"data": b"{", "key": "y"}, 400)):
+        with pytest.raises(HTTPError) as raised:
+            post(**bad)
+        assert raised.value.code == status
+        assert json.load(raised.value)["error"]["message"]
+    reply = post()
+    assert post() == reply
+    assert post(key="other")["id"] != reply["id"]
+    assert post("something else")["id"] != reply["id"]
+    assert relay.counts["replies"] == 3
+    monkeypatch.setattr(codex_relay, "FRESH", 0)
+    (tmp_path / "used").write_text("50")
+    with pytest.raises(HTTPError):
+        post(key="later")
+    (tmp_path / "used").write_text("40")
+    assert post(key="later")["choices"]  # a failure is not kept
+
+
+def test_the_openai_client_gets_calls_errors_and_its_own_timeout(serve):
+    openai = pytest.importorskip("openai")
+    relay, url = serve()
+    client = openai.OpenAI(base_url=url, api_key="test-token", max_retries=0, timeout=20)
+
+    def create(text, **options):
+        return client.chat.completions.create(model="codex/m", messages=[user(text)], tools=tools("build"), **options)
+    reply = create("call build")
+    assert reply.choices[0].message.tool_calls[0].function.name == "build"
+    assert reply.usage.prompt_tokens_details.cached_tokens == 80
+    with pytest.raises(openai.BadRequestError) as full:
+        create("full")
+    assert LLMOpponent._is_context_length_error(full.value)  # so the game's client drops old messages and tries again
+    with pytest.raises(openai.APITimeoutError):
+        create("silent", timeout=1)
+    until(lambda: relay.counts["failures"] == 2)  # the relay stops too, long before its own 20 seconds
+    assert relay.counts["replies"] == 1
 
 
 def test_the_home_links_the_sign_in_and_takes_no_user_settings(tmp_path):

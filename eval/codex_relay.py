@@ -7,13 +7,16 @@
 Run it on the machine that is signed in to Codex; the sign-in never leaves it. Each game is one isolated Codex thread,
 so the model sees the game's own system prompt, messages and tools and nothing else: no Codex prompt, no shell, no files
 and none of the user's Codex settings (the relay makes its own CODEX_HOME, which only links to the sign-in file). The
-thread stays open for the whole game, which keeps the prompt cache warm. When the client drops old messages, or a thread
-is lost, the relay starts a new thread from the messages in the request.
+thread stays open between requests, which keeps the prompt cache warm. When the client drops old messages, or a thread is
+lost, the relay starts a new thread from the messages in the request.
 
 A subscription is not billed per call, so usage.cost is 0 and the token counts are the real ones; give the run's price
-file zero prices for the model. `--stop-at` is the share of the weekly allowance (in percent, everything on the account
-counted) after which the relay answers 403 instead of calling the model, so a run can neither use up the week nor reach
-the account's credits. GET /status reports the allowance and the counts so far.
+file zero prices for the model. `--stop-at` is the share of the allowance (in percent, everything on the account counted)
+after which the relay answers 403 instead of calling the model, so a run can neither use up the week nor reach the
+account's credits; replies already under way still finish. GET /status reports the allowance and the counts so far.
+
+When the service is busy the relay tries again for some minutes, but never longer than the client waits (the openai library
+sends its timeout along), so give a long run a long one: llm_options={"timeout": 3600}.
 
 Known differences from a metered API call: there is no output cap (max_completion_tokens is ignored), and the model's
 own reasoning stays in its thread between requests.
@@ -28,6 +31,7 @@ import os
 import queue
 import secrets
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -38,7 +42,9 @@ from pathlib import Path
 
 MAX_BODY = 4_000_000
 PAUSES = (5, 15, 30, 60, 120, 240)  # seconds before each new try after a passing fault: about 8 minutes in all
-IDLE = 7200  # a conversation nobody has continued for this long belongs to a finished game
+FRESH = 60  # seconds a reading of the allowance is good for
+ANSWER = 60  # seconds in which a working app server answers a request
+GRACE = 3  # seconds after a reply in which it hands over the reply's last call
 LIMITS = {"usageLimitExceeded", "sessionBudgetExceeded", "apiKeySpendLimitExceeded", "projectSpendLimitExceeded",
           "organizationSpendLimitExceeded", "gatewaySpendLimitExceeded"}
 REFUSALS = {"contextWindowExceeded", "modelNotFound", "inferenceHookDenied", "cyberPolicy", "bioPolicy",
@@ -72,7 +78,7 @@ def make_home(home, source, effort):
     (home / "catalog.json").write_text(json.dumps({"models": models}), encoding="utf-8")
     settings = {"model_catalog_json": str(home / "catalog.json"), "approval_policy": "never",
                 "sandbox_mode": "read-only", "web_search": "disabled", "model_verbosity": "medium",
-                "model_reasoning_effort": effort}
+                "model_reasoning_effort": effort, "thread_unload_delay_secs": 0}
     (home / "config.toml").write_text("".join(f"{k} = {json.dumps(v)}\n" for k, v in settings.items()), encoding="utf-8")
     return home
 
@@ -81,35 +87,48 @@ class Codex:
     """One `codex app-server` process: JSON-RPC over its stdin and stdout, many threads at once."""
 
     def __init__(self, command, home):
-        self.lock, self.last, self.alive = threading.Lock(), 0, True
-        self.waiting, self.inbox, self.limits = {}, {}, {}
+        self.lock, self.reading, self.last, self.alive = threading.Lock(), threading.Lock(), 0, True
+        self.waiting, self.inbox, self.outbox, self.limits, self.read_at = {}, {}, queue.Queue(), {}, 0.0
         folder = Path(home) / "empty"
         folder.mkdir(exist_ok=True)
         env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "USER", "TMPDIR", "LANG", "SSL_CERT_FILE")}
         with (Path(home) / "app-server.log").open("ab") as errors:
             self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
                                             text=True, encoding="utf-8", cwd=folder, env={**env, "CODEX_HOME": str(home)})
-        threading.Thread(target=self._read, daemon=True).start()
+        for work in (self._read, self._write):
+            threading.Thread(target=work, daemon=True).start()
         self.call("initialize", {"clientInfo": {"name": "stronghold_bench", "title": None, "version": "1"},
                                  "capabilities": {"experimentalApi": True, "requestAttestation": False}})
         self.send({"method": "initialized"})
-        self.read_limits()
 
-    def read_limits(self):
-        """Ask for the account's allowance. Every reply updates it too."""
-        self.limits = self.call("account/rateLimits/read", {"excludeResetCreditDetails": True})["rateLimits"]
-        return self.limits
+    def allowance(self, age):
+        """The allowance window with the most used up, read at most `age` seconds ago. Every reply updates it too."""
+        with self.reading:
+            if time.time() - self.read_at > age:
+                answer = self.call("account/rateLimits/read", {"excludeResetCreditDetails": True}, fatal=False)
+                self.limits, self.read_at = answer["rateLimits"], time.time()
+        return fullest(self.limits)
 
     def _read(self):
         try:
             for line in self.process.stdout:
                 self._route(json.loads(line))
         finally:
+            self.process.kill()
             with self.lock:
                 self.alive = False
                 boxes = [*self.waiting.values(), *self.inbox.values()]
             for box in boxes:
                 box.put(None)
+
+    def _write(self):
+        """On a thread of its own, so that a server that has stopped reading cannot block the callers."""
+        try:
+            while True:
+                self.process.stdin.write(json.dumps(self.outbox.get()) + "\n")
+                self.process.stdin.flush()
+        except (OSError, ValueError):
+            self.process.kill()
 
     def _route(self, message):
         params = message.get("params") or {}
@@ -118,39 +137,45 @@ class Codex:
         elif message["method"] == "account/rateLimits/updated":
             box, new = None, params["rateLimits"]
             if new.get("primary") and new.get("limitId") == self.limits.get("limitId"):
-                self.limits = new
+                self.limits, self.read_at = new, time.time()
         else:
             box = self.inbox.get(params.get("threadId"))
         if box is not None:
             box.put(message)
 
     def send(self, message):
-        with self.lock:
-            if not self.alive:
-                raise Lost("codex app-server stopped")
-            try:
-                self.process.stdin.write(json.dumps(message) + "\n")
-                self.process.stdin.flush()
-            except OSError as exc:
-                raise Lost(f"codex app-server stopped: {exc}") from exc
+        if not self.alive:
+            raise Lost("codex app-server stopped")
+        self.outbox.put(message)
 
-    def call(self, method, params, timeout=60):
+    def ask(self, method, params):
+        """Send a request. Its answer comes in the box returned."""
         box = queue.Queue()
         with self.lock:
             self.last += 1
             number = self.last
             self.waiting[number] = box
         self.send({"id": number, "method": method, "params": params})
+        return box
+
+    def call(self, method, params, fatal=True):
+        """`fatal`: no answer means that the server is stuck, so kill it. The next request then starts a new one."""
         try:
-            answer = box.get(timeout=timeout)
+            answer = self.ask(method, params).get(timeout=ANSWER)
         except queue.Empty:
-            self.waiting.pop(number, None)
-            raise Lost(f"{method}: no answer in {timeout} s") from None
+            if fatal:
+                self.process.kill()
+            raise Lost(f"{method}: no answer in {ANSWER} s") from None
         if answer is None:
             raise Lost("codex app-server stopped")
         if "error" in answer:
             raise Lost(f"{method}: {json.dumps(answer['error'])[:400]}")
         return answer["result"]
+
+
+def fullest(limits):
+    windows = [w for w in (limits.get("primary"), limits.get("secondary")) if w]
+    return max(windows, key=lambda w: w["usedPercent"], default={})
 
 
 def plain(message):
@@ -185,6 +210,8 @@ def fault(error):
     info = (error or {}).get("codexErrorInfo")
     name = info if isinstance(info, str) else next(iter(info or {}), "other")
     text = f"{name}: {(error or {}).get('message', '')}"[:500]
+    if name == "contextWindowExceeded":
+        text = f"maximum context length, {text}"  # the words clients look for before they drop old messages
     return Final(403, text) if name in LIMITS else Final(400, text) if name in REFUSALS else Lost(text)
 
 
@@ -192,8 +219,7 @@ class Talk:
     """One game's conversation, held open as one Codex thread."""
 
     def __init__(self, codex, model, tools, messages, effort):
-        self.codex, self.turn, self.pending, self.used = codex, None, {}, time.time()
-        self.asked, self.tools = model, {t["function"]["name"] for t in tools}
+        self.codex, self.turn, self.pending, self.key, self.asked = codex, None, {}, None, model
         system = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
         messages = [m for m in messages if m["role"] != "system"]
         started = codex.call("thread/start", {
@@ -233,54 +259,56 @@ class Talk:
             self.codex.send({"id": request, "result": {"success": True, "contentItems": [
                 {"type": "inputText", "text": results.get(call, "")}]}})
 
-    def answerable(self, call):
-        """False for a call Codex answers itself with an error: an unknown tool or arguments that are not JSON."""
-        try:
-            json.loads(call[2])
-        except ValueError:
-            return False
-        return call[1] in self.tools
-
     def read(self, timeout):
-        """The model's next reply: {text, calls, response, usage, model}."""
-        end, calls, done, reply = time.monotonic() + timeout, [], False, {"text": "", "response": None, "usage": None}
+        """The model's next reply: {text, calls, response, usage, open, model}. `open` is False when Codex has answered one
+        of the calls itself (an unknown tool, or arguments it cannot read). The thread then holds Codex's words where the
+        client's belong, so it must not go on."""
+        end, calls, done = time.monotonic() + timeout, [], False
+        reply = {"text": "", "calls": calls, "response": None, "usage": None, "open": True}
         while True:
+            left = end - time.monotonic()
             try:
-                message = self.inbox.get(timeout=max(0.0, end - time.monotonic()))
+                message = self.inbox.get(timeout=max(0.0, min(left, GRACE) if done and calls else left))
             except queue.Empty:
+                if done and calls:
+                    return {**reply, "open": False, "model": self.model}
                 raise Lost(f"no reply in {timeout:.0f} s") from None
             if message is None:
                 raise Lost("codex app-server stopped")
             method, params = message["method"], message.get("params") or {}
-            item = params.get("item") or {}
-            if method == "rawResponseItem/completed" and item.get("type") == "function_call":
-                calls.append([item["call_id"], item["name"], item["arguments"]])
-            elif method == "rawResponseItem/completed" and item.get("type") == "message" and item.get("role") == "assistant":
-                reply["text"] += "".join(part.get("text", "") for part in item["content"])
+            if params.get("turnId", self.turn) != self.turn:
+                continue  # the history a thread starts from comes back as events of another turn
+            if method == "rawResponseItem/completed":
+                if done and calls:  # Codex's own answer to a call
+                    return {**reply, "open": False, "model": self.model}
+                item = params["item"]
+                if item["type"] == "function_call":
+                    done = False
+                    calls.append([item["call_id"], item["name"], item["arguments"]])
+                elif item["type"] == "message" and item["role"] == "assistant":
+                    reply["text"] += "".join(part.get("text", "") for part in item["content"])
             elif method == "item/tool/call":
                 self.pending[params["callId"]] = message["id"]
             elif method == "rawResponse/completed":
-                done, reply["response"], reply["usage"] = True, params["responseId"], add_usage(reply["usage"], params["usage"])
+                done, reply["response"] = True, params["responseId"]
+                reply["usage"] = add_usage(reply["usage"], params["usage"])
             elif method == "model/rerouted":
                 self.model = params["toModel"]
             elif method == "turn/completed":
                 self.turn = None
                 if params["turn"]["status"] != "completed":
                     raise fault(params["turn"].get("error"))
-                return {**reply, "calls": [], "model": self.model}
-            if done and calls:
-                wanted = [call for call in calls if self.answerable(call)]
-                if not wanted:
-                    calls, done = [], False  # Codex has answered them all, so the model is already on its next reply
-                elif all(call[0] in self.pending for call in wanted):
-                    return {**reply, "calls": calls, "model": self.model}
+                return {**reply, "open": not calls, "model": self.model}
+            if done and calls and all(call[0] in self.pending for call in calls):
+                return {**reply, "model": self.model}
 
     def close(self):
+        """Have Codex drop the thread. Nothing depends on its answers, so nobody waits for them."""
         self.codex.inbox.pop(self.thread, None)
         try:
             if self.turn is not None:
-                self.codex.call("turn/interrupt", {"threadId": self.thread, "turnId": self.turn}, timeout=10)
-            self.codex.call("thread/unsubscribe", {"threadId": self.thread}, timeout=10)
+                self.codex.ask("turn/interrupt", {"threadId": self.thread, "turnId": self.turn})
+            self.codex.ask("thread/unsubscribe", {"threadId": self.thread})
         except Lost:
             pass
 
@@ -301,11 +329,14 @@ def digest(*parts):
 
 class Relay:
     def __init__(self, home, command=("codex", "app-server"), effort="medium", jobs=8, stop_at=75.0, timeout=900.0, log=None,
-                 pauses=PAUSES):
+                 pauses=PAUSES, keep=None):
+        """`keep`: how many threads stay open between requests, by default enough for several per game."""
         self.home, self.command, self.effort, self.stop_at = home, list(command), effort, stop_at
-        self.timeout, self.log, self.pauses = timeout, log, pauses
+        self.timeout, self.log, self.pauses, self.keep = timeout, log, pauses, keep or max(64, 4 * jobs)
         self.gate, self.lock, self.starting = threading.Semaphore(jobs), threading.Lock(), threading.Lock()
-        self.talks, self.answers, self.server = {}, OrderedDict(), None
+        self.talks, self.answers, self.server = [], OrderedDict(), None  # talks: the one used longest ago first
+        if log:
+            open(log, "a", encoding="utf-8").close()  # a wrong path should stop the start, not a game
         self.counts = {"replies": 0, "failures": 0, "retries": 0, "rerouted": 0, "threads": 0, "input": 0, "cached": 0,
                        "output": 0, "reasoning": 0}
 
@@ -317,45 +348,55 @@ class Relay:
             return self.server
 
     def status(self):
-        limits = self.codex().read_limits()
-        window = limits.get("primary") or {}
+        codex = self.codex()
+        window = codex.allowance(0)
         with self.lock:
             return {"used_percent": window.get("usedPercent"), "stop_at": self.stop_at, "resets_at": window.get("resetsAt"),
-                    "limit_reached": limits.get("rateLimitReachedType"), "open_talks": len(self.talks), **self.counts}
+                    "limit_reached": codex.limits.get("rateLimitReachedType"), "open_talks": len(self.talks), **self.counts}
 
     def check(self):
-        used = (self.codex().limits.get("primary") or {}).get("usedPercent")
+        used = self.codex().allowance(FRESH).get("usedPercent")
         if used is None or used >= self.stop_at:
-            raise Final(403, f"weekly Codex allowance at {used}%, stop mark {self.stop_at}%")
+            raise Final(403, f"Codex allowance at {used}%, stop mark {self.stop_at}%")
 
-    def sweep(self):
-        """Close the threads of finished games."""
+    def take(self, key):
+        """An open thread that holds exactly this conversation, if there is one."""
         with self.lock:
-            old = [key for key, talk in self.talks.items() if time.time() - talk.used > IDLE]
-            talks = [self.talks.pop(key) for key in old]
-        for talk in talks:
+            talk = next((t for t in self.talks if t.key == key), None)
+            if talk:
+                self.talks.remove(talk)
+            return talk
+
+    def trim(self):
+        """Close the threads used longest ago: of finished games, and of conversations the client has shortened since."""
+        with self.lock:
+            cut = max(0, len(self.talks) - self.keep)
+            old, self.talks = self.talks[:cut], self.talks[cut:]
+        for talk in old:
             talk.close()
 
-    def complete(self, payload):
-        """One chat completion."""
-        model = payload["model"].split("/", 1)[-1]  # "codex/<model>"
+    def complete(self, payload, patience=float("inf")):
+        """One chat completion. `patience`: how many seconds the client will wait for it."""
+        model, started, tries = payload["model"].split("/", 1)[-1], time.time(), 0  # "codex/<model>"
         tools, messages = payload.get("tools") or [], [plain(m) for m in payload["messages"]]
         cut = max((i + 1 for i, m in enumerate(messages) if m["role"] == "assistant"), default=0)
-        with self.lock:
-            talk = self.talks.pop(digest(model, tools, messages[:cut]), None) if cut else None
-        opened, started, tries = "goes on" if talk else "again" if cut else "new", time.time(), 0
+        talk = self.take(digest(model, tools, messages[:cut])) if cut else None
+        opened = "goes on" if talk else "again" if cut else "new"
         with self.gate:
             waited = time.time() - started
             while True:
                 try:
+                    left = started + patience - time.time()
+                    if left <= 0:
+                        raise Final(504, "the client has stopped waiting")
                     self.check()
                     if talk is None:
-                        self.sweep()
+                        self.trim()
                         self.count(threads=1)
                         talk = Talk(self.codex(), model, tools, messages, self.effort)
                     else:
                         talk.add(messages[cut:])
-                    reply = talk.read(self.timeout)
+                    reply = talk.read(min(self.timeout, left))
                     break
                 except (Lost, Final) as exc:
                     if talk is not None:
@@ -366,15 +407,19 @@ class Relay:
                     if final:
                         raise
                     opened = "again"
-                    time.sleep(self.pauses[tries])
+                    time.sleep(min(self.pauses[tries], max(0.0, started + patience - time.time())))
                     tries += 1
         message = {"role": "assistant", "content": reply["text"] or None}
         if reply["calls"]:
             message["tool_calls"] = [{"id": i, "type": "function", "function": {"name": n, "arguments": a}}
                                      for i, n, a in reply["calls"]]
-        talk.used, usage = time.time(), reply["usage"] or add_usage(None, None)
-        with self.lock:
-            self.talks[digest(model, tools, [*messages, plain(message)])] = talk
+        usage = reply["usage"] or add_usage(None, None)
+        if reply["open"]:
+            talk.key = digest(model, tools, [*messages, plain(message)])
+            with self.lock:
+                self.talks.append(talk)
+        else:
+            talk.close()
         self.count(replies=1, rerouted=int(reply["model"] != model), input=usage["inputTokens"], cached=usage["cachedInputTokens"],
                    output=usage["outputTokens"], reasoning=usage["reasoningOutputTokens"])
         finish = "tool_calls" if reply["calls"] else "stop"
@@ -382,7 +427,7 @@ class Relay:
                      "response": reply["response"], "input": usage["inputTokens"], "cached": usage["cachedInputTokens"],
                      "output": usage["outputTokens"], "reasoning": usage["reasoningOutputTokens"], "calls": len(reply["calls"]),
                      "finish": finish, "seconds": round(time.time() - started, 2), "queued": round(waited, 2), "tries": tries + 1,
-                     "used_percent": (talk.codex.limits.get("primary") or {}).get("usedPercent")})
+                     "open": reply["open"], "used_percent": fullest(talk.codex.limits).get("usedPercent")})
         return {"id": reply["response"], "object": "chat.completion", "created": int(time.time()),
                 "model": reply["model"], "provider": "codex-subscription",
                 "choices": [{"index": 0, "finish_reason": finish, "message": message}],
@@ -391,10 +436,11 @@ class Relay:
                           "prompt_tokens_details": {"cached_tokens": usage["cachedInputTokens"]},
                           "completion_tokens_details": {"reasoning_tokens": usage["reasoningOutputTokens"]}}}
 
-    def once(self, key, payload):
-        """`complete`, but a request sent again with the same key gets the first one's answer."""
+    def once(self, key, payload, patience=float("inf")):
+        """`complete`, but a request sent again with the same key gets the first one's reply."""
         if not key:
-            return self.complete(payload)
+            return self.complete(payload, patience)
+        key = digest(key, payload)
         with self.lock:
             job, mine = self.answers.get(key), key not in self.answers
             if mine:
@@ -403,9 +449,11 @@ class Relay:
                     self.answers.popitem(last=False)
         if mine:
             try:
-                job.set_result(self.complete(payload))
+                job.set_result(self.complete(payload, patience))
             except Exception as exc:
                 job.set_exception(exc)
+                with self.lock:
+                    self.answers.pop(key, None)  # whoever asks after a failure gets a new try
         return job.result()
 
     def count(self, **more):
@@ -415,15 +463,19 @@ class Relay:
 
     def record(self, row):
         if self.log:
-            with self.lock, open(self.log, "a", encoding="utf-8") as out:
-                out.write(json.dumps({"ts": round(time.time(), 2), **row}) + "\n")
+            try:
+                with self.lock, open(self.log, "a", encoding="utf-8") as out:
+                    out.write(json.dumps({"ts": round(time.time(), 2), **row}) + "\n")
+            except OSError as exc:  # a full disk must not cost the client its reply
+                print(f"codex relay: cannot write the log: {exc}", file=sys.stderr, flush=True)
 
 
 class Handler(BaseHTTPRequestHandler):
     relay, token = None, ""
 
     def do_POST(self):
-        self.answer(lambda: self.relay.once(self.headers.get("Idempotency-Key"), self.payload()))
+        patience = self.headers.get("X-Stainless-Read-Timeout") or "inf"  # the openai library's own timeout, in seconds
+        self.answer(lambda: self.relay.once(self.headers.get("Idempotency-Key"), self.payload(), float(patience)))
 
     def do_GET(self):
         self.answer(self.relay.status)
@@ -469,7 +521,7 @@ def main():
     ap.add_argument("--port", type=int, default=18080)
     ap.add_argument("--jobs", type=int, default=8, help="replies at a time")
     ap.add_argument("--effort", default="medium", help="reasoning effort")
-    ap.add_argument("--stop-at", type=float, default=75.0, help="percent of the weekly allowance that ends the run")
+    ap.add_argument("--stop-at", type=float, default=75.0, help="percent of the allowance that ends the run")
     ap.add_argument("--timeout", type=float, default=900.0, help="seconds to wait for one reply before trying again")
     ap.add_argument("--log", help="append one JSON line per reply here (token counts and times, no text)")
     ap.add_argument("--codex-home", default=os.environ.get("CODEX_HOME") or "~/.codex", help="where the sign-in is")
