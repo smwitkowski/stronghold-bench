@@ -189,6 +189,13 @@ def _reserve(output, run_id):
     return lock
 
 
+def check_ledger(output, ledger):
+    """A shared ledger may not be one of the files a run writes or deletes in its output directory."""
+    output, ledger = Path(output).resolve(), Path(ledger).resolve()
+    if output in ledger.parents and ledger != output / "spend.jsonl":
+        raise RunError("a ledger inside the output directory must be its spend.jsonl")
+
+
 def run(spec, variant_id, policy, output, *, heldout=None, image=None, container_factory=None, max_seconds=3600,
         budget=None, prices=None, llm_options=None, notebook=None, ledger=None):
     """Play one challenge variant with one policy; write <run>.jsonl (signed episode), keys/<run>.key (eval.league's
@@ -208,6 +215,7 @@ def run(spec, variant_id, policy, output, *, heldout=None, image=None, container
     parsed = None if heldout is None else heldout_file(spec, heldout)
     var = variant(spec, variant_id, parsed)
     output = Path(output)
+    check_ledger(output, ledger or output / "spend.jsonl")
     output.mkdir(parents=True, exist_ok=True)
     run_id = f"{spec['id']}.{var['id']}.{slug(policy)}"
     lock = _reserve(output, run_id)

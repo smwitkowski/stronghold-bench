@@ -1,4 +1,5 @@
 """eval.skills.practice: one notebook carried between public attempts, every request billed to one ledger."""
+import hashlib
 import json
 from types import SimpleNamespace as NS
 
@@ -44,7 +45,9 @@ def fake_run(calls, status="finished"):
             {"tool_call_id": "a", "result": {"tax": 3, "round": "1/6"}}, {"tool_call_id": "b", "result": {"error": "no site"}}]}) + "\n")
         end = {"kind": "match_end", "tick": 6000, "outcome": {"winner": None}, "summary": {"1": SEAT, "2": SEAT}}
         refused = {"kind": "command", "player": 1, "ok": False, "tick": 200, "cmd": "recruit", "error": "no gold"}
-        (output / f"{row['run']}.jsonl").write_text("".join(json.dumps(e) + "\n" for e in (refused, end)))
+        log = output / f"{row['run']}.jsonl"
+        log.write_text("".join(json.dumps({**e, "nonce": len(calls)}) + "\n" for e in (refused, end)))
+        row["episode_sha256"] = hashlib.sha256(log.read_bytes()).hexdigest()
         runner._append(output / "results.jsonl", row)
         return row
     return run
@@ -97,12 +100,13 @@ def edit_row(directory, **change):
 
 
 @pytest.mark.parametrize("change", [{"variant": "t1", "heldout": "f" * 64}, {"heldout": "f" * 64}, {"policy": "llm:other"},
-                                    {"challenge": "econ-2"}, {"notebook_sha256": P.digest("other")}, {"requests": 3}])
+                                    {"challenge": "econ-2"}, {"notebook_sha256": P.digest("other")}, {"requests": 3},
+                                    {"run": "econ-1.t1.llm-m"}, {"episode_sha256": "0" * 64}])
 def test_a_resumed_attempt_from_elsewhere_never_reaches_the_notebook(spec, tmp_path, change):
     fake_run([])(spec, "public", "llm:m", tmp_path / "attempt-1", notebook="")
     edit_row(tmp_path / "attempt-1", **change)
     client = Client()
-    with pytest.raises(runner.RunError, match="not from this practice|does not hold the spend"):
+    with pytest.raises(runner.RunError, match="not from this practice|does not hold the spend|not the log"):
         go(spec, tmp_path, client, [], attempts=1)
     assert client.sent == []
 
@@ -127,16 +131,26 @@ def test_a_broken_notebook_chain_is_refused(spec, tmp_path):
 def test_lost_or_colliding_ledgers_and_a_second_process_are_refused(spec, tmp_path):
     out = tmp_path / "out"
     go(spec, out, Client(reply("one")), [], attempts=1)
-    note = json.loads((out / "notebook-1.json").read_text())
-    (out / "notebook-1.json").write_text(json.dumps({**note, "billed": True}))
+    lines = (out / "spend.jsonl").read_text().splitlines(keepends=True)
+    (out / "spend.jsonl").write_text("".join(lines[:-1]))
     with pytest.raises(runner.RunError, match="does not hold the spend"):
         go(spec, out, Client(), [], attempts=2)
     with pytest.raises(runner.RunError, match="must be its spend.jsonl"):
         go(spec, out, Client(), [], ledger=out / "notebook-1.json.tmp")
+    with pytest.raises(runner.RunError, match="must be its spend.jsonl"):
+        runner.run(spec, "public", "scripted:positive", out, ledger=out / ".econ-1.public.scripted-positive.lock")
     with (out / ".practice.lock").open("w") as lock:
         P.fcntl.flock(lock, P.fcntl.LOCK_EX)
         with pytest.raises(runner.RunError, match="another process"):
             go(spec, out, Client(), [])
+
+
+def test_a_notebook_from_another_practice_of_the_same_skill_is_refused(spec, tmp_path):
+    go(spec, tmp_path / "a", Client(reply("one")), [], attempts=1)
+    fake_run([None])(spec, "public", "llm:m", tmp_path / "b" / "attempt-1", notebook="")
+    (tmp_path / "b" / "notebook-1.json").write_bytes((tmp_path / "a" / "notebook-1.json").read_bytes())
+    with pytest.raises(runner.RunError, match="was not written from"):
+        go(spec, tmp_path / "b", Client(), [], attempts=2)
 
 
 def test_attempt_without_a_result_asks_nothing(spec, tmp_path):

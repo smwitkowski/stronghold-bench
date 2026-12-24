@@ -22,7 +22,7 @@ from pathlib import Path
 from eval.verify import read_log
 
 from . import effective_spec, evaluate, load, scored_state, variant
-from .runner import RunError, public_ids, resolve_policy, run
+from .runner import RunError, check_ledger, public_ids, resolve_policy, run, slug
 
 NOTEBOOK_CHARS = 4000
 RECORD_CHARS = 60000
@@ -123,8 +123,23 @@ def _belongs(what, found, expected):
         raise RunError(f"{what} is not from this practice: {', '.join(wrong)}")
 
 
-def _billed(ledger, run_id):
-    return ledger.exists() and any(row.get("match_id") == run_id for row in read_log(ledger))
+def _spend_rows(ledger):
+    return read_log(ledger) if ledger.exists() else []
+
+
+def _attempt(directory, identity):
+    """The attempt's result row, after checking that it and its signed log are the ones `identity` describes."""
+    rows = read_log(directory / "results.jsonl")
+    for row in rows:  # more than one only when a technical failure was replayed; the last one counts
+        _belongs(directory, row, {"challenge": identity["challenge"], "policy": identity["policy"], "heldout": None,
+                                  "variant": identity["variant"], "notebook_sha256": identity["before"],
+                                  "run": f"{identity['challenge']}.{identity['variant']}.{slug(identity['policy'])}"})
+    row = rows[-1]
+    if row["status"] == "finished":
+        episode = directory / f"{row['run']}.jsonl"
+        if not episode.exists() or hashlib.sha256(episode.read_bytes()).hexdigest() != row["episode_sha256"]:
+            raise RunError(f"{episode} is not the log its result row describes")
+    return row
 
 
 def _write(path, text):
@@ -137,8 +152,7 @@ def practice(spec, policy, output, *, ledger=None, **options):
     """Hold DIR for this process, then practise (see _practice)."""
     output = Path(output)
     ledger = Path(ledger or output / "spend.jsonl")
-    if output.resolve() in ledger.resolve().parents and ledger.resolve() != output.resolve() / "spend.jsonl":
-        raise RunError("a ledger inside the output directory must be its spend.jsonl")
+    check_ledger(output, ledger)
     output.mkdir(parents=True, exist_ok=True)
     with (output / ".practice.lock").open("w") as lock:
         try:
@@ -165,23 +179,23 @@ def _practice(spec, policy, output, ledger, *, attempts=5, budget=None, prices=N
         if saved.exists():
             note = json.loads(saved.read_text(encoding="utf-8"))
             _belongs(saved, note, {**identity, "sha256": digest(note["notebook"])})
-            if note["billed"] and not _billed(ledger, note["run"]):
+            if _attempt(directory, identity).get("episode_sha256") != note["episode_sha256"]:
+                raise RunError(f"{saved} was not written from {directory}")
+            if len(_spend_rows(ledger)) < note["ledger_rows"]:  # append-only, so a shorter one has lost spend
                 raise RunError(f"{ledger} does not hold the spend of {directory}")
             notebook = note["notebook"]
             continue
         if any((output / f"notebook-{later}.json").exists() for later in range(number + 1, attempts + 1)):
             raise RunError(f"{saved} is missing but a later notebook exists")
-        played = directory / "results.jsonl"
-        if played.exists():  # stopped between the attempt and its notebook update
-            row = read_log(played)[-1]
-            if row.get("requests") and not _billed(ledger, row["run"]):
+        if (directory / "results.jsonl").exists():  # stopped between the attempt and its notebook update
+            row = _attempt(directory, identity)
+            if row.get("requests") and not any(spend.get("match_id") == row["run"] for spend in _spend_rows(ledger)):
                 raise RunError(f"{ledger} does not hold the spend of {directory}")
         else:
-            row = run(spec, variant_id, policy, directory, notebook=notebook, ledger=ledger,
-                      budget=budget, prices=prices, **options)
-        _belongs(directory, row, {"challenge": spec["id"], "policy": policy, "variant": variant_id, "heldout": None,
-                                  "notebook_sha256": digest(before)})
-        note = {**identity, "run": row["run"], "billed": bool(row.get("requests")), "score": row["score"], "status": row["status"],
+            run(spec, variant_id, policy, directory, notebook=notebook, ledger=ledger,
+                budget=budget, prices=prices, **options)
+            row = _attempt(directory, identity)
+        note = {**identity, "run": row["run"], "episode_sha256": row.get("episode_sha256"), "score": row["score"], "status": row["status"],
                 "failure_class": row["failure_class"], "update": "skipped: no game result"}
         episode, transcript = directory / f"{row['run']}.jsonl", directory / f"{row['run']}.p1.messages.jsonl"
         if row["status"] == "finished" and transcript.exists():
@@ -194,7 +208,8 @@ def _practice(spec, policy, output, ledger, *, attempts=5, budget=None, prices=N
             if text is not None:
                 note["cut"] = max(0, len(text) - NOTEBOOK_CHARS)
                 notebook = text[:NOTEBOOK_CHARS]
-        note.update(notebook=notebook, changed=notebook != before, sha256=digest(notebook))
+        note.update(notebook=notebook, changed=notebook != before, sha256=digest(notebook),
+                    ledger_rows=len(_spend_rows(ledger)))
         _write(saved.with_suffix(".txt"), notebook)
         _write(saved, json.dumps(note, indent=1, sort_keys=True) + "\n")
     return notebook
