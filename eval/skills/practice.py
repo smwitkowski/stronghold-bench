@@ -1,0 +1,185 @@
+"""Practice gain: does a model get better at a challenge by practising it?
+
+A model plays a challenge's public variants several times. After each attempt it rewrites one small notebook, the only
+thing carried to the next attempt. Held-out variants, played with an empty notebook, with its own notebook and with a
+notebook from another challenge, then show what the practice was worth (python -m eval.skills run --notebook FILE).
+
+    python -m eval.skills.practice --challenge econ-1 --policy llm:MODEL --output DIR --budget USD --prices JSON
+
+Writes DIR/attempt-N/ (an eval.skills run directory) and DIR/notebook-N.json for N = 1..attempts. Rerunning continues
+after the last notebook written. The notebook is updated from public attempts only, never from a held-out run.
+"""
+import argparse
+import hashlib
+import json
+import sys
+import time
+from pathlib import Path
+
+from eval.verify import read_log
+
+from . import evaluate, load, scored_state
+from .runner import RunError, public_ids, resolve_policy, run
+
+NOTEBOOK_CHARS = 4000
+RECORD_CHARS = 60000
+OUTPUT_TOKENS = 12288
+
+INSTRUCTIONS = f"""You keep one small notebook to get better at a Stronghold Crusader challenge. You just finished an attempt.
+Later you will play the same challenge again, and finally on a map, start or opponent you have not seen. You will remember nothing except this notebook.
+
+Rewrite the whole notebook. Keep what still holds, correct what this attempt disproved, and add what it taught you: which orders worked and when, which were refused and why, what moved the score, and what to do differently. Prefer rules that carry over to other maps over coordinates that do not.
+
+Reply with the notebook text only, at most {NOTEBOOK_CHARS} characters. Anything longer is cut off."""
+
+
+def _short(value, size):
+    text = value if isinstance(value, str) else json.dumps(value, sort_keys=True, default=str)
+    return text if len(text) <= size else text[:size] + "..."
+
+
+def attempt_record(transcript, limit=RECORD_CHARS):
+    """What the model did, turn by turn, from its transcript: each call and the start of its result. Over the limit,
+    results are shortened further, then the middle of the match is left out."""
+    rows = [json.loads(line) for line in Path(transcript).read_text(encoding="utf-8").splitlines()]
+    for size in (300, 120, 40):
+        lines, turn = [], None
+        for row in rows:
+            if row["turn"] != turn:
+                turn = row["turn"]
+                lines.append(f"-- turn {turn}, tick {row.get('tick')}")
+            results = {r["tool_call_id"]: r["result"] for r in row["tool_results"]}
+            for call in row["tool_calls"]:
+                result = {k: v for k, v in results.get(call["id"], {}).items() if k != "round"}
+                shown = "ERROR " + _short(result["error"], 200) if "error" in result else _short(result, size)
+                lines.append(f"{call['function']['name']} {_short(call['function']['arguments'], 200)} -> {shown}")
+        text = "\n".join(lines)
+        if len(text) <= limit:
+            return text
+    return text[:limit // 2] + "\n... (middle of the match left out) ...\n" + text[-limit // 2:]
+
+
+def refusals(entries, seat=1, limit=40):
+    """Orders that were accepted when given and refused when the turn ran, which a transcript shows only a turn later."""
+    return [f"tick {e['tick']}: {e['cmd']}: {_short(e.get('error'), 200)}" for e in entries
+            if e.get("kind") == "command" and e.get("player") == seat and e.get("ok") is False][:limit]
+
+
+def update_messages(spec, notebook, row, record, entries):
+    state = scored_state(entries)
+    result = {k: row.get(k) for k in ("status", "failure_class", "passed", "score", "value")}
+    result.update(gates=evaluate(spec["objective"], state)["gates"], objective=spec["objective"],
+                  end_of_match=state["summary"]["1"] if state else None)
+    return [{"role": "system", "content": INSTRUCTIONS},
+            {"role": "user", "content": "\n\n".join([
+                f"Challenge {spec['id']}: {spec['brief']}",
+                "Your notebook before this attempt:\n" + (notebook or "(empty)"),
+                "Result of this attempt (score runs from 0 to 1):\n" + json.dumps(result, sort_keys=True),
+                "Orders refused when the turn ran:\n" + ("\n".join(refusals(entries)) or "(none)"),
+                "What you did:\n" + record])}]
+
+
+def ask(client, model, messages, meter, *, context, sleep=time.sleep):
+    """One billed completion with up to two retries of passing faults, each reserved and settled on its own. Returns
+    (text or None, reason)."""
+    from repl.sub_llm import billing_usage
+    size = len(json.dumps(messages, ensure_ascii=False).encode("utf-8"))
+    reason = "no reply"
+    for attempt in range(3):
+        reserved = meter.reserve(model, size + 4096, OUTPUT_TOKENS, **context)
+        response = failure = None
+        try:
+            response = client.chat.completions.create(model=model, messages=messages, max_completion_tokens=OUTPUT_TOKENS)
+        except Exception as exc:
+            failure = exc
+        finally:
+            prompt, completion, billing = billing_usage(response, reserved, failure)
+            meter.record_actual(model, prompt, completion, **billing, **context)
+        if failure is None:
+            choice = response.choices[0] if getattr(response, "choices", None) else None
+            text = (getattr(getattr(choice, "message", None), "content", None) or "").strip()
+            if text and getattr(choice, "finish_reason", None) != "length":
+                return text, "ok"
+            reason = "reply cut off" if text else "empty reply"
+        else:
+            reason = type(failure).__name__
+            if getattr(failure, "status_code", None) in (400, 401, 402, 403, 404):
+                break
+        if attempt < 2:
+            sleep(2 ** attempt)
+    return None, reason
+
+
+def practice(spec, policy, output, *, attempts=5, ledger=None, budget=None, prices=None, client=None, run=run, **options):
+    """Play `attempts` public attempts, updating the notebook after each. Returns the final notebook. An attempt with no
+    game result (a technical fault) leaves the notebook as it was, and so does an update the model failed to write."""
+    kind, model = resolve_policy(spec, policy)
+    if kind != "llm":
+        raise RunError("only llm: policies can practise")
+    if budget is None or not prices:
+        raise RunError("practice is paid and needs a budget and prices")
+    from eval.league import BudgetMeter
+    output = Path(output)
+    output.mkdir(parents=True, exist_ok=True)
+    ledger = Path(ledger or output / "spend.jsonl")
+    variants, notebook = sorted(public_ids(spec), key=lambda v: (v != "public", v)), ""
+    for number in range(1, attempts + 1):
+        saved = output / f"notebook-{number}.json"
+        if saved.exists():
+            notebook = json.loads(saved.read_text())["notebook"]
+            continue
+        directory, before = output / f"attempt-{number}", notebook
+        played = directory / "results.jsonl"
+        if played.exists():  # stopped between the attempt and its notebook update
+            row = json.loads(played.read_text(encoding="utf-8").splitlines()[-1])
+        else:
+            row = run(spec, variants[(number - 1) % len(variants)], policy, directory, notebook=notebook, ledger=ledger,
+                      budget=budget, prices=prices, **options)
+        note = {"attempt": number, "run": row["run"], "score": row["score"], "status": row["status"],
+                "failure_class": row["failure_class"], "update": "skipped: no game result"}
+        episode, transcript = directory / f"{row['run']}.jsonl", directory / f"{row['run']}.p1.messages.jsonl"
+        if row["status"] == "finished" and transcript.exists():
+            if client is None:
+                from openai import OpenAI
+                client = OpenAI(max_retries=0, timeout=180.0)
+            messages = update_messages(spec, notebook, row, attempt_record(transcript), read_log(episode))
+            text, note["update"] = ask(client, model, messages, BudgetMeter(ledger, budget, prices),
+                                       context={"match_id": f"{row['run']}.notebook-{number}"})
+            if text is not None:
+                note["cut"] = max(0, len(text) - NOTEBOOK_CHARS)
+                notebook = text[:NOTEBOOK_CHARS]
+        note.update(notebook=notebook, changed=notebook != before, sha256=hashlib.sha256(notebook.encode()).hexdigest())
+        temporary = saved.with_suffix(".tmp")
+        temporary.write_text(json.dumps(note, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        temporary.replace(saved)
+    return notebook
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="python -m eval.skills.practice", description=__doc__.split("\n")[0])
+    parser.add_argument("--challenge", required=True)
+    parser.add_argument("--policy", required=True, help="llm:<model>")
+    parser.add_argument("--output", required=True)
+    parser.add_argument("--attempts", type=int, default=5)
+    parser.add_argument("--ledger", help="spend file shared with other runs (default OUTPUT/spend.jsonl)")
+    parser.add_argument("--budget", type=float, required=True, help="USD cap for the ledger")
+    parser.add_argument("--prices", required=True, help="JSON {model: [input, output, cached] USD per million tokens}")
+    parser.add_argument("--image")
+    parser.add_argument("--max-seconds", type=float, default=3600)
+    args = parser.parse_args(argv)
+    spec = load().get(args.challenge)
+    if spec is None:
+        parser.error(f"unknown challenge {args.challenge}")
+    try:
+        practice(spec, args.policy, args.output, attempts=args.attempts, ledger=args.ledger, budget=args.budget,
+                 prices=json.loads(args.prices), image=args.image, max_seconds=args.max_seconds)
+    except RunError as exc:
+        parser.error(str(exc))
+    for number in range(1, args.attempts + 1):
+        note = json.loads(Path(args.output, f"notebook-{number}.json").read_text())
+        print(json.dumps({k: note[k] for k in ("attempt", "status", "score", "update", "changed")}))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
