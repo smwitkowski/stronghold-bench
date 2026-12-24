@@ -139,7 +139,7 @@ def fork(original, at, policies=None, *, key=None, image=None, container_factory
     if not 0 < at < len(slices):
         raise ValueError(f"at must be 1..{len(slices) - 1}")
     ends_logged = [e for e in entries if e.get("kind") == "match_end"]
-    if len(ends_logged) != 1:
+    if len(ends_logged) != 1 or "error" in (ends_logged[0].get("outcome") or {}):
         raise ValueError("only finished matches can be forked")
     rules = protocol(start)
     stagger = 0.03 if rules["flush_order"] == "arrival" else 0.0

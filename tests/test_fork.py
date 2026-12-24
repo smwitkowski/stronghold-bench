@@ -198,6 +198,16 @@ def test_a_control_with_another_ending_fails_even_when_every_slice_matches(tmp_p
         assert json.loads(capsys.readouterr().out)["difference"] == ("ending" if code else None)
 
 
+def test_a_match_that_ended_in_an_error_is_refused(tmp_path, original):
+    def crash(e):
+        if e["kind"] == "match_end":
+            return {**e, "outcome": {"error": "game crashed"}}
+        return {**e, "match_over": None} if e["kind"] == "slice" else e
+    with pytest.raises(ValueError, match="only finished"):
+        F.fork(resigned(tmp_path, original, crash), 3, lambda seat: Bot(seat, ()), key=KEY.encode(),
+               container_factory=Container(tmp_path / "fork"))
+
+
 def test_renumbered_slices_are_refused_without_a_key(tmp_path, original):
     odd = resigned(tmp_path, original, lambda e: {**e, "slice": e["slice"] + 1} if "slice" in e else e)
     with pytest.raises(ValueError, match="invalid slice 0"):
