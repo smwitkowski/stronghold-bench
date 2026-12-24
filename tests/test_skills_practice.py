@@ -39,7 +39,7 @@ def fake_run(calls, status="finished"):
         row = {"run": f"{spec['id']}.{variant}.llm-m", "status": status, "failure_class": "none" if status == "finished" else "technical",
                "score": 0.25, "value": 77, "passed": False, "challenge": spec["id"], "variant": variant, "policy": policy,
                "heldout": None, "notebook_sha256": P.digest(kwargs["notebook"]), "requests": 0}
-        (output / f"{row['run']}.p1.messages.jsonl").write_text(json.dumps({"turn": 1, "round": 1, "tick": 0, "tool_calls": [
+        (output / f"{row['run']}.p1.messages.jsonl").write_text(json.dumps({"match_id": row["run"], "turn": 1, "round": 1, "tick": 0, "tool_calls": [
             {"id": "a", "function": {"name": "set_tax", "arguments": "{\"level\": 3}"}},
             {"id": "b", "function": {"name": "build", "arguments": "{}"}}], "tool_results": [
             {"tool_call_id": "a", "result": {"tax": 3, "round": "1/6"}}, {"tool_call_id": "b", "result": {"error": "no site"}}]}) + "\n")
@@ -100,13 +100,13 @@ def edit_row(directory, **change):
 
 
 @pytest.mark.parametrize("change", [{"variant": "t1", "heldout": "f" * 64}, {"heldout": "f" * 64}, {"policy": "llm:other"},
-                                    {"challenge": "econ-2"}, {"notebook_sha256": P.digest("other")}, {"requests": 3},
+                                    {"challenge": "econ-2"}, {"notebook_sha256": P.digest("other")}, 
                                     {"run": "econ-1.t1.llm-m"}, {"episode_sha256": "0" * 64}])
 def test_a_resumed_attempt_from_elsewhere_never_reaches_the_notebook(spec, tmp_path, change):
     fake_run([])(spec, "public", "llm:m", tmp_path / "attempt-1", notebook="")
     edit_row(tmp_path / "attempt-1", **change)
     client = Client()
-    with pytest.raises(runner.RunError, match="not from this practice|does not hold the spend|not the log"):
+    with pytest.raises(runner.RunError, match="not from this practice|not the log"):
         go(spec, tmp_path, client, [], attempts=1)
     assert client.sent == []
 
@@ -145,6 +145,31 @@ def test_lost_or_colliding_ledgers_and_a_second_process_are_refused(spec, tmp_pa
             go(spec, out, Client(), [])
 
 
+def test_a_ledger_of_the_same_length_is_not_the_same_ledger(spec, tmp_path):
+    out = tmp_path / "out"
+    go(spec, out, Client(reply("one")), [], attempts=1)
+    fake_run([None])(spec, "p2", "llm:m", out / "attempt-2", notebook="one")  # interrupted before its update
+    kept = (out / "spend.jsonl").read_text()
+    (out / "spend.jsonl").write_text(kept.replace("0", "1", 1))
+    with pytest.raises(runner.RunError, match="does not hold the spend"):
+        go(spec, out, Client(), [], attempts=2)
+    (out / "spend.jsonl").write_text(kept + kept)  # only ever longer when others share it
+    assert go(spec, out, Client(reply("two")), [], attempts=2) == "two"
+
+
+def test_turns_of_another_run_or_a_half_played_attempt_are_refused(spec, tmp_path):
+    fake_run([])(spec, "public", "llm:m", tmp_path / "attempt-1", notebook="")
+    transcript = tmp_path / "attempt-1" / "econ-1.public.llm-m.p1.messages.jsonl"
+    transcript.write_text(json.dumps({"match_id": "econ-1.t1.llm-m", "turn": 1}) + "\n" + transcript.read_text())
+    client = Client()
+    with pytest.raises(runner.RunError, match="turns of another run"):
+        go(spec, tmp_path, client, [], attempts=1)
+    (tmp_path / "attempt-1" / "results.jsonl").unlink()
+    with pytest.raises(runner.RunError, match="never finished"):
+        go(spec, tmp_path, client, [], attempts=1)
+    assert client.sent == []
+
+
 def test_a_notebook_from_another_practice_of_the_same_skill_is_refused(spec, tmp_path):
     go(spec, tmp_path / "a", Client(reply("one")), [], attempts=1)
     fake_run([None])(spec, "public", "llm:m", tmp_path / "b" / "attempt-1", notebook="")
@@ -181,7 +206,9 @@ def test_practice_and_notebooks_are_for_paid_llm_policies(spec, tmp_path):
 
 
 def test_notebook_goes_into_the_prompt_and_absence_changes_nothing(spec):
+    from env.opponents import default_system_prompt
     plain = runner.brief_prompt(spec)
+    assert plain == default_system_prompt(1) + "\n\nSkills challenge econ-1: " + spec["brief"]
     assert runner.brief_prompt(spec, notebook="tax low") == plain + "\n\nYour notebook, written after earlier attempts:\ntax low"
     assert runner.brief_prompt(spec, notebook="").endswith("(empty)")
     assert runner.brief_prompt(spec, notebook=None) == plain
