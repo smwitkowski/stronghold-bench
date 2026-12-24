@@ -224,7 +224,6 @@ class Talk:
     def __init__(self, codex, model, tools, messages, effort):
         self.codex, self.turn, self.pending, self.key, self.asked = codex, None, {}, None, model
         system = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
-        messages = [m for m in messages if m["role"] != "system"]
         started = codex.call("thread/start", {
             "model": model, "ephemeral": True, "isolatedDynamicTools": True, "environments": [],
             "baseInstructions": system, "developerInstructions": "", "approvalPolicy": "never", "sandbox": "read-only",
@@ -236,26 +235,27 @@ class Talk:
             raise Final(500, "this Codex version does not isolate threads")
         self.thread, self.effort = started["thread"]["id"], effort
         self.inbox = codex.inbox[self.thread] = queue.Queue()
-        self.start(messages)
 
-    def start(self, messages):
+    def start(self, messages, left):
         """Open a turn. A last message from the user is the turn's input; what comes before it is history."""
         self.model = self.asked  # Codex reports a switch to another model once per turn
         last = messages[-1:] if messages and messages[-1]["role"] == "user" else []
         history = messages[:len(messages) - len(last)]
         if history:
             self.codex.call("thread/inject_items", {"threadId": self.thread, "items": items(history)})
+        left()
         self.turn = self.codex.call("turn/start", {"threadId": self.thread, "effort": self.effort,
                                                    "input": [text_input(m) for m in last]})["turn"]["id"]
 
-    def add(self, messages):
-        """Give the model what happened since its last reply."""
+    def add(self, messages, left):
+        """Give the model what is new. `left` raises when the client no longer waits, and then the model is not asked."""
         if self.turn is None:
-            return self.start(messages)
+            return self.start(messages, left)
         # Codex puts steered text after the tool results of the reply it is waiting on, so steer first, then answer.
         for m in messages:
             if m["role"] == "user":
                 self.codex.call("turn/steer", {"threadId": self.thread, "expectedTurnId": self.turn, "input": [text_input(m)]})
+        left()
         results = {m["tool_call_id"]: m["content"] for m in messages if m["role"] == "tool"}
         pending, self.pending = self.pending, {}
         for call, request in pending.items():
@@ -277,7 +277,7 @@ class Talk:
             if message is None:
                 if done:
                     return {**reply, "open": False, "model": self.model}
-                raise Lost(f"no reply in {max(0.0, timeout):.0f} s" if self.codex.alive else "codex app-server stopped")
+                raise Lost(f"no reply in {timeout:.0f} s" if self.codex.alive else "codex app-server stopped")
             method, params = message["method"], message.get("params") or {}
             if params.get("turnId", self.turn) != self.turn:
                 continue  # the history a thread starts from comes back as events of another turn
@@ -382,36 +382,42 @@ class Relay:
     def complete(self, payload, patience=float("inf")):
         """One chat completion. `patience`: how many seconds the client will wait for it."""
         model, started, tries = payload["model"].split("/", 1)[-1], time.time(), 0  # "codex/<model>"
-        end = started + patience
         tools, messages = payload.get("tools") or [], [plain(m) for m in payload["messages"]]
         cut = max((i + 1 for i, m in enumerate(messages) if m["role"] == "assistant"), default=0)
         talk = self.take(digest(model, tools, messages[:cut])) if cut else None
         opened = "goes on" if talk else "again" if cut else "new"
+
+        def left():
+            """How many seconds the client will still wait."""
+            rest = started + patience - time.time()
+            if rest <= 0:
+                raise Final(504, "the client has stopped waiting")
+            return rest
         with self.gate:
             waited = time.time() - started
             while True:
                 try:
+                    left()
                     self.check()
-                    if time.time() >= end:
-                        raise Final(504, "the client has stopped waiting")
                     if talk is None:
                         self.trim()
                         self.count(threads=1)
                         talk = Talk(self.codex(), model, tools, messages, self.effort)
+                        talk.start([m for m in messages if m["role"] != "system"], left)
                     else:
-                        talk.add(messages[cut:])
-                    reply = talk.read(min(self.timeout, end - time.time()))
+                        talk.add(messages[cut:], left)
+                    reply = talk.read(min(self.timeout, left()))
                     break
                 except (Lost, Final) as exc:
                     if talk is not None:
                         talk.close()
-                    talk, final = None, isinstance(exc, Final) or tries == len(self.pauses) or time.time() >= end
+                    talk, final = None, isinstance(exc, Final) or tries == len(self.pauses)
                     self.count(**{"failures" if final else "retries": 1})
                     self.record({"error": str(exc), "final": final, "try": tries + 1})
                     if final:
                         raise
                     opened = "again"
-                    time.sleep(min(self.pauses[tries], max(0.0, end - time.time())))
+                    time.sleep(min(self.pauses[tries], max(0.0, started + patience - time.time())))
                     tries += 1
         message = {"role": "assistant", "content": reply["text"] or None}
         if reply["calls"]:

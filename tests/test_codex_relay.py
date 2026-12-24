@@ -16,7 +16,8 @@ from eval.codex_relay import Final, Relay, make_home
 # A stand-in for `codex app-server`. The model in it calls the tools named after "call" ("look!" sends broken arguments)
 # and otherwise says what its thread contains. Events come as the real server sends them: the last call of a reply is handed
 # out after the reply is complete, every call's result comes back as an event once the calls before it have theirs, and the
-# history put into a thread comes back too, as events of another turn. A file "slow" makes the named request take a second.
+# history put into a thread comes back too, as events of another turn. It lists what it was sent in the file "asked", and
+# takes a second for the request named in the file "slow".
 FAKE = r'''
 import json, os, sys, time
 home, threads, pending, count = os.environ["CODEX_HOME"], {}, {}, 0
@@ -117,7 +118,9 @@ for line in sys.stdin:
     m = json.loads(line)
     method, p = m.get("method"), m.get("params") or {}
     t = p.get("threadId")
-    if method and method in open(os.path.join(home, "slow")).read().split():
+    with open(os.path.join(home, "asked"), "a") as asked:
+        print(method or "result", file=asked)
+    if method and method == open(os.path.join(home, "slow")).read():
         time.sleep(1)
     if method is None:
         t, call = pending.pop(m["id"])
@@ -409,20 +412,41 @@ def test_a_slow_allowance_does_not_cost_the_open_threads(start, tmp_path, monkey
     assert opened(tmp_path) == ["new", "goes on"]
 
 
+@pytest.mark.parametrize("step", ["account/rateLimits/read", "thread/start", "thread/inject_items", "turn/steer", "turn/start"])
+def test_nothing_is_asked_of_the_model_after_the_client_has_left(start, tmp_path, monkeypatch, step):
+    relay, messages = start(), [user("call build")]
+    ask(relay, messages)
+    messages += [result(messages[-1]["tool_calls"][0], "one"), user("silent")]
+    if step != "turn/steer":
+        messages[0] = user("shorter")  # so it takes a new thread
+    monkeypatch.setattr(codex_relay, "FRESH", 0)
+    (tmp_path / "slow").write_text(step)
+    (tmp_path / "asked").unlink()
+    with pytest.raises(Final, match="stopped waiting"):
+        relay.complete({"model": "codex/m", "messages": messages, "tools": tools("build", "look")}, 0.6)
+    until(lambda: "thread/unsubscribe" in (tmp_path / "asked").read_text())
+    asked = (tmp_path / "asked").read_text().split()
+    assert "result" not in asked
+    assert ("turn/start" in asked) == (step == "turn/start")  # a turn that starts late is broken off
+    assert ("turn/interrupt" in asked) == (step in ("turn/start", "turn/steer"))
+
+
 def test_slow_steps_count_towards_the_time_the_client_waits(start, tmp_path, monkeypatch):
     relay, given, read = start(), [], codex_relay.Talk.read
     relay.codex()
     monkeypatch.setattr(codex_relay.Talk, "read", lambda talk, timeout: given.append(timeout) or read(talk, timeout))
     (tmp_path / "slow").write_text("thread/start")
-    payload = {"model": "codex/m", "messages": [user("silent")]}
-    with pytest.raises(codex_relay.Lost, match="no reply"):
-        relay.complete(payload, 1.5)
+    with pytest.raises(Final, match="stopped waiting"):
+        relay.complete({"model": "codex/m", "messages": [user("silent")]}, 1.5)
     assert len(given) == 1 and given[0] <= 0.5
-    (tmp_path / "slow").write_text("account/rateLimits/read")
+
+
+def test_no_new_try_after_the_client_has_left(start, tmp_path, monkeypatch):
+    relay = start(pauses=(60,))
     monkeypatch.setattr(codex_relay, "FRESH", 0)
     with pytest.raises(Final, match="stopped waiting"):
-        relay.complete(payload, 0.5)
-    assert relay.counts["threads"] == 1  # nobody waits any more, so the model is not asked
+        relay.complete({"model": "codex/m", "messages": [user("drop")]}, 1)
+    assert (tmp_path / "asked").read_text().split().count("account/rateLimits/read") == 1
 
 
 def test_a_switch_to_another_model_counts_for_the_whole_turn(start):
