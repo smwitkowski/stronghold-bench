@@ -155,18 +155,18 @@ python -m eval.skills verify SAVED_RUNS --heldout HELDOUT_FILE --allow-legacy-co
 
 ### Held-out variants: commit, then reveal
 
-Each spec lists its public variants. The held-out variants (more seeds, sometimes a different start gold) live in one private JSON file with a random salt. Every spec carries that file's SHA-256 as `variants.heldout_commitment`. The salt means the commitment can't be brute-forced from the small space of plausible seeds.
+Each spec lists its public variants. The held-out variants live in one private JSON file with a random salt. Every spec carries that file's SHA-256 as `variants.heldout_commitment`. The salt means the commitment can't be brute-forced from the small space of plausible seeds.
 
 1. **Commit:** the specs are published with the commitment. The file stays private while the held-out variants are being scored.
-2. **Run held-out:** `run ... --variant h1 --heldout FILE`. Both `run` and `verify` hash the file's raw bytes and refuse it, before reading any variant, if the SHA-256 differs from the spec's commitment: a copy re-saved with other whitespace fails. Every held-out row carries the commitment, and `verify` refuses one that doesn't.
+2. **Run held-out** with `--variant VARIANT_ID --heldout FILE`. New runs require the current digest. To verify archived rows, supply the original file. Its digest must match both the row and either the current commitment or an entry in `variants.previous_commitments`. Even whitespace changes break the match.
 3. **Reveal:** publishing the file lets anyone check `sha256sum FILE` against `variants.heldout_commitment` and re-run the held-out variants:
 
 ```sh
-python -m eval.skills run --challenge econ-1 --policy scripted:positive --variant h1 --heldout HELDOUT_FILE --output OUT --image IMAGE
+python -m eval.skills run --challenge econ-1 --policy scripted:positive --variant VARIANT_ID --heldout HELDOUT_FILE --output OUT --image IMAGE
 python -m eval.skills verify OUT --heldout HELDOUT_FILE
 ```
 
-**Limit:** a held-out variant that changes only the seed is the same game as the public one for a scripted economy player. It differs only in fights and where start gold changes.
+The current set varies the base scenario, stressor or starting conditions on every variant. Verification reconstructs the effective scenario and checks its signed hash, checks the stressor against the row and seat activity, and scores the signed summary with the effective objective. A variant can replace the brief and, only with a different base, the complete objective. Historical seed-only variants can replay the same scripted economy.
 
 ## REPL seats ($0)
 

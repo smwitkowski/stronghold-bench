@@ -108,7 +108,7 @@ def test_readme_analyzer_example_parses_with_the_real_cli():
      "--budget USD --prices PRICES --max-sec 3600\npython -m eval.cpu_ladder", "not spelled as"),
     ("cmp OUT/results.json OUT2/results.json", "diff OUT/results.json OUT2/results.json", "non-Python lines"),
     ("`--resamples` (default", "`--resample-count` (default", "prose flag --resample-count"),
-    ("--variant h1 --heldout FILE`", "--variant h1 --heldotu FILE`", "prose flag --heldotu"),
+    ("--variant VARIANT_ID --heldout FILE`", "--variant VARIANT_ID --heldotu FILE`", "prose flag --heldotu"),
 ], ids=["underscore-flag", "missing-value", "abbreviation", "abbreviated-max-seconds", "other-compare", "prose-flag",
         "second-prose-flag"])
 def test_a_broken_command_fails_the_check(capsys, old, new, why):

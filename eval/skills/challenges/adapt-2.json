@@ -133,7 +133,10 @@
         "seed": 63
       }
     ],
-    "heldout_commitment": "67e1be9e917af917491b31f7610c3a5f5630d30c470d47d7fd26d2d2fd4a7930"
+    "heldout_commitment": "9f26b5167f2a10a0796d7138fd4052aaf2caa88d08d05d847cf90f00b454c597",
+    "previous_commitments": [
+      "67e1be9e917af917491b31f7610c3a5f5630d30c470d47d7fd26d2d2fd4a7930"
+    ]
   },
   "status": "live-validated",
   "status_reason": "Live-validated 2026-12-15/16 on the real engine (scripted players): the positive policy passed and the negative failed at the spec's seed and at its public p2 seed (fights depend on the seed), and every signed log re-verified."

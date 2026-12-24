@@ -3,7 +3,7 @@ import argparse
 import json
 import sys
 
-from . import heldout_commitment, load, status
+from . import commitments, heldout_commitment, load, status
 from .runner import RunError, load_heldout, run, verify_dir
 
 
@@ -34,7 +34,8 @@ def main(argv=None):
             print(f"{cid:9} {status(spec):15} {spec['category']:12} {spec['title']}")
         return 0
     heldout = load_heldout(args.heldout) if args.heldout else None  # raw bytes: run and verify check their SHA-256
-    if heldout is not None and heldout_commitment(heldout) not in {s["variants"]["heldout_commitment"] for s in specs.values()}:
+    allowed = {digest for spec in specs.values() for digest in commitments(spec)}
+    if heldout is not None and heldout_commitment(heldout) not in allowed:
         parser.error("held-out file does not match any challenge's commitment")
     if args.command == "run":
         spec = specs.get(args.challenge)

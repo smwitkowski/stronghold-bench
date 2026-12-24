@@ -725,3 +725,47 @@ def test_a_slice_that_ends_the_match_must_be_the_last_and_agree_with_match_end(l
     forged["episode_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
     problems = runner.verify_run(lt3, forged, out)  # cut after slice 12: the one match_end still says 6000, tick cap
     assert any("disagrees on the tick or outcome" in p for p in problems), problems
+
+
+def test_transfer_variant_drives_play_prompt_and_verification(spec, tmp_path, monkeypatch):
+    from eval.skills import base_scenario, scenario_bytes
+    doc = json.loads(heldout_bytes())
+    v = doc["challenges"]["lt-9"][0]
+    v.update(base="pvp-ltn-std", stressor="bot:taxer", start_gold=444, peace_ticks=200, brief="Reach 180 tax.",
+             objective=dict(spec["objective"], **{"pass": {"op": ">=", "value": 180}, "score": {"zero": 0, "full": 480}}))
+    data = json.dumps(doc).encode()
+    spec["variants"]["heldout_commitment"] = hashlib.sha256(data).hexdigest()
+    captured = {}
+    original = runner._agent
+
+    def capture(effective, *args, **kwargs):
+        original(effective, "llm", "stub")
+        return original(effective, *args, **kwargs)
+
+    monkeypatch.setattr("env.opponents.make_opponent", lambda *args, **kwargs: captured.update(kwargs))
+    monkeypatch.setattr(runner, "_agent", capture)
+    row = runner.run(spec, "testonly", "scripted:positive", tmp_path, heldout=data, container_factory=StubContainer)
+    assert captured["system_prompt"].endswith(runner.brief_prompt(dict(spec, brief=v["brief"])))
+    assert captured["scenario"] == json.loads(scenario_bytes(spec, v)) == dict(
+        base_scenario(v["base"]), start_gold=444, peace_ticks=200, tick_budget=1400)
+    assert (row["stressor"], row["passed"], row["score"]) == ("bot:taxer", False, 0.25)
+    assert runner.verify_run(spec, row, tmp_path, data) == []
+    assert runner.verify_run(spec, dict(row, stressor="none"), tmp_path, data)
+    assert runner.verify_run(spec, dict(row, passed=True), tmp_path, data)
+
+
+def test_previous_file_only_verifies_its_own_rows(spec, tmp_path, monkeypatch):
+    old, new = heldout_bytes(), heldout_bytes("new")
+    previous, current = (hashlib.sha256(raw).hexdigest() for raw in (old, new))
+    spec["variants"]["heldout_commitment"] = previous
+    row = runner.run(spec, "testonly", "scripted:positive", tmp_path, heldout=old, container_factory=StubContainer)
+    spec["variants"].update(heldout_commitment=current, previous_commitments=[previous])
+    assert runner.verify_run(spec, row, tmp_path, old) == []
+    assert runner.verify_run(spec, row, tmp_path, new)
+    assert runner.verify_run(spec, dict(row, heldout=current), tmp_path, old)
+    with pytest.raises(runner.RunError, match="commitment"):
+        runner.run(spec, "testonly", "scripted:negative", tmp_path, heldout=old, container_factory=StubContainer)
+    monkeypatch.setattr("eval.skills.__main__.load", lambda: {"lt-9": spec})
+    path = tmp_path / "old.json"
+    path.write_bytes(old)
+    assert main(["verify", str(tmp_path), "--heldout", str(path)]) == 0
