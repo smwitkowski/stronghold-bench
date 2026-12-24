@@ -432,7 +432,6 @@ def signed_result(spec, var, entries, audit, end_turns=None):
         problems.append(f"agent-seat orders or reads after the handoff slice {handoff}: rows {bad[:10]}")
     problems += advance_check(entries, end_turns)
     seat2 = [e["seq"] for e in entries if e.get("player") == 2 and e.get("kind") == "input" and e.get("cmd") != "end_turn"]
-    spec = effective_spec(spec, var)
     stressor = spec["stressor"]
     if stressor in ("none", "cpu") and seat2:
         problems.append(f"stressor {stressor}, but seat 2 sent inputs: rows {seat2[:10]}")

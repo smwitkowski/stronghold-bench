@@ -3,7 +3,7 @@ import argparse
 import json
 import sys
 
-from . import commitments, heldout_commitment, load, status
+from . import SpecError, commitments, heldout_commitment, load, status
 from .runner import RunError, load_heldout, run, verify_dir
 
 
@@ -48,7 +48,7 @@ def main(argv=None):
             row = run(spec, args.variant, args.policy, args.output, heldout=heldout, image=args.image,
                       max_seconds=args.max_seconds, budget=args.budget,
                       prices=json.loads(args.prices) if args.prices else None)
-        except RunError as exc:
+        except (RunError, SpecError) as exc:
             parser.error(str(exc))
         print(json.dumps({k: row.get(k) for k in ("run", "status", "failure_class", "value", "passed", "score", "scored_tick")}))
         return 0 if row["status"] == "finished" else 1

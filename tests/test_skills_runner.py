@@ -429,6 +429,20 @@ def test_held_out_bytes_must_match_the_commitment_on_run_and_verify(spec, tmp_pa
     assert exc.value.code == 2
 
 
+def test_a_malformed_private_variant_is_a_clean_cli_error(tmp_path, monkeypatch, capsys):
+    from eval.skills import __main__ as cli
+    private = json.dumps({"challenges": {"econ-1": [{"id": "t1", "seed": 7, "stressor": "bot:nop"}]}}).encode()
+    specs = cli.load()
+    specs["econ-1"]["variants"] = dict(specs["econ-1"]["variants"], heldout_commitment=hashlib.sha256(private).hexdigest())
+    monkeypatch.setattr(cli, "load", lambda: specs)
+    path = tmp_path / "private.json"
+    path.write_bytes(private)
+    with pytest.raises(SystemExit) as exc:
+        main(["run", "--challenge", "econ-1", "--variant", "t1", "--policy", "scripted:positive", "--heldout", str(path),
+              "--output", str(tmp_path / "runs")])
+    assert exc.value.code == 2 and "bot:nop never sends an order" in capsys.readouterr().err
+
+
 def test_two_launches_cannot_claim_one_run_name(spec, tmp_path):
     import threading
     entered, release = threading.Event(), threading.Event()

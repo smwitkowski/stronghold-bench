@@ -178,6 +178,7 @@ def _check_scenario(spec):
     if stressor.startswith("bot:"):
         from .policies import POLICIES
         _check(stressor[4:] in POLICIES, f"{cid}: unknown stressor bot {stressor[4:]!r}")
+        _check(stressor != "bot:nop", f"{cid}: bot:nop never sends an order, which fails every run; use 'none'")
 
 
 def effective_spec(spec, var):
@@ -196,14 +197,18 @@ def variant(spec, variant_id="public", heldout=None):
     (heldout: the parsed private file)."""
     if variant_id == "public":
         return {"id": "public", "seed": spec["seed"]}
-    for v in spec["variants"]["public"]:
-        if v["id"] == variant_id:
-            return dict(v)
     if heldout is not None:
-        for v in heldout.get("challenges", {}).get(spec["id"], []):
+        private = heldout.get("challenges", {}).get(spec["id"], [])
+        ids = [v.get("id") for v in private]
+        _check(len(ids) == len(set(ids)) and not {"public", *(v["id"] for v in spec["variants"]["public"])} & set(ids),
+               f"heldout {spec['id']}: ids must differ from each other and from the public ones")
+        for v in private:
             if v["id"] == variant_id:
                 _check_variant(spec, v, f"heldout {spec['id']}")
                 return dict(v)
+    for v in spec["variants"]["public"]:
+        if v["id"] == variant_id:
+            return dict(v)
     raise SpecError(f"{spec['id']}: unknown variant {variant_id!r}")
 
 

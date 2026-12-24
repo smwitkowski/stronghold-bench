@@ -170,7 +170,7 @@ def test_all_public_scenario_bytes_match_release():
 
 @pytest.mark.parametrize("change", [
     {"typo": 1}, {"base": "unknown"}, {"base": "pvp-ltn-lord-death"}, {"base": "cpu-rat"},
-    {"stressor": "cpu"}, {"stressor": "bot:missing"}, {"brief": " "}, {"objective": SPECS["econ-1"]["objective"]},
+    {"stressor": "cpu"}, {"stressor": "bot:missing"}, {"stressor": "bot:nop"}, {"brief": " "}, {"objective": SPECS["econ-1"]["objective"]},
     {"base": "pvp-ltn-std", "objective": dict(SPECS["econ-1"]["objective"], typo=1)},
 ])
 def test_variant_validation_is_shared(change):
@@ -181,6 +181,15 @@ def test_variant_validation_is_shared(change):
     spec["variants"]["public"].append(v)
     with pytest.raises(SpecError):
         validate(spec)
+
+
+@pytest.mark.parametrize("ids", [["t1", "t1"], ["p2", "t1"], ["public", "t1"]])
+def test_ambiguous_private_ids_are_refused(ids):
+    spec = some_spec()
+    private = {"challenges": {spec["id"]: [{"id": i, "seed": n} for n, i in enumerate(ids, 1)]}}
+    for wanted in {"t1", ids[0]} - {"public"}:
+        with pytest.raises(SpecError, match="ids must differ"):
+            skills.variant(spec, wanted, private)
 
 
 def test_variant_slice_must_fit(monkeypatch):
