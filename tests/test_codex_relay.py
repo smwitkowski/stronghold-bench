@@ -16,7 +16,7 @@ from eval.codex_relay import Final, Relay, make_home
 # A stand-in for `codex app-server`. The model in it calls the tools named after "call" ("look!" sends broken arguments)
 # and otherwise says what its thread contains. Events come as the real server sends them: the last call of a reply is handed
 # out after the reply is complete, every call's result comes back as an event once the calls before it have theirs, and the
-# history put into a thread comes back too, as events of another turn.
+# history put into a thread comes back too, as events of another turn. A file "slow" makes the named request take a second.
 FAKE = r'''
 import json, os, sys, time
 home, threads, pending, count = os.environ["CODEX_HOME"], {}, {}, 0
@@ -85,6 +85,8 @@ def think(t):
         note("rawResponseItem/completed", t, item={"type": "function_call", "call_id": call, "name": name, "arguments": arguments})
         if n == len(names) - 1:
             complete(t)
+            if name == "leave":
+                os._exit(1)
         if broken or name not in thread["tools"]:
             thread["calls"][call] = "codex: bad call"
         else:
@@ -115,6 +117,8 @@ for line in sys.stdin:
     m = json.loads(line)
     method, p = m.get("method"), m.get("params") or {}
     t = p.get("threadId")
+    if method and method in open(os.path.join(home, "slow")).read().split():
+        time.sleep(1)
     if method is None:
         t, call = pending.pop(m["id"])
         threads[t]["calls"][call] = m["result"]["contentItems"][0]["text"]
@@ -153,6 +157,7 @@ def start(tmp_path):
     made = []
     (tmp_path / "fake.py").write_text(FAKE)
     (tmp_path / "used").write_text("40")
+    (tmp_path / "slow").write_text("")
 
     def make(**options):
         options = {"pauses": (0, 0), "timeout": 20, "log": tmp_path / "log.jsonl", **options}
@@ -257,10 +262,10 @@ def test_two_games_with_the_same_words_so_far_both_go_on(start, tmp_path):
     games = [[user("same")], [user("same")]]
     for game in games:
         ask(relay, game)
-    for name, game in zip("ab", games):
+    for name, game in zip("ab", reversed(games)):
         game.append(user(name))
         ask(relay, game)
-    assert [seen(game)["history"] for game in games] == [[["user", "same"], ["assistant", "same"], ["user", n]] for n in "ab"]
+    assert [seen(game)["history"] for game in games] == [[["user", "same"], ["assistant", "same"], ["user", n]] for n in "ba"]
     assert opened(tmp_path) == ["new", "new", "goes on", "goes on"]
 
 
@@ -364,10 +369,23 @@ def test_a_lost_thread_is_started_again(start, tmp_path, trouble):
     assert relay.counts["retries"] == 1
 
 
-def test_a_server_that_stops_reading_is_replaced(start, tmp_path, monkeypatch):
+def test_a_reply_that_is_complete_outlives_its_server(start, tmp_path):
+    relay, messages = start(), [user("call build leave")]
+    names = ("build", "leave")
+    assert ask(relay, messages, names)["usage"]["total_tokens"] == 107
+    messages += [result(c, "from the game") for c in messages[-1]["tool_calls"]]
+    ask(relay, messages, names)
+    assert [h[0] for h in seen(messages)["history"]] == ["user", "call", "call", "output", "output"]
+    assert opened(tmp_path) == ["new", "again"]
+    assert relay.counts["retries"] == 0
+
+
+@pytest.mark.parametrize("fresh", [60, 0])  # 0: the first thing each request does is to read the allowance
+def test_a_server_that_stops_reading_is_replaced(start, tmp_path, monkeypatch, fresh):
     relay = start()
     relay.codex()
     monkeypatch.setattr(codex_relay, "ANSWER", 2)
+    monkeypatch.setattr(codex_relay, "FRESH", fresh)
     games = [[user("stuck")], [{"role": "system", "content": "x" * 300_000}, user("hello")]]  # more than a pipe holds
     with ThreadPoolExecutor() as pool:
         first = pool.submit(ask, relay, games[0])
@@ -375,6 +393,36 @@ def test_a_server_that_stops_reading_is_replaced(start, tmp_path, monkeypatch):
         ask(relay, games[1])
         first.result()
     assert [seen(game)["history"] for game in games] == [[["user", "stuck"]], [["user", "hello"]]]
+
+
+def test_a_slow_allowance_does_not_cost_the_open_threads(start, tmp_path, monkeypatch):
+    relay, messages = start(), [user("hello")]
+    ask(relay, messages)
+    monkeypatch.setattr(codex_relay, "ANSWER", 0.8)
+    monkeypatch.setattr(codex_relay, "FRESH", 0)
+    (tmp_path / "slow").write_text("account/rateLimits/read")
+    with pytest.raises(codex_relay.Lost, match="account/rateLimits/read: no answer"):
+        relay.check()
+    (tmp_path / "slow").write_text("")
+    messages.append(user("more"))
+    ask(relay, messages)
+    assert opened(tmp_path) == ["new", "goes on"]
+
+
+def test_slow_steps_count_towards_the_time_the_client_waits(start, tmp_path, monkeypatch):
+    relay, given, read = start(), [], codex_relay.Talk.read
+    relay.codex()
+    monkeypatch.setattr(codex_relay.Talk, "read", lambda talk, timeout: given.append(timeout) or read(talk, timeout))
+    (tmp_path / "slow").write_text("thread/start")
+    payload = {"model": "codex/m", "messages": [user("silent")]}
+    with pytest.raises(codex_relay.Lost, match="no reply"):
+        relay.complete(payload, 1.5)
+    assert len(given) == 1 and given[0] <= 0.5
+    (tmp_path / "slow").write_text("account/rateLimits/read")
+    monkeypatch.setattr(codex_relay, "FRESH", 0)
+    with pytest.raises(Final, match="stopped waiting"):
+        relay.complete(payload, 0.5)
+    assert relay.counts["threads"] == 1  # nobody waits any more, so the model is not asked
 
 
 def test_a_switch_to_another_model_counts_for_the_whole_turn(start):

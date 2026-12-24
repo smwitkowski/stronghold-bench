@@ -105,7 +105,7 @@ class Codex:
         """The allowance window with the most used up, read at most `age` seconds ago. Every reply updates it too."""
         with self.reading:
             if time.time() - self.read_at > age:
-                answer = self.call("account/rateLimits/read", {"excludeResetCreditDetails": True}, fatal=False)
+                answer = self.call("account/rateLimits/read", {"excludeResetCreditDetails": True}, local=False)
                 self.limits, self.read_at = answer["rateLimits"], time.time()
         return fullest(self.limits)
 
@@ -158,13 +158,16 @@ class Codex:
         self.send({"id": number, "method": method, "params": params})
         return box
 
-    def call(self, method, params, fatal=True):
-        """`fatal`: no answer means that the server is stuck, so kill it. The next request then starts a new one."""
+    def call(self, method, params, local=True):
+        """`local`: the server can answer without the network, so no answer means that it is stuck. It is then killed, and the
+        next request starts a new one."""
         try:
             answer = self.ask(method, params).get(timeout=ANSWER)
         except queue.Empty:
-            if fatal:
+            if local:
                 self.process.kill()
+            else:
+                self.call("thread/loaded/list", {})  # is it the network, or is the server stuck?
             raise Lost(f"{method}: no answer in {ANSWER} s") from None
         if answer is None:
             raise Lost("codex app-server stopped")
@@ -260,9 +263,9 @@ class Talk:
                 {"type": "inputText", "text": results.get(call, "")}]}})
 
     def read(self, timeout):
-        """The model's next reply: {text, calls, response, usage, open, model}. `open` is False when Codex has answered one
-        of the calls itself (an unknown tool, or arguments it cannot read). The thread then holds Codex's words where the
-        client's belong, so it must not go on."""
+        """The model's next reply: {text, calls, response, usage, open, model}. `open` is False when the reply is complete but
+        its thread must not go on: Codex has answered one of the calls itself (an unknown tool, or arguments it cannot read),
+        so the thread holds Codex's words where the client's belong, or the server has stopped."""
         end, calls, done = time.monotonic() + timeout, [], False
         reply = {"text": "", "calls": calls, "response": None, "usage": None, "open": True}
         while True:
@@ -270,11 +273,11 @@ class Talk:
             try:
                 message = self.inbox.get(timeout=max(0.0, min(left, GRACE) if done and calls else left))
             except queue.Empty:
-                if done and calls:
-                    return {**reply, "open": False, "model": self.model}
-                raise Lost(f"no reply in {timeout:.0f} s") from None
+                message = None
             if message is None:
-                raise Lost("codex app-server stopped")
+                if done:
+                    return {**reply, "open": False, "model": self.model}
+                raise Lost(f"no reply in {max(0.0, timeout):.0f} s" if self.codex.alive else "codex app-server stopped")
             method, params = message["method"], message.get("params") or {}
             if params.get("turnId", self.turn) != self.turn:
                 continue  # the history a thread starts from comes back as events of another turn
@@ -360,7 +363,8 @@ class Relay:
             raise Final(403, f"Codex allowance at {used}%, stop mark {self.stop_at}%")
 
     def take(self, key):
-        """An open thread that holds exactly this conversation, if there is one."""
+        """An open thread that holds exactly this conversation, if there is one. (Two conversations with the very same words
+        may get each other's; the words are all that a client sends, and tool calls have ids of their own.)"""
         with self.lock:
             talk = next((t for t in self.talks if t.key == key), None)
             if talk:
@@ -378,6 +382,7 @@ class Relay:
     def complete(self, payload, patience=float("inf")):
         """One chat completion. `patience`: how many seconds the client will wait for it."""
         model, started, tries = payload["model"].split("/", 1)[-1], time.time(), 0  # "codex/<model>"
+        end = started + patience
         tools, messages = payload.get("tools") or [], [plain(m) for m in payload["messages"]]
         cut = max((i + 1 for i, m in enumerate(messages) if m["role"] == "assistant"), default=0)
         talk = self.take(digest(model, tools, messages[:cut])) if cut else None
@@ -386,28 +391,27 @@ class Relay:
             waited = time.time() - started
             while True:
                 try:
-                    left = started + patience - time.time()
-                    if left <= 0:
-                        raise Final(504, "the client has stopped waiting")
                     self.check()
+                    if time.time() >= end:
+                        raise Final(504, "the client has stopped waiting")
                     if talk is None:
                         self.trim()
                         self.count(threads=1)
                         talk = Talk(self.codex(), model, tools, messages, self.effort)
                     else:
                         talk.add(messages[cut:])
-                    reply = talk.read(min(self.timeout, left))
+                    reply = talk.read(min(self.timeout, end - time.time()))
                     break
                 except (Lost, Final) as exc:
                     if talk is not None:
                         talk.close()
-                    talk, final = None, isinstance(exc, Final) or tries == len(self.pauses)
+                    talk, final = None, isinstance(exc, Final) or tries == len(self.pauses) or time.time() >= end
                     self.count(**{"failures" if final else "retries": 1})
                     self.record({"error": str(exc), "final": final, "try": tries + 1})
                     if final:
                         raise
                     opened = "again"
-                    time.sleep(min(self.pauses[tries], max(0.0, started + patience - time.time())))
+                    time.sleep(min(self.pauses[tries], max(0.0, end - time.time())))
                     tries += 1
         message = {"role": "assistant", "content": reply["text"] or None}
         if reply["calls"]:
